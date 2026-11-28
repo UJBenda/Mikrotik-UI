@@ -1152,10 +1152,10 @@ async def topology(request: Request, p: Principal, tid: str) -> Response:
 
     def q():
         with tenant_scope(st.db, tid) as tx:
-            devs = tx.fetchall("""SELECT id, serial, identity, model, state FROM device
-                                  WHERE site_id = %(s)s AND state <> 'removed'""", {"s": sid})
-            invs = {str(d["id"]): inventory.load(tx, d["id"]) for d in devs}
-        return build_topology(devs, invs)
+            from .. import infra
+
+            # stejný ustálený strom jako Mapa lokality (infra_state)
+            return infra.topology_view(tx, sid)
 
     return json_response(await run_in_threadpool(q))
 

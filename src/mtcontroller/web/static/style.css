@@ -2069,3 +2069,4 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 
 /* mapa: zařízení, jehož zapojení mapa jen drží z paměti (neposlal sousedy / čeká se na potvrzení změny) */
 .node.uncertain rect.card { stroke-dasharray: 5 4; }
+#topo .link.extra.pending { stroke: var(--warn); stroke-width: 2; stroke-dasharray: 6 4; }

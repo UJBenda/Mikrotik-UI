@@ -873,6 +873,7 @@
 "Kopírovat skript": "Copy script",
 "Skript": "Script",
 "Zatím žádná data o sousedech.": "No neighbour data yet.",
+"možné nové zapojení: {0} {1} → {2} {3} – potvrdí se, až vyjde znovu": "possible new wiring: {0} {1} → {2} {3} – it will be confirmed once it comes out again",
 "další spoj: {0} {1} ↔ {2} {3}": "another link: {0} {1} ↔ {2} {3}",
 "nespravované": "unmanaged",
 "Zařízení offline": "Devices offline",

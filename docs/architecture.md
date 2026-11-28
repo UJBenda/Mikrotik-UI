@@ -1904,4 +1904,17 @@ Paměť se učí jen v pravidelném kroku (`timemachine.snapshot` → `site_view
 jednou za 5 minut na lokalitu; čtení z API ji nemění. `site_infra` vrací `_learn` (syrový pohled a syrový strom),
 ze kterého se učí – syrový, ne ustálený, jinak by se paměť potvrzovala sama. Stejnou paměť používá i přehled
 uplinků v seznamu zařízení. Ustalování platí pro strom od brány (lokalita se spravovanou bránou); pohled z paměti
-platí vždy. Topologie (`build_topology`) má vlastní výpočet a paměť zatím nepoužívá.
+platí vždy.
+
+**Topologie (Mapa → Linky)** jde ze stejného ustáleného stromu (`infra.topology_view`). Dřív se každý záznam sousedů
+kreslil jako hrana – MNDP projde bridgi, takže každý „sousedil“ s každým – a kostra se v rozhraní stavěla od uzlu
+s nejvíc hranami, takže se obrázek přeskupil s každou tenčí inventurou. Teď: hrany mezi spravovanými zařízeními
+jsou jen přímé spoje ze stromu, kořen určuje server (`root`), nespravovaný soused visí na jediném zařízení (na tom,
+které ho vidí na portu nevedoucím k rodiči ani potomkovi, nejhlouběji ve stromu).
+
+**Rychlejší odezva na skutečnou změnu:**
+- co vychází z dnešních dat jinak než ustálené zapojení, je vidět hned jako `pending` (v Topologii čárkovaná
+  oranžová hrana „možné nové zapojení“), aniž by se obrázek přeskupil;
+- jistá změna se potvrzuje už po `HOLD_SURE` = 2 krocích: původní rodič má čerstvý pohled a zařízení za starým
+  portem už nevidí, nový rodič má pohled taky čerstvý. Slepý rodič (bez pohledu) tuhle zkratku nespustí – přesně
+  ten případ, kvůli kterému paměť existuje.

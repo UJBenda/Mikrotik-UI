@@ -110,6 +110,7 @@ def _wans(inv: dict) -> list[dict]:
 
 
 HOLD = 3            # tolikrát po sobě musí vyjít jiný rodič, než se zařízení v mapě přesune (kroky po 5 min)
+HOLD_SURE = 2       # stačí, když původní rodič má čerstvý pohled a zařízení za starým portem už nevidí
 MEMORY_H = 24       # jak starý pohled na sousedy se ještě použije, když zařízení teď žádný nevrátilo
 
 
@@ -159,7 +160,8 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                 if key not in ext_seen:
                     ext_seen.add(key)
                     externals.append({"parent": a, "port": port, "label": n.get("identity") or n.get("mac-address"),
-                                      "platform": n.get("board") or n.get("platform"), "address": n.get("address")})
+                                      "platform": n.get("board") or n.get("platform"), "address": n.get("address"),
+                                      "version": n.get("version")})
     # tabulka MAC adres bridge (FDB): na kterém portu zařízení vidí MAC ostatních spravovaných zařízení.
     # Je spolehlivější než sousedé – zná každé zařízení, přes které jde provoz, i když discovery hlásí
     # jen rozhraní VLAN nebo je vypnuté. Sousedé hlášení bez portu (jen VLAN / bridge) se nepočítají.
@@ -437,6 +439,10 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                              "mapa u něj drží poslední známé zapojení"})
         elif did in held:
             infos[did]["uncertain"] = "held"
+            # co vychází z dnešních dat: mapa to ukáže jako možné nové zapojení, dokud se nepotvrdí
+            raw = raw_tree.get(did)
+            if raw and raw[0] in infos:
+                infos[did]["pending"] = {"parent": raw[0], "parent_port": raw[1], "uplink_port": raw[2]}
     return {"nodes": [infos[d] for d in order], "wans": wans, "externals": ext_out, "warnings": warnings,
             "_learn": {"contrib": contrib, "tree": raw_tree, "rooted": bool(root0)}}
 
@@ -489,7 +495,12 @@ def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
             continue
         cand = old["cand"] if isinstance(old["cand"], (list, type(None))) else json.loads(old["cand"])
         n = (old["cand_count"] + 1) if cand == raw else 1
-        if n >= HOLD:
+        # jistější změna: původní rodič poslal čerstvý pohled a zařízení za starým portem už nemá (kabel je opravdu
+        # jinde) a nový rodič má pohled taky čerstvý. Slepý rodič (bez pohledu) tohle nesplní – tam se dál čeká HOLD.
+        fresh = lr.get("contrib", {})
+        sure = (stored[0] in fresh and did not in (fresh[stored[0]].get(stored[1] or "") or [])
+                and (raw is None or raw[0] in fresh))
+        if n >= (HOLD_SURE if sure else HOLD):
             moved += 1
             tx.execute("""UPDATE infra_state SET parent = %(par)s, parent_port = %(pp)s, uplink_port = %(up)s, cand = NULL,
                           cand_count = 0, updated_at = now() WHERE device_id = %(d)s""",
@@ -584,3 +595,60 @@ def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
         n["clients"] = by_dev.get(n["id"], [])
     insert_unmanaged(out, wl)
     return out
+
+
+
+def topology_view(tx: Any, site_id: Any) -> dict:
+    """Topologie lokality ze stejného ustáleného stromu jako Mapa lokality.
+
+    Dřív se kreslil každý záznam sousedů jako hrana: MNDP projde bridgi, takže každé zařízení „sousedilo“ s každým,
+    kostra se stavěla od uzlu s nejvíc hranami a při každé tenčí inventuře se celý obrázek přeskupil. Teď:
+    hrany mezi spravovanými zařízeními jsou jen přímé spoje ze stromu (rodič–potomek, s porty), kořen je daný
+    (`root`), a co vychází z dnešních dat jinak než ustálené zapojení, jde jako `pending` hrana (čárkovaně) –
+    změna je vidět hned, ale obrázek se nepřeskupí, dokud se nepotvrdí. Nespravovaný soused visí na jediném
+    zařízení: na tom, které ho vidí na portu, jenž nevede k rodiči ani k potomkovi (nejhlouběji ve stromu)."""
+    from . import inventory
+
+    sid = str(site_id)
+    devs = tx.fetchall("""SELECT id, serial, identity, model, role::text AS role, state::text AS state, ros_version
+                          FROM device WHERE site_id = %(s)s AND state <> 'removed'""", {"s": sid})
+    invs = {str(d["id"]): inventory.load(tx, d["id"], SECTIONS) for d in devs}
+    tree = site_infra(devs, invs, load_state(tx, sid))
+    by_id = {n["id"]: n for n in tree["nodes"]}
+    nodes, edges = [], []
+    for n in tree["nodes"]:
+        if n.get("kind") == "hub":
+            nodes.append({"id": n["id"], "label": n["label"], "managed": False, "model": None, "hub": True})
+        else:
+            nodes.append({"id": n["id"], "label": n["label"], "managed": True, "state": n["state"], "model": n["model"],
+                          "uncertain": n.get("uncertain")})
+        if n["parent"]:
+            edges.append({"a": n["parent"], "b": n["id"], "ports": {n["parent"]: n["parent_port"], n["id"]: n["uplink_port"]}})
+        pend = n.get("pending")
+        if pend and pend["parent"] != n["parent"]:
+            edges.append({"a": pend["parent"], "b": n["id"], "pending": True,
+                          "ports": {pend["parent"]: pend["parent_port"], n["id"]: pend["uplink_port"]}})
+    # porty, které vedou k jinému spravovanému zařízení (nahoru nebo dolů) – soused viděný jen přes ně je „někde dál“
+    busy: dict[str, set] = {}
+    for n in tree["nodes"]:
+        if n.get("uplink_port"):
+            busy.setdefault(n["id"], set()).add(n["uplink_port"])
+        if n["parent"] and n.get("parent_port"):
+            busy.setdefault(n["parent"], set()).add(n["parent_port"])
+    best: dict[str, tuple] = {}
+    for e in tree["externals"]:
+        par = e.get("parent")
+        if par not in by_id or not e.get("label"):
+            continue
+        direct = e.get("port") not in busy.get(par, set())
+        key = (direct, by_id[par]["level"], str(by_id[par]["label"] or ""))
+        if e["label"] not in best or key > best[e["label"]][0]:
+            best[e["label"]] = (key, e)
+    for label in sorted(best):
+        e = best[label][1]
+        eid = f"ext:{label}"
+        nodes.append({"id": eid, "label": label, "managed": False, "model": e.get("platform"), "address": e.get("address"),
+                      "platform": e.get("platform"), "version": e.get("version")})
+        edges.append({"a": e["parent"], "b": eid, "ports": {e["parent"]: e.get("port")}})
+    root = next((n["id"] for n in tree["nodes"] if not n["parent"]), None)
+    return {"nodes": nodes, "edges": edges, "root": root, "warnings": tree["warnings"]}

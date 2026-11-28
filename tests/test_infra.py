@@ -51,7 +51,7 @@ def test_tree_ports_wan_stp():
     assert [p["cls"] for p in n[SW]["ports"]] == ["fe", "gbe", "down"]  # ether1, ether24, sfp
     wans = [(w["interface"], w["active"], w["address"]) for w in r["wans"] if w["device_id"] == GW]
     assert wans == [("ether1", True, "81.2.3.4"), ("ether2", False, "192.168.8.100")]  # vpn tabulka ignorována
-    assert r["externals"] == [{"parent": GW, "port": "ether1", "label": "isp-modem", "platform": None, "address": None}]
+    assert r["externals"] == [{"parent": GW, "port": "ether1", "label": "isp-modem", "platform": None, "address": None, "version": None}]
     assert any("ap-hala: offline" in w["text"] for w in r["warnings"])
 
 
@@ -231,10 +231,26 @@ def test_parent_is_held_until_new_one_wins_three_times():
         new = {"gw": None, "s1": "gw", "s2": "s1", "ap": "s1"}
         p1, u1 = step()
         assert p1 == want and u1["ap"] == "held"                  # 1. krok s jiným výsledkem: drží
-        assert step()[0] == want                                   # 2. krok: pořád drží
-        assert step()[0] == want                                   # 3. krok: paměť se právě přepnula (výstup ještě starý)
-        p4, u4 = step()
-        assert p4 == new and u4["ap"] is None                      # 4. krok: AP je pod s1
+        # … ale změna je vidět hned: topologie ji kreslí jako možné nové zapojení (pending) a obrázek nepřeskupí
+        with tenant_scope(db, tid) as tx:
+            topo = infra.topology_view(tx, sid)
+        pair = lambda e: (e["a"], e["b"])                                                            # noqa: E731
+        solid = {pair(e) for e in topo["edges"] if not e.get("pending")}
+        assert topo["root"] == ids["gw"] and solid == {(ids["gw"], ids["s1"]), (ids["s1"], ids["s2"]), (ids["s2"], ids["ap"])}
+        pend = [e for e in topo["edges"] if e.get("pending")]
+        assert [pair(e) for e in pend] == [(ids["s1"], ids["ap"])] and pend[0]["ports"][ids["s1"]] == "ether5"
+        # původní rodič (s2) má čerstvý pohled a AP za starým portem už nevidí → jistá změna, stačí 2. krok
+        assert step()[0] == want                                   # 2. krok: paměť se přepnula (výstup ještě starý)
+        p3, u3 = step()
+        assert p3 == new and u3["ap"] is None                      # 3. krok: AP je pod s1
+        with tenant_scope(db, tid) as tx:
+            topo = infra.topology_view(tx, sid)
+        assert not [e for e in topo["edges"] if e.get("pending")] and (ids["s1"], ids["ap"]) in {pair(e) for e in topo["edges"]}
+        # slepý rodič jistou změnu nedělá: s1 nevrátí nic → s2 by „přeskočil“ pod bránu, ale drží se dál (ani po 3 krocích)
+        put({"s1": {"interfaces": invs["s1"]["interfaces"], "neighbors": [], "bridge_hosts": []}})
+        for _ in range(4):
+            assert step()[0] == new
+        put({"s1": moved["s1"]})
         # jednorázový výkyv zpět (jedna inventura se starým zapojením) už nic nezmění
         put({k: invs[k] for k in ("s1", "s2", "ap")})
         assert step()[0] == new

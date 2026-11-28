@@ -1121,11 +1121,13 @@ function drawTopology(t) {
   const byId = Object.fromEntries(t.nodes.map((n) => [n.id, n]));
   const adj = {};
   for (const n of t.nodes) adj[n.id] = [];
-  for (const e of t.edges) { adj[e.a].push([e.b, e]); adj[e.b].push([e.a, e]); }
+  // kostra se staví jen z potvrzených spojů; „pending“ (možné nové zapojení) se jen přikreslí
+  for (const e of t.edges) { if (e.pending || !adj[e.a] || !adj[e.b]) continue; adj[e.a].push([e.b, e]); adj[e.b].push([e.a, e]); }
   const nat = (a, b) => String(a.label).localeCompare(String(b.label), LOCALE, { numeric: true });
   // kostra: BFS od řízeného zařízení s nejvíc spoji; nespojené části jako další stromy pod sebou
   const parent = {}, kids = {}, via = {}, seen = new Set(), roots = [];
-  const starts = [...t.nodes].sort((x, y) => (y.managed ? 1 : 0) - (x.managed ? 1 : 0) || adj[y.id].length - adj[x.id].length || nat(x, y));
+  // kořen určuje server (brána / kořen stromu) – „uzel s nejvíc spoji“ se měnil s každou tenčí inventurou
+  const starts = [...t.nodes].sort((x, y) => (y.id === t.root ? 1 : 0) - (x.id === t.root ? 1 : 0) || (y.managed ? 1 : 0) - (x.managed ? 1 : 0) || adj[y.id].length - adj[x.id].length || nat(x, y));
   for (const r of starts) {
     if (seen.has(r.id)) continue;
     roots.push(r.id); seen.add(r.id);
@@ -1186,8 +1188,10 @@ function drawTopology(t) {
     if (via[e.a] === e || via[e.b] === e || !pos[e.a] || !pos[e.b]) continue;
     const xa = X(e.a) + TOPO.boxW, ya = Y(e.a), xb = X(e.b) + TOPO.boxW, yb = Y(e.b), out = Math.max(xa, xb) + 40;
     const wx = wlOf(e.a, e.b);
-    const ln = svgEl("path", { d: `M${xa} ${ya}C${out} ${ya} ${out} ${yb} ${xb} ${yb}`, class: wx ? "link wless s-" + wx.state : "link extra" });
-    ln.appendChild(svgEl("title", {}, wx ? wlTitle(wx) : __`další spoj: ${byId[e.a].label} ${e.ports[e.a] || ""} ↔ ${byId[e.b].label} ${e.ports[e.b] || ""}`));
+    const ln = svgEl("path", { d: `M${xa} ${ya}C${out} ${ya} ${out} ${yb} ${xb} ${yb}`, class: wx ? "link wless s-" + wx.state : e.pending ? "link extra pending" : "link extra" });
+    ln.appendChild(svgEl("title", {}, wx ? wlTitle(wx) : e.pending
+      ? __`možné nové zapojení: ${byId[e.b].label} ${e.ports[e.b] || ""} → ${byId[e.a].label} ${e.ports[e.a] || ""} – potvrdí se, až vyjde znovu`
+      : __`další spoj: ${byId[e.a].label} ${e.ports[e.a] || ""} ↔ ${byId[e.b].label} ${e.ports[e.b] || ""}`));
     if (wx) { ln.addEventListener("click", () => openLink(wx.id)); ln.setAttribute("class", "link wless clickable s-" + wx.state); }
     svg.appendChild(ln);
   }
