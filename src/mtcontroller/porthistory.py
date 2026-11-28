@@ -166,6 +166,35 @@ def history(tx, device_id: Any, port: str | None = None, days: int = 30, limit: 
     return [dict(r, text=describe(r)) for r in rows]
 
 
+_PLAN_STATUS = {"draft": "čeká na schválení", "queued": "odesláno", "confirming": "čeká na potvrzení zařízením", "applied": "provedeno",
+                "failed": "selhalo", "discarded": "zahozeno", "superseded": "nahrazeno novější změnou", "rolled_back": "vráceno zpět"}
+_CMD = {"poe_cycle": "restart PoE (power-cycle)", "port_bounce": "restart portu"}
+
+
+def actions(tx, device_id: Any, port: str, days: int = 7, limit: int = 100) -> list[dict]:
+    """Co s portem dělali lidé přes controller: změny nastavení (plány) a příkazy – kdo, kdy a jak to dopadlo."""
+    p = {"d": str(device_id), "p": port, "days": days, "l": limit}
+    out = []
+    for r in tx.fetchall(
+            """SELECT c.created_at AS at, c.summary, c.status::text AS status, u.email FROM config_plan c
+               LEFT JOIN app_user u ON u.id = c.created_by
+               WHERE c.device_id = %(d)s AND c.module = 'ports'
+                 AND (c.changes->>'port' = %(p)s OR jsonb_exists(c.changes->'ports', %(p)s))
+                 AND c.created_at >= now() - make_interval(days => %(days)s)
+               ORDER BY c.created_at DESC LIMIT %(l)s""", p):
+        out.append({"at": r["at"], "port": port, "field": "action", "old": None, "new": r["status"], "user": r["email"],
+                    "text": f"{r['summary']} – {_PLAN_STATUS.get(r['status'], r['status'])}"})
+    for r in tx.fetchall(
+            """SELECT c.created_at AS at, c.kind, c.status::text AS status, u.email FROM device_command c
+               LEFT JOIN app_user u ON u.id = c.created_by
+               WHERE c.device_id = %(d)s AND c.kind IN ('poe_cycle', 'port_bounce') AND c.params->>'port' = %(p)s
+                 AND c.created_at >= now() - make_interval(days => %(days)s)
+               ORDER BY c.created_at DESC LIMIT %(l)s""", p):
+        out.append({"at": r["at"], "port": port, "field": "action", "old": None, "new": r["status"], "user": r["email"],
+                    "text": _CMD.get(r["kind"], r["kind"])})
+    return out
+
+
 # pole historie → pole řádku v přehledu portů (porttools.site_ports)
 _AT_FIELDS = ("link", "disabled", "rate", "poe_status", "pvid", "tagged", "stp_role", "comment", "neighbor")
 

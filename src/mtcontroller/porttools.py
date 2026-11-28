@@ -338,12 +338,15 @@ def site_ports(tx: Tx, site_id: Any) -> list[dict]:
     # klienti na portech (viděni v posledních 20 minutách): {(device_id, port): [{mac, name, ip}]}
     on_port: dict[tuple[str, str], list[dict]] = {}
     for c in tx.fetchall(
-            """SELECT c.mac, c.ip, c.hostname, c.device_id, c.port, n.note FROM client c
+            """SELECT c.mac, c.ip, c.hostname, c.device_id, c.port, c.vlan, n.note, ss.started_at AS since FROM client c
                LEFT JOIN client_note n ON n.mac = c.mac
+               LEFT JOIN LATERAL (SELECT started_at FROM client_session s WHERE s.site_id = c.site_id AND s.mac = c.mac
+                                  AND s.ended_at IS NULL ORDER BY s.started_at DESC LIMIT 1) ss ON true
                WHERE c.site_id = %(s)s AND c.device_id IS NOT NULL AND c.port IS NOT NULL AND c.ssid IS NULL
                  AND c.last_seen > now() - interval '20 minutes' ORDER BY c.mac""", {"s": str(site_id)}):
         on_port.setdefault((str(c["device_id"]), str(c["port"])), []).append(
-            {"mac": c["mac"], "ip": c["ip"], "name": c["note"] or c["hostname"] or None, "hostname": c["hostname"]})
+            {"mac": c["mac"], "ip": c["ip"], "name": c["note"] or c["hostname"] or None, "hostname": c["hostname"],
+             "vlan": c["vlan"], "since": c["since"]})
     # výrobce, popisek, ikona a logo klienta – schéma portů u něj ukazuje ikonku a vede na jeho kartu
     from . import clientmeta
 

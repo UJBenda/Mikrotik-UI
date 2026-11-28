@@ -280,8 +280,11 @@ async def port_history(request: Request, p: Principal, tid: str) -> Response:
         with tenant_scope(st.db, tid) as tx:
             if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s", {"d": did}):
                 raise NotFound("zařízení neexistuje")
-            return {"days": days, "port": port,
-                    "events": porthistory.history(tx, did, port[:100] if port else None, days=days, limit=500)}
+            events = porthistory.history(tx, did, port[:100] if port else None, days=days, limit=500)
+            if port and request.query_params.get("actions"):
+                # deník jednoho portu i s tím, kdo co přes controller změnil
+                events = sorted(events + porthistory.actions(tx, did, port[:100], days=days), key=lambda e: e["at"], reverse=True)
+            return {"days": days, "port": port, "events": events}
 
     return json_response(await run_in_threadpool(q))
 

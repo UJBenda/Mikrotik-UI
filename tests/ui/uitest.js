@@ -579,7 +579,11 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (!byId["pm-side-set"].textContent.includes("Port ether3")) errors.push("porty: obsah editoru " + byId["pm-side-set"].textContent.slice(0, 120));
         await byId["pm-side-t-stat"].fire("click"); await tlTick();
         if (byId["pm-side-stat"].hidden || !byId["pm-side-kv"].textContent.includes("Nativní VLAN") || !byId["pm-side-kv"].textContent.includes("100Mbps")) errors.push("porty: statistiky portu " + byId["pm-side-kv"].textContent);
-        if (!requests.some((r) => r.includes("/port-history?days=7&port=ether3"))) errors.push("porty: deník portu");
+        if (!requests.some((r) => r.includes("/port-history?days=7&actions=1&port=ether3"))) errors.push("porty: deník portu");
+        // deník: změna udělaná člověkem je vidět i s tím, kdo ji udělal; tabulka MAC s VLAN a dobou připojení
+        const lg = byId["pm-side-log"].textContent, mt = byId["pm-port"].textContent;
+        if (!lg.includes("native VLAN 1 → 10 – provedeno") || !lg.includes("admin@example.cz") || !lg.includes("linka dole")) errors.push("porty: deník s akcemi " + lg);
+        if (!mt.includes("tiskarna") || !mt.includes("Připojeno") || !/\d+ d \d+ h/.test(mt)) errors.push("porty: tabulka MAC " + mt.slice(0, 300));
         const det = byId["pm-port"];
         if (det.hidden || !det.textContent.includes("Varování") || !det.textContent.includes("1250 FCS")) errors.push("porty: detail chyb " + det.textContent);
         const bars = find(det, (n) => n.className === "pm-bars");

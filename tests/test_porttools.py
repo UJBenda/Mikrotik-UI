@@ -125,6 +125,12 @@ def test_bulk_profile_with_watchdog_and_site_ports():
         assert "error" not in res, res
         with operator_scope(db) as tx:
             plan = tx.fetchone("SELECT script, revert_script, changes FROM config_plan WHERE id = %(i)s", {"i": res["plan_id"]})
+        # deník portu s akcemi lidí: hromadná změna je vidět u obou portů i s tím, kdo ji udělal; u cizího portu ne
+        ev = c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether3&actions=1").json()["events"]
+        act = [e for e in ev if e["field"] == "action"]
+        assert len(act) == 1 and act[0]["user"] and "čeká na schválení" in act[0]["text"], ev
+        assert not [e for e in c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether5&actions=1").json()["events"] if e["field"] == "action"]
+        assert not [e for e in c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether3").json()["events"] if e["field"] == "action"]
         sc = plan["script"]
         # PoE a hlídač jen na portu s PoE; hlídač míří na IP souseda (AP)
         assert 'power-cycle-ping-address="192.168.88.31" power-cycle-ping-timeout=90s' in sc

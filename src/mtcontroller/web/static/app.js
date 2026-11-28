@@ -6463,12 +6463,15 @@ function pmSide() {
     lg.textContent = "";
     if (!pm.log) { lg.appendChild(el("p", __("Načítám…"), "muted")); return; }
     if (!pm.log.length) { lg.appendChild(el("p", __("Za posledních 7 dní žádná změna."), "muted")); return; }
-    for (const e of pm.log.slice(0, 30)) { const r = el("div", null, "pm-log-row"); r.append(el("time", new Date(e.at).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })), el("span", e.text || e.field)); lg.appendChild(r); }
+    for (const e of pm.log.slice(0, 30)) { const r = el("div", null, "pm-log-row"); r.append(el("time", new Date(e.at).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })), el("span", e.text || e.field));
+      if (e.user) r.appendChild(el("small", e.user, "pm-log-who"));   // změna udělaná člověkem přes controller
+      if (e.field === "action") r.className += " act";
+      lg.appendChild(r); }
     if (pm.log.length > 30) lg.appendChild(el("p", __`a dalších ${pm.log.length - 30}`, "muted"));
   };
   if (pm.logFor !== pm.sel) {
     const want = pm.sel; pm.logFor = want; pm.log = null; draw();
-    api("GET", `/tenants/${tenantId}/devices/${d.device_id}/port-history?days=7&port=${encodeURIComponent(p.port)}`)
+    api("GET", `/tenants/${tenantId}/devices/${d.device_id}/port-history?days=7&actions=1&port=${encodeURIComponent(p.port)}`)
       .then((r) => { if (pm.sel === want) { pm.log = r.events || []; pmSide(); } }).catch(() => { if (pm.sel === want) { pm.log = []; draw(); } });
   } else draw();
 }
@@ -6495,16 +6498,20 @@ async function pmPortDetail() {
     // kdo je na portu: karta klienta a jeho provoz (u klienta, který je na portu sám, je to provoz portu)
     const cls = p.clients || [];
     if (cls.length) {
-      const wrap = el("div", null, "pm-cl");
-      wrap.appendChild(el("span", cls.length === 1 ? __("Na portu:") : __`Na portu ${cls.length} klientů:`, "muted"));
-      for (const x of cls.slice(0, 8)) {
-        const row = el("span", null, "pm-cl-row"), nm = el("button", x.name || x.hostname || x.mac, "ux-link"); nm.type = "button";
+      // tabulka MAC adres na portu: kdo, v jaké VLAN a jak dlouho je připojený
+      const t = el("table", null, "so-t pm-mac"), hr = el("tr");
+      for (const h of [cls.length === 1 ? __("Na portu") : __`Na portu (${cls.length})`, "VLAN", __("Připojeno"), ""]) hr.appendChild(el("th", h));
+      t.appendChild(hr);
+      for (const x of cls.slice(0, 12)) {
+        const tr = el("tr"), nm = el("button", x.name || x.hostname || x.mac, "ux-link"); nm.type = "button";
         nm.title = [x.ip, x.mac].filter(Boolean).join(" · "); nm.addEventListener("click", () => openClient(pmClient(d, p, x)));
-        const tr = actBtn(__("Provoz"), () => { openClient(pmClient(d, p, x)); loadClientTraffic(); }, "small secondary");
-        row.append(nm, el("span", x.ip || "", "muted"), tr); wrap.appendChild(row);
+        const c1 = el("td"); c1.append(nm, el("small", [x.ip, x.name || x.hostname ? x.mac : ""].filter(Boolean).join(" · "), "muted"));
+        const act = el("td", null, "pm-mac-a"); act.appendChild(actBtn(__("Provoz"), () => { openClient(pmClient(d, p, x)); loadClientTraffic(); }, "small secondary"));
+        tr.append(c1, el("td", x.vlan ? String(x.vlan) : p.pvid ? String(p.pvid) : "–"), el("td", x.since && !pm.at ? fmtUptime(Math.max(0, (Date.now() - new Date(x.since).getTime()) / 1000)) : "–"), act);
+        t.appendChild(tr);
       }
-      if (cls.length > 8) wrap.appendChild(el("span", __`a dalších ${cls.length - 8}`, "muted"));
-      box.appendChild(wrap);
+      box.appendChild(t);
+      if (cls.length > 12) box.appendChild(el("p", __`a dalších ${cls.length - 12}`, "muted"));
     }
     const kinds = Object.entries(h.kinds || {}).sort((a, b) => b[1] - a[1]);
     if (kinds.length || h.drops || h.pause || h.collision) {

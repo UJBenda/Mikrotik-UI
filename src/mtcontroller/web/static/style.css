@@ -2063,3 +2063,6 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .pm-kvs .pm-kv span:first-child { color: var(--muted); } .pm-kvs .pm-kv span:last-child { text-align: right; overflow-wrap: anywhere; }
 .pm-log-row { display: flex; gap: 10px; padding: 4px 0; font-size: 13px; border-bottom: 1px solid var(--line); } .pm-log-row time { flex: none; color: var(--muted); width: 92px; }
 .pm-side-set .pe-grid { grid-template-columns: 1fr; }
+.pm-mac { margin: 8px 0; } .pm-mac td, .pm-mac th { height: auto; padding: 5px 6px; } .pm-mac small { display: block; font-size: 11px; }
+.pm-mac-a { text-align: right; } .pm-mac-a button { width: auto; }
+.pm-log-row { flex-wrap: wrap; } .pm-log-row.act span { font-weight: 600; } .pm-log-who { flex-basis: 100%; padding-left: 102px; color: var(--muted); font-size: 11px; }

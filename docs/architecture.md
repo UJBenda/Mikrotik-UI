@@ -1880,3 +1880,8 @@ controlleru. Týká se jen switche samotného, ne provozu IPv6 mezi porty.
   - *Statistiky a deník* = přehled portu, zdraví a chyby (`pmPortDetail`), klienti na portu s tlačítkem Provoz,
     deník změn portu za 7 dní (`/devices/{id}/port-history`).
   V minulosti (kurzor na ose) je panel jen ke čtení. Esc zavírá panel přes `layerList()`.
+- **Tabulka MAC na portu**: `porttools.site_ports` vrací u klientů i `vlan` a `since` (začátek otevřené relace
+  z `client_session`); panel ukazuje, kdo je na portu, v jaké VLAN a jak dlouho.
+- **Deník s akcemi lidí**: `GET …/port-history?port=X&actions=1` přimíchá k událostem portu i to, co s ním kdo
+  udělal přes controller (`porthistory.actions`): plány modulu `ports`, které se portu týkají (jednotlivé i hromadné),
+  se stavem (čeká na schválení / provedeno / vráceno…) a příkazy restart PoE a restart portu – vždy s e-mailem autora.
