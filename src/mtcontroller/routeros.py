@@ -29,7 +29,8 @@ _SAFE = re.compile(r"^[\x20-\x7e]*$")
 
 def q(value: str) -> str:
     """Řetězcový literál RouterOS ("...") s escapováním."""
-    if not _SAFE.match(value):
+    # fullmatch, ne match: „$“ v regulárním výrazu sedí i před koncovým \n, takže "abc\n" by prošlo a zlomilo řádek skriptu
+    if not _SAFE.fullmatch(value):
         raise ValueError("do RouterOS skriptu lze vložit jen tisknutelné ASCII")
     out = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("?", "\\?")
     return f'"{out}"'
@@ -66,7 +67,7 @@ def q_source(source: str) -> str:
     """Literál pro `source=` skriptu – víceřádkový text."""
     lines = source.strip("\n").split("\n")
     for ln in lines:
-        if not _SAFE.match(ln):
+        if not _SAFE.fullmatch(ln):
             raise ValueError("zdroj skriptu musí být tisknutelné ASCII")
     body = "\\r\\n".join(
         ln.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("?", "\\?")

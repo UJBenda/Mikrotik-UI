@@ -378,3 +378,15 @@ def test_device_trust_line():
     line = "{ " + routeros._one_line(routeros.trust_ca_body(opts)) + " }"
     assert "\n" not in line and line.isascii() and _balanced(line)
     assert f'fingerprint="{"ab" * 32}"' in line and "trusted=yes" in line
+
+
+def test_q_rejects_trailing_newline():
+    """„$“ v re.match sedí i před koncovým \\n – hodnota s novým řádkem na konci nesmí do skriptu projít."""
+    import pytest
+
+    for bad in ("abc\n", "\n", "a\r", "a\tb", "é"):
+        with pytest.raises(ValueError):
+            routeros.q(bad)
+    assert routeros.q("abc") == '"abc"' and routeros.q("") == '""'
+    with pytest.raises(ValueError):
+        routeros.q_source("ok\r")

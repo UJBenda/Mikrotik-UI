@@ -100,6 +100,12 @@ class RosApi:
         headers = {"Authorization": self._auth, "Accept": "application/json", "Connection": "keep-alive"}
         if data is not None:
             headers["Content-Type"] = "application/json"
+        # Zápis se po chybě spojení nikdy neopakuje – zařízení ho mohlo stihnout provést a druhý pokus by ho udělal
+        # dvakrát (druhý záznam, druhé spuštění skriptu). Aby zápis neselhal jen kvůli spojení, které server mezitím
+        # zavřel, jde vždy po čerstvém spojení; znovupoužití a opakování zůstává jen pro čtení.
+        write = method != "GET"
+        if write:
+            self.close()
         for attempt in (1, 2):
             reused = self._conn is not None
             conn = self._connection()
@@ -118,7 +124,7 @@ class RosApi:
                 self.close()
                 # znovu jen pokud selhalo už dříve otevřené (např. serverem zavřené) spojení;
                 # po timeoutu ne – zařízení může dotaz ještě zpracovávat
-                if attempt == 1 and reused and not isinstance(e, (socket.timeout, TimeoutError)):
+                if attempt == 1 and reused and not write and not isinstance(e, (socket.timeout, TimeoutError)):
                     continue
                 raise RosApiError(None, f"{type(e).__name__}: {e}") from e
         if resp.status >= 400:

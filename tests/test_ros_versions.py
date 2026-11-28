@@ -18,3 +18,9 @@ def test_known_issues_ranges():
 
 def test_min_supported():
     assert rv.is_supported("7.20.1") and not rv.is_supported("7.9")
+
+
+def test_prerelease_sorts_as_final():
+    # hranice verzí = od kdy něco v RouterOS je; beta/rc té verze to už má
+    assert rv.parse("7.22rc1") == rv.parse("7.22") == (7, 22, 0)
+    assert rv.parse("7.22beta3 (testing)") >= (7, 22)

@@ -34,7 +34,8 @@ MIN_SUPPORTED = "7.12"
 
 
 def parse(version: str) -> tuple[int, ...]:
-    """'7.20.1 (stable)' -> (7, 20, 1). Beta/rc se řadí jako nižší než finální verze."""
+    """'7.20.1 (stable)' -> (7, 20, 1). Beta/rc se řadí STEJNĚ jako finální verze ('7.22rc1' == '7.22'):
+    hranice verzí tu hlídají, od kdy něco v RouterOS je (syntaxe, menu), a to má už beta/rc té verze."""
     m = re.match(r"^\s*(\d+)\.(\d+)(?:\.(\d+))?", version or "")
     if not m:
         return (0,)

@@ -183,5 +183,12 @@ def test_keepalive_reuses_connection_and_survives_server_close():
             api._conn.sock.close()
             assert api.get("/system/identity") == {"name": "vpn1"}
             assert api.connections_opened == 2
+            # zápis jde vždy po čerstvém spojení a po chybě spojení se neopakuje (zařízení ho mohlo stihnout provést)
+            n = api.connections_opened
+            try:
+                api.request("POST", "/system/identity/print", {})
+            except RosApiError:
+                pass
+            assert api.connections_opened == n + 1
     finally:
         srv.shutdown()
