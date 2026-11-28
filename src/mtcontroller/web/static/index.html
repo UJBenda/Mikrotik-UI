@@ -256,8 +256,9 @@
               <div class="ux-links"><button id="pm-clear" type="button" class="ux-link">Zrušit filtry</button></div>
             </div>
             <div class="ux-main pm-cols">
+              <button id="pm-tl-show" type="button" class="pm-tl-show" hidden title="Zobrazit časovou osu" aria-label="Zobrazit časovou osu">›</button>
               <div id="pm-tl" class="infra-tl pm-tl" hidden aria-label="Časová osa událostí na portech">
-                <div class="itl-head"><span id="pm-tl-sum" class="muted"></span><div id="pm-tl-range" class="seg"></div></div>
+                <div class="itl-head"><span id="pm-tl-sum" class="muted"></span><button id="pm-tl-hide" type="button" class="pm-tl-btn" title="Skrýt časovou osu" aria-label="Skrýt časovou osu">‹</button><div id="pm-tl-range" class="seg"></div></div>
                 <div id="pm-tl-axis" class="itl-axis pm-tl-axis"><div class="itl-bar"></div><div class="itl-now">TEĎ</div></div>
                 <div id="pm-tl-pop" class="itl-pop" hidden></div>
               </div>
@@ -265,7 +266,6 @@
               <div id="pm-banners" class="pm-banners"></div>
               <div id="pm-diagram" class="pm-diagram"></div>
               <div id="pm-legend" class="pm-legend"></div>
-              <div id="pm-port" class="pm-port" hidden></div>
               <div id="pm-stats" class="pm-stats" hidden></div>
               <div id="pm-vlan" class="pm-vlan" hidden></div>
               <table class="pm-t" id="pm-table"><thead><tr><th>Port</th><th>Zařízení</th><th>Název</th><th>STP</th><th>Připojeno</th><th>PoE</th><th>Rychlost</th><th>Chyby 24 h</th>
@@ -1261,6 +1261,19 @@
       </div>
     </div>
   </div>
+  <aside id="pm-side" class="side-drawer pm-side" hidden aria-label="Port">
+    <div class="sd-head"><h3 id="pm-side-title"></h3><button id="pm-side-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+    <div class="seg pm-side-tabs" role="group" aria-label="Port">
+      <button id="pm-side-t-set" type="button">Nastavení</button><button id="pm-side-t-stat" type="button">Statistiky a deník</button>
+    </div>
+    <div id="pm-side-set" class="pm-side-set"></div>
+    <div id="pm-side-stat" hidden>
+      <div id="pm-side-kv" class="pm-kvs"></div>
+      <div id="pm-port" class="pm-port" hidden></div>
+      <h4>Deník portu (7 dní)</h4>
+      <div id="pm-side-log" class="pm-log"></div>
+    </div>
+  </aside>
   <aside id="cl-dlg" class="side-drawer cl-drawer" hidden aria-label="Klient">
     <div class="sd-head"><div class="cl-headl"><span id="cl-avatar"></span><div><h3 id="cl-title">Klient</h3>
       <div id="cl-sub" class="muted small mono"></div></div></div>

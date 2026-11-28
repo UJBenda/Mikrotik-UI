@@ -571,8 +571,15 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const groups = byId["pm-facets"].children.map((x) => x.children[0].textContent);
         if (!groups.includes("Zdraví portu") || !groups.includes("Rychlost linky") || !groups.includes("PoE") || !groups.includes("Nativní VLAN")) errors.push("porty: filtry " + groups);
         await tiles[2].fire("click");
-        if (byId["pm-body"].children.length !== 1) errors.push("porty: výběr portu");
         await tlTick();
+        // výběr portu: tabulka zůstává celá, vpravo se otevře panel portu – Nastavení (editor portu bez odskoku do detailu zařízení)
+        if (byId["pm-body"].children.length !== 3 || !byId["pm-body"].children[2].className.includes("selected")) errors.push("porty: výběr portu má jen zvýraznit řádek");
+        if (byId["pm-side"].hidden || !byId["pm-side-title"].textContent.includes("sw · ether3") || byId["pm-side-set"].hidden || !byId["detail"].hidden) errors.push("porty: panel portu");
+        if (!requests.some((r) => r.endsWith("/devices/06813aef-ac70-438a-a7d6-7859862f16ed/ports/ether3"))) errors.push("porty: editor portu v panelu se nenačetl");
+        if (!byId["pm-side-set"].textContent.includes("Port ether3")) errors.push("porty: obsah editoru " + byId["pm-side-set"].textContent.slice(0, 120));
+        await byId["pm-side-t-stat"].fire("click"); await tlTick();
+        if (byId["pm-side-stat"].hidden || !byId["pm-side-kv"].textContent.includes("Nativní VLAN") || !byId["pm-side-kv"].textContent.includes("100Mbps")) errors.push("porty: statistiky portu " + byId["pm-side-kv"].textContent);
+        if (!requests.some((r) => r.includes("/port-history?days=7&port=ether3"))) errors.push("porty: deník portu");
         const det = byId["pm-port"];
         if (det.hidden || !det.textContent.includes("Varování") || !det.textContent.includes("1250 FCS")) errors.push("porty: detail chyb " + det.textContent);
         const bars = find(det, (n) => n.className === "pm-bars");

@@ -4880,10 +4880,10 @@ async function bulkPorts(names, body) {
   } catch (e) { msg(e.message, true); }
 }
 
-async function runTool(tool, params, out) {
+async function runTool(tool, params, out, devId) {
   out.hidden = false; out.textContent = __("Běží…");
   try {
-    const r = await api("POST", `/tenants/${tenantId}/devices/${detailId}/tools/${tool}`, params);
+    const r = await api("POST", `/tenants/${tenantId}/devices/${devId || detailId}/tools/${tool}`, params);
     out.textContent = toolText(r);
   } catch (e) { out.textContent = e.message; }
 }
@@ -4911,18 +4911,22 @@ $("d-tools-form").addEventListener("submit", (ev) => {
 
 // --- editor portu (změny s automatickým návratem) ---------------------------------------------
 
-async function loadPortEditor(port) {
-  const box = $("port-edit");
+// opts = { dev, box, embedded, after }: bez nich editor patří k otevřenému detailu zařízení; sekce Porty ho kreslí
+// do svého pravého panelu (embedded – panel má vlastní hlavičku a zavírání)
+async function loadPortEditor(port, opts = {}) {
+  const devId = opts.dev || detailId, box = opts.box || $("port-edit");
   let st;
-  try { st = await api("GET", `/tenants/${tenantId}/devices/${detailId}/ports/${encodeURIComponent(port)}`); }
+  try { st = await api("GET", `/tenants/${tenantId}/devices/${devId}/ports/${encodeURIComponent(port)}`); }
   catch (e) { box.hidden = true; return; }
   box.hidden = false; box.textContent = "";
   const head = el("div", null, "pe-head");
   head.append(el("b", __`Port ${st.port}`), el("span", st.comment ? ` – ${st.comment}` : "", "muted"));
   if (st.uplink) head.appendChild(el("span", __("uplink – změna může odpojit zařízení (vrátí se samo)"), "badge warnb"));
-  const close = el("button", "×", "small secondary pe-close"); close.type = "button";
-  close.onclick = () => { box.hidden = true; };
-  head.appendChild(close);
+  if (!opts.embedded) {
+    const close = el("button", "×", "small secondary pe-close"); close.type = "button";
+    close.onclick = () => { box.hidden = true; };
+    head.appendChild(close);
+  }
   box.appendChild(head);
   if (st.module_mode !== "manage") {
     const b = el("div", null, "banner info");
@@ -4930,7 +4934,7 @@ async function loadPortEditor(port) {
     const en = el("button", __("Povolit správu portů"), "small"); en.type = "button";
     en.onclick = async () => {
       if (!(await ask(__("Povolit controlleru měnit porty tohoto zařízení? Každá změna se aplikuje s automatickým návratem.")))) return;
-      try { await api("POST", `/tenants/${tenantId}/devices/${detailId}/modules`, { module: "ports", mode: "manage" }); loadPortEditor(port); }
+      try { await api("POST", `/tenants/${tenantId}/devices/${devId}/modules`, { module: "ports", mode: "manage" }); loadPortEditor(port, opts); }
       catch (e) { msg(e.message, true); }
     };
     b.appendChild(en);
@@ -5031,7 +5035,7 @@ async function loadPortEditor(port) {
     upd.onclick = async () => {
       const pf = (st.profiles || []).find((x) => String(x.id) === sel.value);
       if (!pf || !(await ask(__`Přepsat profil „${pf.name}“ tímto nastavením? Porty se tím samy nezmění.`))) return;
-      try { await api("PUT", `/tenants/${tenantId}/port-profiles/${pf.id}`, profileBody(pf.name)); msg(__("Profil uložen")); loadPortEditor(port); }
+      try { await api("PUT", `/tenants/${tenantId}/port-profiles/${pf.id}`, profileBody(pf.name)); msg(__("Profil uložen")); loadPortEditor(port, opts); }
       catch (e) { msg(e.message, true); }
     };
     const builtin = () => ((st.profiles || []).find((x) => String(x.id) === sel.value) || {}).builtin;
@@ -5040,7 +5044,7 @@ async function loadPortEditor(port) {
     del.onclick = async () => {
       const pf = (st.profiles || []).find((x) => String(x.id) === sel.value);
       if (!pf || !(await ask(__`Smazat profil „${pf.name}“? Porty se tím nezmění.`))) return;
-      try { await api("DELETE", `/tenants/${tenantId}/port-profiles/${pf.id}`); loadPortEditor(port); }
+      try { await api("DELETE", `/tenants/${tenantId}/port-profiles/${pf.id}`); loadPortEditor(port, opts); }
       catch (e) { msg(e.message, true); }
     };
     pr.append(sel, upd, del);
@@ -5070,13 +5074,14 @@ async function loadPortEditor(port) {
   };
   const send = async (apply, force) => {
     try {
-      const r = await api("POST", `/tenants/${tenantId}/devices/${detailId}/ports/${encodeURIComponent(port)}/plan`,
+      const r = await api("POST", `/tenants/${tenantId}/devices/${devId}/ports/${encodeURIComponent(port)}/plan`,
                           { desired: force ? { ...desired(), force: true } : desired(), apply });
       msg(apply || r.managed ? __`Odesláno: ${r.summary}. Zařízení změnu provede do minuty; když se do 5 min neozve, samo ji vrátí.`
                 : __`Plán uložen: ${r.summary} (čeká na schválení v Aktivitě → Změny)`);
       showApply(r.apply);
       for (const w of r.warnings || []) msg(w, true);
       loadPlans();
+      if (opts.after) opts.after();
     } catch (e) {
       // předpověď odříznutí: změna by přerušila cestu ke správě – jde vynutit
       if (!force && /odpojilo od controlleru/.test(e.message) && canManage()) {
@@ -5100,7 +5105,7 @@ async function loadPortEditor(port) {
       if (!name) return;
       try {
         await api("POST", `/tenants/${tenantId}/port-profiles`, profileBody(name));
-        msg(__`Profil „${name}“ uložen`); loadPortEditor(port);
+        msg(__`Profil „${name}“ uložen`); loadPortEditor(port, opts);
       } catch (e) { msg(e.message, true); }
     };
     acts.appendChild(mk);
@@ -5109,7 +5114,7 @@ async function loadPortEditor(port) {
     const pc = el("button", __("Restart PoE (power-cycle)"), "small secondary"); pc.type = "button";
     pc.onclick = async () => {
       if (!(await ask(__`Vypnout a zapnout napájení na ${port} (zařízení na portu se restartuje)?`))) return;
-      try { await api("POST", `/tenants/${tenantId}/devices/${detailId}/commands`, { kind: "poe_cycle", port }); msg(__("Power-cycle naplánován")); }
+      try { await api("POST", `/tenants/${tenantId}/devices/${devId}/commands`, { kind: "poe_cycle", port }); msg(__("Power-cycle naplánován")); }
       catch (e) { msg(e.message, true); }
     };
     acts.appendChild(pc);
@@ -5119,17 +5124,17 @@ async function loadPortEditor(port) {
   bounce.title = __("Vypnout a za 5 s zapnout linku (zařízení na portu se znovu připojí)");
   bounce.onclick = async () => {
     if (!(await ask(__`Restartovat linku ${port}? Port se na 5 s vypne.` + (st.uplink ? __(" Je to uplink – zařízení bude chvíli nedostupné.") : "")))) return;
-    try { await api("POST", `/tenants/${tenantId}/devices/${detailId}/commands`, { kind: "port_bounce", port }); msg(__("Restart portu odeslán")); }
+    try { await api("POST", `/tenants/${tenantId}/devices/${devId}/commands`, { kind: "port_bounce", port }); msg(__("Restart portu odeslán")); }
     catch (e) { msg(e.message, true); }
   };
   const cable = el("button", __("Test kabelu"), "small secondary"); cable.type = "button";
   cable.onclick = async () => {
     if (!(await ask(__`Test kabelu na ${port}? Na některých switchích se linka během testu na chvíli přeruší.`))) return;
-    runTool("cable_test", { port }, toolOut);
+    runTool("cable_test", { port }, toolOut, devId);
   };
   const blink = el("button", __("Blikat LED"), "small secondary"); blink.type = "button";
   blink.title = __("Port 15 s bliká – najdeš ho v racku");
-  blink.onclick = () => runTool("blink", { port, seconds: 15 }, toolOut);
+  blink.onclick = () => runTool("blink", { port, seconds: 15 }, toolOut, devId);
   if (st.is_bond) {
     const b = (portCtx && portCtx.bonds || []).find((x) => x.name === port);
     if (b && b.mtc) {
@@ -6045,7 +6050,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 
 // --- sekce Porty: schéma portů s připojenými zařízeními, filtry, přehled VLAN a provoz -------------------------
 // live = poslední stav ze serveru; data = co se kreslí (live, nebo stav v minulosti podle at)
-const pm = { data: null, live: null, at: null, dev: "", f: {}, sel: null, chartFor: null, tl: null, tlFor: null, tlHours: 24, tlScale: null };
+const pm = { data: null, live: null, at: null, dev: "", f: {}, sel: null, chartFor: null, tl: null, tlFor: null, tlHours: 24, tlScale: null, tab: "set", setFor: null, logFor: null, log: null };
 const pmOpt = () => { prefs.pm = prefs.pm || { diagram: true, conn: true, vlan: false, stats: false }; if (prefs.pm.tl === undefined) prefs.pm.tl = true; return prefs.pm; };
 function pmSpeed(p) {
   if (p.disabled) return "off";
@@ -6197,7 +6202,7 @@ function pmBanners() {
 const PM_TL_H = 620;
 function pmTimeline(o) {
   const box = $("pm-tl"), on = !!o.tl;
-  box.hidden = !on;
+  box.hidden = !on; $("pm-tl-show").hidden = on;
   if (!on) { if (pm.at) { pm.at = null; pmCompose(); } return; }
   const key = pm.dev + "|" + pm.tlHours;
   if (pm.tlFor !== key) {
@@ -6354,7 +6359,7 @@ function renderPortMap() {
   for (const k of ["10", "100", "1g", "2g5", "10g", "down", "off"]) { const s = el("span"); s.append(el("i", "", "pm-tile s-" + k), document.createTextNode(PM_SPEED[k])); lg.appendChild(s); }
   lg.append(el("span", "ϟ " + __("napájí PoE")), el("span", "↑ " + __("uplink")), el("span", "≡ bond"));
   for (const k of ["critical", "warning"]) { const s = el("span"); s.append(el("i", "", "pm-dot h-" + k), document.createTextNode(PM_HEALTH[k])); lg.appendChild(s); }
-  pmPortDetail();
+  pmSide();
   // VLAN: nativní VLAN portů + síť po síti (tagovaná / nativní / není)
   const vb = $("pm-vlan"); vb.textContent = ""; vb.hidden = !o.vlan;
   if (o.vlan) {
@@ -6387,7 +6392,7 @@ function renderPortMap() {
   let n = 0;
   for (const { d, p } of items) {
     const key = pmKey(d, p);
-    if (!shown.has(key) || (pm.sel && pm.sel !== key)) continue;
+    if (!shown.has(key)) continue;
     n++;
     const tr = el("tr", null, "clickable" + (pm.sel === key ? " selected" : "") + (p.running ? "" : " off"));
     const pt = el("td"); pt.append(el("i", "", "pm-tile mini s-" + pmSpeed(p)), document.createTextNode(" " + pmNum(p.port)));
@@ -6407,7 +6412,7 @@ function renderPortMap() {
     tb.appendChild(tr);
   }
   if (!n) { const tr = el("tr"), td = el("td", __("Žádné porty neodpovídají filtru."), "muted"); td.colSpan = 13; tr.appendChild(td); tb.appendChild(tr); }
-  $("pm-count").textContent = pm.sel ? __("vybraný port – kliknutím na něj výběr zrušíš") : n === items.length ? __`${n} portů` : __`${n} z ${items.length} portů`;
+  $("pm-count").textContent = n === items.length ? __`${n} portů` : __`${n} z ${items.length} portů`;
 }
 
 function pmErrCell(p) {
@@ -6418,6 +6423,61 @@ function pmErrCell(p) {
   td.title = [...pmWhy(p), kinds.length ? __("za 24 h – ") + kinds.join(", ") : "", h.drops ? __`zahozeno ${h.drops}` : "", h.pause ? __`pause rámců ${h.pause}` : ""].filter(Boolean).join("\n");
   return td;
 }
+
+// --- pravý panel vybraného portu: Nastavení (editor portu) a Statistiky s deníkem -------------------------
+// Port se nastavuje tady, bez odskoku do detailu zařízení. V minulosti (kurzor na ose) je panel jen ke čtení.
+function pmSide() {
+  const box = $("pm-side"), data = pm.data;
+  let d = null, p = null;
+  if (pm.sel && data) { const [id, name] = pm.sel.split("|"); d = data.devices.find((x) => x.device_id === id); p = d && d.ports.find((x) => x.port === name); }
+  box.hidden = !p;
+  if (!p) { pm.setFor = null; pm.logFor = null; pmPortDetail(); return; }
+  const past = !!pm.at, tab = past ? "stat" : pm.tab;
+  $("pm-side-title").textContent = `${d.device} · ${p.port}` + (p.comment ? ` – ${p.comment}` : "");
+  $("pm-side-t-set").className = tab === "set" ? "active" : ""; $("pm-side-t-stat").className = tab === "stat" ? "active" : "";
+  $("pm-side-t-set").disabled = past; $("pm-side-t-set").title = past ? __("V minulosti je port jen ke čtení – vrať se na teď") : "";
+  $("pm-side-set").hidden = tab !== "set"; $("pm-side-stat").hidden = tab !== "stat";
+  if (tab === "set") {
+    // editor se načítá jen při změně portu – překreslení přehledu nesmí smazat rozepsané hodnoty
+    if (pm.setFor !== pm.sel) {
+      pm.setFor = pm.sel; $("pm-side-set").textContent = "";
+      loadPortEditor(p.port, { dev: d.device_id, box: $("pm-side-set"), embedded: true, after: () => setTimeout(loadPortMap, 1500) });
+    }
+    return;
+  }
+  pm.setFor = null;
+  // přehled portu
+  const kv = $("pm-side-kv"); kv.textContent = "";
+  const cl = p.clients || [], conn = p.peer ? (p.peer.device || "?") + (p.peer.port ? " · " + p.peer.port : "") : cl.length ? (cl[0].name || cl[0].mac) + (cl.length > 1 ? ` +${cl.length - 1}` : "") : p.neighbor || "–";
+  const up = (pm.log || []).find((e) => e.field === "link" && e.new === "up");
+  const rows = [[__("Stav"), p.disabled ? __("vypnutý") : p.running ? __("linka nahoře") : __("bez linky")], [__("Připojeno"), conn],
+    [__("Nativní VLAN"), p.pvid ? pmNet(p.pvid) : "–"], [__("Tagované VLAN"), (p.tagged || []).join(", ") || "–"],
+    [__("Rychlost"), p.running && p.rate ? p.rate : "–"], [__("Duplex"), !p.running || p.full_duplex == null ? "–" : p.full_duplex ? __("plný") : __("poloviční")],
+    ["PoE", p.poe ? (p.poe_status || p.poe) + (p.poe_w ? ` · ${p.poe_w} W` : "") : "–"], [__("STP"), p.stp_role || "–"], [__("Profil"), p.profile || "–"]];
+  if (!past && p.running && pm.logFor === pm.sel && up) rows.push([__("Linka drží od"), new Date(up.at).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })]);
+  for (const [k, v] of rows) { const r = el("div", null, "pm-kv"); r.append(el("span", k), el("span", v)); kv.appendChild(r); }
+  pmPortDetail();
+  // deník portu: změny linky, rychlosti, PoE, VLAN… za 7 dní
+  const lg = $("pm-side-log");
+  const draw = () => {
+    lg.textContent = "";
+    if (!pm.log) { lg.appendChild(el("p", __("Načítám…"), "muted")); return; }
+    if (!pm.log.length) { lg.appendChild(el("p", __("Za posledních 7 dní žádná změna."), "muted")); return; }
+    for (const e of pm.log.slice(0, 30)) { const r = el("div", null, "pm-log-row"); r.append(el("time", new Date(e.at).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })), el("span", e.text || e.field)); lg.appendChild(r); }
+    if (pm.log.length > 30) lg.appendChild(el("p", __`a dalších ${pm.log.length - 30}`, "muted"));
+  };
+  if (pm.logFor !== pm.sel) {
+    const want = pm.sel; pm.logFor = want; pm.log = null; draw();
+    api("GET", `/tenants/${tenantId}/devices/${d.device_id}/port-history?days=7&port=${encodeURIComponent(p.port)}`)
+      .then((r) => { if (pm.sel === want) { pm.log = r.events || []; pmSide(); } }).catch(() => { if (pm.sel === want) { pm.log = []; draw(); } });
+  } else draw();
+}
+$("pm-side-x").addEventListener("click", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); });
+$("pm-side-t-set").addEventListener("click", () => { pm.tab = "set"; pmSide(); });
+$("pm-side-t-stat").addEventListener("click", () => { pm.tab = "stat"; pmSide(); });
+// schovávací tlačítka časové osy (levý panel má vlastní „‹“)
+$("pm-tl-hide").addEventListener("click", () => { pmOpt().tl = false; savePrefs(); renderPortMap(); });
+$("pm-tl-show").addEventListener("click", () => { pmOpt().tl = true; savePrefs(); renderPortMap(); });
 
 // vybraný port: proč je označený, chyby podle druhu a hodinový průběh chyb (48 h)
 async function pmPortDetail() {
@@ -6430,7 +6490,6 @@ async function pmPortDetail() {
     box.textContent = "";
     const t = el("div", null, "pm-port-h");
     t.append(el("strong", `${d.device} · ${p.port}` + (p.comment ? ` (${p.comment})` : "")), el("span", PM_HEALTH[h.level] || PM_HEALTH.ok, "pm-badge h-" + (h.level || "ok")));
-    const open = el("button", __("Upravit port"), "ux-link"); open.type = "button"; open.addEventListener("click", () => openDetail(d.device_id)); t.appendChild(open);
     box.appendChild(t);
     for (const w of pmWhy(p)) box.appendChild(el("p", "⚠ " + w, "pm-why"));
     // kdo je na portu: karta klienta a jeho provoz (u klienta, který je na portu sám, je to provoz portu)
@@ -8636,7 +8695,7 @@ function layerList() {
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
     ["dbv-dlg", () => { $("dbv-dlg").hidden = true; }, true],
     ["port-edit", () => { $("port-edit").hidden = true; }, false],
-    ["cl-dlg", clClose, false], ["detail", closeDetail, false],
+    ["cl-dlg", clClose, false], ["pm-side", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); }, false], ["detail", closeDetail, false],
   ];
 }
 function closeTopLayer() {

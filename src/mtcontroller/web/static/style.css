@@ -2047,3 +2047,19 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .pm-past button { width: auto; margin-left: auto; } .pm-past-warn { flex-basis: 100%; color: var(--warn); }
 .pm-cl { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; margin: 6px 0; font-size: 13px; }
 .pm-cl-row { display: inline-flex; align-items: center; gap: 8px; } .pm-cl-row button.small { width: auto; }
+
+/* sekce Porty: osa drží při rolování, schovávací tlačítka, pravý panel portu */
+.ux .ux-main.pm-cols, #pm-ux { overflow: visible; }   /* lepivá osa potřebuje, aby stránku roloval dokument, ne karta */
+.pm-tl { position: sticky; top: 53px; height: calc(100vh - 53px); min-height: 0; align-self: flex-start; background: var(--card); z-index: 2; }
+.pm-tl .itl-head { position: relative; padding-right: 26px; }
+.pm-tl-btn { position: absolute; right: 4px; top: 0; width: 22px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--muted); cursor: pointer; }
+.pm-tl-btn:hover, .pm-tl-show:hover { color: var(--accent); }
+.pm-tl-show { position: sticky; top: 61px; align-self: flex-start; flex: none; width: 22px; height: 28px; margin: 8px 0 0 4px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--muted); cursor: pointer; }
+.pm-tl-show[hidden] { display: none; }
+.pm-side { width: min(460px, 100vw); padding: 14px 16px 24px; }
+.pm-side-tabs { display: flex; margin: 8px 0 12px; } .pm-side-tabs button { flex: 1; }
+.pm-side .pm-port { margin: 10px 0; } .pm-side h4 { margin: 14px 0 6px; }
+.pm-kvs .pm-kv { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.pm-kvs .pm-kv span:first-child { color: var(--muted); } .pm-kvs .pm-kv span:last-child { text-align: right; overflow-wrap: anywhere; }
+.pm-log-row { display: flex; gap: 10px; padding: 4px 0; font-size: 13px; border-bottom: 1px solid var(--line); } .pm-log-row time { flex: none; color: var(--muted); width: 92px; }
+.pm-side-set .pe-grid { grid-template-columns: 1fr; }

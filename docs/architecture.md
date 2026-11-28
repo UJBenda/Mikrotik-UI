@@ -1869,3 +1869,14 @@ controlleru. Týká se jen switche samotného, ne provozu IPv6 mezi porty.
   zůstávají dnešní / prázdné a rozhraní to říká. Osa je nově i pro celou lokalitu, ne jen pro jedno zařízení.
 - **Klient na portu**: popisek i detail portu předávají kartě klienta místo připojení (zařízení, port, počet klientů
   na portu), takže záložka Provoz kreslí provoz jeho portu; dřív zůstávala prázdná.
+
+### Porty: lepivá osa a pravý panel portu
+
+- Časová osa drží na místě při rolování (`position: sticky`; karta `#pm-ux` kvůli tomu neroluje sama, široká tabulka
+  se posouvá uvnitř `.pm-content`). Osa má vlastní tlačítko skrýt / zobrazit, levý panel filtrů své.
+- Výběr portu už tabulku nefiltruje, jen zvýrazní řádek a otevře **pravý panel** (`#pm-side`, `pmSide()`):
+  - *Nastavení* = stávající editor portu (`loadPortEditor(port, {dev, box, embedded})`) vykreslený do panelu –
+    stejná cesta plán → použití s automatickým návratem, žádný nový kód měnící zařízení;
+  - *Statistiky a deník* = přehled portu, zdraví a chyby (`pmPortDetail`), klienti na portu s tlačítkem Provoz,
+    deník změn portu za 7 dní (`/devices/{id}/port-history`).
+  V minulosti (kurzor na ose) je panel jen ke čtení. Esc zavírá panel přes `layerList()`.
