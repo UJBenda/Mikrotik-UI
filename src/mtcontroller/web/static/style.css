@@ -1988,6 +1988,69 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 }
 
 /* --- telefon (do 760 px): hlavička ve dvou řádcích, navigace jako spodní lišta, panely přes celou obrazovku --- */
+/* Cizí zařízení (Ubiquiti airOS, jen čtení): seznam, přidání, karta spoje */
+.ext-ro { display: flex; gap: 10px; align-items: center; padding: 8px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--hover); color: var(--muted); font-size: 12.5px; }
+.ext-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--hover); color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.ext-pill.warn { background: var(--warn-weak); color: var(--warn); } .ext-pill.bad { background: var(--bad-weak); color: var(--bad); } .ext-pill.acc { background: var(--accent-weak); color: var(--accent); }
+.ext-dot { display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--ok); } .ext-dot.error { background: var(--bad); } .ext-dot.new { background: var(--muted); }
+#devs-tabs button { padding-left: 3px; padding-right: 3px; font-size: 11.5px; }
+.ext-t td { white-space: nowrap; } .ext-t th, .ext-t td { padding-left: 6px; padding-right: 6px; } .ext-t tr.clickable { cursor: pointer; } .ext-t tr.clickable:hover td { background: var(--hover); }
+.ext-gap { font-size: 12px; margin-left: 6px; } .ext-gap.ok { color: var(--ok); } .ext-gap.warn { color: var(--warn); } .ext-gap.bad { color: var(--bad); }
+.ext-find { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.ext-f { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-radius: 8px; background: var(--hover); font-size: 12.5px; line-height: 1.45; }
+.ext-f.warning, .ext-f.critical { background: var(--warn-weak); color: var(--text); } .ext-f.critical { background: var(--bad-weak); color: var(--text); }
+.ext-f > span { flex: 1; } .ext-f .ux-link { flex: none; width: auto; padding: 0; font-size: 12px; }
+.ext-side label { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.ext-side label.row { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; color: var(--text); }
+.ext-side input[type=text], .ext-side input[type=password] { height: 32px; }
+.ext-two { display: flex; gap: 8px; } .ext-two label { flex: 1; min-width: 0; }
+.ext-kind { padding: 9px 10px; border: 1.5px solid var(--accent); border-radius: 8px; background: var(--accent-weak); font-size: 12px; line-height: 1.4; color: var(--muted); }
+.ext-kind strong { display: block; font-size: 13px; color: var(--accent); }
+.ext-box { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; line-height: 1.5; }
+.ext-box.ok { border-color: transparent; background: var(--ok-weak); } .ext-box.ok strong:first-child { color: var(--ok); }
+.ext-fp { display: block; font-family: ui-monospace, monospace; font-size: 11px; word-break: break-all; }
+.ext-hint { font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+.ext-go { display: flex; gap: 8px; margin-top: 14px; } .ext-go button:first-child { flex: 1; }
+.ext-go button:first-child:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; }
+.xl-map { margin-top: 10px; } .xl-map h4 { margin: 0 0 8px; font-size: 12px; }
+.xl-node { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 12px; }
+.xl-node strong { display: block; } .xl-node small { color: var(--muted); }
+.xl-hop { position: relative; display: block; width: 100%; height: 54px; border: 0; background: transparent; padding: 0; cursor: pointer; }
+.xl-hop::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; border-left: 2.5px dashed var(--ok); }
+.xl-hop.bad::before { border-color: #d98a00; }
+.xl-hop span { position: relative; display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--ok-weak); color: var(--ok); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.xl-hop.bad span { background: var(--warn-weak); color: var(--warn); } .xl-hop.sel span { box-shadow: 0 0 0 2px var(--accent); }
+.xl-gap { height: 14px; }
+.xl { display: flex; gap: 16px; align-items: flex-start; } .xl-mid { flex: 1; min-width: 0; } .xl-right { flex: none; width: 280px; }
+.xl-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .xl-head strong { font-size: 18px; } .xl-head .seg { margin-left: auto; }
+.xl-sub { margin: 3px 0 12px; font-size: 13px; color: var(--muted); }
+.xl-facts { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 9px 14px; margin-bottom: 12px; border-radius: 8px; background: var(--hover); font-size: 12.5px; }
+.xl-facts span span { color: var(--muted); }
+.xl-ends { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.xl-end { flex: 1; min-width: 280px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.xl-end-h { display: flex; align-items: center; gap: 8px; } .xl-end-h strong { font-size: 14px; } .xl-end-h small { margin-left: auto; color: var(--muted); }
+.xl-sig { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; white-space: nowrap; }
+.xl-sig b { font-size: 22px; } .xl-sig.ok b, .xl-sig.ok span { color: var(--ok); } .xl-sig.warn b, .xl-sig.warn span { color: var(--warn); } .xl-sig.bad b, .xl-sig.bad span { color: var(--bad); }
+.xl-sig span { font-size: 12px; }
+.xl-bar { position: relative; height: 40px; margin: 2px 0 8px; max-width: 260px; }
+.xl-bar i { position: absolute; left: 0; top: 9px; height: 8px; border-radius: 4px; background: var(--hover); width: 100%; }
+.xl-bar i.fill { background: var(--ok); } .xl-bar.warn i.fill { background: #d98a00; } .xl-bar.bad i.fill { background: var(--bad); }
+.xl-bar u { position: absolute; top: 3px; width: 2px; height: 20px; background: var(--text); text-decoration: none; }
+.xl-bar small { position: absolute; top: 25px; width: 130px; margin-left: -65px; text-align: center; font-size: 10.5px; color: var(--muted); }
+.xl-card { padding: 10px 14px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.xl-card h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 8px; font-size: 12px; }
+.xl-leg { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 400; color: var(--muted); }
+.xl-leg i { width: 16px; border-top: 2px solid #2b7bd6; } .xl-leg i.sta { border-color: #0e9f8e; } .xl-leg i.exp { border-top: 2px dashed var(--muted); }
+.xl-chart svg { display: block; width: 100%; height: auto; }
+.xl-chart .grid { stroke: var(--line); } .xl-chart text { font-size: 10px; fill: var(--muted); }
+.xl-chart .ln { fill: none; stroke-width: 1.5; stroke: #2b7bd6; } .xl-chart .ln.sta { stroke: #0e9f8e; }
+.xl-chart .exp { stroke: #2b7bd6; stroke-dasharray: 4 4; } .xl-chart .exp.sta { stroke: #0e9f8e; }
+.xl-chart .down { fill: var(--bad-weak); } .xl-chart text.downt { fill: var(--bad); }
+.xl-right h4 { margin: 0 0 8px; font-size: 13px; } .xl-right .ext-find { margin: 0 0 12px; }
+.xl-right .wl-kv { font-size: 12.5px; } .xl-open { display: block; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; text-align: center; font-size: 13px; color: var(--text); text-decoration: none; }
+.xl-open:hover { background: var(--hover); }
+@media (max-width: 1100px) { .xl { flex-direction: column; } .xl-right { width: auto; align-self: stretch; } }
+
 @media (max-width: 760px) {
   header { flex-wrap: wrap; gap: 6px 8px; padding: 6px 10px; min-height: 0; }
   header h1 { font-size: 0; margin: 0; flex: none; } header h1 .logo { margin: 0; }

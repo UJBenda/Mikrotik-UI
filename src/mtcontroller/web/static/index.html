@@ -189,6 +189,7 @@
         <h2 class="sr-only">Zařízení</h2>
         <div id="devs-tabs" class="seg">
           <button id="devlist-btn" type="button">Seznam</button>
+          <button id="ext-btn" type="button" title="Cizí zařízení (Ubiquiti airOS) – jen čtení">Cizí</button>
           <button id="unm-btn" type="button">Nespravované</button>
           <button id="prep-btn" type="button">Příprava</button>
         </div>
@@ -220,6 +221,10 @@
         </div>
       </div>
       <div id="prep-wrap" class="pane" hidden><aside id="prep-side" class="ux-side pw-steps"></aside><div id="prep-body" class="ux-main pw"></div></div>
+      <div id="ext-wrap" class="pane" hidden>
+        <div class="ux-side" id="ext-list-side"></div>
+        <div class="ux-main" id="ext-main"></div>
+      </div>
       <div id="unm-wrap" class="pane" hidden>
         <div class="ux-side" id="unm-side"></div>
         <div class="ux-main" id="unm-main"></div>
@@ -1261,6 +1266,10 @@
       </div>
     </div>
   </div>
+  <aside id="ext-side" class="side-drawer ext-side" hidden aria-label="Cizí zařízení">
+    <div class="sd-head"><h3 id="ext-side-title"></h3><button id="ext-side-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+    <div id="ext-side-body"></div>
+  </aside>
   <aside id="pm-side" class="side-drawer pm-side" hidden aria-label="Port">
     <div class="sd-head"><h3 id="pm-side-title"></h3><button id="pm-side-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
     <div class="seg pm-side-tabs" role="group" aria-label="Port">

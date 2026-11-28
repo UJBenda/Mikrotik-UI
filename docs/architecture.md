@@ -1918,3 +1918,57 @@ které ho vidí na portu nevedoucím k rodiči ani potomkovi, nejhlouběji ve st
 - jistá změna se potvrzuje už po `HOLD_SURE` = 2 krocích: původní rodič má čerstvý pohled a zařízení za starým
   portem už nevidí, nový rodič má pohled taky čerstvý. Slepý rodič (bez pohledu) tuhle zkratku nespustí – přesně
   ten případ, kvůli kterému paměť existuje.
+
+## Cizí zařízení: Ubiquiti airOS jen pro čtení
+
+Síť zákazníka nebývá jen MikroTik. Bezdrátový spoj z NanoStation je pro controller průhledný most: v mapě vypadá
+jako kabel nebo jako „nespravované zařízení“ a o jeho stavu nevíme nic. Modul `extdev.py` proto umí zařízení jiných
+výrobců **číst** – nic v nich nenastavuje, nerestartuje ani neaktualizuje.
+
+**Zdroj dat.** Zatím druh `airos`: webové rozhraní airOS 8 (přihlášení `POST /api/auth`, stav `GET /status.cgi`).
+SNMP u těchhle rádií umí jen v1, 32bitová počítadla a stav spoje vrací neúplně; `status.cgi` dává z jednoho dotazu
+oba konce spoje (blok `remote`), očekávaný signál a kapacitu. Proto stačí přidat jeden konec – protistrana se
+v seznamu ukáže sama („přes …“). Obecné SNMP (SwOS, UPS) je další krok; do té doby se v rozhraní nenabízí.
+
+**Bezpečnost.**
+- Certifikát zařízení je vlastní. Při přidání se nejdřív jen přečte jeho otisk (`fetch_fingerprint` – naváže TLS,
+  nic neposílá), člověk ho potvrdí a uloží se jako `cert_fp`. Přihlašovací údaje jdou jen spojením, jehož
+  certifikát má přesně tenhle otisk (`rosapi._PinnedConnection`); jinak dotaz skončí chybou a zařízení přejde do
+  stavu `error`. Nový certifikát se přijímá výslovně (Přístup → Načíst certifikát → Uložit).
+- Heslo je v `ext_device` jen zabalené `SecretBox`em s kontextem `ext:<id>:password`; do auditu ani logu nejde.
+- Adresa musí být IP adresa (ne jméno, ne loopback/link-local) – controller se ptá přímo ze své sítě, tedy
+  v místním režimu nebo po směrované síti zákazníka. Přes tunel SSTP se zatím neptá.
+- Relace airOS se drží v paměti workeru (`_sessions`), aby se controller nepřihlašoval každou minutu znovu.
+
+**Data.** `ext_device` (0045): přístup, připnutý otisk, stav `new|ok|error`, počet neúspěchů, poslední stav v naší
+podobě (`normalize`), `link_lost` (od kdy spoj nemá protistranu). `ext_sample`: průběh signálu a kapacity po pěti
+minutách, 45 dní. Obě tabulky pod FORCE RLS. Worker se ptá jednou za minutu (`extdev.poll`).
+
+**Čtení stavu.** `normalize` převádí `status.cgi` na signály v dBm a kapacity v kb/s. airOS udává očekávaný signál
+po směrech (dl = AP → stanice, ul = stanice → AP); `signal_expect` je vždy hodnota pro to, co dané zařízení slyší,
+takže se podle role otáčí. `build` (čistá funkce) skládá z uložených stavů spoje – spoj viděný z obou konců je
+jeden (klíč `<MAC AP>-<MAC stanice>`) – a zjištění:
+
+| kód | kdy | závažnost |
+|---|---|---|
+| `down` | zařízení třikrát po sobě neodpovědělo | warning |
+| `link_down` | spoj PtP je 2 minuty bez protistrany | critical |
+| `signal` | signál o ≥ 6 dB horší než očekávaný | warning |
+| `channel` | dva spoje lokality na překrývajících se kanálech | warning |
+| `firmware` | různý firmware na koncích spoje | info |
+| `memory` | volná paměť pod 15 % | info |
+
+Jeden dva nepovedené dotazy spoj z přehledu nesmažou (`_usable`) – použije se poslední známý stav.
+
+**Místo v síti a alerty.** Port MikroTiku, na kterém cizí zařízení visí, se bere z přehledu klientů lokality podle
+jeho MAC adres (`_where`). Tabulka `alert` je vázaná na spravované zařízení, proto se zjištění ukládají jako alerty
+`ext_<kód>` k tomuhle MikroTiku, jinak k bráně lokality; lokalita bez spravovaného zařízení alerty nemá (zjištění
+jsou vidět v rozhraní). Ztlumení funguje jako u ostatních alertů.
+
+**Rozhraní.** Zařízení → Cizí: seznam se signálem proti očekávanému, kapacitou a portem MikroTiku, zjištění, panel
+přidání (zkouška → potvrzení otisku → přihlášení → přidání). Spoje: pod spoji MikroTik tabulka spojů cizích
+zařízení a karta spoje – schéma, kde spoj v síti leží, oba konce, průběh signálu s očekávanou hodnotou, co s tím
+a odkazy do airOS. Do Mapy a Topologie se spoj zatím nekreslí.
+
+API: `GET/POST …/sites/{id}/ext`, `POST …/sites/{id}/ext/probe`, `GET …/sites/{id}/ext/links/{klíč}`,
+`PUT/DELETE …/ext/{id}`.

@@ -704,6 +704,18 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 20n) cizí zařízení (ext_device, ext_sample) pod FORCE RLS
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM pg_class WHERE relname IN ('ext_device', 'ext_sample') AND relrowsecurity AND relforcerowsecurity) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: ext_device / ext_sample bez FORCE RLS'; END IF;
+  IF (SELECT count(*) FROM pg_policies WHERE tablename IN ('ext_device', 'ext_sample') AND qual LIKE '%mtc_current_tenant()%') <> 2 THEN
+    RAISE EXCEPTION 'FAIL: ext_device / ext_sample bez politiky tenanta'; END IF;
+  RAISE NOTICE 'OK 20n cizí zařízení pod RLS';
+END $$;
+COMMIT;
+
 -- 21) výjimky zařízení (řízený režim) izolované mezi tenanty
 BEGIN;
 SELECT set_config('app.operator', 'on', true);

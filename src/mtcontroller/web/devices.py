@@ -926,6 +926,81 @@ async def site_links(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_ext(request: Request, p: Principal, tid: str) -> Response:
+    """Cizí zařízení lokality (jen čtení přes airOS): seznam, spoje a zjištění. POST přidá další:
+    {kind, address, username, password, fingerprint} – otisk certifikátu musí být potvrzený (viz /ext/probe)."""
+    from .. import extdev
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    if request.method == "POST":
+        if not p.can(tid, MANAGE):
+            return _err(403, "nedostatečná oprávnění")
+        data = await _json(request)
+        out = await run_in_threadpool(lambda: extdev.add(
+            st.db, st.box, tid, sid, data.get("kind"), data.get("address"), data.get("username"), data.get("password"),
+            data.get("fingerprint"), user_id=p.user_id, ip=client_ip(request)))
+        return json_response({"ok": True, **out})
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return extdev.site_view(tx, sid)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_ext_probe(request: Request, p: Principal, tid: str) -> Response:
+    """Zkouška před přidáním: bez `fingerprint` vrátí otisk certifikátu k potvrzení (heslo se neposílá),
+    s ním se přihlásí a vrátí, co na adrese je."""
+    from .. import extdev
+
+    data = await _json(request)
+    return json_response(await run_in_threadpool(lambda: extdev.probe(
+        data.get("kind"), data.get("address"), data.get("username"), data.get("password"), data.get("fingerprint"))))
+
+
+@endpoint(MANAGE)
+async def ext_device(request: Request, p: Principal, tid: str) -> Response:
+    """PUT {username?, password?, fingerprint?} = změna přístupu / přijetí nového certifikátu; DELETE = odebrat."""
+    from .. import extdev
+
+    st = get_state(request)
+    eid = _uuid(request.path_params["ext_id"])
+    if request.method == "DELETE":
+        def rm():
+            with tenant_scope(st.db, tid) as tx:
+                extdev.remove(tx, tid, eid, user_id=p.user_id, ip=client_ip(request))
+
+        await run_in_threadpool(rm)
+        return json_response({"ok": True})
+    data = await _json(request)
+    return json_response(await run_in_threadpool(lambda: extdev.update(
+        st.db, st.box, tid, eid, username=data.get("username"), password=data.get("password"),
+        fingerprint=data.get("fingerprint"), user_id=p.user_id, ip=client_ip(request))))
+
+
+@endpoint(READ)
+async def site_ext_link(request: Request, p: Principal, tid: str) -> Response:
+    """Karta spoje cizích zařízení: oba konce, zjištění, průběh signálu."""
+    from .. import extdev
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    key = request.path_params["key"]
+    hours = _int(request.query_params.get("hours"), 24, 1, 24 * 30)
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return extdev.link_detail(tx, sid, key, hours)
+
+    out = await run_in_threadpool(q)
+    if out is None:
+        raise NotFound("spoj neexistuje")
+    return json_response(out)
+
+
+@endpoint(READ)
 async def link_detail(request: Request, p: Principal, tid: str) -> Response:
     """Karta spoje: průběh měření, úseky odchylek. PUT {muted} = nehlásit alerty (jen s právem správy)."""
     from .. import wlink
@@ -2434,6 +2509,10 @@ def routes() -> list[Route]:
         Route(s + "/traffic", site_traffic, methods=["GET"]),
         Route(s + "/availability", site_availability, methods=["GET"]),
         Route(s + "/links", site_links, methods=["GET", "POST"]),
+        Route(s + "/ext", site_ext, methods=["GET", "POST"]),
+        Route(s + "/ext/probe", site_ext_probe, methods=["POST"]),
+        Route(s + "/ext/links/{key}", site_ext_link, methods=["GET"]),
+        Route(T + "/ext/{ext_id}", ext_device, methods=["PUT", "DELETE"]),
         Route(s + "/unmanaged", site_unmanaged, methods=["GET"]),
         Route(s + "/unmanaged/{unmanaged_id}", site_unmanaged, methods=["PUT"]),
         Route(T + "/links/{link_id}", link_detail, methods=["GET", "PUT", "DELETE"]),

@@ -128,6 +128,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in wlink.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # cizí zařízení (airOS): výpadek, pád spoje, signál pod očekáváním, souběh kanálů
+    from . import extdev
+
+    for r in extdev.alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
     # nově přibylé nespravované switche (něco, co větví síť bez vědomí správce)
     from . import unmanaged
 

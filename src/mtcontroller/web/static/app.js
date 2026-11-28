@@ -561,6 +561,12 @@ function alertReactions(a) {
     link_degraded: [__("Bezdrátový spoj je horší než obvykle – na kartě spoje je vidět, co a kdy se změnilo."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
     mac_flap: [__("Stejná MAC adresa se střídavě objevuje na různých portech. Bývá to smyčka (kabel zapojený dvakrát), dvě zařízení se stejnou MAC, nebo klient připojený drátem i jinou cestou. Na časové ose mapy uvidíš, kdy to začalo."), [actBtn(__("Mapa"), () => openSub("map", "infra"), "small")]],
     loop_suspect: [__("Víc klientů najednou přeskakuje mezi porty – nejspíš smyčka v síti. Zkontroluj naposledy zapojené kabely a nespravované switche; na portech pomůže zapnout ochranu proti smyčce (loop protect) nebo RSTP."), [actBtn(__("Mapa"), () => openSub("map", "infra"), "small"), actBtn("STP", () => openSub("map", "stp"), "small")]],
+    ext_down: [__("Cizí zařízení (Ubiquiti) neodpovídá na dotazy controlleru – napájení, kabel, nebo změněné heslo či certifikát."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
+    ext_link_down: [__("Bezdrátový spoj cizích zařízení nemá protistranu – zkontroluj napájení a namíření druhého konce."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
+    ext_signal: [__("Signál spoje je horší, než má na tu vzdálenost a výkon být – nejčastěji namíření nebo překážka ve výhledu."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
+    ext_channel: [__("Dva spoje v lokalitě vysílají na překrývajících se kanálech a ruší se – přelaď jeden z nich v airOS."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
+    ext_firmware: [__("Konce spoje mají různý firmware – sjednoť ho v airOS."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
+    ext_memory: [__("Cizímu zařízení dochází paměť – pomůže restart v jeho rozhraní."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
     unmanaged_switch: [__("Na portu přibylo zařízení, které větví síť a controller ho nespravuje. Pokud o něm víš, schval ho – přestane se hlásit."), [actBtn(__("Nespravované switche"), () => openSub("devices", "unm"), "small")]],
     sfp_power: [__("Optický výkon na SFP klesl proti obvyklému – vyčisti konektory, zkontroluj vlákno a modul."), []],
     cpu_high: [__("Vysoké vytížení CPU."), []], memory_high: [__("Málo volné paměti."), []],
@@ -1218,6 +1224,8 @@ const ALERT_KIND = {
   backup_stale: __("Stará záloha"), ros_issue: __("Známá chyba RouterOS"), port_flapping: __("Kmitající port"), port_errors: __("Chyby na portu"),
   port_half_duplex: __("Poloviční duplex"), port_loop: __("Smyčka na portu"), cert_changed: __("Změna certifikátu"), config_drift: __("Změna konfigurace mimo controller"),
   change_rolled_back: __("Změna vrácena"), change_unconfirmed: __("Nepotvrzená změna"), dhcp_pool_full: __("Plný DHCP rozsah"), security_exposed: __("Bezpečnostní nález"),
+  ext_down: __("Cizí zařízení neodpovídá"), ext_link_down: __("Cizí spoj je dole"), ext_signal: __("Signál pod očekávaným"), ext_channel: __("Spoje na stejném kanálu"),
+  ext_firmware: __("Různý firmware na spoji"), ext_memory: __("Málo paměti v cizím zařízení"),
   ntp_unsynced: __("Čas není synchronizován"), rogue_dhcp: __("Cizí DHCP server"), rogue_ap: __("Cizí AP"), upgrade_failed: __("Aktualizace selhala"), anomaly: __("Neobvyklé hodnoty"),
 };
 const alertKind = (k) => ALERT_KIND[k] || String(k).replace(/_/g, " ");
@@ -2584,7 +2592,7 @@ const SUBTABS = {
   dash: [["dash", null, null, () => loadDash()]],
   map: [["infra", "infra-btn", "infra-wrap", () => loadInfra()], ["topo", "topo-btn", "topo-wrap", () => loadTopology()],
         ["stp", "stp-btn", "stp-wrap", () => loadStp()]],
-  devices: [["list", "devlist-btn", "devlist-wrap", () => loadDevices()], ["unm", "unm-btn", "unm-wrap", () => loadUnm()], ["prep", "prep-btn", "prep-wrap", () => loadPrep()]],
+  devices: [["list", "devlist-btn", "devlist-wrap", () => loadDevices()], ["ext", "ext-btn", "ext-wrap", () => loadExt()], ["unm", "unm-btn", "unm-wrap", () => loadUnm()], ["prep", "prep-btn", "prep-wrap", () => loadPrep()]],
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
   ports: [["ports", null, null, () => loadPortMap()]],
@@ -3893,6 +3901,7 @@ const GS_PLACES = [
   [__("Porty všech switchů"), __("Porty"), "porty poe vlan ports", "ports"],
   [__("Porty: schéma, VLAN, provoz"), __("Porty"), "porty port poe vlan rychlost linka schema ports speed stats provoz", "ports", null],
   [__("Bezdrátové spoje: signál, ztrátovost, anomálie"), __("Spoje"), "spoje spoj ptp link signal ztratovost odezva ruseni bezdratovy wireless 60ghz", "links", "links"],
+  [__("Cizí zařízení: Ubiquiti airOS jen pro čtení"), __("Zařízení"), "cizi zarizeni ubiquiti ubnt airos nanostation spoj signal kapacita third party", "devices", "ext"],
   [__("Nespravované switche a hlídané úseky"), __("Zařízení"), "nespravovany switch hub cizi usek ping d-link ubnt unmanaged", "devices", "unm"],
   [__("Zálohy zařízení: výběr, pravidla, verze"), __("Nastavení"), "zaloha zalohy zarizeni konfigurace export verze obnova retence backup restore", "settings", "devbk"],
   [__("Klienti"), __("Klienti"), "klienti wifi mac ip clients history historie", "clients", null],
@@ -5671,7 +5680,10 @@ const wlBadge = (st, score) => el("span", (WL_STATE[st] || st) + (score != null 
 async function loadLinks() {
   if (!tenantId || !siteId()) return;
   try { wl.links = (await api("GET", `/tenants/${tenantId}/sites/${siteId()}/links`)).links || []; } catch (e) { return msg(e.message, true); }
+  try { ext.view = await api("GET", extBase()); } catch (_e) { ext.view = null; }   // cizí spoje jsou navíc – bez nich sekce funguje
   if (wl.sel && !wl.links.some((l) => l.id === wl.sel)) wl.sel = null;
+  if (ext.sel && !((ext.view && ext.view.links) || []).some((l) => l.key === ext.sel)) { ext.sel = null; ext.data = null; }
+  if (ext.sel) return loadExtLink();
   if (wl.sel) return loadLink();
   renderLinks();
 }
@@ -5700,13 +5712,14 @@ async function loadLink() {
 }
 
 function renderLinks() {
+  if (ext.sel && ext.data) return renderExtLink();
   const side = $("wl-side"), main = $("wl-main"); side.textContent = ""; main.textContent = "";
   const links = (wl.links || []).filter((l) => !wlForeign(l));   // hlídané úseky přes cizí zařízení jsou v Zařízení → Nespravované
   if (!wl.sel || !wl.data) {
     side.appendChild(el("p", __("Bezdrátové spoje mezi spravovanými zařízeními. Každých 5 minut se měří signál obou stran, rychlost spoje a pingem přes spoj ztrátovost a odezva."), "muted wl-note"));
     const bad = links.filter((l) => l.state !== "ok" && l.state !== "unknown").length;
     for (const [k, v] of [[__("Spojů"), links.length], [__("Mimo normál"), bad]]) { const r = el("div", null, "pm-kv"); r.append(el("span", k), el("span", String(v))); side.appendChild(r); }
-    if (!links.length) { main.appendChild(el("p", __("V této lokalitě zatím žádný bezdrátový spoj mezi spravovanými zařízeními není. Spoj se objeví sám, jakmile jsou obě strany adoptované a vidí se v registraci."), "muted wl-empty")); return; }
+    if (!links.length) { main.appendChild(el("p", __("V této lokalitě zatím žádný bezdrátový spoj mezi spravovanými zařízeními není. Spoj se objeví sám, jakmile jsou obě strany adoptované a vidí se v registraci."), "muted wl-empty")); renderExtLinks(main); return; }
     const t = el("table", null, "wl-t"), th = el("tr");
     for (const h of [__("Spoj"), __("Stav"), __("Signál"), __("Rychlost spoje"), __("Ztrátovost"), __("Odezva"), __("Přepojení 24 h"), __("Měřeno")]) th.appendChild(el("th", h));
     const head = el("thead"); head.appendChild(th); t.appendChild(head);
@@ -5724,6 +5737,7 @@ function renderLinks() {
       tb.appendChild(tr);
     }
     t.appendChild(tb); main.appendChild(t);
+    renderExtLinks(main);
     return;
   }
   const d = wl.data, n = d.now || {}, u = d.usual || {}, o = wlOpt(), fg = wlForeign(d);
@@ -5791,6 +5805,257 @@ function renderLinks() {
     }
     main.appendChild(list);
   }
+}
+
+// Cizí zařízení (Ubiquiti airOS): controller se jen ptá na stav, nic v nich nemění. Seznam je v Zařízení → Cizí zařízení,
+// karta spoje ve Spojích. Protistranu spoje známe i bez přihlášení k ní – ukáže se „přes“ zařízení, které ji vidí.
+const ext = { view: null, sel: null, data: null, hours: 24, form: null };
+const EXT_GAP = 6;   // o kolik dB smí být signál pod očekávaným, než se to hlásí (stejně jako extdev.SIGNAL_GAP_DB)
+const EXT_ROLE = { ap: "AP", sta: __("stanice") };
+const extDbm = (v) => v == null ? "–" : String(v).replace("-", "−") + " dBm";
+const extMb = (kb) => kb == null ? "–" : String(Math.round(kb / 1000));
+const extGapCls = (g) => g == null ? "" : g < EXT_GAP ? "ok" : g < 15 ? "warn" : "bad";
+const extGapText = (g) => g == null ? "" : g < EXT_GAP ? __("v normě") : __`o ${g} dB horší`;
+const extWhere = (w) => w ? `${w.device} · ${w.port}` : "–";
+const extBase = () => `/tenants/${tenantId}/sites/${siteId()}/ext`;
+function extPill(text, cls) { return el("span", text, "ext-pill" + (cls ? " " + cls : "")); }
+function extFinding(f, withLink) {
+  const r = el("div", null, "ext-f " + f.severity);
+  r.appendChild(el("span", f.message.charAt(0).toUpperCase() + f.message.slice(1)));
+  if (withLink && f.link) { const b = el("button", __("Otevřít spoj"), "ux-link"); b.type = "button"; b.addEventListener("click", () => openExtLink(f.link)); r.appendChild(b); }
+  return r;
+}
+function openExtLink(key) { wl.sel = null; wl.data = null; ext.sel = key; ext.data = null; openSub("links", "links"); }
+
+async function loadExt() {
+  if (!tenantId || !siteId()) return;
+  try { ext.view = await api("GET", extBase()); } catch (e) { return msg(e.message, true); }
+  renderExt();
+}
+function renderExt() {
+  const side = $("ext-list-side"), main = $("ext-main"); side.textContent = ""; main.textContent = "";
+  const v = ext.view || { devices: [], links: [], findings: [] };
+  side.appendChild(el("p", __("Zařízení jiných výrobců, která controller nespravuje, ale umí se jich zeptat na stav. Zatím Ubiquiti airOS 8 – z jednoho zařízení je vidět celý spoj, protistrana se ukáže sama."), "muted wl-note"));
+  for (const [k, n] of [[__("Zařízení"), v.devices.length], [__("Spojů"), v.links.length], [__("K řešení"), v.findings.filter((f) => f.severity !== "info").length]]) { const r = el("div", null, "pm-kv"); r.append(el("span", k), el("span", String(n))); side.appendChild(r); }
+  if (canManage()) { const b = el("button", __("Přidat cizí zařízení"), "ux-link"); b.type = "button"; b.addEventListener("click", () => extForm(null)); side.appendChild(b); }
+  const ro = el("div", null, "ext-ro"); ro.append(extPill(__("jen čtení")), el("span", __("Cizích zařízení se controller jen ptá na stav. Nic v nich nenastavuje ani neaktualizuje – na změny je odkaz do jejich vlastního rozhraní.")));
+  main.appendChild(ro);
+  if (!v.devices.length) { main.appendChild(el("p", __("V této lokalitě zatím žádné cizí zařízení není. Přidej jeden konec bezdrátového spoje Ubiquiti – druhý se ukáže sám."), "muted wl-empty")); return; }
+  const t = el("table", null, "wl-t ext-t"), th = el("tr");
+  for (const h of [__("Název"), __("Zdroj"), __("Model"), __("IP adresa"), __("Role · spoj"), __("Signál"), __("Kapacita"), __("Připojeno k"), ""]) th.appendChild(el("th", h));
+  const head = el("thead"); head.appendChild(th); t.appendChild(head);
+  const tb = el("tbody");
+  for (const d of v.devices) {
+    const tr = el("tr", null, d.link ? "clickable" : ""), nm = el("td");
+    nm.append(el("i", "", "ext-dot " + d.state), el("strong", d.name));
+    if (d.via) nm.appendChild(el("small", " " + __`přes ${d.via}`, "muted"));
+    if (d.state === "error") { nm.appendChild(el("small", " " + __("neodpovídá"), "wl-bad")); tr.title = d.error || ""; }
+    const src = el("td"); src.appendChild(extPill("airOS", "acc"));
+    const sg = el("td", d.signal == null ? "–" : extDbm(d.signal));
+    if (d.gap != null) { sg.appendChild(el("span", extGapText(d.gap), "ext-gap " + extGapCls(d.gap))); sg.title = __`očekávaný signál ${extDbm(d.expect)}`; }
+    const act = el("td", null, "wl-acts");
+    if (d.id && canManage()) act.appendChild(actBtn(__("Přístup"), () => extForm(d), "small secondary"));
+    tr.append(nm, src, el("td", (d.model || "–") + (d.fw ? " · " + d.fw : "")), el("td", d.ip || d.address || "–"),
+              el("td", [EXT_ROLE[d.mode] || d.mode || "–", d.essid].filter(Boolean).join(" · ")), sg,
+              el("td", d.cap == null ? "–" : __`${extMb(d.cap)} z ${extMb(d.cap_expect)} Mb/s`), el("td", extWhere(d.where), d.where ? "" : "muted"), act);
+    if (d.link) tr.addEventListener("click", () => openExtLink(d.link));
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb); main.appendChild(t);
+  if (v.findings.length) {
+    main.appendChild(el("h3", __`Co cizí zařízení hlásí · ${v.findings.length}`, "wl-h"));
+    const box = el("div", null, "ext-find"); for (const f of v.findings) box.appendChild(extFinding(f, true)); main.appendChild(box);
+  }
+}
+
+// Panel vpravo: přidání (zkouška → potvrzení otisku certifikátu → přihlášení → přidání), nebo změna přístupu / odebrání.
+function extClose() { ext.form = null; $("ext-side").hidden = true; }
+function extForm(dev) {
+  ext.form = { dev, step: 0, fp: null, fpText: "", changed: false, summary: null, address: dev ? dev.address : "", username: dev ? dev.username || "" : "", password: "", pin: false, busy: false };
+  $("ext-side").hidden = false; extFormRender();
+}
+function extFormRender() {
+  const f = ext.form, body = $("ext-side-body"); if (!f) return;
+  $("ext-side-title").textContent = f.dev ? __`Přístup k ${f.dev.name}` : __("Přidat cizí zařízení");
+  body.textContent = "";
+  const field = (label, key, type, ph) => {
+    const l = el("label", label), i = el("input"); i.type = type; i.value = f[key]; if (ph) i.placeholder = ph; i.autocomplete = "off";
+    i.addEventListener("input", () => { f[key] = i.value; if (f.step) { f.step = 0; f.fp = null; f.summary = null; f.pin = false; extFormRender(); } });
+    l.appendChild(i); return l;
+  };
+  const kind = el("div", null, "ext-kind"); kind.append(el("strong", "Ubiquiti airOS"), el("span", __("webové rozhraní airOS 8 · plné údaje o spoji a protistraně")));
+  body.appendChild(kind);
+  if (f.dev) { const r = el("div", null, "pm-kv"); r.append(el("span", __("Adresa")), el("span", f.dev.address)); body.appendChild(r); }
+  else body.appendChild(field(__("Adresa"), "address", "text", "192.168.1.20"));
+  const two = el("div", null, "ext-two"); two.append(field(__("Uživatel"), "username", "text"), field(f.dev ? __("Nové heslo") : __("Heslo"), "password", "password", f.dev ? __("beze změny") : ""));
+  body.append(two, el("p", __("Stačí účet jen pro čtení. Heslo se ukládá šifrovaně a v auditu ani logu se neobjeví."), "ext-hint"));
+  if (f.step >= 1) {
+    const c = el("div", null, "ext-box"); c.append(el("strong", __("Certifikát zařízení")), el("span", " " + __("(vlastní, nepodepsaný)"), "muted"), el("span", "SHA-256 " + f.fpText, "ext-fp"));
+    if (f.dev && f.changed) c.appendChild(el("p", __("Zařízení má jiný certifikát, než jaký je připnutý. Přijmi ho jen tehdy, když víš proč (reset, výměna kusu)."), "wl-bad"));
+    const l = el("label", null, "row"), i = el("input"); i.type = "checkbox"; i.checked = f.pin; i.disabled = f.step > 1;
+    i.addEventListener("change", () => { f.pin = i.checked; extFormRender(); });
+    l.append(i, el("span", __("Připnout tento otisk"))); c.append(l, el("span", __("Ověřování se nevypíná. Přihlašovací údaje se pošlou jen zařízení s tímto certifikátem; když se změní, controller se přestane ptát a upozorní tě."), "ext-hint"));
+    body.appendChild(c);
+  }
+  if (f.step === 2 && f.summary) {
+    const s = f.summary, ok = el("div", null, "ext-box ok");
+    ok.append(el("strong", "✓ " + __("Připojeno")), el("br"), document.createTextNode([s.model, s.fw && "airOS " + s.fw, (EXT_ROLE[s.mode] || s.mode) + (s.essid ? " " + __`sítě ${s.essid}` : "")].filter(Boolean).join(" · ")));
+    for (const p of s.peers || []) { ok.append(el("br"), document.createTextNode(__`Protistrana ${p.name || "?"} (${p.ip || "?"}) se přidá sama.`)); }
+    if (!(s.peers || []).length) ok.append(el("br"), document.createTextNode(__("Protistrana teď není připojená.")));
+    body.appendChild(ok);
+  }
+  const go = el("div", null, "ext-go");
+  const label = f.step === 0 ? (f.dev ? __("Načíst certifikát") : __("Vyzkoušet připojení")) : f.step === 1 ? (f.dev ? __("Uložit") : __("Potvrdit otisk a přihlásit")) : ((f.summary && (f.summary.peers || []).length) ? __("Přidat oba konce spoje") : __("Přidat zařízení"));
+  const b = el("button", label); b.type = "button"; b.disabled = f.busy || (f.step === 1 && !f.pin);
+  b.addEventListener("click", extFormGo);
+  const cancel = el("button", __("Zrušit"), "secondary"); cancel.type = "button"; cancel.addEventListener("click", extClose);
+  go.append(b, cancel); body.appendChild(go);
+  if (f.dev) {
+    const rm = el("button", __("Odebrat zařízení"), "ux-link"); rm.type = "button";
+    rm.addEventListener("click", async () => {
+      if (!(await ask(__`Odebrat ${f.dev.name} z přehledu? Smaže se i průběh jeho spoje. V zařízení samotném se nic nezmění.`, __("Odebrat")))) return;
+      try { await api("DELETE", `/tenants/${tenantId}/ext/${f.dev.id}`); } catch (e) { return msg(e.message, true); }
+      extClose(); msg(__("Zařízení odebráno.")); loadExt();
+    });
+    body.appendChild(rm);
+  }
+}
+async function extFormGo() {
+  const f = ext.form; if (!f || f.busy) return;
+  const cred = { kind: "airos", address: f.address, username: f.username, password: f.password };
+  f.busy = true; extFormRender();
+  try {
+    if (f.dev) {
+      if (f.step === 0) { const r = await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, {}); f.fp = r.fingerprint; f.fpText = r.fingerprint_pretty; f.changed = !!r.changed; f.step = 1; }
+      else { await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, { fingerprint: f.fp, username: f.username, password: f.password || null }); extClose(); msg(__("Přístup uložen.")); return loadExt(); }
+    } else if (f.step === 0) { const r = await api("POST", extBase() + "/probe", cred); f.fp = r.fingerprint; f.fpText = r.fingerprint_pretty; f.step = 1; }
+    else if (f.step === 1) { const r = await api("POST", extBase() + "/probe", { ...cred, fingerprint: f.fp }); f.summary = r.summary; f.step = 2; }
+    else { await api("POST", extBase(), { ...cred, fingerprint: f.fp }); extClose(); msg(__("Zařízení přidáno. Ptáme se ho každou minutu.")); return loadExt(); }
+  } catch (e) { msg(e.message, true); }
+  if (ext.form === f) { f.busy = false; extFormRender(); }
+}
+
+// Spoje → seznam spojů cizích zařízení (pod spoji mezi MikroTiky) a karta spoje
+function renderExtLinks(main) {
+  const links = (ext.view && ext.view.links) || []; if (!links.length) return;
+  main.appendChild(el("h3", __("Spoje cizích zařízení (Ubiquiti airOS)"), "wl-h"));
+  const t = el("table", null, "wl-t ext-t"), th = el("tr");
+  for (const h of [__("Spoj"), __("Stav"), __("Signál AP / stanice"), __("Kapacita ↓ / ↑"), __("Vzdálenost"), __("Kanál")]) th.appendChild(el("th", h));
+  const head = el("thead"); head.appendChild(th); t.appendChild(head);
+  const tb = el("tbody");
+  for (const l of links) {
+    const tr = el("tr", null, "clickable"), nm = el("td"), st = el("td"), bad = l.findings.filter((f) => f.severity !== "info");
+    nm.append(el("strong", l.essid || "?"), el("small", ` ${l.ap.name || "?"} ↔ ${l.sta.name || "?"}`, "muted"));
+    st.appendChild(el("span", bad.length ? (bad.length === 1 ? __("1 upozornění") : __`${bad.length} upozornění`) : __("V pořádku"), "wl-badge s-" + (bad.length ? "degraded" : "ok")));
+    tr.title = l.findings.map((f) => f.message).join("\n");
+    tr.append(nm, st, el("td", `${extDbm(l.ap.signal)} / ${extDbm(l.sta.signal)}`), el("td", __`${extMb(l.cap_dl)} / ${extMb(l.cap_ul)} Mb/s`),
+              el("td", l.distance == null ? "–" : l.distance + " m"), el("td", l.freq ? `${l.freq} MHz · ${l.chanbw || "?"} MHz` : "–"));
+    tr.addEventListener("click", () => { ext.sel = l.key; ext.data = null; loadExtLink(); });
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb); main.appendChild(t);
+}
+async function loadExtLink() {
+  const key = ext.sel; if (!key) return renderLinks();
+  let d;
+  try { d = await api("GET", `${extBase()}/links/${key}?hours=${ext.hours}`); } catch (e) { ext.sel = null; ext.data = null; renderLinks(); return msg(e.message, true); }
+  if (ext.sel !== key) return;
+  ext.data = d; renderLinks();
+}
+function extEndCard(e) {
+  const c = el("section", null, "xl-end"), h = el("div", null, "xl-end-h"), cls = extGapCls(e.gap);
+  h.append(el("strong", e.name || e.mac || "?"), extPill(EXT_ROLE[e.mode] || e.mode, "acc"), el("small", e.ip || ""));
+  const sg = el("div", null, "xl-sig " + cls); sg.append(el("b", extDbm(e.signal)), el("span", e.gap == null ? "" : e.gap < EXT_GAP ? __("v normě") : __`o ${e.gap} dB horší, než má být`));
+  c.append(h, sg);
+  if (e.signal != null && e.expect != null) {
+    const pct = (v) => Math.max(0, Math.min(100, (v + 90) / 45 * 100));      // stupnice −90 … −45 dBm
+    const bar = el("div", null, "xl-bar " + cls), fill = el("i", "", "fill"), mark = el("u"), lab = el("small", __`očekávaný ${extDbm(e.expect)}`);
+    fill.style.width = pct(e.signal) + "%"; mark.style.left = pct(e.expect) + "%"; lab.style.left = pct(e.expect) + "%";
+    bar.append(el("i"), fill, mark, lab); c.appendChild(bar);
+  }
+  const kv = (k, v, warn) => { if (v == null || v === "") return; const r = el("div", null, "wl-kv"); r.append(el("span", k), el("span", v, warn ? "wl-warn" : "")); c.appendChild(r); };
+  kv(__("Výkon · zisk antény"), e.txpower == null ? null : `${e.txpower} dBm` + (e.antenna_gain != null ? ` · ${e.antenna_gain} dBi` : ""));
+  kv(__("Firmware"), e.fw ? "airOS " + e.fw : null);
+  kv(__("Běží"), e.uptime == null ? null : fmtUptime(e.uptime));
+  if (e.mem_total) { const mb = Math.round(e.mem_free / 1048576), low = e.mem_free / e.mem_total < 0.15; kv(__("Paměť"), __`volných ${mb} MB z ${Math.round(e.mem_total / 1048576)} MB`, low); }
+  if (e.eth) kv(__("Kabel k switchi"), e.eth.plugged ? [e.eth.speed ? (e.eth.speed >= 1000 ? e.eth.speed / 1000 + " Gb/s" : e.eth.speed + " Mb/s") : null, e.eth.cable_len ? __`asi ${e.eth.cable_len} m` : null,
+    e.eth.rx_errors ? __`${e.eth.rx_errors} chyb příjmu` : null].filter(Boolean).join(" · ") : __("nepřipojen"), !e.eth.plugged);
+  kv(__("Připojeno k"), e.where ? extWhere(e.where) : __("neznámé (MAC na žádném portu)"));
+  return c;
+}
+function extChart(box, d) {
+  const pts = d.points || [], W = Math.max(480, box.clientWidth || 720), H = 170, L = 38, R = 12, T = 12, B = 22;
+  const vals = pts.flatMap((p) => [p.signal_ap, p.signal_sta]).concat([d.ap.expect, d.sta.expect]).filter((v) => v != null);
+  if (!pts.length || !vals.length) { box.appendChild(el("p", __("Za zvolené období zatím není žádné měření – první přijde do pěti minut."), "muted wl-empty")); return; }
+  const hi = Math.ceil((Math.max(...vals) + 3) / 5) * 5, lo = Math.floor((Math.min(...vals) - 3) / 5) * 5;
+  const t0 = new Date(pts[0].t).getTime(), t1 = Math.max(new Date(pts[pts.length - 1].t).getTime(), t0 + 1);
+  const x = (t) => L + (W - L - R) * (new Date(t).getTime() - t0) / (t1 - t0), y = (v) => T + (H - T - B) * (hi - v) / (hi - lo);
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": __("Průběh signálu obou konců spoje") });
+  for (let v = hi; v >= lo; v -= Math.max(5, Math.round((hi - lo) / 20) * 5)) { svg.append(svgEl("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "grid" }), svgEl("text", { x: L - 6, y: y(v) + 3, "text-anchor": "end" }, String(v).replace("-", "−"))); }
+  const step = Math.max(8, (W - L - R) / Math.max(1, pts.length - 1));
+  for (const p of pts) if (!p.up) svg.appendChild(svgEl("rect", { x: x(p.t) - step / 2, y: T, width: step, height: H - T - B, class: "down" }));
+  for (const [k, cls, exp] of [["signal_ap", "", d.ap.expect], ["signal_sta", " sta", d.sta.expect]]) {
+    if (exp != null) svg.appendChild(svgEl("line", { x1: L, x2: W - R, y1: y(exp), y2: y(exp), class: "exp" + cls }));
+    let run = [];
+    const flush = () => { if (run.length) svg.appendChild(svgEl("polyline", { points: run.join(" "), class: "ln" + cls })); run = []; };
+    for (const p of pts) { if (p[k] == null) flush(); else run.push(`${x(p.t).toFixed(1)},${y(p[k]).toFixed(1)}`); }
+    flush();
+  }
+  const fmt = (t) => new Date(t).toLocaleString(LOCALE, d.hours > 24 ? { day: "numeric", month: "numeric" } : { hour: "2-digit", minute: "2-digit" });
+  svg.append(svgEl("text", { x: L, y: H - 6 }, fmt(pts[0].t)), svgEl("text", { x: W - R, y: H - 6, "text-anchor": "end" }, fmt(pts[pts.length - 1].t)));
+  box.appendChild(svg);
+}
+function renderExtLink() {
+  const side = $("wl-side"), main = $("wl-main"), d = ext.data; side.textContent = ""; main.textContent = "";
+  const back = el("button", "‹ " + __("Všechny spoje"), "ux-link"); back.type = "button";
+  back.addEventListener("click", () => { ext.sel = null; ext.data = null; renderLinks(); });
+  const map = el("div", null, "xl-map"); map.appendChild(el("h4", __("Kde spoj v síti leží")));
+  const node = (name, w) => { const n = el("div", null, "xl-node"); n.append(el("strong", name || "?"), el("small", w ? extWhere(w) : __("místo neznámé"))); return n; };
+  d.others.forEach((o, i) => {
+    if (i) map.appendChild(el("div", null, "xl-gap"));
+    const hop = el("button", null, "xl-hop" + (o.bad ? " bad" : "") + (o.key === d.key ? " sel" : "")); hop.type = "button";
+    hop.appendChild(el("span", [o.essid, o.distance != null ? o.distance + " m" : null, o.signal != null ? extDbm(o.signal) : null, o.cap != null ? extMb(o.cap) + " Mb/s" : null].filter(Boolean).join(" · ")));
+    hop.addEventListener("click", () => { ext.sel = o.key; loadExtLink(); });
+    map.append(node(o.ap, o.ap_where), hop, node(o.sta, o.sta_where));
+  });
+  side.append(back, map, el("p", __("Přerušovaná čára je bezdrátový spoj cizích zařízení. Místo na switchi se bere z MAC adresy rádia na portu MikroTiku."), "muted wl-note"));
+
+  const wrap = el("div", null, "xl"), mid = el("div", null, "xl-mid"), right = el("div", null, "xl-right");
+  const bad = d.findings.filter((f) => f.severity !== "info"), head = el("div", null, "xl-head"), seg = el("div", null, "seg");
+  head.append(el("strong", __`Spoj ${d.essid || "?"}`), extPill(__("airOS · jen čtení")));
+  if (bad.length) head.appendChild(extPill(bad.length === 1 ? __("1 upozornění") : __`${bad.length} upozornění`, "warn"));
+  for (const [h, t] of [[1, "1 h"], [24, "24 h"], [168, __("7 dní")]]) {
+    const b = el("button", t, ext.hours === h ? "active" : ""); b.type = "button"; b.setAttribute("aria-pressed", String(ext.hours === h));
+    b.addEventListener("click", () => { ext.hours = h; loadExtLink(); }); seg.appendChild(b);
+  }
+  head.appendChild(seg);
+  const facts = el("div", null, "xl-facts");
+  for (const [k, v] of [[__("Vzdálenost"), d.distance != null ? d.distance + " m" : null], [__("Kanál"), d.freq ? `${d.freq} MHz · ${d.chanbw || "?"} MHz` : null],
+    [__("Kapacita ↓ / ↑"), d.cap_dl != null ? __`${extMb(d.cap_dl)} / ${extMb(d.cap_ul)} z ${extMb(d.cap_dl_expect)} / ${extMb(d.cap_ul_expect)} Mb/s` : null],
+    [__("Kvalita ↓ / ↑"), d.score_dl != null ? `${d.score_dl} % / ${d.score_ul} %` : null], [__("Vytížení"), d.use != null ? d.use + " %" : null], [__("Spojeno"), d.uptime != null ? fmtUptime(d.uptime) : null]]) {
+    if (v == null) continue;
+    const s = el("span"); s.append(el("span", k + " "), el("strong", v)); facts.appendChild(s);
+  }
+  const ends = el("div", null, "xl-ends"); ends.append(extEndCard(d.ap), extEndCard(d.sta));
+  const card = el("section", null, "xl-card"), ch = el("h4", d.hours === 1 ? __("Signál za hodinu") : d.hours === 24 ? __("Signál za 24 hodin") : __("Signál za 7 dní")), chart = el("div", null, "xl-chart");
+  for (const [cls, t] of [["", d.ap.name], [" sta", d.sta.name], [" exp", __("očekávaný")]]) { const s = el("span", null, "xl-leg"); s.append(el("i", "", cls.trim()), document.createTextNode(t || "?")); ch.appendChild(s); }
+  card.append(ch, chart);
+  mid.append(head, el("div", `${d.ap.name || "?"} ↔ ${d.sta.name || "?"} · ` + __`naposledy ${fmtTime(d.seen_at)}`, "xl-sub"), facts, ends, card);
+
+  right.appendChild(el("h4", __("Co s tím")));
+  const fl = el("div", null, "ext-find");
+  for (const f of d.findings) fl.appendChild(extFinding(f, false));
+  if (!d.findings.length) fl.appendChild(el("p", __("Spoj je v pořádku: signál odpovídá vzdálenosti a výkonu."), "muted"));
+  right.appendChild(fl);
+  for (const [k, v] of [[__("Hlídá se signál"), __`pod očekávaný o ${EXT_GAP} dB`], [__("Hlídá se pád spoje"), __("po 2 minutách")], [__("Hlídá se souběh kanálů"), __("v lokalitě")]]) { const r = el("div", null, "wl-kv"); r.append(el("span", k), el("span", v)); right.appendChild(r); }
+  const al = el("button", __("Upozornění a ztlumení"), "ux-link"); al.type = "button"; al.addEventListener("click", () => openSub("activity", "alerts")); right.appendChild(al);
+  for (const e of [d.ap, d.sta]) {
+    if (!e.ip) continue;
+    const a = el("a", __`Otevřít airOS ${e.name || e.ip} ↗`, "xl-open"); a.href = "https://" + (e.ip.includes(":") ? `[${e.ip}]` : e.ip) + "/"; a.target = "_blank"; a.rel = "noopener noreferrer"; right.appendChild(a);
+  }
+  right.appendChild(el("p", __("Změny kanálu, výkonu a firmwaru se dělají přímo v airOS. Controller je neprovádí."), "ext-hint"));
+  wrap.append(mid, right); main.appendChild(wrap);
+  extChart(chart, d);
 }
 
 // Zařízení → Nespravované: porty, za kterými něco větví (nové hlásí alert, dokud je správce neschválí),
@@ -8708,7 +8973,7 @@ function layerList() {
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
     ["dbv-dlg", () => { $("dbv-dlg").hidden = true; }, true],
     ["port-edit", () => { $("port-edit").hidden = true; }, false],
-    ["cl-dlg", clClose, false], ["pm-side", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); }, false], ["detail", closeDetail, false],
+    ["cl-dlg", clClose, false], ["ext-side", extClose, false], ["pm-side", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); }, false], ["detail", closeDetail, false],
   ];
 }
 function closeTopLayer() {

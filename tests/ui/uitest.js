@@ -53,7 +53,7 @@ const document = {
 function route(method, url, body) {
   requests.push(method + " " + url);
   const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at");   // čas v dotazu se mění
-  if (method !== "GET") return { ok: true, status: 200, json: async () => ({ ok: true, detail: "ok", command_id: 1 }) };
+  if (method !== "GET" && !(/\/ext\/probe$/.test(p) && api.responses[p])) return { ok: true, status: 200, json: async () => ({ ok: true, detail: "ok", command_id: 1 }) };
   const r = api.responses[p];
   if (r === undefined) { errors.push("chybí zachycená odpověď pro " + p); return { ok: false, status: 404, json: async () => ({ detail: "x" }) }; }
   if (r && r.__status) return { ok: false, status: r.__status, json: async () => JSON.parse(JSON.stringify(r)) };   // simulace chyby serveru
@@ -333,6 +333,52 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const t = byId["unm-main"].textContent;
       if (byId["unm-wrap"].hidden || !t.includes("Nespravované switche") || !t.includes("sw-hala ether7") || !t.includes("3 klientů + spravované zařízení") || !t.includes("Nový") || !t.includes("Výchozí stav") || !t.includes("Schválit") || !t.includes("Hlídat pingem") || !t.includes("Zatím se nehlídá žádný úsek")) errors.push("nespravované: tabulka " + t.slice(-300));
       if (!byId["unm-side"].textContent.includes("Z toho nových1")) errors.push("nespravované: počet nových");
+    }
+    // Zařízení → Cizí zařízení: seznam i s protistranou „přes“, zjištění, přidání s potvrzením otisku, karta spoje ve Spojích
+    await byId["ext-btn"].fire("click");
+    await tlTick();
+    {
+      const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
+      const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
+      const main = byId["ext-main"], t = main.textContent;
+      if (byId["ext-wrap"].hidden || !t.includes("jen čtení") || !t.includes("MICH-AP-MLYN") || !t.includes("Kravin-CL přes MICH-AP-MLYN") || !t.includes("−67 dBmo 12 dB horší")
+        || !t.includes("−69 dBmv normě") || !t.includes("363 z 520 Mb/s") || !t.includes("sw-mlyn · ether5") || !t.includes("AP · MLtoKR")) errors.push("cizí zařízení: tabulka " + t.slice(0, 700));
+      if (!t.includes("Co cizí zařízení hlásí · 4") || !t.includes("signál o 12 dB horší, než má být") || !t.includes("vysílají na překrývajících se kanálech")) errors.push("cizí zařízení: zjištění " + t.slice(-600));
+      if (!byId["ext-list-side"].textContent.includes("K řešení3")) errors.push("cizí zařízení: počty " + byId["ext-list-side"].textContent);
+      if (all(main, (n) => n.tagName === "BUTTON" && n.textContent === "Přístup").length !== 2) errors.push("cizí zařízení: Přístup jen u přidaných");
+      // přidání: zkouška ukáže otisk, bez zaškrtnutí nejde dál, po přihlášení shrnutí a „oba konce“
+      await find(byId["ext-list-side"], (n) => n.tagName === "BUTTON" && n.textContent === "Přidat cizí zařízení").fire("click");
+      const body = byId["ext-side-body"], inputs = () => all(body, (n) => n.tagName === "INPUT");
+      const go = () => find(body, (n) => n.className === "ext-go").children[0];
+      if (byId["ext-side"].hidden || go().textContent !== "Vyzkoušet připojení" || body.textContent.includes("Certifikát zařízení")) errors.push("cizí zařízení: formulář " + body.textContent);
+      inputs()[0].value = "192.168.93.52"; await inputs()[0].fire("input"); inputs()[1].value = "dohled"; await inputs()[1].fire("input"); inputs()[2].value = "x"; await inputs()[2].fire("input");
+      await go().fire("click"); await tlTick();
+      if (!body.textContent.includes("SHA-256 AB:AB:AB") || go().textContent !== "Potvrdit otisk a přihlásit" || !go().disabled) errors.push("cizí zařízení: otisk k potvrzení " + body.textContent);
+      const pin = inputs().find((i) => i.type === "checkbox"); pin.checked = true; await pin.fire("change");
+      if (go().disabled) errors.push("cizí zařízení: po zaškrtnutí otisku jde pokračovat");
+      await go().fire("click"); await tlTick();
+      if (!body.textContent.includes("✓ Připojeno") || !body.textContent.includes("Protistrana Statek-CL (192.168.93.53) se přidá sama.") || go().textContent !== "Přidat oba konce spoje") errors.push("cizí zařízení: shrnutí " + body.textContent);
+      const sent = requests.filter((r) => r.includes("/ext/probe")).length;
+      if (sent !== 2) errors.push("cizí zařízení: dvě zkoušky (otisk, přihlášení), bylo " + sent);
+      inputs()[2].value = "y"; await inputs()[2].fire("input");
+      if (go().textContent !== "Vyzkoušet připojení") errors.push("cizí zařízení: změna údajů vrací na začátek");
+      await byId["ext-side-x"].fire("click");
+      if (!byId["ext-side"].hidden) errors.push("cizí zařízení: × zavře panel");
+      // řádek otevře kartu spoje
+      const row = find(main, (n) => n.tagName === "TR" && n.className === "clickable");
+      await row.fire("click"); await tlTick(); await tlTick();
+      const m = byId["wl-main"].textContent, side = byId["wl-side"].textContent;
+      if (byId["view-links"].hidden || !m.includes("Spoj MLtoKR") || !m.includes("airOS · jen čtení") || !m.includes("2 upozornění") || !m.includes("o 12 dB horší, než má být")
+        || !m.includes("očekávaný −55 dBm") || !m.includes("363 / 386 z 520 / 624 Mb/s") || !m.includes("sw-mlyn · ether5") || !m.includes("neznámé (MAC na žádném portu)")
+        || !m.includes("Co s tím") || !m.includes("Otevřít airOS Kravin-CL ↗") || !m.includes("Controller je neprovádí")) errors.push("cizí spoj: karta " + m);
+      if (!side.includes("Kde spoj v síti leží") || !side.includes("MLtoKR · 150 m · −75 dBm · 363 Mb/s") || !side.includes("KRtoCL")) errors.push("cizí spoj: schéma " + side);
+      const svg = find(byId["wl-main"], (n) => n.tagName === "SVG");
+      if (!svg || all(svg, (n) => n.attrs && n.attrs.class === "down").length !== 1 || all(svg, (n) => n.attrs && String(n.attrs.class).startsWith("ln")).length !== 4) errors.push("cizí spoj: graf");
+      const a = find(byId["wl-main"], (n) => n.tagName === "A");
+      if (!a || a.href !== "https://192.168.93.50/" || a.rel !== "noopener noreferrer") errors.push("cizí spoj: odkaz do airOS");
+      await find(byId["wl-side"], (n) => n.tagName === "BUTTON" && n.textContent.includes("Všechny spoje")).fire("click");
+      if (!byId["wl-main"].textContent.includes("Spoje cizích zařízení (Ubiquiti airOS)") || !byId["wl-main"].textContent.includes("−67 dBm / −75 dBm")) errors.push("cizí spoj: seznam ve Spojích " + byId["wl-main"].textContent.slice(-400));
+      await byId["nav-devices"].fire("click");
     }
     // jednotné zavírání: Esc (closeTopLayer) zavře vždy jen nejvyšší vrstvu; × a klik mimo dialog
     {
