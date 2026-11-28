@@ -1435,7 +1435,8 @@ def tenant_uplinks(tx, tid=None) -> dict[str, dict]:
         invs = {str(d["id"]): inventory.load(tx, d["id"], ["interfaces", "neighbors", "ethernet_monitor", "stp_bridges",
                                                           "bridges", "routes_default", "dhcp_client"])
                 for d in site_devs}
-        tree = infra.site_infra(site_devs, invs)
+        # stejná paměť jako mapa lokality – jinak by sloupec uplinku skákal, i když mapa drží
+        tree = infra.site_infra(site_devs, invs, infra.load_state(tx, site_devs[0]["site_id"]))
         nodes = {n["id"]: n for n in tree["nodes"]}
         for n in tree["nodes"]:
             if n.get("kind") == "hub" or n["id"] not in invs:

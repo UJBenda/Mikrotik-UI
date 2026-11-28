@@ -8,6 +8,7 @@ STP root, /system/resource pro CPU a paměť, ethernet/PoE monitor pro porty.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import deque
 from typing import Any
@@ -108,7 +109,19 @@ def _wans(inv: dict) -> list[dict]:
     return out
 
 
-def site_infra(devices: list[dict], invs: dict[str, dict]) -> dict:
+HOLD = 3            # tolikrát po sobě musí vyjít jiný rodič, než se zařízení v mapě přesune (kroky po 5 min)
+MEMORY_H = 24       # jak starý pohled na sousedy se ještě použije, když zařízení teď žádný nevrátilo
+
+
+def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = None) -> dict:
+    """Strom lokality. `state` = paměť mapy (`load_state`): {device_id: {seen, parent, parent_port, uplink_port}}.
+
+    Bez paměti se strom počítá jen z toho, co zařízení právě hlásí – a když jedno z nich při inventuře nevrátí
+    sousedy, jeho potomci „přeskočí“ o patro výš, ačkoli se žádný kabel nepohnul. S pamětí:
+    - zařízení, které teď nevidí nikoho, přispěje posledním známým pohledem (chybějící data = nevím, ne „nikdo“);
+    - rodič se mění až poté, co jiný vyjde HOLD× po sobě (`learn`); do té doby drží ustálený.
+    Výsledek nese `_learn` (syrový pohled a syrový strom) pro `learn()`; volající ho před odesláním odstraní."""
+    state = state or {}
     ids = [str(d["id"]) for d in devices]
     dev = {str(d["id"]): d for d in devices}
     owner: dict[str, str] = {}
@@ -165,6 +178,22 @@ def site_infra(devices: list[dict], invs: dict[str, dict]) -> dict:
             if b and b != a and port:
                 seen.setdefault((a, port), set()).add(b)
                 has_nb.add(a)
+    # syrový pohled každého zařízení (pro paměť) a doplnění z paměti tam, kde zařízení teď nevidí nikoho
+    contrib: dict[str, dict[str, list[str]]] = {}
+    for (a, p), bs in seen.items():
+        contrib.setdefault(a, {})[p] = sorted(bs)
+    stale: set[str] = set()
+    for a in ids:
+        old = (state.get(a) or {}).get("seen")
+        if a in contrib or not old:
+            continue
+        for p, bs in old.items():
+            live = {b for b in bs if b in dev and b != a}
+            if live:
+                seen.setdefault((a, str(p)), set()).update(live)
+        if any(k[0] == a for k in seen):
+            stale.add(a)
+            has_nb.add(a)
     for (a, p) in [k for k in seen if k[1] in virtual[k[0]]]:
         # „port“ je rozhraní VLAN nebo bridge: pokud totéž zařízení známe i na fyzickém portu, záznam zahodit
         rest = {b for b in seen[(a, p)] if not any(b in bs for (a2, p2), bs in seen.items() if a2 == a and p2 not in virtual[a])}
@@ -186,6 +215,8 @@ def site_infra(devices: list[dict], invs: dict[str, dict]) -> dict:
     # na jiném než svém uplink portu (to s nejmenší množinou zařízení za tím portem). Nepotřebuje, aby se
     # zařízení viděla navzájem úplně, a dá správně i kaskádu switch → spoj → switch → AP.
     root0 = next((d for d in ids if dev[d].get("role") == "gateway" and any(a == d for a, _p in seen)), None)
+    raw_tree: dict[str, list | None] = {}
+    held: set[str] = set()
     if root0:
         uplink: dict[str, str] = {}
         for (a, p), bs in sorted(seen.items()):
@@ -199,12 +230,32 @@ def site_infra(devices: list[dict], invs: dict[str, dict]) -> dict:
                          if b in bs and a != b and (a == root0 or (a in uplink and uplink[a] != p)))
             if anc:
                 tree[b] = (anc[0][2], anc[0][3])
-        for b in list(tree):                     # pojistka proti kruhu při nekonzistentních tabulkách
-            x, hops = b, 0
-            while x in tree and hops <= len(ids):
-                x, hops = tree[x][0], hops + 1
-            if hops > len(ids):
-                del tree[b]
+        def uncycle() -> None:                   # pojistka proti kruhu při nekonzistentních tabulkách
+            for b in list(tree):
+                x, hops = b, 0
+                while x in tree and hops <= len(ids):
+                    x, hops = tree[x][0], hops + 1
+                if hops > len(ids):
+                    del tree[b]
+
+        uncycle()
+        # syrový výsledek (co vyšlo z dnešních dat) – z něj se učí paměť; ustálený rodič ho přebíjí, dokud
+        # jiný nevyjde HOLD× po sobě
+        for b in ids:
+            if b != root0:
+                raw_tree[b] = [tree[b][0], tree[b][1], uplink.get(b)] if b in tree else None
+        for b in ids:
+            st = state.get(b) or {}
+            par = st.get("parent")
+            if b == root0 or not st.get("pinned") or not par or par not in dev or par == b:
+                continue
+            if b not in tree or tree[b][0] != par:
+                tree[b] = (par, st.get("parent_port") or "")
+                if st.get("uplink_port"):
+                    uplink.setdefault(b, st["uplink_port"])
+                held.add(b)
+        uncycle()
+        held &= set(tree)
         if tree:
             placed = set(tree) | {root0}
             ports = {k: v for k, v in ports.items() if k[0] not in placed and k[1] not in placed}
@@ -379,7 +430,74 @@ def site_infra(devices: list[dict], invs: dict[str, dict]) -> dict:
             continue
         ext_keys.add(k)
         ext_out.append(dict(e, parent=par, port=None) if par else e)
-    return {"nodes": [infos[d] for d in order], "wans": wans, "externals": ext_out, "warnings": warnings}
+    for did in ids:
+        if did in stale and infos[did]["state"] != "offline":
+            infos[did]["uncertain"] = "stale"
+            warnings.append({"severity": "info", "text": f"{infos[did]['label']}: při poslední inventuře nevrátil sousedy – "
+                             "mapa u něj drží poslední známé zapojení"})
+        elif did in held:
+            infos[did]["uncertain"] = "held"
+    return {"nodes": [infos[d] for d in order], "wans": wans, "externals": ext_out, "warnings": warnings,
+            "_learn": {"contrib": contrib, "tree": raw_tree, "rooted": bool(root0)}}
+
+
+def load_state(tx: Any, site_id: Any) -> dict:
+    """Paměť mapy lokality pro `site_infra`: poslední známý pohled (ne starší než MEMORY_H) a ustálený rodič."""
+    out: dict[str, dict] = {}
+    for r in tx.fetchall(
+            """SELECT s.device_id, s.seen, s.pinned, s.parent, s.parent_port, s.uplink_port,
+                      (s.seen_at > now() - make_interval(hours => %(h)s)) AS fresh
+               FROM infra_state s JOIN device d ON d.id = s.device_id WHERE d.site_id = %(s)s""",
+            {"s": str(site_id), "h": MEMORY_H}):
+        seen = r["seen"] if isinstance(r["seen"], dict) else (json.loads(r["seen"]) if r["seen"] else None)
+        out[str(r["device_id"])] = {"seen": seen if r["fresh"] else None, "pinned": bool(r["pinned"]),
+                                    "parent": str(r["parent"]) if r["parent"] else None,
+                                    "parent_port": r["parent_port"], "uplink_port": r["uplink_port"]}
+    return out
+
+
+def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
+    """Krok paměti (volá se z pravidelného snímku mapy, ne při čtení): uloží neprázdné pohledy na sousedy a posune
+    ustáleného rodiče tam, kde jiný vyšel HOLD× po sobě. Vrací počet zařízení, která se v mapě přesunula."""
+    lr = result.get("_learn") or {}
+    moved = 0
+    cur = {str(r["device_id"]): r for r in tx.fetchall(
+        "SELECT device_id, pinned, parent, parent_port, uplink_port, cand, cand_count FROM infra_state WHERE device_id IN "
+        "(SELECT jsonb_array_elements_text(%(ids)s)::uuid)", {"ids": [str(d["id"]) for d in devices]})}
+    for d in devices:
+        did = str(d["id"])
+        p: dict[str, Any] = {"t": str(tenant_id), "d": did}
+        seen = lr.get("contrib", {}).get(did)
+        if seen:
+            tx.execute("""INSERT INTO infra_state (device_id, tenant_id, seen, seen_at) VALUES (%(d)s, %(t)s, %(seen)s, now())
+                          ON CONFLICT (device_id) DO UPDATE SET seen = EXCLUDED.seen, seen_at = now(), updated_at = now()""",
+                       {**p, "seen": seen})
+        if not lr.get("rooted") or did not in lr.get("tree", {}):
+            continue                                   # bez stromu od brány (nebo kořen) není co ustalovat
+        raw = lr["tree"][did]                          # [rodič, port rodiče, uplink] nebo None
+        old = cur.get(did)
+        stored = [str(old["parent"]) if old["parent"] else None, old["parent_port"], old["uplink_port"]] if old and old["pinned"] else None
+        same = stored is not None and ((raw is None and stored[0] is None) or (raw is not None and raw[0] == stored[0] and raw[1] == stored[1]))
+        if stored is None or same:
+            # první umístění, nebo beze změny (jen případně doplní port uplinku) → kandidát se nuluje
+            tx.execute("""INSERT INTO infra_state (device_id, tenant_id, pinned, parent, parent_port, uplink_port, cand, cand_count)
+                          VALUES (%(d)s, %(t)s, true, %(par)s, %(pp)s, %(up)s, NULL, 0)
+                          ON CONFLICT (device_id) DO UPDATE SET pinned = true, parent = EXCLUDED.parent,
+                              parent_port = EXCLUDED.parent_port, uplink_port = coalesce(EXCLUDED.uplink_port, infra_state.uplink_port),
+                              cand = NULL, cand_count = 0, updated_at = now()""",
+                       {**p, "par": raw[0] if raw else None, "pp": raw[1] if raw else None, "up": raw[2] if raw else None})
+            continue
+        cand = old["cand"] if isinstance(old["cand"], (list, type(None))) else json.loads(old["cand"])
+        n = (old["cand_count"] + 1) if cand == raw else 1
+        if n >= HOLD:
+            moved += 1
+            tx.execute("""UPDATE infra_state SET parent = %(par)s, parent_port = %(pp)s, uplink_port = %(up)s, cand = NULL,
+                          cand_count = 0, updated_at = now() WHERE device_id = %(d)s""",
+                       {**p, "par": raw[0] if raw else None, "pp": raw[1] if raw else None, "up": raw[2] if raw else None})
+        else:
+            tx.execute("UPDATE infra_state SET cand = %(c)s::jsonb, cand_count = %(n)s, updated_at = now() WHERE device_id = %(d)s",
+                       {**p, "c": json.dumps(raw), "n": n})
+    return moved
 
 
 ROLE_ORDER = {"gateway": 0, "switch": 1, "ptp": 2, "ap": 3, "unknown": 4}
@@ -435,9 +553,10 @@ SECTIONS = ["interfaces", "neighbors", "resource", "ethernet_monitor", "poe_moni
             "stp_ports", "bridges", "bridge_ports", "routes_default", "dhcp_client", "addresses", "bridge_hosts"]
 
 
-def site_view(tx: Any, site_id: Any) -> dict:
+def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
     """Mapa lokality tak, jak ji ukazuje rozhraní: strom zařízení, připojení klienti u svých zařízení
-    a odhadnuté nespravované switche. Společné pro API i pro snímky topologie (cestování v čase)."""
+    a odhadnuté nespravované switche. Společné pro API i pro snímky topologie (cestování v čase).
+    `learn_tenant` (jen pravidelný snímek): po výpočtu posune paměť mapy – čtení z API paměť nemění."""
     from . import clientmeta, inventory
 
     sid = str(site_id)
@@ -453,7 +572,10 @@ def site_view(tx: Any, site_id: Any) -> dict:
     clientmeta.annotate(tx, cl)
     wl = {(str(r["a_device"]), r["a_iface"]) for r in tx.fetchall(
         "SELECT a_device, a_iface FROM wlink WHERE site_id = %(s)s AND kind <> 'foreign'", {"s": sid})}
-    out = site_infra(devs, invs)
+    out = site_infra(devs, invs, load_state(tx, sid))
+    if learn_tenant is not None:
+        learn(tx, learn_tenant, devs, out)
+    out.pop("_learn", None)
     by_dev: dict[str, list] = {}
     for c in cl:
         c["device_id"] = str(c["device_id"])

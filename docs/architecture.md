@@ -1885,3 +1885,23 @@ controlleru. Týká se jen switche samotného, ne provozu IPv6 mezi porty.
 - **Deník s akcemi lidí**: `GET …/port-history?port=X&actions=1` přimíchá k událostem portu i to, co s ním kdo
   udělal přes controller (`porthistory.actions`): plány modulu `ports`, které se portu týkají (jednotlivé i hromadné),
   se stavem (čeká na schválení / provedeno / vráceno…) a příkazy restart PoE a restart portu – vždy s e-mailem autora.
+
+## Paměť mapy lokality: zařízení neskáčou mezi spoji
+
+Strom v Mapě lokality (`infra.site_infra`) se dřív počítal při každém dotazu jen z toho, co zařízení právě hlásí.
+Když jedno zařízení při inventuře nevrátilo sousedy ani tabulku MAC (REST chyba sekce, timeout), přestalo být
+kandidátem na rodiče a jeho potomci přeskočili o patro výš – bez pohybu kabelu. (Rozbor: vnější revize tikoci.)
+
+`infra_state` (migrace 0044, RLS) drží pro každé zařízení dvě věci:
+
+- **poslední neprázdný pohled na sousedy** (`seen`, `{port: [zařízení]}`): když zařízení teď nevidí nikoho, mapa
+  použije tenhle (do stáří `MEMORY_H` = 24 h). Chybějící data znamenají „nevím“, ne „nikdo“. Uzel je v mapě
+  čárkovaný a mapa to napíše do upozornění.
+- **ustáleného rodiče** (`parent`, porty spoje): jiný rodič se projeví, až vyjde `HOLD` = 3× po sobě; do té doby
+  drží ustálený (uzel má `uncertain = "held"`). Skutečné přepojení kabelu je tedy v mapě vidět zhruba po 15–20 min.
+
+Paměť se učí jen v pravidelném kroku (`timemachine.snapshot` → `site_view(..., learn_tenant=…)` → `infra.learn`),
+jednou za 5 minut na lokalitu; čtení z API ji nemění. `site_infra` vrací `_learn` (syrový pohled a syrový strom),
+ze kterého se učí – syrový, ne ustálený, jinak by se paměť potvrzovala sama. Stejnou paměť používá i přehled
+uplinků v seznamu zařízení. Ustalování platí pro strom od brány (lokalita se spravovanou bránou); pohled z paměti
+platí vždy. Topologie (`build_topology`) má vlastní výpočet a paměť zatím nepoužívá.

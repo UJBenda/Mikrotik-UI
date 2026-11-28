@@ -56,7 +56,9 @@ def test_tree_ports_wan_stp():
 
 
 def test_empty():
-    assert infra.site_infra([], {}) == {"nodes": [], "wans": [], "externals": [], "warnings": []}
+    out = infra.site_infra([], {})
+    out.pop("_learn")
+    assert out == {"nodes": [], "wans": [], "externals": [], "warnings": []}
 
 
 def _sw(mac):
@@ -136,5 +138,114 @@ def test_uplinks_endpoint_parent_and_rate():
         assert u[sw] == {"parent_id": gw, "parent_label": "core-gw", "parent_port": "ether3", "uplink_port": "ether24",
                          "rate": "1Gbps", "wan": False}
         assert u[gw]["parent_id"] is None and u[gw]["wan"] is True
+    finally:
+        drop_db(name)
+
+
+# --- paměť mapy: zařízení nesmí skákat mezi spoji, když se žádný kabel nepohnul -------------------------------
+
+def _chain():
+    """gw → s1 → s2 → ap v řadě, MNDP zaplavuje přes bridge (každý vidí všechny za svým portem) + tabulky MAC."""
+    devs = [{"id": "gw", "identity": "GW", "role": "gateway", "state": "adopted"},
+            {"id": "s1", "identity": "S1", "role": "switch", "state": "adopted"},
+            {"id": "s2", "identity": "S2", "role": "switch", "state": "adopted"},
+            {"id": "ap", "identity": "AP", "role": "ap", "state": "adopted"}]
+    m = {"gw": "20:00:00:00:00:01", "s1": "20:00:00:00:00:02", "s2": "20:00:00:00:00:03", "ap": "20:00:00:00:00:04"}
+    nb = lambda iface, o: {"interface": iface, "mac-address": m[o], "identity": o.upper()}       # noqa: E731
+    fdb = lambda iface, o: {"mac-address": m[o], "on-interface": iface}                          # noqa: E731
+    view = lambda down, up=None: (
+        {"neighbors": [nb(p, o) for p, os in down.items() for o in os], "bridge_hosts": [fdb(p, o) for p, os in down.items() for o in os]})
+    invs = {"gw": {"interfaces": [_if("ether3", m["gw"])], **view({"ether3": ["s1", "s2", "ap"]})},
+            "s1": {"interfaces": [_if("ether24", m["s1"])], **view({"ether24": ["gw"], "ether1": ["s2", "ap"]})},
+            "s2": {"interfaces": [_if("ether24", m["s2"])], **view({"ether24": ["gw", "s1"], "ether1": ["ap"]})},
+            "ap": {"interfaces": [_if("ether1", m["ap"])], **view({"ether1": ["gw", "s1", "s2"]})}}
+    return devs, invs
+
+
+def _parents(out):
+    return {n["id"]: n["parent"] for n in out["nodes"]}
+
+
+def test_missing_view_does_not_reparent_children():
+    """Když jedno zařízení při inventuře nevrátí sousedy ani tabulku MAC, jeho potomci s pamětí zůstanou na místě."""
+    devs, invs = _chain()
+    full = infra.site_infra(devs, invs)
+    assert _parents(full) == {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}
+    # paměť tak, jak ji uloží learn(): pohled každého zařízení + ustálený rodič
+    state = {d: {"seen": full["_learn"]["contrib"][d], "pinned": True, "parent": (full["_learn"]["tree"].get(d) or [None])[0],
+                 "parent_port": (full["_learn"]["tree"].get(d) or [None, None])[1], "uplink_port": (full["_learn"]["tree"].get(d) or [None, None, None])[2]}
+             for d in ("gw", "s1", "s2", "ap")}
+    for blind in ("s1", "s2"):
+        thin = {**invs, blind: {"interfaces": invs[blind]["interfaces"], "neighbors": [], "bridge_hosts": []}}
+        # bez paměti: potomek slepého zařízení přeskočí o patro výš (to je ta chyba)
+        jumped = _parents(infra.site_infra(devs, thin))
+        assert jumped != {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}, blind
+        # s pamětí: strom drží, slepé zařízení je označené a mapa to řekne
+        out = infra.site_infra(devs, thin, state)
+        assert _parents(out) == {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}, blind
+        node = {n["id"]: n for n in out["nodes"]}[blind]
+        assert node["uncertain"] == "stale" and any("nevrátil sousedy" in w["text"] for w in out["warnings"])
+        # syrový pohled slepého zařízení je prázdný → paměť se jím nepřepíše
+        assert blind not in out["_learn"]["contrib"]
+    # jen pohled z paměti (bez ustáleného rodiče) stačí taky – chybějící data = nevím, ne „nikoho nevidím“
+    only_seen = {d: {"seen": v["seen"]} for d, v in state.items()}
+    thin = {**invs, "s1": {"interfaces": invs["s1"]["interfaces"], "neighbors": [], "bridge_hosts": []}}
+    assert _parents(infra.site_infra(devs, thin, only_seen)) == {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}
+
+
+def test_parent_is_held_until_new_one_wins_three_times():
+    """Ustálený rodič přebíjí jednorázový jiný výsledek; skutečné přepojení se projeví po HOLD shodných krocích."""
+    from helpers import drop_db
+    from test_modules import _adopted, _env
+
+    from mtcontroller import inventory
+    from mtcontroller.db import operator_scope, tenant_scope
+
+    db, name, settings, box, app, tid, sid = _env()
+    try:
+        ids = {k: _adopted(db, box, tid, sid, k.upper() + "1", f"10.200.1.{i}", k) for i, k in enumerate(("gw", "s1", "s2", "ap"), start=1)}
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE device SET role = 'gateway' WHERE id = %(d)s", {"d": ids["gw"]})
+            tx.execute("UPDATE device SET identity = upper(identity) WHERE site_id = %(s)s", {"s": sid})
+        _d, invs = _chain()
+        put = lambda inv_by: [inventory.store(db, tid, ids[k], v, []) for k, v in inv_by.items()]      # noqa: E731
+
+        def step():
+            with tenant_scope(db, tid) as tx:
+                out = infra.site_view(tx, sid, learn_tenant=tid)
+            rev = {v: k for k, v in ids.items()}
+            return {rev[n["id"]]: rev.get(n["parent"]) for n in out["nodes"] if n.get("kind") != "hub"}, {rev[n["id"]]: n.get("uncertain") for n in out["nodes"] if n.get("kind") != "hub"}
+
+        put(invs)
+        want = {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}
+        assert step()[0] == want and step()[0] == want            # dva kroky: paměť je naplněná
+        # AP přepojený ze s2 na s1 (skutečná změna kabelu): s2 ho přestane vidět za sebou, s1 ho vidí na jiném portu
+        m = {"gw": "20:00:00:00:00:01", "s1": "20:00:00:00:00:02", "s2": "20:00:00:00:00:03", "ap": "20:00:00:00:00:04"}
+        nb = lambda iface, o: {"interface": iface, "mac-address": m[o], "identity": o.upper()}       # noqa: E731
+        fdb = lambda iface, o: {"mac-address": m[o], "on-interface": iface}                          # noqa: E731
+        view = lambda down: {"neighbors": [nb(p, o) for p, os in down.items() for o in os], "bridge_hosts": [fdb(p, o) for p, os in down.items() for o in os]}  # noqa: E731
+        moved = {"s1": {"interfaces": invs["s1"]["interfaces"], **view({"ether24": ["gw"], "ether1": ["s2"], "ether5": ["ap"]})},
+                 "s2": {"interfaces": invs["s2"]["interfaces"], **view({"ether24": ["gw", "s1", "ap"]})},
+                 "ap": {"interfaces": invs["ap"]["interfaces"], **view({"ether1": ["gw", "s1", "s2"]})}}
+        put(moved)
+        new = {"gw": None, "s1": "gw", "s2": "s1", "ap": "s1"}
+        p1, u1 = step()
+        assert p1 == want and u1["ap"] == "held"                  # 1. krok s jiným výsledkem: drží
+        assert step()[0] == want                                   # 2. krok: pořád drží
+        assert step()[0] == want                                   # 3. krok: paměť se právě přepnula (výstup ještě starý)
+        p4, u4 = step()
+        assert p4 == new and u4["ap"] is None                      # 4. krok: AP je pod s1
+        # jednorázový výkyv zpět (jedna inventura se starým zapojením) už nic nezmění
+        put({k: invs[k] for k in ("s1", "s2", "ap")})
+        assert step()[0] == new
+        put(moved)
+        assert step()[0] == new and step()[0] == new
+        # čtení z API paměť nemění
+        with operator_scope(db) as tx:
+            before = tx.fetchall("SELECT device_id, parent, cand_count FROM infra_state ORDER BY device_id")
+        with tenant_scope(db, tid) as tx:
+            infra.site_view(tx, sid)
+        with operator_scope(db) as tx:
+            assert tx.fetchall("SELECT device_id, parent, cand_count FROM infra_state ORDER BY device_id") == before
     finally:
         drop_db(name)

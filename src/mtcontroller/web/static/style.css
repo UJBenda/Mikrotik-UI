@@ -2066,3 +2066,6 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .pm-mac { margin: 8px 0; } .pm-mac td, .pm-mac th { height: auto; padding: 5px 6px; } .pm-mac small { display: block; font-size: 11px; }
 .pm-mac-a { text-align: right; } .pm-mac-a button { width: auto; }
 .pm-log-row { flex-wrap: wrap; } .pm-log-row.act span { font-weight: 600; } .pm-log-who { flex-basis: 100%; padding-left: 102px; color: var(--muted); font-size: 11px; }
+
+/* mapa: zařízení, jehož zapojení mapa jen drží z paměti (neposlal sousedy / čeká se na potvrzení změny) */
+.node.uncertain rect.card { stroke-dasharray: 5 4; }

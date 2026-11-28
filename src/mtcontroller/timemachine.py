@@ -83,7 +83,8 @@ def snapshot(db: Database, force: bool = False) -> int:
         _last[key] = time.monotonic()
         try:
             with tenant_scope(db, s["tenant_id"]) as tx:
-                n += store(tx, s["tenant_id"], s["site_id"], infra.site_view(tx, s["site_id"]))
+                # pravidelný krok je jediné místo, kde se paměť mapy učí (rodič se mění až po HOLD shodných krocích)
+                n += store(tx, s["tenant_id"], s["site_id"], infra.site_view(tx, s["site_id"], learn_tenant=s["tenant_id"]))
         except Exception:
             log.exception("lokalita %s: snímek topologie selhal", key)
     return n

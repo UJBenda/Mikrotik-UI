@@ -692,6 +692,18 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 20m) paměť mapy (infra_state) pod FORCE RLS
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM pg_class WHERE relname = 'infra_state' AND relrowsecurity AND relforcerowsecurity) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: infra_state bez FORCE RLS'; END IF;
+  IF (SELECT count(*) FROM pg_policies WHERE tablename = 'infra_state' AND qual LIKE '%mtc_current_tenant()%') <> 1 THEN
+    RAISE EXCEPTION 'FAIL: infra_state bez politiky tenanta'; END IF;
+  RAISE NOTICE 'OK 20m paměť mapy pod RLS';
+END $$;
+COMMIT;
+
 -- 21) výjimky zařízení (řízený režim) izolované mezi tenanty
 BEGIN;
 SELECT set_config('app.operator', 'on', true);

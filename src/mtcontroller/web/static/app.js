@@ -7165,10 +7165,12 @@ function drawInfra() {
       nodes.appendChild(hub);
       continue;
     }
-    const card = g("node" + (n.state === "offline" ? " offline" : "") + (mapDevDim(n) ? " dim" : ""));
+    const card = g("node" + (n.state === "offline" ? " offline" : "") + (mapDevDim(n) ? " dim" : "") + (n.uncertain ? " uncertain" : ""));
     if (n.id) card.setAttribute("data-dev", n.id);
     card.appendChild(svgEl("title", {}, [n.label, n.model, n.version, n.stp_root ? __`STP root, priorita ${n.stp_priority ?? "?"}` : "",
-                                         n.poe_w ? `PoE ${n.poe_w} W` : ""].filter(Boolean).join("\n")));
+                                         n.poe_w ? `PoE ${n.poe_w} W` : "",
+                                         n.uncertain === "stale" ? __("Při poslední inventuře nevrátil sousedy – mapa drží poslední známé zapojení")
+                                           : n.uncertain === "held" ? __("Zapojení se možná změnilo – mapa ho potvrdí, až vyjde několikrát po sobě stejně") : ""].filter(Boolean).join("\n")));
     card.appendChild(svgEl("rect", { x: x - NW / 2, y: top, width: NW, height: NH, rx: 10, class: "card" }));
     card.appendChild(svgEl("circle", { cx: x - NW / 2 + 16, cy: top + 22, r: 5, class: "dot " + (n.state || "") }));
     card.appendChild(svgEl("text", { x: x - NW / 2 + 28, y: top + 27, class: "title" }, shortName(n.label, 18)));

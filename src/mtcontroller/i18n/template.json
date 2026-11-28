@@ -2051,6 +2051,8 @@
 ", {0} klientů": "",
 "propojuje {0} zařízení": "",
 "STP root, priorita {0}": "",
+"Při poslední inventuře nevrátil sousedy – mapa drží poslední známé zapojení": "",
+"Zapojení se možná změnilo – mapa ho potvrdí, až vyjde několikrát po sobě stejně": "",
 "V lokalitě zatím nejsou spravovaná zařízení s inventurou.": "",
 "Relay → {0}": "",
 "Žádné sítě s adresou (inventura běží každých 5 min)": "",
