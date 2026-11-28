@@ -189,7 +189,6 @@
         <h2 class="sr-only">Zařízení</h2>
         <div id="devs-tabs" class="seg">
           <button id="devlist-btn" type="button">Seznam</button>
-          <button id="sports-btn" type="button">Porty switchů</button>
           <button id="unm-btn" type="button">Nespravované</button>
           <button id="prep-btn" type="button">Příprava</button>
         </div>
@@ -224,24 +223,6 @@
       <div id="unm-wrap" class="pane" hidden>
         <div class="ux-side" id="unm-side"></div>
         <div class="ux-main" id="unm-main"></div>
-      </div>
-      <div id="sports-wrap" class="pane" hidden>
-        <div class="ux-side">
-          <input id="sp-filter" type="search" placeholder="Filtr: port, popis, profil, soused, VLAN…" aria-label="Filtr portů">
-          <div class="facet"><div class="facet-h">Zobrazit</div>
-            <label class="check"><input type="checkbox" id="sp-poe"> jen PoE</label>
-            <label class="check"><input type="checkbox" id="sp-up"> jen s linkou</label>
-          </div>
-        </div>
-        <div class="ux-main">
-        <div id="sp-sel" class="port-sel" hidden></div>
-        <table class="sp-t"><thead><tr><th><input type="checkbox" id="sp-all" aria-label="Vybrat vše"></th><th>Switch</th><th>Port</th>
-          <th>Popis</th><th>Soused</th><th>PoE</th><th>Native</th><th>Tagované</th><th>Profil</th><th>Stav</th></tr></thead>
-          <tbody id="sp-body"></tbody></table>
-        <div class="sp-grid">
-                    <div class="card-lite" id="sp-mlag"></div>
-        </div>
-        </div>
       </div>
     </div>
       </div>

@@ -1,6 +1,7 @@
 """Historie portů (Port Time Machine): změny mezi inventurami."""
 
 import copy
+import time
 
 from helpers import drop_db
 from test_flow import _login
@@ -54,5 +55,38 @@ def test_store_and_api():
         assert len(c.get(base + "/port-history").json()["events"]) == len(h["events"])
         inventory.retention(db, event_days=0)
         assert c.get(base + "/port-history").json()["events"] == []
+    finally:
+        drop_db(name)
+
+
+def test_ports_at():
+    """Stav portů v minulosti: historie se od současnosti vrátí k času T; klienti podle relací a přesunů."""
+    from datetime import datetime, timedelta, timezone
+    from urllib.parse import quote
+
+    from mtcontroller.db import operator_scope
+
+    db, name, settings, box, app, tid, sw = _setup()      # první inventura: linky dole
+    try:
+        inventory.store(db, tid, sw, _inv(), [])          # druhá: linky nahoře, ether1 1 Gb/s
+        c = _login(app)
+        with operator_scope(db) as tx:
+            sid = str(tx.fetchone("SELECT site_id FROM device WHERE id = %(d)s", {"d": sw})["site_id"])
+            # změny přišly právě teď; klient byl na ether3 před 3 h až před pár vteřinami
+            tx.execute("""INSERT INTO client_session (tenant_id, site_id, mac, wifi, device, port, started_at, ended_at)
+                          VALUES (%(t)s, %(s)s, 'AA:BB:CC:00:00:01', false, 'x', 'ether9', now() - interval '3 hours', now() - interval '5 seconds')""",
+                       {"t": tid, "s": sid})
+            tx.execute("""INSERT INTO client_move (tenant_id, site_id, mac, device_id, port, at)
+                          VALUES (%(t)s, %(s)s, 'AA:BB:CC:00:00:01', %(d)s, 'ether3', now() - interval '3 hours')""",
+                       {"t": tid, "s": sid, "d": sw})
+        url = f"/api/admin/tenants/{tid}/sites/{sid}/ports/at?t="
+        iso = lambda h: quote((datetime.now(timezone.utc) - timedelta(hours=h)).isoformat())
+        past = c.get(url + iso(0.1)).json()               # před 6 min: změny ještě nenastaly → linky dole, bez rychlosti
+        assert past["ports"][sw]["ether1"]["running"] is False and past["ports"][sw]["ether5"]["running"] is False
+        assert [x["mac"] for x in past["clients"][sw]["ether3"]] == ["AA:BB:CC:00:00:01"] and past["since"]
+        time.sleep(1.1)
+        recent = c.get(url + iso(0)).json()               # teď: po změnách, klient už odpojený
+        assert recent["ports"] == {} and recent["clients"] == {}
+        assert c.get(url + "nesmysl").status_code == 400
     finally:
         drop_db(name)

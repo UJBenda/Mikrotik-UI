@@ -164,3 +164,50 @@ def history(tx, device_id: Any, port: str | None = None, days: int = 30, limit: 
            ORDER BY at DESC, id DESC LIMIT %(l)s""",
         {"d": str(device_id), "p": port, "days": days, "l": limit})
     return [dict(r, text=describe(r)) for r in rows]
+
+
+# pole historie → pole řádku v přehledu portů (porttools.site_ports)
+_AT_FIELDS = ("link", "disabled", "rate", "poe_status", "pvid", "tagged", "stp_role", "comment", "neighbor")
+
+
+def at(tx, site_id: Any, when: Any) -> dict:
+    """Stav portů lokality v čase `when` jako rozdíl proti současnosti.
+
+    Historie ukládá změny (old → new), ne snímky: hodnota v čase T je `old` první změny, která přišla po T; pole bez
+    pozdější změny má dnešní hodnotu. Vrací jen pole, která byla tehdy jinak, plus klienty připojené tehdy na portech
+    (z `client_session` a `client_move`)."""
+    from . import timemachine
+
+    p = {"s": str(site_id), "t": when, "f": ",".join(_AT_FIELDS)}
+    ports: dict[str, dict[str, dict]] = {}
+    for r in tx.fetchall(
+            """SELECT DISTINCT ON (e.device_id, e.port, e.field) e.device_id, e.port, e.field, e.old
+               FROM port_event e JOIN device d ON d.id = e.device_id
+               WHERE d.site_id = %(s)s AND e.at > %(t)s AND e.field = ANY(string_to_array(%(f)s, ','))
+               ORDER BY e.device_id, e.port, e.field, e.at ASC, e.id ASC""", p):
+        v, f = r["old"], r["field"]
+        row = ports.setdefault(str(r["device_id"]), {}).setdefault(r["port"], {})
+        if f == "link":
+            row["running"] = v == "up"
+        elif f == "disabled":
+            row["disabled"] = v == "ano"
+        elif f == "pvid":
+            row["pvid"] = int(v) if str(v or "").isdigit() else None
+        elif f == "tagged":
+            row["tagged"] = [int(x) if x.isdigit() else x for x in _members(v)]
+        elif f == "neighbor":
+            row["neighbor"] = (v or "").split(", ")[0] or None
+        else:
+            row[f] = v or None
+    devs = {str(d["identity"] or d["serial"]): str(d["id"]) for d in tx.fetchall(
+        "SELECT id, identity, serial FROM device WHERE site_id = %(s)s", p)}
+    clients: dict[str, dict[str, list]] = {}
+    for c in timemachine.sessions_at(tx, site_id, when):
+        dev = str(c["device_id"]) if c["device_id"] else devs.get(str(c["device_name"]))
+        port = c["port"] if c["device_id"] else c["s_port"]
+        if not dev or not port or c["wifi"] or (c["ssid"] if c["device_id"] else c["s_ssid"]):
+            continue
+        clients.setdefault(dev, {}).setdefault(str(port), []).append(
+            {"mac": c["mac"], "ip": c["ip"], "name": c["hostname"] or None, "hostname": c["hostname"]})
+    first = tx.fetchone("""SELECT min(e.at) AS at FROM port_event e JOIN device d ON d.id = e.device_id WHERE d.site_id = %(s)s""", p)
+    return {"at": when, "since": first["at"] if first else None, "ports": ports, "clients": clients}

@@ -52,7 +52,7 @@ const document = {
 
 function route(method, url, body) {
   requests.push(method + " " + url);
-  const p = url.replace(/^\/api\/admin/, "/api/admin");
+  const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at");   // čas v dotazu se mění
   if (method !== "GET") return { ok: true, status: 200, json: async () => ({ ok: true, detail: "ok", command_id: 1 }) };
   const r = api.responses[p];
   if (r === undefined) { errors.push("chybí zachycená odpověď pro " + p); return { ok: false, status: 404, json: async () => ({ detail: "x" }) }; }
@@ -72,7 +72,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
 
 (async () => {
   try {
-    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer };", ctx);
+    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear };", ctx);
     await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
@@ -535,10 +535,30 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         // popisek u portu: ikonka, celé jméno a IP po najetí, klik otevře zařízení / kartu klienta
         const who = []; find(byId["pm-diagram"], (n) => { if (n.tagName === "BUTTON" && n.className.includes("pm-who")) who.push(n); return false; });
         if (who.length !== 2 || !who[0].title.includes("AP-1 · ether1") || !who[1].title.includes("tiskarna · 10.0.10.21 · AA:BB:CC:00:00:01") || who[1].children.length !== 2) errors.push("porty: popisky s ikonkou " + who.map((w) => w.title));
-        else { byId["cl-dlg"].hidden = true; await who[1].fire("click"); if (byId["cl-dlg"].hidden || !byId["cl-title"].textContent.includes("tiskarna")) errors.push("porty: proklik na klienta"); byId["cl-dlg"].hidden = true; }
+        else {
+          byId["cl-dlg"].hidden = true; await who[1].fire("click");
+          if (byId["cl-dlg"].hidden || !byId["cl-title"].textContent.includes("tiskarna")) errors.push("porty: proklik na klienta");
+          // karta klienta z portu zná místo připojení → záložka Provoz se ptá na provoz jeho portu (dřív zůstala prázdná)
+          if (!byId["cl-addr"].textContent.includes("sw · ether3")) errors.push("porty: klient bez místa připojení " + byId["cl-addr"].textContent);
+          const n0 = requests.length; await byId["clt-tr"].fire("click"); await tlTick();
+          if (!requests.slice(n0).some((r) => r.includes("/devices/06813aef-ac70-438a-a7d6-7859862f16ed/traffic?interface=ether3"))) errors.push("porty: provoz klienta se neptá na port " + requests.slice(n0));
+          byId["cl-dlg"].hidden = true;
+        }
       }
-      // upozornění nad schématem (port s chybami) a časová osa jen u vybraného zařízení
-      if (!byId["pm-banners"].textContent.includes("ether3: 1310 chyb za 24 h") || !byId["pm-tl"].hidden) errors.push("porty: upozornění / osa " + byId["pm-banners"].textContent);
+      // cestování v čase: porty tak, jak byly – ether3 tehdy bez linky a bez klienta, na ether1 jiný klient; chyby se v minulosti neukazují
+      {
+        await ctx.__t.pmAtSet(Date.now() - 3600e3); await tlTick();
+        const t2 = tilesOf(), r2 = byId["pm-body"].children, bn = byId["pm-banners"].textContent;
+        if (!bn.includes("Stav portů k") || !bn.includes("Zpět na teď") || bn.includes("1310 chyb")) errors.push("porty v čase: pruh " + bn);
+        if (!t2[2].className.includes("down") && !r2[2].className.includes("off")) errors.push("porty v čase: ether3 má být bez linky " + t2[2].className);
+        if (r2[2].children[8].textContent !== "–" || r2[0].children[8].textContent !== "AA:BB:CC:00:00:09" || !r2[0].children[4].textContent.includes("stary-pc")) errors.push("porty v čase: klienti " + r2[0].children[4].textContent);
+        if (!requests.some((r) => /\/ports\/at\?t=20\d\d-/.test(r))) errors.push("porty v čase: dotaz");
+        ctx.__t.pmAtClear();
+        const r3 = byId["pm-body"].children;
+        if (byId["pm-banners"].textContent.includes("Stav portů k") || r3[2].children[8].textContent !== "AA:BB:CC:00:00:01") errors.push("porty v čase: návrat na teď");
+      }
+      // upozornění nad schématem (port s chybami); časová osa je i pro celou lokalitu
+      if (!byId["pm-banners"].textContent.includes("ether3: 1310 chyb za 24 h") || byId["pm-tl"].hidden) errors.push("porty: upozornění / osa " + byId["pm-banners"].textContent);
       else {
         if (!tiles[1].className.includes("s-1g") || !tiles[2].className.includes("s-100")) errors.push("porty: barva podle rychlosti " + tiles.map((t) => t.className));
         if (!rows[1].children[4].textContent.includes("AP-1") || !rows[1].children[4].textContent.includes("ether1")) errors.push("porty: protější port " + rows[1].children[4].textContent);

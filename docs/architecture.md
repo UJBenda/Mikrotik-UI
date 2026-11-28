@@ -1857,3 +1857,15 @@ Návrh nese `ipv6: {mode: off|auto|static, address, gateway}`; výchozí je `off
 zařízení; `static` → adresa na rozhraní správy `vlan<id>-mgmt` s `advertise=no`, volitelně výchozí trasa, RA se
 ignorují; link-local brána dostane `%rozhraní`). Příkazy jdou přes `on-error`, aby selhání IPv6 neshodilo ohlášení
 controlleru. Týká se jen switche samotného, ne provozu IPv6 mezi porty.
+
+## Porty: jedno místo, cestování v čase, provoz klienta na portu
+
+- Záložka Zařízení → „Porty switchů“ je zrušená (duplikovala sekci Porty). S ní odešla hromadná úprava portů napříč
+  switchi a karta LACP/MLAG; hromadná úprava v rámci jednoho zařízení zůstává v detailu zařízení → Porty.
+- **Cestování v čase** v sekci Porty: klik nebo tažení po časové ose nastaví čas, `GET …/sites/{id}/ports/at?t=`
+  (`porthistory.at`) vrátí, co bylo tehdy jinak. Historie portů jsou změny (`port_event`: old → new), ne snímky:
+  hodnota v čase T je `old` první změny po T, jinak dnešní hodnota. Klienti na portech se berou z `client_session`
+  a `client_move` (`timemachine.sessions_at`). Spojení mezi spravovanými zařízeními a chyby historii nemají –
+  zůstávají dnešní / prázdné a rozhraní to říká. Osa je nově i pro celou lokalitu, ne jen pro jedno zařízení.
+- **Klient na portu**: popisek i detail portu předávají kartě klienta místo připojení (zařízení, port, počet klientů
+  na portu), takže záložka Provoz kreslí provoz jeho portu; dřív zůstávala prázdná.

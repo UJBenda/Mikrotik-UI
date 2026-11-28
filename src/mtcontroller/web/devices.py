@@ -504,6 +504,31 @@ async def ports_bulk(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_ports_at(request: Request, p: Principal, tid: str) -> Response:
+    """Stav portů lokality v minulosti (?t=ISO čas): co bylo tehdy jinak než teď + kdo byl na kterém portu."""
+    from datetime import datetime, timedelta, timezone
+
+    from .. import porthistory
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    try:
+        when = datetime.fromisoformat(str(request.query_params.get("t") or "").replace("Z", "+00:00"))
+    except ValueError:
+        raise ServiceError("t musí být čas ve formátu ISO 8601")
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    when = max(min(when, now), now - timedelta(days=90))
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return porthistory.at(tx, sid, when)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def site_ports(request: Request, p: Principal, tid: str) -> Response:
     from .. import porttools
 
@@ -2427,6 +2452,7 @@ def routes() -> list[Route]:
         Route(T + "/ports/bulk", ports_bulk, methods=["POST"]),
         Route(T + "/mlag", mlag_create, methods=["POST"]),
         Route(s + "/ports", site_ports, methods=["GET"]),
+        Route(s + "/ports/at", site_ports_at, methods=["GET"]),
         Route(s + "/wifi/rogue", site_rogue, methods=["GET", "POST"]),
         Route(s + "/wifi/optimize", site_wifi_optimize, methods=["GET", "POST"]),
         Route(s + "/maintenance", site_maintenance, methods=["GET", "POST"]),

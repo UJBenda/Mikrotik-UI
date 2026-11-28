@@ -2580,8 +2580,7 @@ const SUBTABS = {
   dash: [["dash", null, null, () => loadDash()]],
   map: [["infra", "infra-btn", "infra-wrap", () => loadInfra()], ["topo", "topo-btn", "topo-wrap", () => loadTopology()],
         ["stp", "stp-btn", "stp-wrap", () => loadStp()]],
-  devices: [["list", "devlist-btn", "devlist-wrap", () => loadDevices()], ["sports", "sports-btn", "sports-wrap", () => loadSitePorts()],
-            ["unm", "unm-btn", "unm-wrap", () => loadUnm()], ["prep", "prep-btn", "prep-wrap", () => loadPrep()]],
+  devices: [["list", "devlist-btn", "devlist-wrap", () => loadDevices()], ["unm", "unm-btn", "unm-wrap", () => loadUnm()], ["prep", "prep-btn", "prep-wrap", () => loadPrep()]],
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
   ports: [["ports", null, null, () => loadPortMap()]],
@@ -3887,7 +3886,7 @@ const GS_PLACES = [
   [__("Internet: linky, dostupnost, porty brány"), __("Nastavení"), "internet wan linka zaloha poskytovatel isp brana porty", "settings", "inet"],
   [__("Přehled: internet, odezva, nejvytíženější AP a klienti"), __("Přehled"), "prehled internet wan odezva ztratovost dostupnost linka dashboard", "dash", null],
   [__("Seznam zařízení"), __("Zařízení"), "zarizeni adopce pridat switch ap devices adopt", "devices", "list"],
-  [__("Porty všech switchů"), __("Zařízení"), "porty poe vlan ports", "devices", "sports"],
+  [__("Porty všech switchů"), __("Porty"), "porty poe vlan ports", "ports"],
   [__("Porty: schéma, VLAN, provoz"), __("Porty"), "porty port poe vlan rychlost linka schema ports speed stats provoz", "ports", null],
   [__("Bezdrátové spoje: signál, ztrátovost, anomálie"), __("Spoje"), "spoje spoj ptp link signal ztratovost odezva ruseni bezdratovy wireless 60ghz", "links", "links"],
   [__("Nespravované switche a hlídané úseky"), __("Zařízení"), "nespravovany switch hub cizi usek ping d-link ubnt unmanaged", "devices", "unm"],
@@ -5467,123 +5466,11 @@ $("upg-start").addEventListener("click", async () => {
 
 let infraData = null;
 
-// --- porty lokality: hromadná úprava napříč switchi, profily, MLAG -----------------------------
-
-let spData = null;
-const spPick = new Set();  // "deviceId|port"
+// --- profily portů (Nastavení → Profily) -----------------------------------------------------------
 
 async function loadProfiles() {
   try { profCache = await api("GET", `/tenants/${tenantId}/port-profiles`); } catch (e) { return msg(e.message, true); }
   drawProfiles();
-}
-
-async function loadSitePorts() {
-  try { spData = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/ports`); } catch (e) { return msg(e.message, true); }
-  profCache = spData.profiles;
-  spPick.clear();
-  drawSitePorts();
-  drawMlag();
-}
-
-function spRows() {
-  const q = $("sp-filter").value.trim().toLowerCase();
-  const out = [];
-  for (const d of (spData && spData.devices) || []) {
-    for (const p of d.ports) {
-      if ($("sp-poe").checked && !p.poe) continue;
-      if ($("sp-up").checked && !p.running) continue;
-      const hay = [d.device, p.port, p.comment, p.neighbor, p.profile, p.pvid, (p.tagged || []).join(","), p.bond].join(" ").toLowerCase();
-      if (q && !hay.includes(q)) continue;
-      out.push([d, p]);
-    }
-  }
-  return out;
-}
-
-function drawSitePorts() {
-  const tb = $("sp-body"); tb.textContent = "";
-  const rows = spRows();
-  for (const [d, p] of rows) {
-    const key = `${d.device_id}|${p.port}`;
-    const tr = el("tr", null, spPick.has(key) ? "selected" : "");
-    const cb = el("input"); cb.type = "checkbox"; cb.checked = spPick.has(key);
-    cb.disabled = !!p.bond;
-    cb.title = p.bond ? __`port je v bondu ${p.bond}` : "";
-    cb.addEventListener("change", () => { if (cb.checked) spPick.add(key); else spPick.delete(key); tr.className = cb.checked ? "selected" : ""; drawSpSel(); });
-    const c0 = el("td"); c0.appendChild(cb); tr.appendChild(c0);
-    const dev = el("td", d.device + (d.online ? "" : __(" (offline)")), d.online ? "" : "muted");
-    tr.append(dev, el("td", p.port, "mono"), el("td", p.comment || "", "muted"), el("td", p.neighbor || ""));
-    tr.appendChild(el("td", p.poe ? (p.poe === "off" ? __("vyp.") : __("zap.")) + (p.watchdog ? __(" · hlídač") : "") : "–", p.poe ? "" : "muted"));
-    tr.append(el("td", p.pvid ?? "–"), el("td", (p.tagged || []).join(", ") || "–"));
-    tr.appendChild(el("td", p.bond ? `bond ${p.bond}` : p.profile || "–", p.profile || p.bond ? "" : "muted"));
-    const stt = p.disabled ? __("vypnutý") : p.running ? __("linka") : __("bez linky");
-    tr.appendChild(el("td", stt + (p.lock ? " · 🔒" : ""), p.running ? "" : "muted"));
-    tr.addEventListener("dblclick", () => openDetail(d.device_id));
-    tb.appendChild(tr);
-  }
-  if (!rows.length) { const tr = el("tr"); const td = el("td", __("Žádné porty (spravované switche s inventurou)"), "muted"); td.colSpan = 10; tr.appendChild(td); tb.appendChild(tr); }
-  $("sp-all").checked = rows.length > 0 && rows.filter(([, p]) => !p.bond).every(([d, p]) => spPick.has(`${d.device_id}|${p.port}`));
-  drawSpSel();
-}
-
-$("sp-filter").addEventListener("input", () => { if (spData) drawSitePorts(); });
-$("sp-poe").addEventListener("change", () => { if (spData) drawSitePorts(); });
-$("sp-up").addEventListener("change", () => { if (spData) drawSitePorts(); });
-$("sp-all").addEventListener("change", () => {
-  for (const [d, p] of spRows()) { if (p.bond) continue; const k = `${d.device_id}|${p.port}`; if ($("sp-all").checked) spPick.add(k); else spPick.delete(k); }
-  drawSitePorts();
-});
-
-function spTargets() {
-  const by = {};
-  for (const k of spPick) { const [did, port] = k.split("|"); (by[did] = by[did] || []).push(port); }
-  return Object.entries(by).map(([device_id, ports]) => ({ device_id, ports }));
-}
-
-function drawSpSel() {
-  const box = $("sp-sel"); box.textContent = "";
-  box.hidden = !spPick.size;
-  if (!spPick.size) return;
-  const t = spTargets();
-  const head = el("div", null, "ps-head");
-  head.appendChild(el("b", __`Vybráno ${nPorts(spPick.size)} na ${nSwitches(t.length)}`));
-  const x = el("button", __("Zrušit výběr"), "small secondary"); x.type = "button"; x.onclick = () => { spPick.clear(); drawSitePorts(); };
-  head.appendChild(x);
-  box.appendChild(head);
-  const bar = el("div", null, "ps-bar");
-  const sel = el("select"); sel.setAttribute("aria-label", __("Profil"));
-  const o0 = el("option", __("— profil —")); o0.value = ""; sel.appendChild(o0);
-  for (const pf of profCache || []) { const o = el("option", pf.name); o.value = String(pf.id); sel.appendChild(o); }
-  const go = el("button", __("Použít profil"), "small"); go.type = "button";
-  go.onclick = () => { if (!sel.value) return msg(__("Vyber profil"), true); spBulk({ profile_id: Number(sel.value) }); };
-  bar.append(sel, go);
-  const b = (label, desired) => { const x2 = el("button", label, "small secondary"); x2.type = "button"; x2.onclick = () => spBulk({ desired }); bar.appendChild(x2); };
-  b(__("PoE zapnout"), { poe: "auto-on" }); b(__("PoE vypnout"), { poe: "off" }); b(__("Porty vypnout"), { disabled: true }); b(__("Porty zapnout"), { disabled: false });
-  const pv = el("input"); pv.type = "number"; pv.min = 1; pv.max = 4094; pv.placeholder = "PVID"; pv.style.width = "80px";
-  const pvb = el("button", __("Nastavit native VLAN"), "small secondary"); pvb.type = "button";
-  pvb.onclick = () => { if (!pv.value) return; spBulk({ desired: { pvid: Number(pv.value) } }); };
-  bar.append(pv, pvb);
-  const plan = el("label", null, "check"); const pc = el("input"); pc.type = "checkbox"; pc.id = "sp-onlyplan";
-  plan.append(pc, document.createTextNode(__(" jen uložit jako plán")));
-  bar.appendChild(plan);
-  box.appendChild(bar);
-}
-
-async function spBulk(body) {
-  const apply = !($("sp-onlyplan") && $("sp-onlyplan").checked);
-  const t = spTargets();
-  if (!(await ask(__`${apply ? __("Použít") : __("Připravit plán")} na ${nPorts(spPick.size)} (${nSw(t.length)})? ` +
-                  __("Na každém switchi jeden plán s automatickým návratem.")))) return;
-  try {
-    const r = await api("POST", `/tenants/${tenantId}/ports/bulk`, { targets: t, ...body, apply });
-    let ok = 0;
-    for (const x of r.results) {
-      const dn = ((spData.devices || []).find((d) => d.device_id === x.device_id) || {}).device || "switch";
-      if (x.error) msg(`${dn}: ${x.error}`, true); else { ok++; for (const w of x.warnings || []) msg(`${dn}: ${w}`, true); showApply(x.apply); }
-    }
-    if (ok) msg(apply ? __`Odesláno na ${nSw(ok)} – změny se do 5 min samy vrátí, když se switch neozve` : __`Uloženo ${ok} plánů ke schválení`);
-    loadPlans(); setTimeout(loadSitePorts, 1500);
-  } catch (e) { msg(e.message, true); }
 }
 
 function drawProfiles() {
@@ -5648,71 +5535,6 @@ function profileForm(pf) {
   box.appendChild(f);
   name.focus();
 }
-
-function drawMlag() {
-  const box = $("sp-mlag"); box.textContent = "";
-  box.appendChild(el("h3", "LACP a MLAG"));
-  const bonds = [];
-  for (const d of (spData && spData.devices) || []) for (const b of d.bonds || []) bonds.push([d, b]);
-  if (bonds.length) {
-    const ul = el("ul", null, "plain");
-    for (const [d, b] of bonds) {
-      const li = el("li", `${d.device}: ${b.name} (${b.slaves.join(", ")})${b.mlag_id ? ` · MLAG ${b.mlag_id}` : ""}${b.running ? "" : __(" · neběží")}`);
-      if (b.mtc) {
-        const rm = el("button", __("Zrušit"), "small secondary"); rm.type = "button";
-        rm.onclick = async () => {
-          if (!(await ask(__`Zrušit bond ${b.name} na ${d.device}? Porty se vrátí do bridge s nastavením bondu. Vypni LACP i na protistraně.`))) return;
-          try { const r = await api("POST", `/tenants/${tenantId}/devices/${d.device_id}/bonds`, { kind: "bond_remove", name: b.name, apply: true });
-            msg(__`Odesláno: ${r.summary}`); loadPlans(); } catch (e) { msg(e.message, true); }
-        };
-        li.append(" ", rm);
-      }
-      ul.appendChild(li);
-    }
-    box.appendChild(ul);
-  } else box.appendChild(el("p", __("Žádné bondy. LACP vytvoříš výběrem portů v detailu switche (Vybrat více portů → LACP)."), "muted small"));
-  const sw = ((spData && spData.devices) || []).filter((d) => d.ports.length);
-  if (sw.length < 2) return;
-  box.appendChild(el("h4", __("MLAG mezi dvěma switchi")));
-  box.appendChild(el("p", __("Klient (server, switch) připojený do obou switchů jedním LACP bondem. Peer port = přímé propojení switchů. Vytvoří dva plány (A primární); aplikuj je v Aktivitě → Změny. Ověř v labu."), "muted small"));
-  const f = el("form", null, "pe-grid");
-  const side = (label) => {
-    const wrap = el("div", null, "mlag-side");
-    wrap.appendChild(el("b", label));
-    const dsel = el("select"); for (const d of sw) { const o = el("option", d.device); o.value = d.device_id; dsel.appendChild(o); }
-    const peer = el("select"), mem = el("input");
-    mem.placeholder = __("porty ke klientovi, např. ether10");
-    const fill = () => { peer.textContent = ""; const d = sw.find((x) => x.device_id === dsel.value); for (const p of d.ports) { const o = el("option", p.port); o.value = p.port; peer.appendChild(o); } };
-    dsel.addEventListener("change", fill); fill();
-    const l1 = el("label", null, "pe-field"); l1.append(el("span", "Switch"), dsel);
-    const l2 = el("label", null, "pe-field"); l2.append(el("span", __("Peer port")), peer);
-    const l3 = el("label", null, "pe-field"); l3.append(el("span", __("Porty ke klientovi")), mem);
-    wrap.append(l1, l2, l3);
-    f.appendChild(wrap);
-    return { dsel, peer, mem };
-  };
-  const A = side(__("Switch A (primární)")), B = side(__("Switch B"));
-  if (sw[1]) { B.dsel.value = sw[1].device_id; B.dsel.dispatchEvent(new Event("change")); }
-  const idl = el("label", null, "pe-field"); const mid = el("input"); mid.type = "number"; mid.min = 1; mid.value = 10;
-  idl.append(el("span", "mlag-id"), mid); f.appendChild(idl);
-  const go = el("button", __("Připravit plány MLAG"), "small"); f.appendChild(go);
-  f.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const ports = (x) => x.mem.value.split(/[ ,;]+/).filter(Boolean);
-    const body = {
-      a: { device_id: A.dsel.value, peer_port: A.peer.value, members: [{ ports: ports(A), mlag_id: Number(mid.value) }] },
-      b: { device_id: B.dsel.value, peer_port: B.peer.value, members: [{ ports: ports(B), mlag_id: Number(mid.value) }] },
-    };
-    try {
-      const r = await api("POST", `/tenants/${tenantId}/mlag`, body);
-      msg(__`Plány MLAG připravené (${r.plans.length}) – schval je v Aktivitě → Změny, nejdřív A, pak B`);
-      for (const p of r.plans) for (const w of p.warnings || []) msg(w, true);
-      loadPlans();
-    } catch (e) { msg(e.message, true); }
-  });
-  box.appendChild(f);
-}
-
 
 // --- zálohy zařízení: které zálohovat, společná pravidla zákazníka, verze a porovnání ----------------------
 let dbk = null;
@@ -6222,7 +6044,8 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 }
 
 // --- sekce Porty: schéma portů s připojenými zařízeními, filtry, přehled VLAN a provoz -------------------------
-const pm = { data: null, dev: "", f: {}, sel: null, chartFor: null, tl: null, tlFor: null, tlHours: 24 };
+// live = poslední stav ze serveru; data = co se kreslí (live, nebo stav v minulosti podle at)
+const pm = { data: null, live: null, at: null, dev: "", f: {}, sel: null, chartFor: null, tl: null, tlFor: null, tlHours: 24, tlScale: null };
 const pmOpt = () => { prefs.pm = prefs.pm || { diagram: true, conn: true, vlan: false, stats: false }; if (prefs.pm.tl === undefined) prefs.pm.tl = true; return prefs.pm; };
 function pmSpeed(p) {
   if (p.disabled) return "off";
@@ -6277,7 +6100,10 @@ function pmWhat(p) {
 
 // popisek u dlaždice portu: ikonka + jméno toho, co na portu visí; klik vede na zařízení / kartu klienta,
 // najetí ukáže celé jméno, IP a MAC (jména se do 46 px nevejdou)
-function pmLabel(p, pos) {
+// klient z přehledu portů → záznam pro kartu klienta včetně místa připojení (bez něj by záložka Provoz neměla z čeho kreslit)
+const pmClient = (d, p, x) => ({ ...x, hostname: x.hostname || x.name || "", device_id: d ? d.device_id : null, device: d ? d.device : null,
+  port: p.port, port_clients: (p.clients || []).length, vlan: x.vlan || p.pvid || null });
+function pmLabel(p, pos, d) {
   const cl = p.clients || [];
   if (!p.peer && !cl.length) { const s = el("span", p.neighbor || "", "pm-lab " + pos); if (p.neighbor) s.title = __`${p.neighbor} (nespravovaný soused z LLDP/MNDP)`; return s; }
   const b = el("button", null, "pm-lab pm-who " + pos); b.type = "button";
@@ -6294,7 +6120,7 @@ function pmLabel(p, pos) {
     name = (c.name || c.mac) + (cl.length > 1 ? ` +${cl.length - 1}` : "");
     b.title = cl.slice(0, 12).map((x) => [x.name || x.hostname || x.mac, x.ip, x.mac, x.vendor].filter(Boolean).join(" · ")).join("\n") + (cl.length > 12 ? "\n…" : "");
     b.addEventListener("click", (ev) => {
-      const full = (x) => ({ ...x, hostname: x.hostname || x.name || "" });
+      const full = (x) => pmClient(d, p, x);
       if (cl.length === 1) return openClient(full(c));
       ctxMenu(ev, __`${p.port}: ${cl.length} klientů`, cl.slice(0, 20).map((x) => ({ label: (x.name || x.mac) + (x.ip ? " · " + x.ip : ""), act: () => openClient(full(x)) })));
     });
@@ -6306,14 +6132,53 @@ function pmLabel(p, pos) {
 
 async function loadPortMap() {
   if (!tenantId || !siteId()) return;
-  try { pm.data = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/ports`); } catch (e) { return msg(e.message, true); }
-  if (pm.dev && !pm.data.devices.some((d) => d.device_id === pm.dev)) pm.dev = "";
+  try { pm.live = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/ports`); } catch (e) { return msg(e.message, true); }
+  if (pm.dev && !pm.live.devices.some((d) => d.device_id === pm.dev)) pm.dev = "";
+  pmCompose();
   renderPortMap();
 }
+// --- cestování v čase: porty tak, jak vypadaly v čase vybraném na ose ------------------------------------
+// Server vrací jen to, co bylo tehdy jinak (linka, rychlost, PoE, VLAN, soused) a kdo byl tehdy na kterém portu;
+// spojení mezi spravovanými zařízeními a počty chyb historii nemají, takže zůstávají dnešní / prázdné.
+function pmCompose() {
+  const a = pm.at && pm.at.data;
+  if (!a || !pm.live) { pm.data = pm.live; return; }
+  const view = JSON.parse(JSON.stringify(pm.live));
+  for (const d of view.devices) {
+    const ov = a.ports[d.device_id] || {}, cl = a.clients[d.device_id] || {};
+    for (const p of d.ports) {
+      Object.assign(p, ov[p.port] || {});
+      p.clients = cl[p.port] || [];
+      p.health = { level: "ok", why: [] }; p.poe_w = null;
+      if (!p.running || p.disabled) { p.rate = null; p.poe_status = p.poe_status === "powered-on" ? null : p.poe_status; }
+    }
+  }
+  pm.data = view;
+}
+async function pmAtSet(ms) {
+  const t = Math.min(ms, Date.now());
+  pm.at = { t, data: pm.at && pm.at.data };
+  const mine = pm.at;
+  try {
+    const d = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/ports/at?t=${encodeURIComponent(new Date(t).toISOString())}`);
+    if (pm.at !== mine) return;          // mezitím jiný čas nebo návrat na teď
+    mine.data = d; pmCompose(); renderPortMap();
+  } catch (e) { msg(e.message, true); }
+}
+function pmAtClear() { pm.at = null; pmCompose(); renderPortMap(); }
 
 // upozornění nad schématem: porty s chybami a porty, za kterými je spravované zařízení offline
 function pmBanners() {
   const box = $("pm-banners"); box.textContent = "";
+  if (pm.at) {
+    const when = new Date(pm.at.t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+    const bar = el("div", null, "pm-past");
+    bar.append(el("b", __`Stav portů k ${when}`), el("span", pm.at.data ? __("Linka, rychlost, PoE, VLAN a připojení klienti jsou z historie. Spojení mezi zařízeními jsou dnešní, chyby se v minulosti neukazují.") : __("Načítám…")),
+      actBtn(__("Zpět na teď"), pmAtClear, "small"));
+    const since = pm.at.data && pm.at.data.since ? new Date(pm.at.data.since).getTime() : null;
+    if (since && pm.at.t < since) bar.appendChild(el("span", __`Historie portů začíná ${new Date(since).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })} – před tím je vidět dnešní stav.`, "pm-past-warn"));
+    box.appendChild(bar);
+  }
   const off = new Set(devicesCache.filter((d) => d.state === "offline").map((d) => d.id));
   const rows = [];
   for (const { d, p } of pmItems()) {
@@ -6331,22 +6196,32 @@ function pmBanners() {
 // časová osa vedle portů: události vybraného zařízení (porty, alerty, změny), shluknuté jako u mapy
 const PM_TL_H = 620;
 function pmTimeline(o) {
-  const box = $("pm-tl"), on = !!(o.tl && pm.dev);
+  const box = $("pm-tl"), on = !!o.tl;
   box.hidden = !on;
-  if (!on) return;
+  if (!on) { if (pm.at) { pm.at = null; pmCompose(); } return; }
   const key = pm.dev + "|" + pm.tlHours;
   if (pm.tlFor !== key) {
     pm.tlFor = key; pm.tl = null;
-    api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=${pm.tlHours}&cats=alert,port,change&device=${pm.dev}`)
+    api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=${pm.tlHours}&cats=alert,port,change${pm.dev ? "&device=" + pm.dev : ""}`)
       .then((d) => { if (pm.tlFor === key) { pm.tl = d; pmTimeline(pmOpt()); } }).catch(() => { /* osa zůstane prázdná */ });
   }
   segmented($("pm-tl-range"), [[6, __("6 h")], [24, __("24 h")], [168, __("7 d")]], pm.tlHours, (h) => { pm.tlHours = h; pmTimeline(pmOpt()); });
-  const ax = $("pm-tl-axis"); while (ax.children.length > 2) ax.removeChild(ax.children[ax.children.length - 1]);
+  const ax = $("pm-tl-axis"), fixed = [...ax.children].slice(0, 2);   // pruh osy a „TEĎ“ zůstávají, zbytek se kreslí znovu
+  ax.textContent = ""; for (const x of fixed) ax.appendChild(x);
   ax.style.height = PM_TL_H + "px"; $("pm-tl-pop").hidden = true;
   const d = pm.tl; $("pm-tl-sum").textContent = d ? __`${d.events.length} událostí` : "";
   if (!d) return;
   const t1 = new Date(d.until).getTime(), span = t1 - new Date(d.since).getTime();
   const y = (t) => Math.round((t1 - t) / span * (PM_TL_H - 30)) + 24;
+  pm.tlScale = { t1, span };
+  // kurzor času: klik nebo tažení po ose ukáže porty v tom okamžiku; „TEĎ“ vrací zpět
+  if (pm.at && pm.at.t >= t1 - span) {
+    const cur = el("div", null, "pm-cursor"); cur.style.top = y(pm.at.t) + "px";
+    cur.appendChild(el("span", new Date(pm.at.t).toLocaleString(LOCALE, pm.tlHours > 24 ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" })));
+    ax.appendChild(cur);
+  }
+  const nowEl = ax.children[1];
+  if (nowEl) { nowEl.className = "itl-now" + (pm.at ? " back" : ""); nowEl.textContent = pm.at ? __("← TEĎ") : __("TEĎ"); nowEl.onclick = () => { if (pm.at) pmAtClear(); }; }
   for (let i = 1; i <= 8; i++) {
     const t = t1 - span * i / 8, lab = el("div", null, "itl-tick"); lab.style.top = y(t) + "px";
     lab.textContent = new Date(t).toLocaleString(LOCALE, pm.tlHours > 24 ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
@@ -6368,6 +6243,25 @@ function pmTimeline(o) {
     });
     ax.appendChild(b);
   }
+}
+// myš na ose → čas (obrácený přepočet k y()); null mimo osu nebo bez načtené osy
+function pmAxisTime(ev) {
+  const ax = $("pm-tl-axis"), sc = pm.tlScale;
+  if (!sc || typeof ax.getBoundingClientRect !== "function") return null;
+  const yy = ev.clientY - ax.getBoundingClientRect().top;
+  return Math.round(sc.t1 - Math.max(0, Math.min(1, (yy - 24) / (PM_TL_H - 30))) * sc.span);
+}
+{
+  const ax = $("pm-tl-axis");
+  let drag = false;
+  ax.addEventListener("mousedown", (ev) => {
+    if (ev.target && ev.target.closest && (ev.target.closest(".itl-ev") || ev.target.closest(".itl-now"))) return;   // tečka události / TEĎ
+    const t = pmAxisTime(ev); if (t == null) return;
+    ev.preventDefault(); drag = true; pm.at = { t, data: pm.at && pm.at.data }; pmTimeline(pmOpt());
+  });
+  ax.addEventListener("mousemove", (ev) => { if (!drag) return; const t = pmAxisTime(ev); if (t != null) { pm.at = { t, data: pm.at && pm.at.data }; pmTimeline(pmOpt()); } });
+  const done = () => { if (!drag) return; drag = false; if (pm.at) pmAtSet(pm.at.t); };
+  ax.addEventListener("mouseup", done); ax.addEventListener("mouseleave", done);
 }
 // překreslí porty, ale nechá otevřený výpis událostí z osy
 function renderPortMapKeepPop() {
@@ -6452,7 +6346,7 @@ function renderPortMap() {
       a.addEventListener("click", (e) => { e.preventDefault(); pm.dev = d.device_id; pm.sel = null; renderPortMap(); });
       h.append(a, el("small", " " + [d.model, d.online ? "" : __("offline")].filter(Boolean).join(" · "), "muted")); box.appendChild(h);
     }
-    box.appendChild(pmGrid(d, tile(d), o.conn ? pmLabel : null));
+    box.appendChild(pmGrid(d, tile(d), o.conn ? (p, pos) => pmLabel(p, pos, d) : null));
     dg.appendChild(box);
   }
   // legenda
@@ -6539,6 +6433,20 @@ async function pmPortDetail() {
     const open = el("button", __("Upravit port"), "ux-link"); open.type = "button"; open.addEventListener("click", () => openDetail(d.device_id)); t.appendChild(open);
     box.appendChild(t);
     for (const w of pmWhy(p)) box.appendChild(el("p", "⚠ " + w, "pm-why"));
+    // kdo je na portu: karta klienta a jeho provoz (u klienta, který je na portu sám, je to provoz portu)
+    const cls = p.clients || [];
+    if (cls.length) {
+      const wrap = el("div", null, "pm-cl");
+      wrap.appendChild(el("span", cls.length === 1 ? __("Na portu:") : __`Na portu ${cls.length} klientů:`, "muted"));
+      for (const x of cls.slice(0, 8)) {
+        const row = el("span", null, "pm-cl-row"), nm = el("button", x.name || x.hostname || x.mac, "ux-link"); nm.type = "button";
+        nm.title = [x.ip, x.mac].filter(Boolean).join(" · "); nm.addEventListener("click", () => openClient(pmClient(d, p, x)));
+        const tr = actBtn(__("Provoz"), () => { openClient(pmClient(d, p, x)); loadClientTraffic(); }, "small secondary");
+        row.append(nm, el("span", x.ip || "", "muted"), tr); wrap.appendChild(row);
+      }
+      if (cls.length > 8) wrap.appendChild(el("span", __`a dalších ${cls.length - 8}`, "muted"));
+      box.appendChild(wrap);
+    }
     const kinds = Object.entries(h.kinds || {}).sort((a, b) => b[1] - a[1]);
     if (kinds.length || h.drops || h.pause || h.collision) {
       const k = el("div", null, "pm-kinds");

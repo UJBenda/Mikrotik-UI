@@ -105,6 +105,20 @@ def record_moves(tx: Tx, tenant_id: Any, site_id: Any, rows: list[dict]) -> int:
         {"t": str(tenant_id), "s": str(site_id), "rows": rows}) or 0
 
 
+def sessions_at(tx: Tx, site_id: Any, when: Any) -> list[dict]:
+    """Klienti připojení v čase `when` a místo jejich posledního přesunu před ním (zařízení, port / SSID)."""
+    p = {"s": str(site_id), "t": when}
+    return [dict(r) for r in tx.fetchall(
+        """SELECT s.mac, s.wifi, s.device AS device_name, s.port AS s_port, s.ssid AS s_ssid, s.vlan,
+                  m.device_id, m.port, m.ssid, c.ip, c.hostname
+           FROM client_session s
+           LEFT JOIN LATERAL (SELECT device_id, port, ssid FROM client_move m WHERE m.site_id = s.site_id AND m.mac = s.mac
+                              AND m.at <= %(t)s ORDER BY m.at DESC, m.id DESC LIMIT 1) m ON true
+           LEFT JOIN client c ON c.site_id = s.site_id AND c.mac = s.mac
+           WHERE s.site_id = %(s)s AND s.started_at <= %(t)s AND (s.ended_at IS NULL OR s.ended_at > %(t)s)
+           ORDER BY s.mac""", p)]
+
+
 def at(tx: Tx, site_id: Any, when: Any) -> dict | None:
     """Mapa lokality v čase `when`: poslední snímek topologie před ním + klienti, kteří tehdy byli připojení,
     na místě svého posledního přesunu. None = z té doby ještě žádný snímek není."""
@@ -118,15 +132,7 @@ def at(tx: Tx, site_id: Any, when: Any) -> dict | None:
     nodes = data.get("nodes") or []
     by_id = {n["id"]: n for n in nodes}
     by_label = {str(n.get("label")): n for n in nodes if n.get("kind") != "hub"}
-    cl = [dict(r) for r in tx.fetchall(
-        """SELECT s.mac, s.wifi, s.device AS device_name, s.port AS s_port, s.ssid AS s_ssid, s.vlan,
-                  m.device_id, m.port, m.ssid, c.ip, c.hostname
-           FROM client_session s
-           LEFT JOIN LATERAL (SELECT device_id, port, ssid FROM client_move m WHERE m.site_id = s.site_id AND m.mac = s.mac
-                              AND m.at <= %(t)s ORDER BY m.at DESC, m.id DESC LIMIT 1) m ON true
-           LEFT JOIN client c ON c.site_id = s.site_id AND c.mac = s.mac
-           WHERE s.site_id = %(s)s AND s.started_at <= %(t)s AND (s.ended_at IS NULL OR s.ended_at > %(t)s)
-           ORDER BY s.mac""", p)]
+    cl = sessions_at(tx, site_id, when)
     for n in nodes:
         n["clients"] = []
         n.setdefault("cpu", None)

@@ -1909,7 +1909,6 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
   .auth-setup { grid-template-columns: 1fr; justify-items: center; } .auth-secret { grid-column: 1; width: 100%; } .auth-steps { width: 100%; } }
 
 /* Zařízení → Příprava: průvodce konfigurací před nasazením */
-#devs-tabs { flex-wrap: wrap; } #devs-tabs button { flex: 1 1 40%; }
 .pw-steps .pw-new { margin-top: 6px; }
 .pw-table td, .pw-table th { height: 36px; } .pw-acts { text-align: right; white-space: nowrap; } .pw-acts button { margin-left: 6px; width: auto; }
 .pw-st.ready { color: var(--ok); } .pw-st.draft { color: var(--warn); } .pw-st.deployed { color: var(--muted); }
@@ -2038,3 +2037,13 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .pw-port u { position: absolute; top: -7px; left: -5px; z-index: 2; padding: 2px 3px; border-radius: 5px; background: var(--text); color: var(--card); font: 700 8px/1 inherit; text-decoration: none; }
 .pw-prow { padding-top: 2px; }
 .pw-bondh { padding: 6px 10px; border-radius: 8px; background: var(--accent-weak); font-size: 12px; font-weight: 600; }
+
+/* správce portů: cestování v čase */
+.pm-tl-axis { cursor: ns-resize; }
+.pm-cursor { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid var(--accent); z-index: 3; pointer-events: none; }
+.pm-cursor span { position: absolute; left: 4px; top: -11px; padding: 2px 8px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.itl-now.back { cursor: pointer; color: var(--accent); font-weight: 700; }
+.pm-past { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; padding: 8px 12px; border-radius: 10px; background: var(--accent-weak); border: 1px solid var(--accent); font-size: 13px; }
+.pm-past button { width: auto; margin-left: auto; } .pm-past-warn { flex-basis: 100%; color: var(--warn); }
+.pm-cl { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; margin: 6px 0; font-size: 13px; }
+.pm-cl-row { display: inline-flex; align-items: center; gap: 8px; } .pm-cl-row button.small { width: auto; }
