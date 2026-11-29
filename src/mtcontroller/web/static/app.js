@@ -566,6 +566,10 @@ function alertReactions(a) {
     ext_signal: [__("Signál spoje je horší, než má na tu vzdálenost a výkon být – nejčastěji namíření nebo překážka ve výhledu."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
     ext_channel: [__("Dva spoje v lokalitě vysílají na překrývajících se kanálech a ruší se – přelaď jeden z nich v airOS."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
     ext_firmware: [__("Konce spoje mají různý firmware – sjednoť ho v airOS."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
+    stp_protocol: [__("Switche v lokalitě nemají stejný protokol STP. Sjednoť protocol-mode na bridge všech switchů."), [actBtn(__("STP v mapě"), () => openSub("map", "stp"), "small")]],
+    mstp_region: [__("MSTP funguje jako jeden celek jen mezi switchi se stejným jménem regionu, revizí a přiřazením VLAN k instancím. Switch s jiným nebo prázdným jménem je pro ostatní cizí region."), [actBtn(__("STP v mapě"), () => openSub("map", "stp"), "small")]],
+    mstp_revision: [__("Revize MSTP regionu musí být na všech switchích stejná, jinak se chovají jako různé regiony."), [actBtn(__("STP v mapě"), () => openSub("map", "stp"), "small")]],
+    stp_cost_mode: [__("Některé switche počítají cenu portu krátkým způsobem (short) a jiné dlouhým (long). Ceny cest pak nejsou srovnatelné. Sjednoť port-cost-mode na bridge všech switchů."), [actBtn(__("STP v mapě"), () => openSub("map", "stp"), "small")]],
     ext_value: [__("Hodnota čtená přes SNMP je mimo meze nastavené v šabloně."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
     ext_memory: [__("Cizímu zařízení dochází paměť – pomůže restart v jeho rozhraní."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
     unmanaged_switch: [__("Na portu přibylo zařízení, které větví síť a controller ho nespravuje. Pokud o něm víš, schval ho – přestane se hlásit."), [actBtn(__("Nespravované switche"), () => openSub("devices", "unm"), "small")]],
@@ -1235,6 +1239,7 @@ const ALERT_KIND = {
   change_rolled_back: __("Změna vrácena"), change_unconfirmed: __("Nepotvrzená změna"), dhcp_pool_full: __("Plný DHCP rozsah"), security_exposed: __("Bezpečnostní nález"),
   ext_down: __("Cizí zařízení neodpovídá"), ext_link_down: __("Cizí spoj je dole"), ext_signal: __("Signál pod očekávaným"), ext_channel: __("Spoje na stejném kanálu"),
   ext_firmware: __("Různý firmware na spoji"), ext_memory: __("Málo paměti v cizím zařízení"), ext_value: __("Hodnota mimo meze"),
+  stp_protocol: __("Různý protokol STP"), mstp_region: __("MSTP: různé jméno regionu"), mstp_revision: __("MSTP: různá revize regionu"), stp_cost_mode: __("STP: různé počítání ceny portu"),
   ntp_unsynced: __("Čas není synchronizován"), rogue_dhcp: __("Cizí DHCP server"), rogue_ap: __("Cizí AP"), upgrade_failed: __("Aktualizace selhala"), anomaly: __("Neobvyklé hodnoty"),
 };
 const alertKind = (k) => ALERT_KIND[k] || String(k).replace(/_/g, " ");
@@ -5936,6 +5941,7 @@ function extFormRender() {
       const s = f.summary, ok = el("div", null, "ext-box ok");
       ok.append(el("strong", "✓ " + __("Zařízení odpovídá")), el("br"), document.createTextNode([s.name || "?", s.ports ? __`${s.ports_up} z ${s.ports} portů aktivních` : null, s.uptime != null ? __`běží ${fmtUptime(s.uptime)}` : null].filter(Boolean).join(" · ")));
       if (s.descr) ok.append(el("br"), el("span", s.descr, "ext-hint"));
+      if (f.switched) ok.append(el("br"), el("strong", f.switched === "1" ? __("Odpovídá jen na SNMP v1 – verze přepnuta.") : __("Odpovídá jen na SNMP v2c – verze přepnuta.")));
       for (const v of s.values || []) ok.append(el("br"), document.createTextNode(`${v.label}: ${v.state === "missing" ? __("zařízení nevrací") : extVal(v)}`));
       if (!f.template) ok.append(el("br"), el("span", __("Žádná šablona na tohle zařízení nesedí – vyber ji ručně, nebo ji nech založit v Systém → Šablony SNMP."), "wl-bad"));
       body.appendChild(ok);
@@ -5984,7 +5990,12 @@ async function extFormGo() {
   f.busy = true; extFormRender();
   try {
     if (snmp && f.dev) { await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, { password: f.password || null, snmp_version: Number(f.version), template_id: f.template }); extClose(); msg(__("Přístup uložen.")); return loadExt(); }
-    else if (snmp && f.step < 2) { const r = await api("POST", extBase() + "/probe", cred); f.summary = r.summary; if (!f.template && r.template) f.template = r.template; f.step = 2; }
+    else if (snmp && f.step < 2) {
+      const r = await api("POST", extBase() + "/probe", cred); f.summary = r.summary; if (!f.template && r.template) f.template = r.template;
+      // zařízení odpovědělo jen na druhou verzi (SwOS a airOS umí jen v1): přepnout a říct to
+      f.switched = r.snmp_version && String(r.snmp_version) !== f.version ? String(r.snmp_version) : null; if (f.switched) f.version = f.switched;
+      f.step = 2;
+    }
     else if (f.dev) {
       if (f.step === 0) { const r = await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, {}); f.fp = r.fingerprint; f.fpText = r.fingerprint_pretty; f.changed = !!r.changed; f.step = 1; }
       else { await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, { fingerprint: f.fp, username: f.username, password: f.password || null }); extClose(); msg(__("Přístup uložen.")); return loadExt(); }
@@ -8104,9 +8115,16 @@ function renderStp(s) {
   const ul = $("stp-warn"); ul.textContent = "";
   for (const x of s.warnings) ul.appendChild(el("li", x.text, "sev-" + (x.severity === "info" ? "info" : "warning")));
   const tb = $("stp-bridges"); tb.textContent = "";
+  // co musí být všude stejné: hodnota, kterou má menšina switchů, je zvýrazněná
+  const act = s.bridges.filter((b) => b.protocol !== "none");
+  const usual = (get, rows) => { const n = new Map(); for (const b of rows) { const v = get(b); n.set(v, (n.get(v) || 0) + 1); } return [...n.entries()].sort((x, y) => y[1] - x[1]).map((x) => x[0])[0]; };
+  const region = (b) => b.protocol === "mstp" ? `${b.region || __("nenastaveno")} · rev ${b.revision}` : "";
+  const uProto = usual((b) => b.protocol, act), uRegion = usual(region, act.filter((b) => b.protocol === "mstp")), uCost = usual((b) => b.cost_mode, act.filter((b) => b.cost_mode));
   for (const b of s.bridges) {
-    const tr = el("tr");
-    tr.append(el("td", b.device || "?"), el("td", b.bridge), el("td", b.protocol, b.protocol === "none" ? "muted" : ""),
+    const tr = el("tr"), on = b.protocol !== "none";
+    tr.append(el("td", b.device || "?"), el("td", b.bridge), el("td", b.protocol, !on ? "muted" : b.protocol !== uProto ? "warn" : ""),
+              el("td", region(b) || "–", b.protocol !== "mstp" ? "muted" : region(b) !== uRegion ? "warn" : ""),
+              el("td", b.cost_mode || "–", !on || !b.cost_mode ? "muted" : b.cost_mode !== uCost ? "warn" : ""),
               el("td", b.root ? __("ano") : (b.root_device || b.root_id || "–")), el("td", b.root_port || "–"),
               el("td", b.root_path_cost != null ? String(b.root_path_cost) : "–"), el("td", b.managed_links.join(", ")));
     tb.appendChild(tr);

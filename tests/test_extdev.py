@@ -451,6 +451,11 @@ def test_snmp_devices_templates_and_api(monkeypatch):
         assert [v["label"] for v in r.json()["summary"]["values"]] == ["Frekvence", "Volná paměť", "GPS"]
         assert c.post(base + "/probe", json_body={**body, "password": "spatna"}).status_code == 400
         assert c.post(base + "/probe", json_body={**body, "snmp_version": 3}).status_code == 400
+        # zařízení umí jen v1 (jako SwOS a airOS), ve formuláři zůstalo v2c: zkouška to zjistí a vrátí verzi, na kterou odpovídá
+        r = c.post(base + "/probe", json_body={**body, "snmp_version": 2})
+        assert r.status_code == 200 and r.json()["snmp_version"] == 1 and r.json()["summary"]["name"] == "Statek-CL", r.text
+        r = c.post(base + "/probe", json_body={**body, "password": "spatna", "snmp_version": 2})
+        assert r.status_code == 400 and "na v1 ani v2c" in r.text
 
         # 3) přidání: šablona je povinná; community jen zabalená; adresa bez portu 161
         assert c.post(base, json_body=body).status_code == 400

@@ -42,7 +42,7 @@ SLOW = frozenset({
     "dhcp_options", "dhcp_networks", "ip_pools", "dhcp_relays", "dhcp_alerts", "ip_services", "users", "mac_server",
     "mac_winbox", "neighbor_discovery", "dns", "snmp", "socks", "proxy", "bw_server", "romon", "upnp", "smb", "ssh",
     "fw_filter", "fw_nat", "fw_admin", "fw_addrlists", "if_lists", "if_list_members", "scripts", "wifi_prov",
-    "wifi_capsman", "wifi_cap"})
+    "wifi_capsman", "wifi_cap", "bridge_cost"})
 
 SECTIONS: list[Section] = [
     Section("identity", "/system/identity"),
@@ -70,6 +70,9 @@ SECTIONS: list[Section] = [
     Section("bridges", "/interface/bridge",
             "name,vlan-filtering,protocol-mode,pvid,frame-types,ingress-filtering,disabled,comment,priority,"
             "dhcp-snooping,add-dhcp-option82,igmp-snooping,mtu,mlag-peer-port,mlag-priority,region-name,region-revision"),
+    # způsob počítání ceny portu (short/long, RouterOS 7.13+) – zvlášť, ať starší verze kvůli neznámému poli
+    # nepřijdou o celou sekci `bridges`; musí být na všech switchích lokality stejný
+    Section("bridge_cost", "/interface/bridge", "name,port-cost-mode"),
     Section("bridge_ports", "/interface/bridge/port",
             "bridge,interface,pvid,frame-types,ingress-filtering,hw,disabled,inactive,dynamic,comment,edge,trusted,learn"),
     Section("bridge_vlans", "/interface/bridge/vlan",

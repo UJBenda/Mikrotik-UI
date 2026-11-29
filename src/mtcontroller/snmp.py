@@ -240,6 +240,50 @@ class Snmp:
                 raise SnmpError(f"zařízení vrátilo chybu SNMP: {ERRORS.get(err, err)}")
         return out
 
+    def table(self, columns: dict[str, str], limit: int = 256, chunk: int = 8) -> dict[str, dict[str, Any]]:
+        """Tabulka po řádcích: {index řádku: {klíč sloupce: hodnota}} pro sloupce `columns` (klíč → OID sloupce).
+
+        Na jeden dotaz se ptá na několik sloupců najednou (GETNEXT, u v2c GETBULK) – proti procházení sloupec po
+        sloupci je to u malých zařízení řádově méně paketů. Sloupec, který zařízení nemá, se prostě vynechá."""
+        out: dict[str, dict[str, Any]] = {}
+        items = [(k, clean_oid(o)) for k, o in columns.items()]
+        for at in range(0, len(items), chunk):
+            active = [[k, base, base] for k, base in items[at:at + chunk]]       # [klíč, sloupec, poslední OID]
+            guard = 0
+            while active and guard < limit + 8:
+                guard += 1
+                if self.version == 1:
+                    err, idx, binds = self._ask(GETNEXT, [a[2] for a in active])
+                else:
+                    err, idx, binds = self._ask(GETBULK, [a[2] for a in active], 0, 10)
+                if err == 2:
+                    # v1: sloupec (nebo vše za ním) neexistuje – vyřadit ten, na který chyba ukazuje, jinak skončit
+                    if 1 <= idx <= len(active):
+                        active.pop(idx - 1)
+                        continue
+                    break
+                if err:
+                    raise SnmpError(f"zařízení vrátilo chybu SNMP: {ERRORS.get(err, err)}")
+                if not binds:
+                    break
+                n, done, moved = len(active), set(), False
+                for j, (oid, v) in enumerate(binds):
+                    a = active[j % n]
+                    if a[0] in done:
+                        continue
+                    if v is END or not under(oid, a[1]) or _key(oid) <= _key(a[2]):
+                        done.add(a[0])
+                        continue
+                    row = oid[len(a[1]) + 1:]
+                    if len(out) < limit or row in out:
+                        out.setdefault(row, {})[a[0]] = v
+                    a[2] = oid
+                    moved = True
+                active = [a for a in active if a[0] not in done]
+                if not moved:
+                    break
+        return out
+
     def walk(self, base: str, limit: int = 1024) -> list[tuple[str, Any]]:
         """Podstrom `base` (jeden sloupec tabulky): [(oid, hodnota)]; nejvýš `limit` řádků."""
         base = clean_oid(base)

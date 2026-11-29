@@ -65,6 +65,10 @@ class AuthFailed(ExtError):
     pass
 
 
+class NoAnswer(ExtError):
+    """Zařízení na dotaz vůbec neodpovědělo (u SNMP: špatná community, verze, nebo filtr)."""
+
+
 # --- adresa a TLS ---------------------------------------------------------------------------------------------
 
 
@@ -276,7 +280,7 @@ _IFX_COLS = {"name": 1, "in_hc": 6, "out_hc": 10, "high_speed": 15, "alias": 18}
 
 def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | None, timeout: float = 2.0) -> dict:
     """Přečte systémové údaje, podle šablony porty (IF-MIB) a hodnoty. Vrací syrová data pro `normalize_snmp`."""
-    c = snmp.Snmp(host, port, community, version, timeout=timeout)
+    c = snmp.Snmp(host, port, community, version, timeout=timeout, retries=2)
     try:
         sysv = c.get([f"{_SYS}.{i}.0" for i in (1, 2, 3, 4, 5, 6)])
         if not sysv:
@@ -288,12 +292,13 @@ def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | No
             # ifXTable i přes v1: norma tam 64bitová počítadla nepřipouští, ale např. SwOS je vrací – kdo je nemá,
             # odpoví prázdně a použijí se 32bitová
             for base, cols in ((_IF, _IF_COLS), (_IFX, _IFX_COLS)):
-                for key, col in cols.items():
-                    for oid, v in c.walk(f"{base}.{col}", MAX_IFS):
-                        out["ifs"].setdefault(oid.rsplit(".", 1)[1], {})[key] = v
+                for idx, row in c.table({k: f"{base}.{col}" for k, col in cols.items()}, MAX_IFS).items():
+                    out["ifs"].setdefault(idx, {}).update(row)
         if tpl and tpl["items"]:
             out["values"] = c.get([it["oid"] for it in tpl["items"]])
         return out
+    except snmp.Timeout as e:
+        raise NoAnswer(str(e)) from None
     except snmp.SnmpError as e:
         raise ExtError(str(e)) from None
     finally:
@@ -413,15 +418,22 @@ def probe_snmp(db: Database, address: Any, community: Any, version: Any, templat
     host, port = parse_address(address, PORTS["snmp"])
     tpls = snmptpl.listing(db)
     tpl = _template(db, template_id) if template_id else None
+    try:
+        bare = normalize_snmp(snmp_read(host, port, comm, ver, None), None)
+    except NoAnswer:
+        # Bez odpovědi bývá jen jiná verze: část zařízení (SwOS, airOS) umí jen v1, jiná jen v2c. Zkusit druhou.
+        other = 1 if ver == 2 else 2
+        try:
+            bare = normalize_snmp(snmp_read(host, port, comm, other, None), None)
+        except NoAnswer:
+            raise NoAnswer("zařízení na SNMP neodpovídá na v1 ani v2c – zkontroluj community, jestli je SNMP zapnuté "
+                           "a jestli ho firewall pustí z adresy controlleru") from None
+        ver = other
     if tpl is None:
-        d = normalize_snmp(snmp_read(host, port, comm, ver, None), None)
-        sug = snmptpl.suggest(tpls, d["object_id"])
+        sug = snmptpl.suggest(tpls, bare["object_id"])
         tpl = next((t for t in tpls if t["id"] == sug), None)
-        if tpl:
-            d = normalize_snmp(snmp_read(host, port, comm, ver, tpl), tpl)
-    else:
-        d = normalize_snmp(snmp_read(host, port, comm, ver, tpl), tpl)
-    return {"summary": _snmp_summary(d), "template": tpl["id"] if tpl else None}
+    d = normalize_snmp(snmp_read(host, port, comm, ver, tpl), tpl) if tpl else bare
+    return {"summary": _snmp_summary(d), "template": tpl["id"] if tpl else None, "snmp_version": ver}
 
 
 def probe(kind: Any, address: Any, username: Any, password: Any, fingerprint: Any = None) -> dict:

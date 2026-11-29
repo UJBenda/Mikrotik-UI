@@ -133,6 +133,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in extdev.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # nesoulad STP mezi switchi lokality: protokol, MSTP region a revize, způsob počítání ceny portu
+    from . import stp
+
+    for r in stp.alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
     # nově přibylé nespravované switche (něco, co větví síť bez vědomí správce)
     from . import unmanaged
 

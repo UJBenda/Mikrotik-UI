@@ -2064,3 +2064,20 @@ je každý dotaz vidět a pět minut mezi inventurami nestačí, aby se procesor
 - **Zátěž procesoru** (`resource.cpu-load`) čtená při inventuře je zkreslená samotnou inventurou. Zařízení ji
   posílá samo každou minutu při ohlášení (`last_status.cpu`, změřeno před odesláním); je-li ohlášení čerstvé
   (do 3 minut), uloží se tahle hodnota a původní zůstane v `cpu-load-inventory`.
+
+## Hlídání souladu STP a MSTP
+
+Nastavení, které musí být na všech switchích lokality stejné (`stp.consistency`): protokol (RSTP × MSTP), u MSTP
+jméno a revize regionu, a způsob počítání ceny portu `port-cost-mode` (short × long, RouterOS 7.13+). Switch
+s jiným nebo prázdným jménem regionu je pro ostatní cizí region; při míchání short a long nejsou ceny cest
+srovnatelné a STP volí kořenové a blokované porty jinak, než správce čeká.
+
+- `port-cost-mode` se čte zvláštní sekcí `bridge_cost` (pomalá), aby starší RouterOS kvůli neznámému poli
+  nepřišel o celou sekci `bridges`. Kde ho zařízení nehlásí, do srovnání nevstupuje.
+- Nesoulad je vidět v Mapa → STP (sloupce Region MSTP a Počítání ceny, hodnota menšiny zvýrazněná) a jako alert
+  `stp_protocol` / `mstp_region` / `mstp_revision` / `stp_cost_mode` u brány lokality (`stp.alerts`).
+- Přiřazení VLAN k instancím MSTP (`/interface/bridge/msti`) se zatím neporovnává.
+
+**SNMP – verze a počet dotazů.** Zkouška před přidáním při mlčení zařízení zkusí i druhou verzi (SwOS a airOS
+umí jen v1) a vrátí tu, na kterou zařízení odpovídá. Tabulka rozhraní se čte po řádcích s více sloupci v jednom
+dotazu (`Snmp.table`) místo sloupec po sloupci – u šestiportového switche kolem deseti dotazů místo stovky.

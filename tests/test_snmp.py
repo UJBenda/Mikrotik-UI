@@ -96,17 +96,20 @@ class Agent:
                         out.append(_oid(o) + b"\x81\x00")
             else:
                 reps = 1 if tag == snmp.GETNEXT else max(1, int.from_bytes(b, "big"))
-                cur = oids[0]
+                curs = list(oids)
                 for _ in range(reps):
-                    nxt = self._next(cur)
-                    if nxt is None:
-                        if v1:
-                            err, idx, out = 2, 1, [_oid(oids[0]) + b"\x05\x00"]
-                        else:
+                    for i, cur in enumerate(curs):
+                        nxt = self._next(cur)
+                        if nxt is None and v1:
+                            err, idx, out = 2, i + 1, [_oid(x) + b"\x05\x00" for x in oids]
+                            break
+                        if nxt is None:
                             out.append(_oid(cur) + b"\x82\x00")
+                            continue
+                        out.append(_oid(nxt) + self.table[nxt])
+                        curs[i] = nxt
+                    if err:
                         break
-                    out.append(_oid(nxt) + self.table[nxt])
-                    cur = nxt
             body = _tlv(0x02, rid) + _int(err) + _int(idx) + _tlv(0x30, b"".join(_tlv(0x30, x) for x in out))
             self.sock.sendto(_tlv(0x30, _tlv(0x02, ver) + _tlv(0x04, comm) + _tlv(snmp.RESPONSE, body)), peer)
 
@@ -182,5 +185,23 @@ def test_client_timeout_and_version_refusal():
         assert snmp.Snmp("127.0.0.1", a.port, "public", 1, timeout=1).get(["1.3.6.1.2.1.1.5.0"])
         with pytest.raises(snmp.SnmpError):
             snmp.Snmp("127.0.0.1", a.port, "public", 3)
+    finally:
+        a.close()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_table_reads_many_columns_per_request(version):
+    """Tabulka po řádcích: několik sloupců jedním dotazem; sloupec, který zařízení nemá, nevadí."""
+    a = Agent()
+    try:
+        c = snmp.Snmp("127.0.0.1", a.port, "public", version, timeout=1)
+        cols = {"descr": "1.3.6.1.2.1.2.2.1.2", "speed": "1.3.6.1.2.1.2.2.1.5", "oper": "1.3.6.1.2.1.2.2.1.8", "in": "1.3.6.1.2.1.2.2.1.10",
+                "nic": "1.3.6.1.2.1.2.2.1.99", "out_err": "1.3.6.1.2.1.2.2.1.20", "hc": "1.3.6.1.2.1.31.1.1.1.6"}
+        t = c.table(cols)
+        assert t == {"2": {"descr": b"eth0", "speed": 1000000000, "oper": 1, "in": 3496240886, "out_err": 0},
+                     "7": {"descr": b"ath0", "speed": 0, "oper": 2, "in": 2530688458, "out_err": 60}}
+        assert c.requests <= 8, c.requests                 # dřív sloupec po sloupci: přes dvacet dotazů
+        assert c.table({"x": "1.3.6.1.2.1.77.1"}) == {} and list(c.table(cols, limit=1)) == ["2"]
+        c.close()
     finally:
         a.close()

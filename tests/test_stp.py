@@ -90,3 +90,25 @@ def test_collect_bridge_monitor_names_by_order():
     api = FakeApi(responses, {"/interface/bridge/monitor": RosApiError(400, "no such command")})
     data, errors = inventory.collect(api)
     assert errors == [] and "stp_bridges" not in data
+
+
+def test_consistency_of_protocol_region_and_cost_mode():
+    b = lambda dev, proto="mstp", region="micharna", rev="0", cost="long": {"device": dev, "protocol": proto, "region": region, "revision": rev, "cost_mode": cost}
+    assert stp.consistency([b("a"), b("b"), b("c")]) == []
+    assert stp.consistency([b("a"), b("x", proto="none", region="", cost="")]) == []            # bridge bez STP se do srovnání nepočítá
+    got = {w["code"]: w["text"] for w in stp.consistency([b("a"), b("b"), b("c", region=""), b("d", cost="short"), b("e", cost="short")])}
+    assert set(got) == {"mstp_region", "stp_cost_mode"}
+    assert "micharna: a, b, d, e · nenastaveno: c" in got["mstp_region"]
+    assert "long: a, b, c · short: d, e" in got["stp_cost_mode"]
+    got = {w["code"] for w in stp.consistency([b("a"), b("b", rev="1"), b("c", proto="rstp", region="")])}
+    assert got == {"stp_protocol", "mstp_revision"}                                               # RSTP switch se do regionů nepočítá
+    assert stp.consistency([b("a", cost=""), b("b", cost="short")]) == []                         # starší RouterOS způsob nehlásí – neporovnává se
+    # pohled lokality nese region i způsob počítání a varování je v něm vidět
+    invs = _invs()
+    invs[CORE]["bridges"][0].update({"protocol-mode": "mstp", "region-name": "micharna"})
+    invs[ACC]["bridges"][0].update({"protocol-mode": "mstp", "region-name": ""})
+    invs[CORE]["bridge_cost"] = [{"name": invs[CORE]["bridges"][0]["name"], "port-cost-mode": "long"}]
+    s = stp.site_stp(DEVS, invs)
+    core = next(x for x in s["bridges"] if x["device"] == "core" and x["protocol"] == "mstp")
+    assert (core["region"], core["cost_mode"]) == ("micharna", "long")
+    assert any(w.get("code") == "mstp_region" for w in s["warnings"])
