@@ -5844,7 +5844,7 @@ function extFinding(f, withLink) {
 const extMapSub = (t) => t.type === "link" ? [t.signal != null ? extDbm(t.signal) : null, t.cap != null ? extMb(t.cap) + " Mb/s" : null, t.distance != null ? t.distance + " m" : null].filter(Boolean).join(" · ") || t.sub
   : (t.ports ? __`${t.ports_up} z ${t.ports} portů aktivních` : t.sub);
 const extMapTitle = (t) => [t.type === "link" ? __`Bezdrátový spoj ${t.label} (cizí zařízení, jen čtení)` : __`${t.label} (cizí zařízení, jen čtení)`, t.sub, t.type === "link" ? extMapSub(t) : null,
-  t.bad ? __("Má upozornění.") : null, t.type === "link" ? __("Kliknutím otevřeš kartu spoje.") : __("Kliknutím otevřeš cizí zařízení.")].filter(Boolean).join("\n");
+  t.uplink ? __`Uplink: ${t.uplink}` : null, (t.down || []).length ? __`Za porty: ${t.down.join(", ")}` : null, t.bad ? __("Má upozornění.") : null, t.type === "link" ? __("Kliknutím otevřeš kartu spoje.") : __("Kliknutím otevřeš cizí zařízení.")].filter(Boolean).join("\n");
 function extMapOpen(t) { if (t.type === "link") openExtLink(t.key); else openSub("devices", "ext"); }
 function openExtLink(key) { wl.sel = null; wl.data = null; ext.sel = key; ext.data = null; openSub("links", "links"); }
 
@@ -6029,7 +6029,8 @@ function extDetail(d) {
   if (d.ifs.length) {
     body.appendChild(el("h4", __`Porty · ${d.ports_up} z ${d.ports} aktivních`));
     const t = el("table", null, "wl-t ext-ifs"), th = el("tr");
-    for (const h of [__("Port"), __("Rychlost"), "↓", "↑", __("Chyby")]) th.appendChild(el("th", h));
+    for (const h of [__("Port"), __("Rychlost"), "↓", "↑", __("Chyby"), "MAC"]) th.appendChild(el("th", h));
+    th.children[5].title = __("Kolik MAC adres switch za portem vidí");
     const hd = el("thead"); hd.appendChild(th); t.appendChild(hd);
     const tb = el("tbody");
     for (const i of d.ifs) {
@@ -6037,7 +6038,7 @@ function extDetail(d) {
       nm.append(el("i", "", "ext-dot " + (i.up ? "ok" : "new")), document.createTextNode(i.name)); if (i.alias && i.alias !== i.name) nm.appendChild(el("small", " " + i.alias, "muted"));
       const errs = (i.in_err || 0) + (i.out_err || 0);
       tr.append(nm, el("td", !i.up ? (i.admin ? "–" : __("vypnutý")) : i.speed ? (i.speed >= 1e9 ? i.speed / 1e9 + " Gb/s" : Math.round(i.speed / 1e6) + " Mb/s") : "–"),
-                el("td", i.rx_bps == null ? "–" : fmtBps(i.rx_bps)), el("td", i.tx_bps == null ? "–" : fmtBps(i.tx_bps)), el("td", errs ? String(errs) : "–", errs ? "wl-warn" : "muted"));
+                el("td", i.rx_bps == null ? "–" : fmtBps(i.rx_bps)), el("td", i.tx_bps == null ? "–" : fmtBps(i.tx_bps)), el("td", errs ? String(errs) : "–", errs ? "wl-warn" : "muted"), el("td", i.hosts ? String(i.hosts) : "–", i.hosts ? "" : "muted"));
       tb.appendChild(tr);
     }
     t.appendChild(tb); body.appendChild(t);

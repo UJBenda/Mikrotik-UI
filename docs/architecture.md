@@ -2081,3 +2081,11 @@ srovnatelné a STP volí kořenové a blokované porty jinak, než správce ček
 **SNMP – verze a počet dotazů.** Zkouška před přidáním při mlčení zařízení zkusí i druhou verzi (SwOS a airOS
 umí jen v1) a vrátí tu, na kterou zařízení odpovídá. Tabulka rozhraní se čte po řádcích s více sloupci v jednom
 dotazu (`Snmp.table`) místo sloupec po sloupci – u šestiportového switche kolem deseti dotazů místo stovky.
+
+**Cizí switch podle jeho tabulky MAC adres.** Poloha vlastní MAC cizího switche (`_where`) je nespolehlivá právě
+tam, kde na ní záleží: switch na společném segmentu „vidí“ každé zařízení pod ním na svém uplinku a přehled
+klientů ho přiřadí k některému z nich. Proto se u zařízení SNMP čte i BRIDGE-MIB (`dot1dTpFdbPort`, má ji i SwOS):
+`extdev.placements` z ní složí, která spravovaná zařízení má switch za kterým portem (`behind`). `place_ext` pak
+vezme port, za kterým je kořen mapy, jako uplink a zařízení za ostatními porty jako jeho potomky; odhadnutý
+„nespravovaný switch“ nad nimi se promění v tenhle switch, a kde odhad není, switch se vloží mezi rodiče
+a potomka. Bublina uzlu ukazuje uplink a „co za kterým portem“. V Linkách se zatím použije jen poloha MAC.

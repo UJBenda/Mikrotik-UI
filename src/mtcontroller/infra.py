@@ -612,7 +612,7 @@ def dedupe_externals(externals: list[dict], infos: dict[str, dict]) -> list[dict
 def _xt(kind: str, x: dict) -> dict:
     """Co o cizím zařízení nebo spoji potřebuje mapa vědět (uzel dostane tohle jako `xt`)."""
     out = {"type": kind, "label": x["label"], "sub": x["sub"], "bad": bool(x.get("bad"))}
-    for k in ("key", "id", "signal", "cap", "distance", "ports", "ports_up"):
+    for k in ("key", "id", "signal", "cap", "distance", "ports", "ports_up"):   # `down` a `uplink` doplní place_ext
         if x.get(k) is not None:
             out[k] = x[k]
     return out
@@ -643,14 +643,40 @@ def place_ext(out: dict, pl: dict) -> int:
                 x["level"] = by_id[nid]["level"] + 1
                 bump(x["id"], seen)
 
+    root = next((n["id"] for n in nodes if not n.get("parent") and n.get("kind") != "hub"), None)
     for kind, items in (("link", pl.get("links") or []), ("dev", pl.get("devs") or [])):
         for x in items:
-            a, p = x["where"]["device_id"], x["where"]["port"]
+            macs = set(x.get("macs") or [])
+            xt = _xt(kind, x)
+            where = x.get("where")
+            # Cizí switch s tabulkou MAC adres ví, která spravovaná zařízení má za kterým portem. Port, za kterým je
+            # kořen mapy, je jeho uplink; zařízení za ostatními porty jsou pod ním. To je spolehlivější než poloha
+            # jeho vlastní MAC (tu u zařízení na společném segmentu vidí každý na svém uplinku).
+            behind = {port: [i for i in ids if i in by_id] for port, ids in (x.get("behind") or {}).items()}
+            behind = {port: ids for port, ids in behind.items() if ids}
+            if behind:
+                up = next((port for port, ids in behind.items() if root in ids), None) or max(behind, key=lambda q: len(behind[q]))
+                below = {i: port for port, ids in behind.items() if port != up for i in ids}
+                top = [i for i in below if by_id[i].get("parent") not in below]        # přímo pod ním, ne až za dalším zařízením
+                xt["down"] = sorted(f"{by_id[i].get('label') or i}: {below[i]}" for i in top)
+                xt["uplink"] = up
+                parents = {by_id[i].get("parent") for i in top}
+                if len(parents) == 1 and top:
+                    par = by_id.get(next(iter(parents)))
+                    if par is not None and par.get("kind") == "hub" and not par.get("xt"):
+                        par["xt"], par["guess"], par["label"] = xt, False, x["label"]
+                        par["clients"] = [c for c in par.get("clients") or [] if c.get("mac") not in macs]
+                        done += 1
+                        continue
+                    ports = {by_id[i].get("parent_port") for i in top}
+                    if par is not None and par.get("kind") != "hub" and len(ports) == 1:
+                        where = {"device_id": par["id"], "port": next(iter(ports))}
+            if not where:
+                continue
+            a, p = where["device_id"], where["port"]
             parent = by_id.get(a)
             if parent is None or parent.get("kind") == "hub":
                 continue
-            macs = set(x.get("macs") or [])
-            xt = _xt(kind, x)
             hub = by_id.get(f"usw-{a}-{p}")
             if hub is not None and not hub.get("xt"):
                 hub["xt"], hub["guess"], hub["label"] = xt, False, x["label"]
@@ -685,6 +711,8 @@ def overlay_topology(nodes: list[dict], edges: list[dict], pl: dict) -> None:
     edges[:] = [e for e in edges if e["a"] not in gone and e["b"] not in gone]
     for kind, items in (("link", pl.get("links") or []), ("dev", pl.get("devs") or [])):
         for x in items:
+            if not x.get("where"):
+                continue
             a, p = x["where"]["device_id"], x["where"]["port"]
             if not any(n["id"] == a for n in nodes):
                 continue

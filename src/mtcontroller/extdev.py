@@ -274,6 +274,9 @@ def normalize(st: dict) -> dict:
 _SYS = "1.3.6.1.2.1.1"
 _IF = "1.3.6.1.2.1.2.2.1"
 _IFX = "1.3.6.1.2.1.31.1.1.1"
+_FDB_PORT = "1.3.6.1.2.1.17.4.3.1.2"        # BRIDGE-MIB dot1dTpFdbPort: MAC → číslo portu mostu
+_BASE_PORT_IF = "1.3.6.1.2.1.17.1.4.1.2"    # dot1dBasePortIfIndex: číslo portu mostu → ifIndex
+MAX_FDB = 1024
 _IF_COLS = {"descr": 2, "speed": 5, "mac": 6, "admin": 7, "oper": 8, "in": 10, "in_err": 14, "out": 16, "out_err": 20}
 _IFX_COLS = {"name": 1, "in_hc": 6, "out_hc": 10, "high_speed": 15, "alias": 18}
 
@@ -294,6 +297,18 @@ def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | No
             for base, cols in ((_IF, _IF_COLS), (_IFX, _IFX_COLS)):
                 for idx, row in c.table({k: f"{base}.{col}" for k, col in cols.items()}, MAX_IFS).items():
                     out["ifs"].setdefault(idx, {}).update(row)
+            # tabulka MAC adres switche (má ji i SwOS): co je za kterým portem – podle toho ho mapa umí zařadit
+            # mezi spravovaná zařízení. Kdo ji nemá nebo na ni neodpoví, o nic nepřijde.
+            try:
+                base_if = {o.rsplit(".", 1)[1]: v for o, v in c.walk(_BASE_PORT_IF, MAX_IFS) if isinstance(v, int)}
+                fdb: dict[str, int] = {}
+                for o, v in c.walk(_FDB_PORT, MAX_FDB):
+                    arcs = o[len(_FDB_PORT) + 1:].split(".")
+                    if len(arcs) == 6 and isinstance(v, int) and v > 0:
+                        fdb[":".join(f"{int(a):02X}" for a in arcs)] = base_if.get(str(v), v)
+                out["fdb"] = fdb
+            except (snmp.SnmpError, ValueError):
+                out["fdb"] = {}
         if tpl and tpl["items"]:
             out["values"] = c.get([it["oid"] for it in tpl["items"]])
         return out
@@ -355,7 +370,10 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
                 val, state = txt, "ok"
         values.append({"label": it["label"], "oid": it["oid"], "unit": it.get("unit") or "", "value": val, "state": state,
                        "min": it.get("min"), "max": it.get("max")})
-    return {"name": snmp.text(s.get("name"))[:100], "descr": snmp.text(s.get("descr"))[:200],
+    fdb: dict[str, list[str]] = {}
+    for m, port in sorted((raw.get("fdb") or {}).items())[:MAX_FDB]:
+        fdb.setdefault(str(port), []).append(m)
+    return {"fdb": fdb, "name": snmp.text(s.get("name"))[:100], "descr": snmp.text(s.get("descr"))[:200],
             "object_id": snmp.text(s.get("object_id"))[:120], "location": snmp.text(s.get("location"))[:100],
             "uptime": up // 100 if up is not None else None, "at": now, "mode": "snmp", "ptp": False, "links": [],
             "macs": sorted({i["mac"] for i in ifs if i["mac"]}), "ifs": ifs, "values": values,
@@ -796,8 +814,8 @@ def site_view(tx: Tx, site_id: Any) -> dict:
                 "template": t, "model": f"{t.get('vendor', '')} {t.get('model', '')}".strip() or None, "fw": None,
                 "mode": "snmp", "essid": None, "ip": r["address"], "descr": d.get("descr"), "location": d.get("location"),
                 "uptime": d.get("uptime"), "values": d.get("values") or [],
-                "ifs": [{k: i.get(k) for k in ("index", "name", "alias", "up", "admin", "speed", "rx_bps", "tx_bps", "in_err", "out_err")}
-                        for i in d.get("ifs") or []],
+                "ifs": [dict({k: i.get(k) for k in ("index", "name", "alias", "up", "admin", "speed", "rx_bps", "tx_bps", "in_err", "out_err")},
+                             hosts=len((d.get("fdb") or {}).get(str(i.get("index"))) or [])) for i in d.get("ifs") or []],
                 "ports": len(d.get("ifs") or []), "ports_up": sum(1 for i in d.get("ifs") or [] if i.get("up")),
                 "signal": None, "expect": None, "gap": None, "cap": None, "cap_expect": None, "link": None,
                 "where": _where(tx, site_id, d.get("macs") or []), "via": None})
@@ -883,11 +901,30 @@ def placements(tx: Tx, site_id: Any) -> dict:
                       "bad": any(f["severity"] != "info" for f in x["findings"])})
     rows = {str(r["id"]): r for r in tx.fetchall("SELECT id, data FROM ext_device WHERE site_id = %(s)s AND kind = 'snmp'",
                                                   {"s": str(site_id)})}
+    owner: dict[str, str] = {}          # MAC rozhraní spravovaných zařízení lokality → zařízení
+    if rows:
+        for r in tx.fetchall(
+                """SELECT d.id, i.data FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'interfaces'
+                   WHERE d.site_id = %(s)s AND d.state IN ('adopted', 'offline')""", {"s": str(site_id)}):
+            for i in r["data"] if isinstance(r["data"], list) else []:
+                if isinstance(i, dict) and i.get("mac-address"):
+                    owner[str(i["mac-address"]).upper()] = str(r["id"])
     for d in v["devices"]:
-        if d["kind"] != "snmp" or not d["where"]:
+        if d["kind"] != "snmp":
             continue
-        macs = ((rows.get(d["id"]) or {}).get("data") or {}).get("macs") or []
+        data = (rows.get(d["id"]) or {}).get("data") or {}
+        macs = data.get("macs") or []
+        # spravovaná zařízení za jednotlivými porty cizího switche (z jeho tabulky MAC adres)
+        names = {str(i.get("index")): i.get("name") for i in data.get("ifs") or []}
+        behind: dict[str, list[str]] = {}
+        for port, ms in (data.get("fdb") or {}).items():
+            ids = sorted({owner[m] for m in ms if m in owner})
+            if ids:
+                behind[str(names.get(port) or port)] = ids
+        if not d["where"] and not behind:
+            continue
         devs.append({"id": d["id"], "label": d["name"], "sub": d["model"] or "SNMP", "where": d["where"], "macs": macs,
+                     "behind": behind,
                      "names": [d["name"]], "ips": [d["ip"]], "ports": d["ports"], "ports_up": d["ports_up"],
                      "bad": d["state"] == "error" or any(x["state"] == "warn" for x in d["values"])})
     return {"links": links, "devs": devs}

@@ -522,6 +522,11 @@ def test_swos_counters_over_v1_and_template():
                   f"1.3.6.1.2.1.2.2.1.16.{i}": _u(0x41, cout % 2 ** 32), f"1.3.6.1.2.1.2.2.1.20.{i}": _u(0x41, 0),
                   f"1.3.6.1.2.1.31.1.1.1.1.{i}": _tlv(0x04, nm.encode()), f"1.3.6.1.2.1.31.1.1.1.6.{i}": _u(0x46, cin),
                   f"1.3.6.1.2.1.31.1.1.1.10.{i}": _u(0x46, cout), f"1.3.6.1.2.1.31.1.1.1.15.{i}": _u(0x42, hi), f"1.3.6.1.2.1.31.1.1.1.18.{i}": _tlv(0x04, b"")})
+    # tabulka MAC adres (BRIDGE-MIB): dvě adresy za portem 1, jedna za portem 2; port mostu 2 = ifIndex 2
+    for i in (1, 2):
+        t[f"1.3.6.1.2.1.17.1.4.1.2.{i}"] = _int(i)
+    for mac, port in (("68:D7:9A:BE:0A:E1", 1), ("B4:FB:E4:68:AF:C5", 1), ("04:F4:1C:37:3D:BA", 2)):
+        t["1.3.6.1.2.1.17.4.3.1.2." + ".".join(str(int(x, 16)) for x in mac.split(":"))] = _int(port)
     a = Agent(t, versions=(0,))
     try:
         tpl = {"id": "t", "vendor": "MikroTik", "model": "SwOS (porty)", "version": 1, "match_oid": "1.3.6.1.4.1.14988.2", "ports": True, "items": []}
@@ -530,6 +535,7 @@ def test_swos_counters_over_v1_and_template():
         assert [(i["name"], i["up"], i["speed"], i["hc"], i["in"], i["in_err"]) for i in d["ifs"]] == [
             ("Uplink", True, 1000000000, True, 675075406146, 156), ("SW-Velin", False, 0, True, 104622802735, 0)]
         assert snmptpl.suggest([tpl, {"id": "u", "match_oid": "1.3.6.1.4.1.10002.1"}], d["object_id"]) == "t"
+        assert d["fdb"] == {"1": ["68:D7:9A:BE:0A:E1", "B4:FB:E4:68:AF:C5"], "2": ["04:F4:1C:37:3D:BA"]}
         a.table["1.3.6.1.2.1.31.1.1.1.6.1"] = _u(0x46, 675075406146 + 7_500_000_000)       # 1 Gb/s po dobu minuty: 32 bitů by přeteklo
         d2 = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=1), tpl, d, now=60.0)
         assert d2["ifs"][0]["rx_bps"] == 1_000_000_000
@@ -584,6 +590,24 @@ def test_map_placement_of_links_and_snmp_devices():
     infra.place_ext(out, {"links": [link, {**link, "key": "K2", "label": "Jiny"}], "devs": []})
     by = {x["id"]: x for x in out["nodes"]}
     assert by["usw-mlyn-ether5"]["xt"]["key"] == "K1" and by["xt-link-K2"]["parent"] == "mlyn" and by["kravin"]["parent"] == "usw-mlyn-ether5"
+
+    # 5) cizí switch s tabulkou MAC adres: kořen má za portem Uplink, rozvodnu a AP za dalšími porty → je to ten odhadnutý
+    #    switch nad nimi, i když jeho vlastní MAC „vidí“ přehled klientů jinde (na uplinku AP)
+    out = {"nodes": [n("gw", clients=[{"mac": "D4:01:C3:58:13:13", "port": "ether18"}, pc | {"port": "ether18"}]),
+                     n("rozvodna", "gw", "ether18", "sfp1", 1), n("ap-zas", "gw", "ether18", "ether1", 1), n("vaha", "rozvodna", "ether3", "ether1", 2)]}
+    assert infra.insert_unmanaged(out) == 1
+    velin = {**sw, "where": {"device_id": "ap-zas", "port": "ether1"}, "behind": {"Uplink": ["gw", "jiny-nezname"], "Uplink DR3": ["rozvodna", "vaha"], "AP-Zasobniky": ["ap-zas"]}}
+    assert infra.place_ext(out, {"links": [], "devs": [velin]}) == 1
+    by = {x["id"]: x for x in out["nodes"]}
+    hub = by["usw-gw-ether18"]
+    assert hub["xt"]["id"] == "e9" and hub["label"] == "SW-Velin" and hub["guess"] is False and "xt-dev-e9" not in by
+    assert hub["xt"]["uplink"] == "Uplink" and hub["xt"]["down"] == ["ap-zas: AP-Zasobniky", "rozvodna: Uplink DR3"]      # vaha je až za rozvodnou
+    assert by["rozvodna"]["parent"] == by["ap-zas"]["parent"] == "usw-gw-ether18" and [c["mac"] for c in hub["clients"]] == [pc["mac"]]
+    # bez odhadu nad nimi (jediné zařízení za portem): vloží se mezi rodiče a potomka podle tabulky, ne podle polohy MAC
+    out = {"nodes": [n("gw"), n("rozvodna", "gw", "ether18", "sfp1", 1)]}
+    infra.place_ext(out, {"links": [], "devs": [{**velin, "where": None, "behind": {"Uplink": ["gw"], "Uplink DR3": ["rozvodna"]}}]})
+    by = {x["id"]: x for x in out["nodes"]}
+    assert by["rozvodna"]["parent"] == "xt-dev-e9" and (by["xt-dev-e9"]["parent"], by["xt-dev-e9"]["parent_port"]) == ("gw", "ether18")
 
     # topologie: spoj na hraně z portu; soused, kterého rádio ohlásilo samo, se nekreslí dvakrát
     nodes = [{"id": "mlyn", "label": "sw-mlyn", "managed": True}, {"id": "kravin", "label": "sw-kravin", "managed": True},
