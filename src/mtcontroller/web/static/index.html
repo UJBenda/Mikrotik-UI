@@ -793,6 +793,14 @@
         <div class="pe-acts"><button type="submit" class="small">Uložit</button> <span id="ns-state" class="muted small"></span></div>
       </form>
     </div>
+    <div class="card" id="snmpt-card" hidden>
+      <h2>Šablony SNMP <button id="snmpt-new" type="button" class="small secondary">Nová šablona</button></h2>
+      <p class="muted">Šablona říká, co se z cizího zařízení daného výrobce a modelu čte přes SNMP: porty a seznam hodnot
+        s jednotkou a mezemi pro upozornění. Vybírá se při přidání cizího zařízení (Zařízení → Cizí). Šablony jsou společné
+        pro všechny zákazníky; každá změna obsahu zvedne verzi.</p>
+      <div class="ptable-wrap"><table><thead><tr><th>Výrobce</th><th>Model</th><th>Verze</th><th>Čte</th><th>Rozpozná podle</th><th>Používá</th><th></th></tr></thead>
+        <tbody id="snmpt-list"></tbody></table></div>
+    </div>
     <div class="card" id="tls-card" hidden>
       <h2>Certifikát HTTPS</h2>
       <p id="tls-summary" class="muted"></p>

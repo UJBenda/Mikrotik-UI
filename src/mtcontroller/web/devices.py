@@ -928,7 +928,8 @@ async def site_links(request: Request, p: Principal, tid: str) -> Response:
 @endpoint(READ)
 async def site_ext(request: Request, p: Principal, tid: str) -> Response:
     """Cizí zařízení lokality (jen čtení přes airOS): seznam, spoje a zjištění. POST přidá další:
-    {kind, address, username, password, fingerprint} – otisk certifikátu musí být potvrzený (viz /ext/probe)."""
+    airOS {kind, address, username, password, fingerprint} – otisk certifikátu musí být potvrzený (viz /ext/probe);
+    SNMP {kind: "snmp", address, password: community, snmp_version: 1|2, template_id}."""
     from .. import extdev
 
     st = get_state(request)
@@ -939,7 +940,8 @@ async def site_ext(request: Request, p: Principal, tid: str) -> Response:
         data = await _json(request)
         out = await run_in_threadpool(lambda: extdev.add(
             st.db, st.box, tid, sid, data.get("kind"), data.get("address"), data.get("username"), data.get("password"),
-            data.get("fingerprint"), user_id=p.user_id, ip=client_ip(request)))
+            data.get("fingerprint"), snmp_version=data.get("snmp_version"), template_id=data.get("template_id"),
+            user_id=p.user_id, ip=client_ip(request)))
         return json_response({"ok": True, **out})
 
     def q():
@@ -956,6 +958,11 @@ async def site_ext_probe(request: Request, p: Principal, tid: str) -> Response:
     from .. import extdev
 
     data = await _json(request)
+    if data.get("kind") == "snmp":
+        # SNMP: co na adrese je, která šablona sedí a co by podle ní vrátilo
+        st = get_state(request)
+        return json_response(await run_in_threadpool(lambda: extdev.probe_snmp(
+            st.db, data.get("address"), data.get("password"), data.get("snmp_version"), data.get("template_id"))))
     return json_response(await run_in_threadpool(lambda: extdev.probe(
         data.get("kind"), data.get("address"), data.get("username"), data.get("password"), data.get("fingerprint"))))
 
@@ -977,7 +984,8 @@ async def ext_device(request: Request, p: Principal, tid: str) -> Response:
     data = await _json(request)
     return json_response(await run_in_threadpool(lambda: extdev.update(
         st.db, st.box, tid, eid, username=data.get("username"), password=data.get("password"),
-        fingerprint=data.get("fingerprint"), user_id=p.user_id, ip=client_ip(request))))
+        fingerprint=data.get("fingerprint"), snmp_version=data.get("snmp_version"), template_id=data.get("template_id"),
+        user_id=p.user_id, ip=client_ip(request))))
 
 
 @endpoint(READ)

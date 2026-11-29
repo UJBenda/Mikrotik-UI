@@ -368,7 +368,7 @@ async function startApp() {
   $("tenant-card").hidden = !me.superadmin;
   buildNav();
   showView(prefs.view || "dash");
-  if (me.superadmin) { loadSystem(); loadBackups(); loadTls(); loadNetsvc(); }
+  if (me.superadmin) { loadSystem(); loadBackups(); loadTls(); loadNetsvc(); loadSnmpTpl(); }
   await loadTenants();
 }
 
@@ -566,6 +566,7 @@ function alertReactions(a) {
     ext_signal: [__("Signál spoje je horší, než má na tu vzdálenost a výkon být – nejčastěji namíření nebo překážka ve výhledu."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
     ext_channel: [__("Dva spoje v lokalitě vysílají na překrývajících se kanálech a ruší se – přelaď jeden z nich v airOS."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
     ext_firmware: [__("Konce spoje mají různý firmware – sjednoť ho v airOS."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
+    ext_value: [__("Hodnota čtená přes SNMP je mimo meze nastavené v šabloně."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
     ext_memory: [__("Cizímu zařízení dochází paměť – pomůže restart v jeho rozhraní."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
     unmanaged_switch: [__("Na portu přibylo zařízení, které větví síť a controller ho nespravuje. Pokud o něm víš, schval ho – přestane se hlásit."), [actBtn(__("Nespravované switche"), () => openSub("devices", "unm"), "small")]],
     sfp_power: [__("Optický výkon na SFP klesl proti obvyklému – vyčisti konektory, zkontroluj vlákno a modul."), []],
@@ -1225,7 +1226,7 @@ const ALERT_KIND = {
   port_half_duplex: __("Poloviční duplex"), port_loop: __("Smyčka na portu"), cert_changed: __("Změna certifikátu"), config_drift: __("Změna konfigurace mimo controller"),
   change_rolled_back: __("Změna vrácena"), change_unconfirmed: __("Nepotvrzená změna"), dhcp_pool_full: __("Plný DHCP rozsah"), security_exposed: __("Bezpečnostní nález"),
   ext_down: __("Cizí zařízení neodpovídá"), ext_link_down: __("Cizí spoj je dole"), ext_signal: __("Signál pod očekávaným"), ext_channel: __("Spoje na stejném kanálu"),
-  ext_firmware: __("Různý firmware na spoji"), ext_memory: __("Málo paměti v cizím zařízení"),
+  ext_firmware: __("Různý firmware na spoji"), ext_memory: __("Málo paměti v cizím zařízení"), ext_value: __("Hodnota mimo meze"),
   ntp_unsynced: __("Čas není synchronizován"), rogue_dhcp: __("Cizí DHCP server"), rogue_ap: __("Cizí AP"), upgrade_failed: __("Aktualizace selhala"), anomaly: __("Neobvyklé hodnoty"),
 };
 const alertKind = (k) => ALERT_KIND[k] || String(k).replace(/_/g, " ");
@@ -3901,7 +3902,7 @@ const GS_PLACES = [
   [__("Porty všech switchů"), __("Porty"), "porty poe vlan ports", "ports"],
   [__("Porty: schéma, VLAN, provoz"), __("Porty"), "porty port poe vlan rychlost linka schema ports speed stats provoz", "ports", null],
   [__("Bezdrátové spoje: signál, ztrátovost, anomálie"), __("Spoje"), "spoje spoj ptp link signal ztratovost odezva ruseni bezdratovy wireless 60ghz", "links", "links"],
-  [__("Cizí zařízení: Ubiquiti airOS jen pro čtení"), __("Zařízení"), "cizi zarizeni ubiquiti ubnt airos nanostation spoj signal kapacita third party", "devices", "ext"],
+  [__("Cizí zařízení: Ubiquiti airOS a SNMP jen pro čtení"), __("Zařízení"), "cizi zarizeni ubiquiti ubnt airos nanostation spoj signal kapacita third party snmp swos ups sablona", "devices", "ext"],
   [__("Nespravované switche a hlídané úseky"), __("Zařízení"), "nespravovany switch hub cizi usek ping d-link ubnt unmanaged", "devices", "unm"],
   [__("Zálohy zařízení: výběr, pravidla, verze"), __("Nastavení"), "zaloha zalohy zarizeni konfigurace export verze obnova retence backup restore", "settings", "devbk"],
   [__("Klienti"), __("Klienti"), "klienti wifi mac ip clients history historie", "clients", null],
@@ -5809,13 +5810,14 @@ function renderLinks() {
 
 // Cizí zařízení (Ubiquiti airOS): controller se jen ptá na stav, nic v nich nemění. Seznam je v Zařízení → Cizí zařízení,
 // karta spoje ve Spojích. Protistranu spoje známe i bez přihlášení k ní – ukáže se „přes“ zařízení, které ji vidí.
-const ext = { view: null, sel: null, data: null, hours: 24, form: null };
+const ext = { view: null, sel: null, data: null, hours: 24, form: null, tpls: [], tplCan: false, tplEdit: null };
 const EXT_GAP = 6;   // o kolik dB smí být signál pod očekávaným, než se to hlásí (stejně jako extdev.SIGNAL_GAP_DB)
 const EXT_ROLE = { ap: "AP", sta: __("stanice") };
 const extDbm = (v) => v == null ? "–" : String(v).replace("-", "−") + " dBm";
 const extMb = (kb) => kb == null ? "–" : String(Math.round(kb / 1000));
 const extGapCls = (g) => g == null ? "" : g < EXT_GAP ? "ok" : g < 15 ? "warn" : "bad";
 const extGapText = (g) => g == null ? "" : g < EXT_GAP ? __("v normě") : __`o ${g} dB horší`;
+const extVals = (n) => n === 1 ? __("1 hodnota") : n < 5 ? __`${n} hodnoty` : __`${n} hodnot`;
 const extWhere = (w) => w ? `${w.device} · ${w.port}` : "–";
 const extBase = () => `/tenants/${tenantId}/sites/${siteId()}/ext`;
 function extPill(text, cls) { return el("span", text, "ext-pill" + (cls ? " " + cls : "")); }
@@ -5835,12 +5837,12 @@ async function loadExt() {
 function renderExt() {
   const side = $("ext-list-side"), main = $("ext-main"); side.textContent = ""; main.textContent = "";
   const v = ext.view || { devices: [], links: [], findings: [] };
-  side.appendChild(el("p", __("Zařízení jiných výrobců, která controller nespravuje, ale umí se jich zeptat na stav. Zatím Ubiquiti airOS 8 – z jednoho zařízení je vidět celý spoj, protistrana se ukáže sama."), "muted wl-note"));
+  side.appendChild(el("p", __("Zařízení jiných výrobců, která controller nespravuje, ale umí se jich zeptat na stav: Ubiquiti airOS 8 (z jednoho zařízení je vidět celý spoj) a cokoli se SNMP v1 nebo v2c podle šablony."), "muted wl-note"));
   for (const [k, n] of [[__("Zařízení"), v.devices.length], [__("Spojů"), v.links.length], [__("K řešení"), v.findings.filter((f) => f.severity !== "info").length]]) { const r = el("div", null, "pm-kv"); r.append(el("span", k), el("span", String(n))); side.appendChild(r); }
   if (canManage()) { const b = el("button", __("Přidat cizí zařízení"), "ux-link"); b.type = "button"; b.addEventListener("click", () => extForm(null)); side.appendChild(b); }
   const ro = el("div", null, "ext-ro"); ro.append(extPill(__("jen čtení")), el("span", __("Cizích zařízení se controller jen ptá na stav. Nic v nich nenastavuje ani neaktualizuje – na změny je odkaz do jejich vlastního rozhraní.")));
   main.appendChild(ro);
-  if (!v.devices.length) { main.appendChild(el("p", __("V této lokalitě zatím žádné cizí zařízení není. Přidej jeden konec bezdrátového spoje Ubiquiti – druhý se ukáže sám."), "muted wl-empty")); return; }
+  if (!v.devices.length) { main.appendChild(el("p", __("V této lokalitě zatím žádné cizí zařízení není. Přidej jeden konec bezdrátového spoje Ubiquiti (druhý se ukáže sám) nebo zařízení se SNMP."), "muted wl-empty")); return; }
   const t = el("table", null, "wl-t ext-t"), th = el("tr");
   for (const h of [__("Název"), __("Zdroj"), __("Model"), __("IP adresa"), __("Role · spoj"), __("Signál"), __("Kapacita"), __("Připojeno k"), ""]) th.appendChild(el("th", h));
   const head = el("thead"); head.appendChild(th); t.appendChild(head);
@@ -5850,15 +5852,16 @@ function renderExt() {
     nm.append(el("i", "", "ext-dot " + d.state), el("strong", d.name));
     if (d.via) nm.appendChild(el("small", " " + __`přes ${d.via}`, "muted"));
     if (d.state === "error") { nm.appendChild(el("small", " " + __("neodpovídá"), "wl-bad")); tr.title = d.error || ""; }
-    const src = el("td"); src.appendChild(extPill("airOS", "acc"));
+    const snmp = d.kind === "snmp", src = el("td"); src.appendChild(extPill(snmp ? (d.snmp_version === 1 ? "SNMP v1" : "SNMP v2c") : "airOS", snmp ? "" : "acc"));
     const sg = el("td", d.signal == null ? "–" : extDbm(d.signal));
     if (d.gap != null) { sg.appendChild(el("span", extGapText(d.gap), "ext-gap " + extGapCls(d.gap))); sg.title = __`očekávaný signál ${extDbm(d.expect)}`; }
     const act = el("td", null, "wl-acts");
     if (d.id && canManage()) act.appendChild(actBtn(__("Přístup"), () => extForm(d), "small secondary"));
     tr.append(nm, src, el("td", (d.model || "–") + (d.fw ? " · " + d.fw : "")), el("td", d.ip || d.address || "–"),
-              el("td", [EXT_ROLE[d.mode] || d.mode || "–", d.essid].filter(Boolean).join(" · ")), sg,
+              el("td", snmp ? (d.ports ? __`${d.ports_up} z ${d.ports} portů aktivních` : (d.values.length ? extVals(d.values.length) : "–")) : [EXT_ROLE[d.mode] || d.mode || "–", d.essid].filter(Boolean).join(" · ")), sg,
               el("td", d.cap == null ? "–" : __`${extMb(d.cap)} z ${extMb(d.cap_expect)} Mb/s`), el("td", extWhere(d.where), d.where ? "" : "muted"), act);
     if (d.link) tr.addEventListener("click", () => openExtLink(d.link));
+    else if (snmp) { tr.className = "clickable"; tr.addEventListener("click", () => extDetail(d)); }
     tb.appendChild(tr);
   }
   t.appendChild(tb); main.appendChild(t);
@@ -5868,45 +5871,84 @@ function renderExt() {
   }
 }
 
-// Panel vpravo: přidání (zkouška → potvrzení otisku certifikátu → přihlášení → přidání), nebo změna přístupu / odebrání.
-function extClose() { ext.form = null; $("ext-side").hidden = true; }
+// Panel vpravo: přidání nebo změna přístupu / odebrání. airOS: zkouška → potvrzení otisku certifikátu → přihlášení → přidání.
+// SNMP: community, verze a šablona (co se čte) → zkouška ukáže, co zařízení vrací → přidání.
+function extClose() { ext.form = null; ext.tplEdit = null; $("ext-side").hidden = true; }
+async function extTemplates() {
+  try { const r = await api("GET", "/snmp-templates"); ext.tpls = r.templates || []; ext.tplCan = !!r.can_edit; } catch (e) { ext.tpls = ext.tpls || []; msg(e.message, true); }
+  return ext.tpls;
+}
+const extTplName = (t) => `${t.vendor} · ${t.model} · v${t.version}`;
 function extForm(dev) {
-  ext.form = { dev, step: 0, fp: null, fpText: "", changed: false, summary: null, address: dev ? dev.address : "", username: dev ? dev.username || "" : "", password: "", pin: false, busy: false };
+  const snmp = !!dev && dev.kind === "snmp";
+  ext.tplEdit = null;
+  ext.form = { dev, kind: snmp ? "snmp" : "airos", step: 0, fp: null, fpText: "", changed: false, summary: null, address: dev ? dev.address : "", username: dev ? dev.username || "" : "",
+               password: "", pin: false, busy: false, version: snmp ? String(dev.snmp_version) : "2", template: snmp ? dev.template_id : "" };
   $("ext-side").hidden = false; extFormRender();
+  extTemplates().then(() => { if (ext.form && ext.form.dev === dev) extFormRender(); });
 }
 function extFormRender() {
   const f = ext.form, body = $("ext-side-body"); if (!f) return;
+  const snmp = f.kind === "snmp";
   $("ext-side-title").textContent = f.dev ? __`Přístup k ${f.dev.name}` : __("Přidat cizí zařízení");
   body.textContent = "";
+  const reset = () => { if (f.step) { f.step = 0; f.fp = null; f.summary = null; f.pin = false; extFormRender(); } };
   const field = (label, key, type, ph) => {
     const l = el("label", label), i = el("input"); i.type = type; i.value = f[key]; if (ph) i.placeholder = ph; i.autocomplete = "off";
-    i.addEventListener("input", () => { f[key] = i.value; if (f.step) { f.step = 0; f.fp = null; f.summary = null; f.pin = false; extFormRender(); } });
+    i.addEventListener("input", () => { f[key] = i.value; reset(); });
     l.appendChild(i); return l;
   };
-  const kind = el("div", null, "ext-kind"); kind.append(el("strong", "Ubiquiti airOS"), el("span", __("webové rozhraní airOS 8 · plné údaje o spoji a protistraně")));
-  body.appendChild(kind);
+  const kinds = el("div", null, "ext-kinds");
+  for (const [k, title, sub] of [["airos", "Ubiquiti airOS", __("webové rozhraní airOS 8 · plné údaje o spoji a protistraně")], ["snmp", "SNMP", __("v1 a v2c · porty a hodnoty podle šablony (SwOS, UPS, rádia)")]]) {
+    if (f.dev && k !== f.kind) continue;
+    const b = el("button", null, "ext-kind" + (k === f.kind ? " on" : "")); b.type = "button"; b.setAttribute("aria-pressed", String(k === f.kind));
+    b.append(el("strong", title), el("span", sub));
+    b.addEventListener("click", () => { if (f.kind !== k) { f.kind = k; f.step = 0; f.fp = null; f.summary = null; f.pin = false; extFormRender(); } });
+    kinds.appendChild(b);
+  }
+  body.appendChild(kinds);
   if (f.dev) { const r = el("div", null, "pm-kv"); r.append(el("span", __("Adresa")), el("span", f.dev.address)); body.appendChild(r); }
   else body.appendChild(field(__("Adresa"), "address", "text", "192.168.1.20"));
-  const two = el("div", null, "ext-two"); two.append(field(__("Uživatel"), "username", "text"), field(f.dev ? __("Nové heslo") : __("Heslo"), "password", "password", f.dev ? __("beze změny") : ""));
-  body.append(two, el("p", __("Stačí účet jen pro čtení. Heslo se ukládá šifrovaně a v auditu ani logu se neobjeví."), "ext-hint"));
-  if (f.step >= 1) {
-    const c = el("div", null, "ext-box"); c.append(el("strong", __("Certifikát zařízení")), el("span", " " + __("(vlastní, nepodepsaný)"), "muted"), el("span", "SHA-256 " + f.fpText, "ext-fp"));
-    if (f.dev && f.changed) c.appendChild(el("p", __("Zařízení má jiný certifikát, než jaký je připnutý. Přijmi ho jen tehdy, když víš proč (reset, výměna kusu)."), "wl-bad"));
-    const l = el("label", null, "row"), i = el("input"); i.type = "checkbox"; i.checked = f.pin; i.disabled = f.step > 1;
-    i.addEventListener("change", () => { f.pin = i.checked; extFormRender(); });
-    l.append(i, el("span", __("Připnout tento otisk"))); c.append(l, el("span", __("Ověřování se nevypíná. Přihlašovací údaje se pošlou jen zařízení s tímto certifikátem; když se změní, controller se přestane ptát a upozorní tě."), "ext-hint"));
-    body.appendChild(c);
-  }
-  if (f.step === 2 && f.summary) {
-    const s = f.summary, ok = el("div", null, "ext-box ok");
-    ok.append(el("strong", "✓ " + __("Připojeno")), el("br"), document.createTextNode([s.model, s.fw && "airOS " + s.fw, (EXT_ROLE[s.mode] || s.mode) + (s.essid ? " " + __`sítě ${s.essid}` : "")].filter(Boolean).join(" · ")));
-    for (const p of s.peers || []) { ok.append(el("br"), document.createTextNode(__`Protistrana ${p.name || "?"} (${p.ip || "?"}) se přidá sama.`)); }
-    if (!(s.peers || []).length) ok.append(el("br"), document.createTextNode(__("Protistrana teď není připojená.")));
-    body.appendChild(ok);
+  if (snmp) {
+    const two = el("div", null, "ext-two"), vl = el("label", __("Verze")), vs = el("select");
+    for (const [v, t] of [["2", "v2c"], ["1", "v1"]]) { const o = el("option", t); o.value = v; vs.appendChild(o); }
+    vs.value = f.version; vs.addEventListener("change", () => { f.version = vs.value; reset(); }); vl.appendChild(vs);
+    two.append(vl, field(f.dev ? __("Nová community") : "Community", "password", "password", f.dev ? __("beze změny") : "public"));
+    const tl = el("label", __("Šablona")), ts = el("select"), auto = el("option", __("Vybrat podle zařízení")); auto.value = ""; if (!f.dev) ts.appendChild(auto);
+    for (const t of ext.tpls || []) { const o = el("option", extTplName(t)); o.value = t.id; ts.appendChild(o); }
+    ts.value = f.template; ts.addEventListener("change", () => { f.template = ts.value; reset(); }); tl.appendChild(ts);
+    body.append(two, tl, el("p", __("SNMP v1 a v2c posílají community sítí nešifrovaně. Použij community jen pro čtení a nech SNMP dostupné jen ze sítě správy. Uložená je šifrovaně."), "ext-hint"));
+    if (f.step === 2 && f.summary) {
+      const s = f.summary, ok = el("div", null, "ext-box ok");
+      ok.append(el("strong", "✓ " + __("Zařízení odpovídá")), el("br"), document.createTextNode([s.name || "?", s.ports ? __`${s.ports_up} z ${s.ports} portů aktivních` : null, s.uptime != null ? __`běží ${fmtUptime(s.uptime)}` : null].filter(Boolean).join(" · ")));
+      if (s.descr) ok.append(el("br"), el("span", s.descr, "ext-hint"));
+      for (const v of s.values || []) ok.append(el("br"), document.createTextNode(`${v.label}: ${v.state === "missing" ? __("zařízení nevrací") : extVal(v)}`));
+      if (!f.template) ok.append(el("br"), el("span", __("Žádná šablona na tohle zařízení nesedí – vyber ji ručně, nebo ji nech založit v Systém → Šablony SNMP."), "wl-bad"));
+      body.appendChild(ok);
+    }
+  } else {
+    const two = el("div", null, "ext-two"); two.append(field(__("Uživatel"), "username", "text"), field(f.dev ? __("Nové heslo") : __("Heslo"), "password", "password", f.dev ? __("beze změny") : ""));
+    body.append(two, el("p", __("Stačí účet jen pro čtení. Heslo se ukládá šifrovaně a v auditu ani logu se neobjeví."), "ext-hint"));
+    if (f.step >= 1) {
+      const c = el("div", null, "ext-box"); c.append(el("strong", __("Certifikát zařízení")), el("span", " " + __("(vlastní, nepodepsaný)"), "muted"), el("span", "SHA-256 " + f.fpText, "ext-fp"));
+      if (f.dev && f.changed) c.appendChild(el("p", __("Zařízení má jiný certifikát, než jaký je připnutý. Přijmi ho jen tehdy, když víš proč (reset, výměna kusu)."), "wl-bad"));
+      const l = el("label", null, "row"), i = el("input"); i.type = "checkbox"; i.checked = f.pin; i.disabled = f.step > 1;
+      i.addEventListener("change", () => { f.pin = i.checked; extFormRender(); });
+      l.append(i, el("span", __("Připnout tento otisk"))); c.append(l, el("span", __("Ověřování se nevypíná. Přihlašovací údaje se pošlou jen zařízení s tímto certifikátem; když se změní, controller se přestane ptát a upozorní tě."), "ext-hint"));
+      body.appendChild(c);
+    }
+    if (f.step === 2 && f.summary) {
+      const s = f.summary, ok = el("div", null, "ext-box ok");
+      ok.append(el("strong", "✓ " + __("Připojeno")), el("br"), document.createTextNode([s.model, s.fw && "airOS " + s.fw, (EXT_ROLE[s.mode] || s.mode) + (s.essid ? " " + __`sítě ${s.essid}` : "")].filter(Boolean).join(" · ")));
+      for (const p of s.peers || []) { ok.append(el("br"), document.createTextNode(__`Protistrana ${p.name || "?"} (${p.ip || "?"}) se přidá sama.`)); }
+      if (!(s.peers || []).length) ok.append(el("br"), document.createTextNode(__("Protistrana teď není připojená.")));
+      body.appendChild(ok);
+    }
   }
   const go = el("div", null, "ext-go");
-  const label = f.step === 0 ? (f.dev ? __("Načíst certifikát") : __("Vyzkoušet připojení")) : f.step === 1 ? (f.dev ? __("Uložit") : __("Potvrdit otisk a přihlásit")) : ((f.summary && (f.summary.peers || []).length) ? __("Přidat oba konce spoje") : __("Přidat zařízení"));
-  const b = el("button", label); b.type = "button"; b.disabled = f.busy || (f.step === 1 && !f.pin);
+  const label = snmp ? (f.dev ? __("Uložit") : f.step === 2 ? __("Přidat zařízení") : __("Vyzkoušet připojení"))
+    : f.step === 0 ? (f.dev ? __("Načíst certifikát") : __("Vyzkoušet připojení")) : f.step === 1 ? (f.dev ? __("Uložit") : __("Potvrdit otisk a přihlásit")) : ((f.summary && (f.summary.peers || []).length) ? __("Přidat oba konce spoje") : __("Přidat zařízení"));
+  const b = el("button", label); b.type = "button"; b.disabled = f.busy || (!snmp && f.step === 1 && !f.pin) || (snmp && !f.dev && f.step === 2 && !f.template);
   b.addEventListener("click", extFormGo);
   const cancel = el("button", __("Zrušit"), "secondary"); cancel.type = "button"; cancel.addEventListener("click", extClose);
   go.append(b, cancel); body.appendChild(go);
@@ -5922,18 +5964,124 @@ function extFormRender() {
 }
 async function extFormGo() {
   const f = ext.form; if (!f || f.busy) return;
-  const cred = { kind: "airos", address: f.address, username: f.username, password: f.password };
+  const snmp = f.kind === "snmp";
+  const cred = snmp ? { kind: "snmp", address: f.address, password: f.password, snmp_version: Number(f.version), template_id: f.template || null }
+    : { kind: "airos", address: f.address, username: f.username, password: f.password };
   f.busy = true; extFormRender();
   try {
-    if (f.dev) {
+    if (snmp && f.dev) { await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, { password: f.password || null, snmp_version: Number(f.version), template_id: f.template }); extClose(); msg(__("Přístup uložen.")); return loadExt(); }
+    else if (snmp && f.step < 2) { const r = await api("POST", extBase() + "/probe", cred); f.summary = r.summary; if (!f.template && r.template) f.template = r.template; f.step = 2; }
+    else if (f.dev) {
       if (f.step === 0) { const r = await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, {}); f.fp = r.fingerprint; f.fpText = r.fingerprint_pretty; f.changed = !!r.changed; f.step = 1; }
       else { await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, { fingerprint: f.fp, username: f.username, password: f.password || null }); extClose(); msg(__("Přístup uložen.")); return loadExt(); }
     } else if (f.step === 0) { const r = await api("POST", extBase() + "/probe", cred); f.fp = r.fingerprint; f.fpText = r.fingerprint_pretty; f.step = 1; }
     else if (f.step === 1) { const r = await api("POST", extBase() + "/probe", { ...cred, fingerprint: f.fp }); f.summary = r.summary; f.step = 2; }
-    else { await api("POST", extBase(), { ...cred, fingerprint: f.fp }); extClose(); msg(__("Zařízení přidáno. Ptáme se ho každou minutu.")); return loadExt(); }
+    else { await api("POST", extBase(), snmp ? cred : { ...cred, fingerprint: f.fp }); extClose(); msg(__("Zařízení přidáno. Ptáme se ho každou minutu.")); return loadExt(); }
   } catch (e) { msg(e.message, true); }
   if (ext.form === f) { f.busy = false; extFormRender(); }
 }
+
+// Detail zařízení čteného přes SNMP: systémové údaje, hodnoty ze šablony, porty s provozem
+const extVal = (v) => v.value == null ? "–" : (typeof v.value === "number" ? String(v.value).replace(".", ",").replace("-", "−") : v.value) + (v.unit ? " " + v.unit : "");
+function extDetail(d) {
+  ext.form = null; ext.tplEdit = null;
+  const body = $("ext-side-body"); body.textContent = ""; $("ext-side-title").textContent = d.name; $("ext-side").hidden = false;
+  const head = el("div", null, "ext-dh"); head.append(extPill(d.snmp_version === 1 ? "SNMP v1" : "SNMP v2c"), extPill(__("jen čtení")));
+  if (d.state === "error") head.appendChild(extPill(__("neodpovídá"), "bad"));
+  body.appendChild(head);
+  const kv = (k, v) => { if (v == null || v === "") return; const r = el("div", null, "wl-kv"); r.append(el("span", k), el("span", v)); body.appendChild(r); };
+  kv(__("Adresa"), d.address); kv(__("Popis zařízení"), d.descr); kv(__("Umístění"), d.location); kv(__("Běží"), d.uptime == null ? null : fmtUptime(d.uptime));
+  kv(__("Šablona"), d.template && d.template.vendor ? extTplName(d.template) : null); kv(__("Připojeno k"), d.where ? extWhere(d.where) : null); kv(__("Naposledy"), fmtTime(d.seen_at));
+  if (d.state === "error" && d.error) body.appendChild(el("p", d.error, "wl-bad"));
+  if (d.values.length) {
+    body.appendChild(el("h4", __("Hodnoty ze šablony")));
+    for (const v of d.values) {
+      const r = el("div", null, "wl-kv"), val = el("span", v.state === "missing" ? __("zařízení nevrací") : extVal(v), v.state === "warn" ? "wl-bad" : v.state === "missing" ? "muted" : "");
+      if (v.state === "warn") val.title = __`mimo meze ${v.min == null ? "…" : v.min} – ${v.max == null ? "…" : v.max}`;
+      r.append(el("span", v.label), val); body.appendChild(r);
+    }
+  }
+  if (d.ifs.length) {
+    body.appendChild(el("h4", __`Porty · ${d.ports_up} z ${d.ports} aktivních`));
+    const t = el("table", null, "wl-t ext-ifs"), th = el("tr");
+    for (const h of [__("Port"), __("Rychlost"), "↓", "↑", __("Chyby")]) th.appendChild(el("th", h));
+    const hd = el("thead"); hd.appendChild(th); t.appendChild(hd);
+    const tb = el("tbody");
+    for (const i of d.ifs) {
+      const tr = el("tr", null, i.up ? "" : "off"), nm = el("td");
+      nm.append(el("i", "", "ext-dot " + (i.up ? "ok" : "new")), document.createTextNode(i.name)); if (i.alias && i.alias !== i.name) nm.appendChild(el("small", " " + i.alias, "muted"));
+      const errs = (i.in_err || 0) + (i.out_err || 0);
+      tr.append(nm, el("td", !i.up ? (i.admin ? "–" : __("vypnutý")) : i.speed ? (i.speed >= 1e9 ? i.speed / 1e9 + " Gb/s" : Math.round(i.speed / 1e6) + " Mb/s") : "–"),
+                el("td", i.rx_bps == null ? "–" : fmtBps(i.rx_bps)), el("td", i.tx_bps == null ? "–" : fmtBps(i.tx_bps)), el("td", errs ? String(errs) : "–", errs ? "wl-warn" : "muted"));
+      tb.appendChild(tr);
+    }
+    t.appendChild(tb); body.appendChild(t);
+  }
+  const go = el("div", null, "ext-go");
+  if (canManage()) { const b = el("button", __("Přístup a šablona"), "secondary"); b.type = "button"; b.addEventListener("click", () => extForm(d)); go.appendChild(b); }
+  const a = el("a", __("Otevřít zařízení ↗"), "xl-open"); a.href = "http://" + d.address.replace(/:\d+$/, "") + "/"; a.target = "_blank"; a.rel = "noopener noreferrer";
+  body.append(go, a, el("p", __("Controller zařízení jen čte. Nastavení se dělá v jeho vlastním rozhraní."), "ext-hint"));
+}
+
+// Systém → Šablony SNMP (jen superadmin): výrobce, model, verze; co se čte (porty, hodnoty s jednotkou a mezemi)
+async function loadSnmpTpl() {
+  const list = await extTemplates(), tb = $("snmpt-list");
+  $("snmpt-card").hidden = !(me && me.superadmin); tb.textContent = "";
+  for (const t of list) {
+    const tr = el("tr"), act = el("td", null, "wl-acts");
+    act.appendChild(actBtn(__("Upravit"), () => snmpTplForm(t), "small secondary"));
+    tr.append(el("td", t.vendor), el("td", t.model), el("td", "v" + t.version), el("td", [t.ports ? __("porty") : null, t.items.length ? extVals(t.items.length) : null].filter(Boolean).join(" + ")),
+              el("td", t.match_oid || "–", t.match_oid ? "mono" : "muted"), el("td", t.used ? __`${t.used} zařízení` : "–", t.used ? "" : "muted"), act);
+    tb.appendChild(tr);
+  }
+}
+function snmpTplForm(t) {
+  ext.form = null;
+  ext.tplEdit = { id: t ? t.id : null, version: t ? t.version : 0, used: t ? t.used : 0, vendor: t ? t.vendor : "", model: t ? t.model : "", match_oid: t ? t.match_oid || "" : "", ports: t ? t.ports : true,
+                  items: t ? t.items.map((i) => ({ ...i, scale: i.scale == null ? "" : String(i.scale), min: i.min == null ? "" : String(i.min), max: i.max == null ? "" : String(i.max) })) : [], busy: false };
+  $("ext-side").hidden = false; snmpTplRender();
+}
+function snmpTplRender() {
+  const f = ext.tplEdit, body = $("ext-side-body"); if (!f) return;
+  $("ext-side-title").textContent = f.id ? __`Šablona ${f.vendor} · ${f.model}` : __("Nová šablona SNMP");
+  body.textContent = "";
+  const input = (obj, key, label, ph, cls) => { const l = el("label", label, cls || ""), i = el("input"); i.type = "text"; i.value = obj[key] == null ? "" : obj[key]; if (ph) i.placeholder = ph; i.autocomplete = "off"; i.addEventListener("input", () => { obj[key] = i.value; }); l.appendChild(i); return l; };
+  const two = el("div", null, "ext-two"); two.append(input(f, "vendor", __("Výrobce"), "MikroTik"), input(f, "model", __("Model"), "CSS326 (SwOS)"));
+  body.append(two, input(f, "match_oid", __("Rozpoznat podle sysObjectID (nepovinné)"), "1.3.6.1.4.1.14988"));
+  const pl = el("label", null, "row"), pc = el("input"); pc.type = "checkbox"; pc.checked = f.ports; pc.addEventListener("change", () => { f.ports = pc.checked; });
+  pl.append(pc, el("span", __("Číst porty (stav, rychlost, provoz, chyby)"))); body.appendChild(pl);
+  body.appendChild(el("h4", __`Hodnoty · ${f.items.length}`));
+  f.items.forEach((it, n) => {
+    const box = el("div", null, "ext-item"), r1 = el("div", null, "ext-two"), r3 = el("div", null, "ext-two"), rm = el("button", "×", "icon-btn"); rm.type = "button"; rm.title = __("Odebrat hodnotu");
+    rm.addEventListener("click", () => { f.items.splice(n, 1); snmpTplRender(); });
+    r1.append(input(it, "label", __("Popis"), __("Teplota")), input(it, "unit", __("Jednotka"), "°C", "narrow"));
+    r3.append(input(it, "scale", __("Násobitel"), "1", "narrow"), input(it, "min", __("Dolní mez"), "", "narrow"), input(it, "max", __("Horní mez"), "", "narrow"), rm);
+    box.append(r1, input(it, "oid", "OID", "1.3.6.1.4.1…"), r3); body.appendChild(box);
+  });
+  const add = el("button", "+ " + __("Přidat hodnotu"), "ux-link"); add.type = "button"; add.disabled = f.items.length >= 40;
+  add.addEventListener("click", () => { f.items.push({ label: "", oid: "", unit: "", scale: "1", min: "", max: "" }); snmpTplRender(); });
+  body.append(add, el("p", __("Násobitel převádí hodnotu ze zařízení na jednotku (např. 0,1 pro desetiny stupně). Když je hodnota mimo meze, přijde upozornění. Prázdná mez se nehlídá."), "ext-hint"));
+  if (f.id) body.appendChild(el("p", __`Verze ${f.version}. Změna obsahu uloží verzi ${f.version + 1}; zařízení se šablonou (${f.used}) podle ní začnou číst při dalším dotazu.`, "ext-hint"));
+  const go = el("div", null, "ext-go"), b = el("button", __("Uložit šablonu")); b.type = "button"; b.disabled = f.busy;
+  b.addEventListener("click", async () => {
+    f.busy = true; b.disabled = true;
+    const data = { vendor: f.vendor, model: f.model, match_oid: f.match_oid, ports: f.ports, items: f.items };
+    try { await api(f.id ? "PUT" : "POST", "/snmp-templates" + (f.id ? "/" + f.id : ""), data); } catch (e) { f.busy = false; b.disabled = false; return msg(e.message, true); }
+    extClose(); msg(__("Šablona uložena.")); loadSnmpTpl();
+  });
+  const cancel = el("button", __("Zrušit"), "secondary"); cancel.type = "button"; cancel.addEventListener("click", extClose);
+  go.append(b, cancel); body.appendChild(go);
+  if (f.id && !f.used) {
+    const rm = el("button", __("Smazat šablonu"), "ux-link"); rm.type = "button";
+    rm.addEventListener("click", async () => {
+      if (!(await ask(__`Smazat šablonu ${f.vendor} · ${f.model}?`, __("Smazat")))) return;
+      try { await api("DELETE", "/snmp-templates/" + f.id); } catch (e) { return msg(e.message, true); }
+      extClose(); msg(__("Šablona smazána.")); loadSnmpTpl();
+    });
+    body.appendChild(rm);
+  }
+}
+$("snmpt-new").addEventListener("click", () => snmpTplForm(null));
 
 // Spoje → seznam spojů cizích zařízení (pod spoji mezi MikroTiky) a karta spoje
 function renderExtLinks(main) {

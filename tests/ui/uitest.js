@@ -345,7 +345,23 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         || !t.includes("−69 dBmv normě") || !t.includes("363 z 520 Mb/s") || !t.includes("sw-mlyn · ether5") || !t.includes("AP · MLtoKR")) errors.push("cizí zařízení: tabulka " + t.slice(0, 700));
       if (!t.includes("Co cizí zařízení hlásí · 4") || !t.includes("signál o 12 dB horší, než má být") || !t.includes("vysílají na překrývajících se kanálech")) errors.push("cizí zařízení: zjištění " + t.slice(-600));
       if (!byId["ext-list-side"].textContent.includes("K řešení3")) errors.push("cizí zařízení: počty " + byId["ext-list-side"].textContent);
-      if (all(main, (n) => n.tagName === "BUTTON" && n.textContent === "Přístup").length !== 2) errors.push("cizí zařízení: Přístup jen u přidaných");
+      if (all(main, (n) => n.tagName === "BUTTON" && n.textContent === "Přístup").length !== 3) errors.push("cizí zařízení: Přístup jen u přidaných");
+      // zařízení čtené přes SNMP: řádek, detail s hodnotami ze šablony a porty
+      if (!t.includes("sw-dilna") || !t.includes("SNMP v2c") || !t.includes("MikroTik CSS326 (SwOS)") || !t.includes("1 z 2 portů aktivních") || !t.includes("sw-kravin · ether12")) errors.push("cizí zařízení: řádek SNMP " + t.slice(0, 900));
+      const srow = all(main, (n) => n.tagName === "TR" && n.className === "clickable").find((r) => r.textContent.includes("sw-dilna"));
+      await srow.fire("click");
+      {
+        const b = byId["ext-side-body"].textContent;
+        if (byId["ext-side"].hidden || byId["ext-side-title"].textContent !== "sw-dilna" || !b.includes("CSS326-24G-2S+ SwOS v2.18") || !b.includes("MikroTik · CSS326 (SwOS) · v3")
+          || !b.includes("Teplota41,5 °C") || !b.includes("Porty · 1 z 2 aktivních") || !b.includes("Port1 uplink1 Gb/s") || !b.includes("Controller zařízení jen čte")) errors.push("cizí zařízení: detail SNMP " + b);
+        // změna přístupu: community, verze, šablona → jedno PUT
+        await find(byId["ext-side-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Přístup a šablona").fire("click"); await tlTick();
+        const sel = all(byId["ext-side-body"], (n) => n.tagName === "SELECT");
+        if (sel.length !== 2 || sel[1].value !== "t-sw" || !byId["ext-side-body"].textContent.includes("MikroTik · CSS326 (SwOS) · v3") || !byId["ext-side-body"].textContent.includes("nešifrovaně")) errors.push("cizí zařízení: přístup SNMP " + byId["ext-side-body"].textContent);
+        const before = requests.length;
+        await find(byId["ext-side-body"], (n) => n.className === "ext-go").children[0].fire("click"); await tlTick();
+        if (!requests.slice(before).some((r) => r.startsWith("PUT ") && r.endsWith("/ext/e9")) || !byId["ext-side"].hidden) errors.push("cizí zařízení: uložení přístupu SNMP " + requests.slice(before));
+      }
       // přidání: zkouška ukáže otisk, bez zaškrtnutí nejde dál, po přihlášení shrnutí a „oba konce“
       await find(byId["ext-list-side"], (n) => n.tagName === "BUTTON" && n.textContent === "Přidat cizí zařízení").fire("click");
       const body = byId["ext-side-body"], inputs = () => all(body, (n) => n.tagName === "INPUT");
@@ -362,6 +378,17 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (sent !== 2) errors.push("cizí zařízení: dvě zkoušky (otisk, přihlášení), bylo " + sent);
       inputs()[2].value = "y"; await inputs()[2].fire("input");
       if (go().textContent !== "Vyzkoušet připojení") errors.push("cizí zařízení: změna údajů vrací na začátek");
+      // SNMP: přepnutí druhu, zkouška navrhne šablonu a ukáže, co zařízení vrací
+      const kindBtn = find(body, (n) => n.tagName === "BUTTON" && n.textContent.startsWith("SNMP"));
+      api.responses[Object.keys(api.responses).find((k) => k.endsWith("/ext/probe"))] = { template: "t-sw", summary: { name: "sw-dilna", descr: "CSS326-24G-2S+ SwOS v2.18", object_id: "1.3.6.1.4.1.14988.2", uptime: 7200, ports: 26, ports_up: 9,
+        values: [{ label: "Teplota", value: 41.5, unit: "°C", state: "ok" }, { label: "Napětí", value: null, unit: "V", state: "missing" }] } };
+      await kindBtn.fire("click");
+      if (body.textContent.includes("Uživatel") || !body.textContent.includes("Community") || !body.textContent.includes("Vybrat podle zařízení") || go().textContent !== "Vyzkoušet připojení") errors.push("cizí zařízení: formulář SNMP " + body.textContent);
+      inputs()[1].value = "public"; await inputs()[1].fire("input");
+      await go().fire("click"); await tlTick();
+      const tsel = all(body, (n) => n.tagName === "SELECT")[1];
+      if (!body.textContent.includes("✓ Zařízení odpovídá") || !body.textContent.includes("9 z 26 portů aktivních") || !body.textContent.includes("Teplota: 41,5 °C") || !body.textContent.includes("Napětí: zařízení nevrací")
+        || tsel.value !== "t-sw" || go().textContent !== "Přidat zařízení" || go().disabled) errors.push("cizí zařízení: zkouška SNMP " + body.textContent + " / " + tsel.value);
       await byId["ext-side-x"].fire("click");
       if (!byId["ext-side"].hidden) errors.push("cizí zařízení: × zavře panel");
       // řádek otevře kartu spoje
@@ -379,6 +406,25 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await find(byId["wl-side"], (n) => n.tagName === "BUTTON" && n.textContent.includes("Všechny spoje")).fire("click");
       if (!byId["wl-main"].textContent.includes("Spoje cizích zařízení (Ubiquiti airOS)") || !byId["wl-main"].textContent.includes("−67 dBm / −75 dBm")) errors.push("cizí spoj: seznam ve Spojích " + byId["wl-main"].textContent.slice(-400));
       await byId["nav-devices"].fire("click");
+    }
+    // Systém → Šablony SNMP: seznam s verzí, úprava přidá hodnotu a uloží, nepoužívaná jde smazat
+    {
+      const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
+      const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
+      const lt = byId["snmpt-list"].textContent;
+      if (byId["snmpt-card"].hidden || !lt.includes("MikroTikCSS326 (SwOS)v3porty + 1 hodnota1.3.6.1.4.1.14988.21 zařízení") || !lt.includes("ObecnéPorty a systém (IF-MIB)v1porty")) errors.push("šablony SNMP: seznam " + lt);
+      await all(byId["snmpt-list"], (n) => n.tagName === "BUTTON" && n.textContent === "Upravit")[1].fire("click");
+      const b = byId["ext-side-body"];
+      if (byId["ext-side"].hidden || !byId["ext-side-title"].textContent.includes("MikroTik · CSS326 (SwOS)") || !b.textContent.includes("Hodnoty · 1") || !b.textContent.includes("Verze 3. Změna obsahu uloží verzi 4")
+        || b.textContent.includes("Smazat šablonu")) errors.push("šablony SNMP: editor " + b.textContent);
+      await find(b, (n) => n.tagName === "BUTTON" && n.textContent.includes("Přidat hodnotu")).fire("click");
+      if (!b.textContent.includes("Hodnoty · 2") || all(b, (n) => n.className === "ext-item").length !== 2) errors.push("šablony SNMP: přidání hodnoty");
+      const before = requests.length;
+      await find(b, (n) => n.tagName === "BUTTON" && n.textContent === "Uložit šablonu").fire("click"); await tlTick();
+      if (!requests.slice(before).some((r) => r === "PUT /api/admin/snmp-templates/t-sw")) errors.push("šablony SNMP: uložení " + requests.slice(before));
+      await byId["snmpt-new"].fire("click");
+      if (!byId["ext-side-title"].textContent.includes("Nová šablona SNMP") || !byId["ext-side-body"].textContent.includes("Hodnoty · 0")) errors.push("šablony SNMP: nová");
+      await byId["ext-side-x"].fire("click");
     }
     // jednotné zavírání: Esc (closeTopLayer) zavře vždy jen nejvyšší vrstvu; × a klik mimo dialog
     {

@@ -1928,7 +1928,7 @@ výrobců **číst** – nic v nich nenastavuje, nerestartuje ani neaktualizuje.
 **Zdroj dat.** Zatím druh `airos`: webové rozhraní airOS 8 (přihlášení `POST /api/auth`, stav `GET /status.cgi`).
 SNMP u těchhle rádií umí jen v1, 32bitová počítadla a stav spoje vrací neúplně; `status.cgi` dává z jednoho dotazu
 oba konce spoje (blok `remote`), očekávaný signál a kapacitu. Proto stačí přidat jeden konec – protistrana se
-v seznamu ukáže sama („přes …“). Obecné SNMP (SwOS, UPS) je další krok; do té doby se v rozhraní nenabízí.
+v seznamu ukáže sama („přes …“). Vedle toho druh `snmp` pro všechno ostatní – viz „Cizí zařízení přes SNMP a šablony“.
 
 **Bezpečnost.**
 - Certifikát zařízení je vlastní. Při přidání se nejdřív jen přečte jeho otisk (`fetch_fingerprint` – naváže TLS,
@@ -1972,3 +1972,41 @@ a odkazy do airOS. Do Mapy a Topologie se spoj zatím nekreslí.
 
 API: `GET/POST …/sites/{id}/ext`, `POST …/sites/{id}/ext/probe`, `GET …/sites/{id}/ext/links/{klíč}`,
 `PUT/DELETE …/ext/{id}`.
+
+## Cizí zařízení přes SNMP a šablony
+
+Druhý druh cizího zařízení (`ext_device.kind = 'snmp'`): cokoli, co umí SNMP v1 nebo v2c – switch se SwOS, UPS,
+rádio. Co se z něj čte, neurčuje kód, ale **šablona**.
+
+**Klient** (`snmp.py`) je vlastní, jen stdlib: BER kódování, GET / GETNEXT / GETBULK přes spojený UDP soket,
+kontrola request-id, omezený počet opakování a řádků. Odpověď je cizí vstup – každá délka se hlídá a rozbitý paket
+skončí `SnmpError`, nikdy jinou výjimkou (test s náhodně přepsanými bajty). U v1 jedno chybějící OID shodí celý
+dotaz, proto se vyřadí a dotaz se zopakuje. SNMPv3 není.
+
+**Šablona** (`snmptpl.py`, tabulka `snmp_template`, migrace 0046): výrobce, model, **verze**, volitelně začátek
+sysObjectID pro rozpoznání, příznak „číst porty“ a nejvýš 40 hodnot `{label, oid, unit, scale, min, max}`.
+- Šablony jsou společné pro všechny zákazníky. Číst je smí každý (výběr při přidání), měnit jen superadmin
+  (Systém → Šablony SNMP); RLS to vynucuje i v databázi (`read_all` + zápis jen `mtc_is_operator()`).
+- Změna obsahu (porty, hodnoty, rozpoznání) zvedne verzi o jedna; přejmenování ne. Každá změna jde do auditu
+  (`snmptpl.create/update/delete`). Šablonu, kterou používá zařízení, nejde smazat (FK `ON DELETE RESTRICT`).
+- Zařízení čte vždy podle aktuální verze své šablony; verze, podle které se četlo naposledy, je v uloženém stavu.
+- Migrace zakládá dvě výchozí: „Obecné · Porty a systém (IF-MIB)“ a „Ubiquiti · airMAX AC (airOS 8, SNMP v1)“ –
+  ta druhá vychází ze skutečného výpisu NanoStation 5AC loco.
+
+**Čtení** (`extdev.snmp_read` → `normalize_snmp`): systémová skupina vždy; s příznakem portů sloupce `ifTable`
+a `ifXTable` (jméno, popis, stav, rychlost, MAC, počítadla, chyby), nejvýš 128 rozhraní; hodnoty šablony jedním
+dotazem. Rychlost provozu se počítá z rozdílu počítadel proti minulému dotazu: 64bitová (`ifHC*`) se použijí,
+když je zařízení má (jen v2c), jinak 32bitová s dorovnáním přetočení; po restartu zařízení nebo po pauze delší
+než 15 minut se rychlost jednou vynechá. Hodnota mimo meze šablony dává zjištění `value` → alert `ext_value`.
+
+**Bezpečnost.** Community jde u v1/v2c sítí nešifrovaně – rozhraní to při přidání říká a doporučuje čtecí
+community a síť správy. V DB je zabalená `SecretBox`em stejně jako heslo airOS a nikde se nevypisuje. Adresa
+musí být IP adresa sítě zákazníka (stejné omezení jako u airOS), výchozí port 161.
+
+**Rozhraní.** Přidání: druh SNMP → adresa, verze, community, šablona („Vybrat podle zařízení“ ji zvolí podle
+sysObjectID) → zkouška ukáže jméno, počet portů a hodnoty, které zařízení podle šablony vrací → přidání. Detail
+zařízení: systémové údaje, hodnoty ze šablony, porty s rychlostí, provozem a chybami. Historie hodnot a portů se
+zatím neukládá.
+
+API: `GET/POST /api/admin/snmp-templates`, `PUT/DELETE /api/admin/snmp-templates/{id}`; přidání a zkouška jdou
+přes stejné cesty jako airOS s `kind: "snmp"`, `snmp_version`, `template_id` a community v `password`.

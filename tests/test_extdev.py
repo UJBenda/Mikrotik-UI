@@ -328,3 +328,164 @@ def test_store_poll_alerts_and_api(monkeypatch):
     finally:
         extdev._sessions.clear()
         drop_db(name)
+
+
+# --- SNMP a šablony -------------------------------------------------------------------------------------------
+
+from test_snmp import Agent  # noqa: E402
+
+from mtcontroller import snmptpl  # noqa: E402
+
+UBNT = {"vendor": "Test", "model": "airMAX", "match_oid": "1.3.6.1.4.1.10002", "ports": True, "items": [
+    {"label": "Frekvence", "oid": "1.3.6.1.4.1.41112.1.4.1.1.4.1", "unit": "MHz", "scale": 1, "min": None, "max": None},
+    {"label": "Volná paměť", "oid": ".1.3.6.1.4.1.10002.1.1.1.1.2.0", "unit": "MB", "scale": "0,001", "min": 20, "max": ""},
+    {"label": "GPS", "oid": "1.3.6.1.4.1.41112.1.4.9.5.0", "unit": "", "scale": None, "min": None, "max": None},
+    {"label": "Chybí", "oid": "1.3.6.1.4.1.41112.9.9.9", "unit": "", "scale": 1, "min": None, "max": None}]}
+
+
+def test_template_validation():
+    c = snmptpl.clean(UBNT)
+    assert c["items"][1] == {"label": "Volná paměť", "oid": "1.3.6.1.4.1.10002.1.1.1.1.2.0", "unit": "MB", "scale": 0.001, "min": 20.0, "max": None}
+    assert c["items"][2]["scale"] == 1 and c["match_oid"] == "1.3.6.1.4.1.10002"
+    for bad, why in (({**UBNT, "vendor": ""}, "výrobce"), ({**UBNT, "match_oid": "abc"}, "sysObjectID"),
+                     ({**UBNT, "items": [{"label": "x", "oid": "nic"}]}, "OID"), ({**UBNT, "items": [{"label": "", "oid": "1.3.6"}]}, "popis"),
+                     ({**UBNT, "items": [{"label": "x", "oid": "1.3.6", "scale": 0}]}, "nula"),
+                     ({**UBNT, "items": [{"label": "x", "oid": "1.3.6", "min": 5, "max": 1}]}, "mez"),
+                     ({**UBNT, "items": [{"label": "x", "oid": "1.3.6"}, {"label": "y", "oid": "1.3.6"}]}, "už v šabloně"),
+                     ({**UBNT, "items": [{"label": "x", "oid": "1.3.6", "scale": "abc"}]}, "číslo"),
+                     ({**UBNT, "ports": False, "items": []}, "nic nečetla"), ({**UBNT, "items": [{"label": "x", "oid": "1.3.6"}] * 41}, "nejvýš")):
+        with pytest.raises(ServiceError, match=why):
+            snmptpl.clean(bad)
+    ts = [{"id": "a", "match_oid": "1.3.6.1.4.1.10002"}, {"id": "b", "match_oid": "1.3.6.1.4.1.10002.1"}, {"id": "c", "match_oid": None}]
+    assert snmptpl.suggest(ts, "1.3.6.1.4.1.10002.1") == "b" and snmptpl.suggest(ts, "1.3.6.1.4.1.100021") is None
+
+
+def test_snmp_read_and_normalize_against_agent():
+    tpl = {"id": "t1", "version": 3, **snmptpl.clean(UBNT)}
+    a = Agent(versions=(0,))
+    try:
+        raw = extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=1)
+        d = extdev.normalize_snmp(raw, tpl, None, now=1000.0)
+        assert (d["name"], d["object_id"], d["location"], d["uptime"]) == ("Statek-CL", "1.3.6.1.4.1.10002.1", "Kravin AP", 3326962)
+        assert d["template"] == {"id": "t1", "vendor": "Test", "model": "airMAX", "version": 3}
+        assert [(i["index"], i["name"], i["up"], i["speed"], i["mac"]) for i in d["ifs"]] == [
+            (2, "eth0", True, 1000000000, "68:D7:9A:BF:0C:E0"), (7, "ath0", False, 0, "68:D7:9A:BE:0C:E0")]
+        assert d["ifs"][0]["rx_bps"] is None and d["ifs"][1]["out_err"] == 60 and d["macs"] == ["68:D7:9A:BE:0C:E0", "68:D7:9A:BF:0C:E0"]
+        vals = {v["label"]: (v["value"], v["state"]) for v in d["values"]}
+        assert vals == {"Frekvence": (5180, "ok"), "Volná paměť": (13.356, "warn"), "GPS": (0.0, "ok"), "Chybí": (None, "missing")}
+        # další dotaz za 60 s: rychlost z rozdílu počítadel; přetočené 32bitové počítadlo se dorovná
+        a.table["1.3.6.1.2.1.2.2.1.10.2"] = bytes.fromhex("4104") + (3496240886 + 750000 - 2 ** 32).to_bytes(4, "big") \
+            if 3496240886 + 750000 >= 2 ** 32 else bytes.fromhex("4104") + (3496240886 + 750000).to_bytes(4, "big")
+        a.table["1.3.6.1.2.1.2.2.1.16.2"] = bytes.fromhex("4101") + bytes([5])                # 1922120602 → 5: přetočeno
+        d2 = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=1), tpl, d, now=1060.0)
+        assert d2["ifs"][0]["rx_bps"] == 100000 and d2["ifs"][0]["tx_bps"] == round((2 ** 32 - 1922120602 + 5) * 8 / 60)
+        # po restartu zařízení (kratší doba běhu) se rychlost jednou vynechá; stejně tak po dlouhé pauze
+        a.table["1.3.6.1.2.1.1.3.0"] = bytes.fromhex("4301") + bytes([9])
+        d3 = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=1), tpl, d2, now=1120.0)
+        assert d3["ifs"][0]["rx_bps"] is None and d3["uptime"] == 0
+        assert extdev.normalize_snmp(raw, tpl, d, now=1000.0 + 3600)["ifs"][0]["rx_bps"] is None
+        # bez šablony: jen systémové údaje (zkouška před výběrem šablony)
+        bare = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, None, timeout=1), None)
+        assert bare["name"] == "Statek-CL" and bare["ifs"] == [] and bare["values"] == [] and bare["template"] is None
+        with pytest.raises(extdev.ExtError, match="neodpovídá"):
+            extdev.snmp_read("127.0.0.1", a.port, "jina", 1, tpl, timeout=0.3)
+    finally:
+        a.close()
+
+
+def test_snmp_devices_templates_and_api(monkeypatch):
+    db, name, settings, box, app, tid, sid = _env()
+    a = Agent(versions=(0,))
+    try:
+        sw = _adopted(db, box, tid, sid, "SW1", "10.200.1.2", "sw-statek")
+        with tenant_scope(db, tid) as tx:
+            tx.execute("""INSERT INTO client (tenant_id, site_id, mac, device_id, device, port)
+                          VALUES (%(t)s, %(s)s, '68:D7:9A:BF:0C:E0', %(d)s, 'sw-statek', 'ether2')""", {"t": tid, "s": sid, "d": sw})
+        # síť: dotazy na 192.168.93.53 jdou na napodobeného agenta
+        real = extdev.snmp_read
+        monkeypatch.setattr(extdev, "snmp_read", lambda host, port, comm, ver, tpl, timeout=2.0: real("127.0.0.1", a.port, comm, ver, tpl, 0.5))
+        c = _login(app)
+        T = "/api/admin/snmp-templates"
+
+        # 1) šablony: výchozí dvě, nová má verzi 1, změna obsahu zvedne verzi, přejmenování ne
+        tl = c.get(T).json()
+        assert tl["can_edit"] is True and {(t["vendor"], t["builtin"]) for t in tl["templates"]} == {("Obecné", True), ("Ubiquiti", True)}
+        r = c.post(T, json_body=UBNT)
+        assert r.status_code == 200, r.text
+        t1 = r.json()["template"]
+        assert (t1["version"], t1["used"], len(t1["items"])) == (1, 0, 4)
+        assert c.post(T, json_body=UBNT).status_code == 400 and c.post(T, json_body={**UBNT, "model": ""}).status_code == 400
+        r = c.put(f"{T}/{t1['id']}", json_body={**UBNT, "model": "airMAX AC"})
+        assert r.json()["template"]["version"] == 1 and r.json()["template"]["model"] == "airMAX AC"
+        items = UBNT["items"][:3]
+        r = c.put(f"{T}/{t1['id']}", json_body={**UBNT, "model": "airMAX AC", "items": items})
+        assert r.json()["template"]["version"] == 2
+        assert c.put(f"{T}/00000000-0000-0000-0000-000000000009", json_body=UBNT).status_code == 404
+        # zákazník šablony jen čte (RLS), i kdyby se k zápisu dostal
+        with pytest.raises(Exception):
+            with tenant_scope(db, tid) as tx:
+                tx.execute("UPDATE snmp_template SET vendor = 'x' WHERE id = %(i)s", {"i": t1["id"]})
+                assert tx.fetchone("SELECT vendor FROM snmp_template WHERE id = %(i)s", {"i": t1["id"]})["vendor"] == "x"
+
+        # 2) zkouška: bez šablony navrhne podle sysObjectID tu s nejdelší shodou (vestavěná Ubiquiti má delší začátek)
+        base = f"/api/admin/tenants/{tid}/sites/{sid}/ext"
+        body = {"kind": "snmp", "address": "192.168.93.53", "password": "public", "snmp_version": 1}
+        r = c.post(base + "/probe", json_body=body)
+        assert r.status_code == 200, r.text
+        ub = next(t for t in tl["templates"] if t["vendor"] == "Ubiquiti")
+        assert r.json()["template"] == ub["id"] and r.json()["summary"]["name"] == "Statek-CL" and r.json()["summary"]["ports"] == 2
+        r = c.post(base + "/probe", json_body={**body, "template_id": t1["id"]})
+        assert [v["label"] for v in r.json()["summary"]["values"]] == ["Frekvence", "Volná paměť", "GPS"]
+        assert c.post(base + "/probe", json_body={**body, "password": "spatna"}).status_code == 400
+        assert c.post(base + "/probe", json_body={**body, "snmp_version": 3}).status_code == 400
+
+        # 3) přidání: šablona je povinná; community jen zabalená; adresa bez portu 161
+        assert c.post(base, json_body=body).status_code == 400
+        r = c.post(base, json_body={**body, "template_id": t1["id"]})
+        assert r.status_code == 200, r.text
+        eid = r.json()["id"]
+        with operator_scope(db) as tx:
+            row = tx.fetchone("SELECT kind, address, username, cert_fp, snmp_version, ciphertext FROM ext_device WHERE id = %(i)s", {"i": eid})
+            assert (row["kind"], row["address"], row["username"], row["cert_fp"], row["snmp_version"]) == ("snmp", "192.168.93.53", None, None, 1)
+            assert b"public" not in bytes(row["ciphertext"])
+            au = tx.fetchone("SELECT after::text AS a FROM audit_log WHERE action = 'extdev.add'")["a"]
+            assert "Test airMAX AC v2" in au and "public" not in au
+        v = c.get(base).json()
+        d = v["devices"][0]
+        assert (d["kind"], d["name"], d["model"], d["ports"], d["ports_up"], d["snmp_version"]) == ("snmp", "Statek-CL", "Test airMAX AC", 2, 1, 1)
+        assert d["where"] == {"device_id": sw, "device": "sw-statek", "port": "ether2"} and d["template"]["version"] == 2
+        assert [f["code"] for f in v["findings"]] == ["value"] and "Volná paměť 13.356 MB je mimo meze (20 – …)" in v["findings"][0]["message"]
+        assert "public" not in json.dumps(v) and v["links"] == []
+        assert next(t for t in c.get(T).json()["templates"] if t["id"] == t1["id"])["used"] == 1
+        assert c.delete(f"{T}/{t1['id']}").status_code == 400                                 # používaná šablona nejde smazat
+
+        # 4) dotazy workeru: rychlost portu z rozdílu počítadel, alert z meze šablony, výpadek po třetím neúspěchu
+        with operator_scope(db) as tx:
+            tx.execute("""UPDATE ext_device SET data = jsonb_set(data, '{at}', to_jsonb((data->>'at')::float8 - 60))""")
+        a.table["1.3.6.1.2.1.2.2.1.10.2"] = bytes.fromhex("4104") + (3496240886 + 750000).to_bytes(4, "big")
+        assert extdev.poll(db, box, force=True) == 1
+        rate = c.get(base).json()["devices"][0]["ifs"][0]["rx_bps"]
+        assert 90000 <= rate <= 100000, rate
+        opened, _ = alerts.reconcile(db)
+        assert {(x["kind"], x["subject"], str(x["device_id"])) for x in opened} == {("ext_value", "Statek-CL: Volná paměť", sw)}
+        a.community = b"zmenena"
+        for _ in range(3):
+            assert extdev.poll(db, box, force=True) == 0
+        v = c.get(base).json()
+        assert v["devices"][0]["state"] == "error" and [f["code"] for f in v["findings"]] == ["down"]
+
+        # 5) změna přístupu: nová community a jiná šablona; špatná community nic nezmění
+        E = f"/api/admin/tenants/{tid}/ext/{eid}"
+        assert c.put(E, json_body={"password": "spatna"}).status_code == 400
+        gen = next(t for t in tl["templates"] if t["vendor"] == "Obecné")
+        assert c.put(E, json_body={"password": "zmenena", "template_id": gen["id"]}).json()["ok"] is True
+        d = c.get(base).json()["devices"][0]
+        assert d["state"] == "ok" and d["model"] == "Obecné Porty a systém (IF-MIB)" and d["values"] == []
+        assert c.delete(f"{T}/{t1['id']}").status_code == 200                                 # už ji nikdo nepoužívá
+        with operator_scope(db) as tx:
+            acts = [x["action"] for x in tx.fetchall("SELECT action FROM audit_log WHERE action LIKE 'snmptpl.%%' ORDER BY id")]
+            assert acts == ["snmptpl.create", "snmptpl.update", "snmptpl.update", "snmptpl.delete"]
+        assert c.delete(E).status_code == 200
+    finally:
+        a.close()
+        drop_db(name)

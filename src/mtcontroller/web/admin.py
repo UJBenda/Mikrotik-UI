@@ -409,6 +409,42 @@ async def system_netsvc(request: Request, p: Principal, _t) -> Response:
 
 
 @endpoint(None)
+async def snmp_templates(request: Request, p: Principal, _t) -> Response:
+    """Šablony SNMP pro cizí zařízení. Číst je smí každý přihlášený (výběr při přidání zařízení), měnit jen superadmin.
+    POST {vendor, model, match_oid?, ports, items: [{label, oid, unit, scale, min, max}]}."""
+    from .. import snmptpl
+
+    st = get_state(request)
+    if request.method == "POST":
+        if not p.superadmin:
+            return _err(403, "jen superadmin")
+        data = await _json(request)
+        t = await run_in_threadpool(lambda: snmptpl.create(st.db, data, user_id=p.user_id, ip=client_ip(request)))
+        return json_response({"ok": True, "template": t})
+    return json_response({"templates": await run_in_threadpool(snmptpl.listing, st.db), "can_edit": p.superadmin})
+
+
+@endpoint(None)
+async def snmp_template(request: Request, p: Principal, _t) -> Response:
+    """PUT = změna šablony (změna obsahu zvedne verzi), DELETE = smazání nepoužívané šablony. Jen superadmin."""
+    from .. import snmptpl
+
+    if not p.superadmin:
+        return _err(403, "jen superadmin")
+    st = get_state(request)
+    try:
+        tid = str(uuid.UUID(request.path_params["template_id"]))
+    except ValueError:
+        return _err(404, "šablona neexistuje")
+    if request.method == "DELETE":
+        await run_in_threadpool(lambda: snmptpl.delete(st.db, tid, user_id=p.user_id, ip=client_ip(request)))
+        return json_response({"ok": True})
+    data = await _json(request)
+    t = await run_in_threadpool(lambda: snmptpl.update(st.db, tid, data, user_id=p.user_id, ip=client_ip(request)))
+    return json_response({"ok": True, "template": t})
+
+
+@endpoint(None)
 async def system_status(request: Request, p: Principal, _t) -> Response:
     """Stav controlleru pro superadmina: worker (heartbeat), fronty, alerty, verze."""
     from .. import heartbeat
@@ -750,6 +786,8 @@ def routes() -> list[Route]:
         Route("/api/admin/me", me, methods=["GET"]),
         Route("/api/admin/me/password", my_password, methods=["POST"]),
         Route("/api/admin/system", system_status, methods=["GET"]),
+        Route("/api/admin/snmp-templates", snmp_templates, methods=["GET", "POST"]),
+        Route("/api/admin/snmp-templates/{template_id}", snmp_template, methods=["PUT", "DELETE"]),
         Route("/api/admin/system/backups", system_backups, methods=["GET", "POST"]),
         Route("/api/admin/system/backup-plan", system_backup_plan, methods=["PUT"]),
         Route("/api/admin/system/backup-targets", system_backup_targets, methods=["GET", "POST"]),

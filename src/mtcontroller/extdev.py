@@ -1,8 +1,11 @@
 """Cizí zařízení: zařízení jiných výrobců, kterých se controller jen ptá na stav.
 
-Zatím druh `airos` – Ubiquiti airOS 8 přes jeho webové rozhraní (přihlášení na /api/auth, stav ze /status.cgi).
-Z jednoho dotazu jsou vidět oba konce bezdrátového spoje, takže stačí přidat jeden z nich; protistrana se
-v seznamu ukáže sama („přes …“).
+Dva druhy:
+- `airos` – Ubiquiti airOS 8 přes jeho webové rozhraní (přihlášení na /api/auth, stav ze /status.cgi). Z jednoho
+  dotazu jsou vidět oba konce bezdrátového spoje, takže stačí přidat jeden z nich; protistrana se v seznamu
+  ukáže sama („přes …“).
+- `snmp` – cokoli, co umí SNMP v1 nebo v2c (switch se SwOS, UPS, rádio). Co se čte, říká šablona (snmptpl.py):
+  porty z IF-MIB a seznam hodnot s jednotkou a mezemi. Community je uložená stejně jako heslo.
 
 Zásady:
 - jen čtení: controller v cizím zařízení nic nenastavuje, nerestartuje ani neaktualizuje,
@@ -30,6 +33,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlencode
 
+from . import snmp, snmptpl
 from .db import Database, Tx, operator_scope, tenant_scope
 from .rosapi import PinMismatch, _PinnedConnection, normalize_fp
 from .security import SealedSecret, SecretBox
@@ -37,7 +41,9 @@ from .services import NotFound, ServiceError, audit
 
 log = logging.getLogger("mtcontroller.extdev")
 
-KINDS = ("airos",)
+KINDS = ("airos", "snmp")
+PORTS = {"airos": 443, "snmp": 161}
+MAX_IFS = 128
 POLL_EVERY_S = 60
 SAMPLE_EVERY_MIN = 5
 SAMPLE_DAYS = 45
@@ -62,13 +68,13 @@ class AuthFailed(ExtError):
 # --- adresa a TLS ---------------------------------------------------------------------------------------------
 
 
-def parse_address(v: Any) -> tuple[str, int]:
+def parse_address(v: Any, default: int = 443) -> tuple[str, int]:
     """'192.168.1.20', '192.168.1.20:8443' nebo '[fd00::1]:443' → (host, port). Jen IP adresy sítě zákazníka."""
     s = str(v or "").strip()
-    host, port = s, 443
+    host, port = s, default
     m = re.match(r"^\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?$", s) or re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$", s)
     if m:
-        host, port = m.group(1), int(m.group(2) or 443)
+        host, port = m.group(1), int(m.group(2) or default)
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
@@ -80,8 +86,8 @@ def parse_address(v: Any) -> tuple[str, int]:
     return str(ip), port
 
 
-def format_address(host: str, port: int) -> str:
-    if port == 443:
+def format_address(host: str, port: int, default: int = 443) -> str:
+    if port == default:
         return host
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
@@ -259,6 +265,93 @@ def normalize(st: dict) -> dict:
         "eth": _eth(eth0, (eth0 or {}).get("status")), "links": links}
 
 
+# --- SNMP -----------------------------------------------------------------------------------------------------
+
+_SYS = "1.3.6.1.2.1.1"
+_IF = "1.3.6.1.2.1.2.2.1"
+_IFX = "1.3.6.1.2.1.31.1.1.1"
+_IF_COLS = {"descr": 2, "speed": 5, "mac": 6, "admin": 7, "oper": 8, "in": 10, "in_err": 14, "out": 16, "out_err": 20}
+_IFX_COLS = {"name": 1, "in_hc": 6, "out_hc": 10, "high_speed": 15, "alias": 18}
+
+
+def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | None, timeout: float = 2.0) -> dict:
+    """Přečte systémové údaje, podle šablony porty (IF-MIB) a hodnoty. Vrací syrová data pro `normalize_snmp`."""
+    c = snmp.Snmp(host, port, community, version, timeout=timeout)
+    try:
+        sysv = c.get([f"{_SYS}.{i}.0" for i in (1, 2, 3, 4, 5, 6)])
+        if not sysv:
+            raise ExtError("zařízení na SNMP odpovědělo, ale nevrátilo ani systémové údaje")
+        out: dict[str, Any] = {"sys": {k: sysv.get(f"{_SYS}.{i}.0") for k, i in
+                                       (("descr", 1), ("object_id", 2), ("uptime", 3), ("contact", 4), ("name", 5), ("location", 6))},
+                               "ifs": {}, "values": {}}
+        if tpl and tpl["ports"]:
+            for base, cols in ((_IF, _IF_COLS), (_IFX, _IFX_COLS)):
+                if base == _IFX and version == 1:
+                    cols = {"name": 1, "alias": 18}             # 64bitová počítadla SNMP v1 neumí přenést
+                for key, col in cols.items():
+                    for oid, v in c.walk(f"{base}.{col}", MAX_IFS):
+                        out["ifs"].setdefault(oid.rsplit(".", 1)[1], {})[key] = v
+        if tpl and tpl["items"]:
+            out["values"] = c.get([it["oid"] for it in tpl["items"]])
+        return out
+    except snmp.SnmpError as e:
+        raise ExtError(str(e)) from None
+    finally:
+        c.close()
+
+
+def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: float | None = None) -> dict:
+    """Syrová data ze SNMP → naše podoba. Rychlosti provozu se počítají z rozdílu počítadel proti minulému dotazu
+    (`prev`); přetočení 32bitového počítadla se dorovná, po restartu zařízení se rychlost jednou vynechá."""
+    now = time.time() if now is None else now
+    s = raw.get("sys") or {}
+    up = _i(s.get("uptime"))
+    old = {str(i.get("index")): i for i in ((prev or {}).get("ifs") or [])}
+    dt = now - (prev or {}).get("at", 0) if prev and prev.get("at") else None
+    rebooted = prev is not None and up is not None and (prev.get("uptime") or 0) > up / 100
+    ifs = []
+    for idx, r in sorted((raw.get("ifs") or {}).items(), key=lambda kv: _i(kv[0]) or 0)[:MAX_IFS]:
+        hc = r.get("in_hc") is not None and r.get("out_hc") is not None
+        cin, cout = (r.get("in_hc"), r.get("out_hc")) if hc else (r.get("in"), r.get("out"))
+        mod = 2 ** 64 if hc else 2 ** 32
+        o = old.get(str(idx))
+        rate = {"rx_bps": None, "tx_bps": None}
+        if o and dt and 20 <= dt <= 900 and not rebooted and o.get("hc") == hc:
+            for key, new, was in (("rx_bps", cin, o.get("in")), ("tx_bps", cout, o.get("out"))):
+                if isinstance(new, int) and isinstance(was, int):
+                    rate[key] = round(((new - was) % mod) * 8 / dt)
+        hs = _i(r.get("high_speed"))
+        ifs.append({"index": _i(idx), "name": (snmp.text(r.get("name")) or snmp.text(r.get("descr")) or str(idx))[:64],
+                    "alias": snmp.text(r.get("alias"))[:64], "up": r.get("oper") == 1, "admin": r.get("admin") != 2,
+                    "speed": hs * 1_000_000 if hs else _i(r.get("speed")), "mac": snmp.mac(r.get("mac")),
+                    "in": cin if isinstance(cin, int) else None, "out": cout if isinstance(cout, int) else None, "hc": hc,
+                    "in_err": _i(r.get("in_err")), "out_err": _i(r.get("out_err")), **rate})
+    values = []
+    for it in (tpl or {}).get("items") or []:
+        v = (raw.get("values") or {}).get(it["oid"])
+        val: Any = None
+        state = "missing"
+        if isinstance(v, int) and not isinstance(v, bool):
+            val = round(v * (it.get("scale") or 1), 3)
+            lo, hi = it.get("min"), it.get("max")
+            state = "warn" if (lo is not None and val < lo) or (hi is not None and val > hi) else "ok"
+        elif v is not None:
+            txt = snmp.text(v)[:80]
+            try:
+                val = round(float(txt) * (it.get("scale") or 1), 3)
+                lo, hi = it.get("min"), it.get("max")
+                state = "warn" if (lo is not None and val < lo) or (hi is not None and val > hi) else "ok"
+            except ValueError:
+                val, state = txt, "ok"
+        values.append({"label": it["label"], "oid": it["oid"], "unit": it.get("unit") or "", "value": val, "state": state,
+                       "min": it.get("min"), "max": it.get("max")})
+    return {"name": snmp.text(s.get("name"))[:100], "descr": snmp.text(s.get("descr"))[:200],
+            "object_id": snmp.text(s.get("object_id"))[:120], "location": snmp.text(s.get("location"))[:100],
+            "uptime": up // 100 if up is not None else None, "at": now, "mode": "snmp", "ptp": False, "links": [],
+            "macs": sorted({i["mac"] for i in ifs if i["mac"]}), "ifs": ifs, "values": values,
+            "template": {"id": tpl["id"], "vendor": tpl["vendor"], "model": tpl["model"], "version": tpl["version"]} if tpl else None}
+
+
 # --- uložení a správa -----------------------------------------------------------------------------------------
 
 
@@ -275,14 +368,62 @@ def _creds(kind: Any, username: Any, password: Any) -> tuple[str, str]:
     if kind not in KINDS:
         raise ServiceError("neznámý druh cizího zařízení")
     user, pw = str(username or "").strip(), str(password or "")
+    if kind == "snmp":
+        if not pw or len(pw) > 100:
+            raise ServiceError("vyplň community")
+        return "", pw
     if not user or len(user) > 100 or not pw or len(pw) > 200:
         raise ServiceError("vyplň uživatele a heslo")
     return user, pw
 
 
+def _snmp_version(v: Any) -> int:
+    if str(v) not in ("1", "2"):
+        raise ServiceError("verze SNMP musí být 1 nebo 2 (v2c)")
+    return int(v)
+
+
+def _template(db: Database, template_id: Any) -> dict:
+    try:
+        tid = str(uuid.UUID(str(template_id)))
+    except ValueError:
+        raise ServiceError("vyber šablonu SNMP") from None
+    with operator_scope(db) as tx:
+        t = snmptpl.get(tx, tid)
+    if not t:
+        raise ServiceError("vybraná šablona SNMP neexistuje")
+    return t
+
+
+def _snmp_summary(d: dict) -> dict:
+    return {"name": d["name"], "descr": d["descr"], "object_id": d["object_id"], "uptime": d["uptime"],
+            "ports": len(d["ifs"]), "ports_up": sum(1 for i in d["ifs"] if i["up"]),
+            "values": [{"label": v["label"], "value": v["value"], "unit": v["unit"], "state": v["state"]} for v in d["values"]]}
+
+
+def probe_snmp(db: Database, address: Any, community: Any, version: Any, template_id: Any = None) -> dict:
+    """Zkouška SNMP před přidáním: co na adrese je, která šablona na to sedí a co by podle vybrané šablony vrátilo."""
+    _, comm = _creds("snmp", "", community)
+    ver = _snmp_version(version)
+    host, port = parse_address(address, PORTS["snmp"])
+    tpls = snmptpl.listing(db)
+    tpl = _template(db, template_id) if template_id else None
+    if tpl is None:
+        d = normalize_snmp(snmp_read(host, port, comm, ver, None), None)
+        sug = snmptpl.suggest(tpls, d["object_id"])
+        tpl = next((t for t in tpls if t["id"] == sug), None)
+        if tpl:
+            d = normalize_snmp(snmp_read(host, port, comm, ver, tpl), tpl)
+    else:
+        d = normalize_snmp(snmp_read(host, port, comm, ver, tpl), tpl)
+    return {"summary": _snmp_summary(d), "template": tpl["id"] if tpl else None}
+
+
 def probe(kind: Any, address: Any, username: Any, password: Any, fingerprint: Any = None) -> dict:
     """Zkouška před přidáním. Bez otisku jen přečte certifikát a vrátí jeho otisk k potvrzení (heslo se neposílá);
     s potvrzeným otiskem se přihlásí a vrátí, co na adrese je."""
+    if kind == "snmp":
+        raise ServiceError("zkouška SNMP jde přes probe_snmp")
     user, pw = _creds(kind, username, password)
     host, port = parse_address(address)
     got = fetch_fingerprint(host, port)
@@ -300,44 +441,81 @@ def _summary(d: dict) -> dict:
 
 
 def add(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, kind: Any, address: Any, username: Any,
-        password: Any, fingerprint: Any, *, user_id: Any = None, ip: str | None = None) -> dict:
-    """Přidá cizí zařízení. Otisk musí být potvrzený (probe) a zařízení musí právě teď odpovědět."""
+        password: Any, fingerprint: Any, *, snmp_version: Any = None, template_id: Any = None, user_id: Any = None,
+        ip: str | None = None) -> dict:
+    """Přidá cizí zařízení; musí právě teď odpovědět. airOS: otisk certifikátu musí být potvrzený (probe).
+    SNMP: `password` je community, k tomu verze a šablona."""
     user, pw = _creds(kind, username, password)
-    host, port = parse_address(address)
-    fp = normalize_fp(str(fingerprint or ""))
-    if not _FP.match(fp):
-        raise ServiceError("chybí potvrzený otisk certifikátu")
-    addr = format_address(host, port)
+    host, port = parse_address(address, PORTS[kind])
+    addr = format_address(host, port, PORTS[kind])
+    fp, ver, tpl = None, None, None
+    if kind == "snmp":
+        ver, tpl = _snmp_version(snmp_version), _template(db, template_id)
+    else:
+        fp = normalize_fp(str(fingerprint or ""))
+        if not _FP.match(fp):
+            raise ServiceError("chybí potvrzený otisk certifikátu")
     with tenant_scope(db, tenant_id) as tx:
         if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": str(site_id)}):
             raise NotFound("lokalita neexistuje")
         if tx.fetchone("SELECT 1 FROM ext_device WHERE site_id = %(s)s AND address = %(a)s", {"s": str(site_id), "a": addr}):
             raise ServiceError("tahle adresa už v lokalitě je")
-    d = normalize(airos_status(host, port, user, pw, fp))
+    if kind == "snmp":
+        d = normalize_snmp(snmp_read(host, port, pw, ver, tpl), tpl)
+    else:
+        d = normalize(airos_status(host, port, user, pw, fp))
     eid = str(uuid.uuid4())
     sealed = box.seal(pw.encode(), _ctx(eid))
     with tenant_scope(db, tenant_id) as tx:
         tx.execute(
             """INSERT INTO ext_device (id, tenant_id, site_id, kind, address, username, wrapped_key, ciphertext, key_version,
-                                       cert_fp, name, state, data, polled_at, seen_at, created_by)
-               VALUES (%(i)s, %(t)s, %(s)s, %(k)s, %(a)s, %(u)s, %(w)s, %(c)s, %(v)s, %(fp)s, %(n)s, 'ok', %(d)s, now(), now(), %(by)s)""",
-            {"i": eid, "t": str(tenant_id), "s": str(site_id), "k": kind, "a": addr, "u": user, "w": sealed.wrapped_key,
-             "c": sealed.ciphertext, "v": sealed.key_version, "fp": fp, "n": d["name"] or addr, "d": d,
-             "by": str(user_id) if user_id else None})
-        audit(tx, "extdev.add", tenant_id=tenant_id, user_id=user_id, target=f"ext:{eid}",
-              after={"kind": kind, "address": addr, "name": d["name"], "username": user}, ip=ip)
-    return {"id": eid, "summary": _summary(d)}
+                                       cert_fp, snmp_version, template_id, name, state, data, polled_at, seen_at, created_by)
+               VALUES (%(i)s, %(t)s, %(s)s, %(k)s, %(a)s, %(u)s, %(w)s, %(c)s, %(v)s, %(fp)s, %(sv)s, %(tp)s, %(n)s, 'ok',
+                       %(d)s, now(), now(), %(by)s)""",
+            {"i": eid, "t": str(tenant_id), "s": str(site_id), "k": kind, "a": addr, "u": user or None, "w": sealed.wrapped_key,
+             "c": sealed.ciphertext, "v": sealed.key_version, "fp": fp, "sv": ver, "tp": tpl["id"] if tpl else None,
+             "n": d["name"] or addr, "d": d, "by": str(user_id) if user_id else None})
+        after = {"kind": kind, "address": addr, "name": d["name"]}
+        after.update({"snmp_version": ver, "template": f"{tpl['vendor']} {tpl['model']} v{tpl['version']}"} if tpl else {"username": user})
+        audit(tx, "extdev.add", tenant_id=tenant_id, user_id=user_id, target=f"ext:{eid}", after=after, ip=ip)
+    return {"id": eid, "summary": _snmp_summary(d) if kind == "snmp" else _summary(d)}
+
+
+def _update_snmp(db: Database, box: SecretBox, tenant_id: Any, row: dict, community: Any, version: Any, template_id: Any,
+                 user_id: Any, ip: str | None) -> dict:
+    comm = str(community or "") or _password(box, row)
+    _, comm = _creds("snmp", "", comm)
+    ver = _snmp_version(version) if version else row["snmp_version"]
+    tpl = _template(db, template_id or row["template_id"])
+    host, port = parse_address(row["address"], PORTS["snmp"])
+    d = normalize_snmp(snmp_read(host, port, comm, ver, tpl), tpl)
+    sealed = box.seal(comm.encode(), _ctx(row["id"]))
+    with tenant_scope(db, tenant_id) as tx:
+        tx.execute(
+            """UPDATE ext_device SET wrapped_key = %(w)s, ciphertext = %(c)s, key_version = %(v)s, snmp_version = %(sv)s,
+                      template_id = %(tp)s, state = 'ok', error = NULL, fails = 0, data = %(d)s, name = %(n)s,
+                      polled_at = now(), seen_at = now() WHERE id = %(i)s""",
+            {"w": sealed.wrapped_key, "c": sealed.ciphertext, "v": sealed.key_version, "sv": ver, "tp": tpl["id"], "d": d,
+             "n": d["name"] or row["address"], "i": str(row["id"])})
+        audit(tx, "extdev.update", tenant_id=tenant_id, user_id=user_id, target=f"ext:{row['id']}",
+              before={"snmp_version": row["snmp_version"], "template_id": str(row["template_id"])},
+              after={"snmp_version": ver, "template": f"{tpl['vendor']} {tpl['model']} v{tpl['version']}",
+                     "community_changed": bool(community)}, ip=ip)
+    return {"need_pin": False, "ok": True}
 
 
 def update(db: Database, box: SecretBox, tenant_id: Any, ext_id: Any, *, username: Any = None, password: Any = None,
-           fingerprint: Any = None, user_id: Any = None, ip: str | None = None) -> dict:
-    """Změna přístupu: nové jméno/heslo a/nebo přijetí nového certifikátu. Bez `fingerprint` vrátí otisk, který
-    zařízení nabízí teď, k potvrzení; uloží se až s ním a po úspěšném přihlášení."""
+           fingerprint: Any = None, snmp_version: Any = None, template_id: Any = None, user_id: Any = None,
+           ip: str | None = None) -> dict:
+    """Změna přístupu. airOS: nové jméno/heslo a/nebo přijetí nového certifikátu – bez `fingerprint` vrátí otisk,
+    který zařízení nabízí teď, k potvrzení; uloží se až s ním a po úspěšném přihlášení. SNMP: community, verze, šablona."""
     with tenant_scope(db, tenant_id) as tx:
-        row = tx.fetchone("""SELECT id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp
-                             FROM ext_device WHERE id = %(i)s""", {"i": str(ext_id)})
+        row = tx.fetchone("""SELECT id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp, snmp_version,
+                                    template_id FROM ext_device WHERE id = %(i)s""", {"i": str(ext_id)})
     if not row:
         raise NotFound("cizí zařízení neexistuje")
+    if row["kind"] == "snmp":
+        return _update_snmp(db, box, tenant_id, row, password, snmp_version, template_id, user_id, ip)
     host, port = parse_address(row["address"])
     got = fetch_fingerprint(host, port)
     if not fingerprint:
@@ -409,10 +587,12 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
     global _last_retention
     with operator_scope(db) as tx:
         rows = tx.fetchall(
-            """SELECT id, tenant_id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp, data
+            """SELECT id, tenant_id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp, data,
+                      snmp_version, template_id
                FROM ext_device
                WHERE %(force)s OR polled_at IS NULL OR polled_at < now() - make_interval(secs => %(s)s)
                ORDER BY polled_at NULLS FIRST LIMIT %(n)s""", {"s": POLL_EVERY_S - 5, "n": limit, "force": force})
+        tpls = {str(r["template_id"]): snmptpl.get(tx, r["template_id"]) for r in rows if r["template_id"]}
         if time.monotonic() - _last_retention > 3600:
             _last_retention = time.monotonic()
             tx.execute("DELETE FROM ext_sample WHERE at < now() - make_interval(days => %(d)s)", {"d": SAMPLE_DAYS})
@@ -423,12 +603,15 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
         d, err = None, None
         try:
             pw = _password(box, row)
-            if fetch:
-                st = fetch(row, pw)
+            host, port = parse_address(row["address"], PORTS[row["kind"]])
+            if row["kind"] == "snmp":
+                tpl = tpls.get(str(row["template_id"]))
+                raw = fetch(row, pw) if fetch else snmp_read(host, port, pw, row["snmp_version"], tpl)
+                d = normalize_snmp(raw, tpl, row.get("data"))
             else:
-                host, port = parse_address(row["address"])
-                st = airos_status(host, port, row["username"], pw, row["cert_fp"], cache_key=str(row["id"]))
-            d = normalize(st)
+                st = fetch(row, pw) if fetch else airos_status(host, port, row["username"], pw, row["cert_fp"],
+                                                               cache_key=str(row["id"]))
+                d = normalize(st)
         except ServiceError as e:
             err = str(e)
         except Exception as e:                      # rozbitá odpověď nesmí shodit celý krok; bez podrobností do DB
@@ -500,7 +683,7 @@ def build(rows: list[dict]) -> dict:
         d = r.get("data")
         if not d or not _usable(r):
             continue
-        for ln in d["links"]:
+        for ln in d.get("links") or []:
             ap_mac, sta_mac = (d["mac"], ln["peer_mac"]) if d["mode"] == "ap" else (ln["peer_mac"], d["mac"])
             if not ap_mac or not sta_mac:
                 continue
@@ -534,6 +717,11 @@ def build(rows: list[dict]) -> dict:
         if d.get("ptp") and not d.get("links") and (r.get("link_lost_min") or 0) >= LINK_LOST_MIN:
             add("link_down", "critical", str(r["id"]), name,
                 f"bezdrátový spoj {d.get('essid') or name} je dole – {name} nemá připojenou protistranu")
+        for v in d.get("values") or []:
+            if v["state"] == "warn":
+                lim = " – ".join(str(x).replace(".0", "") if x is not None else "…" for x in (v["min"], v["max"]))
+                add("value", "warning", str(r["id"]), f"{name}: {v['label']}",
+                    f"{name}: {v['label']} {v['value']} {v['unit']}".rstrip() + f" je mimo meze ({lim})")
     for ln in links.values():
         label = f"{ln['ap']['name'] or '?'} ↔ {ln['sta']['name'] or '?'}"
         gaps = [(e["name"], e["signal"], e["expect"], e["gap"]) for e in (ln["ap"], ln["sta"])
@@ -567,7 +755,7 @@ def build(rows: list[dict]) -> dict:
 
 
 _ROWS_SQL = """SELECT e.id, e.tenant_id, e.site_id, e.kind, e.address, e.username, e.name, e.state, e.error, e.fails, e.data,
-                      e.seen_at, e.polled_at, e.cert_fp, e.created_at,
+                      e.seen_at, e.polled_at, e.cert_fp, e.created_at, e.snmp_version, e.template_id,
                       CASE WHEN e.link_lost IS NULL THEN NULL
                            ELSE (extract(epoch FROM now() - e.link_lost) / 60)::int END AS link_lost_min
                FROM ext_device e"""
@@ -582,6 +770,21 @@ def site_view(tx: Tx, site_id: Any) -> dict:
     for r in rows:
         d = r.get("data") or {}
         ln = (d.get("links") or [None])[0]
+        if r["kind"] == "snmp":
+            t = d.get("template") or {}
+            devices.append({
+                "id": str(r["id"]), "kind": "snmp", "address": r["address"], "name": r["name"] or r["address"],
+                "state": r["state"], "error": r["error"], "seen_at": r["seen_at"], "polled_at": r["polled_at"],
+                "snmp_version": r["snmp_version"], "template_id": str(r["template_id"]),
+                "template": t, "model": f"{t.get('vendor', '')} {t.get('model', '')}".strip() or None, "fw": None,
+                "mode": "snmp", "essid": None, "ip": r["address"], "descr": d.get("descr"), "location": d.get("location"),
+                "uptime": d.get("uptime"), "values": d.get("values") or [],
+                "ifs": [{k: i.get(k) for k in ("index", "name", "alias", "up", "admin", "speed", "rx_bps", "tx_bps", "in_err", "out_err")}
+                        for i in d.get("ifs") or []],
+                "ports": len(d.get("ifs") or []), "ports_up": sum(1 for i in d.get("ifs") or [] if i.get("up")),
+                "signal": None, "expect": None, "gap": None, "cap": None, "cap_expect": None, "link": None,
+                "where": _where(tx, site_id, d.get("macs") or []), "via": None})
+            continue
         devices.append({
             "id": str(r["id"]), "kind": r["kind"], "address": r["address"], "name": r["name"] or r["address"],
             "state": r["state"], "error": r["error"], "seen_at": r["seen_at"], "polled_at": r["polled_at"],

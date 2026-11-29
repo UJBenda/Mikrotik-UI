@@ -716,6 +716,21 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 20o) šablony SNMP: společné pro všechny, zákazník je jen čte
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM pg_class WHERE relname = 'snmp_template' AND relrowsecurity AND relforcerowsecurity) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: snmp_template bez FORCE RLS'; END IF;
+  IF (SELECT count(*) FROM pg_policies WHERE tablename = 'snmp_template' AND cmd IN ('INSERT', 'UPDATE', 'DELETE')
+        AND coalesce(qual, '') || coalesce(with_check, '') LIKE '%mtc_is_operator()%') <> 3 THEN
+    RAISE EXCEPTION 'FAIL: snmp_template smí měnit i zákazník'; END IF;
+  IF (SELECT count(*) FROM snmp_template WHERE builtin) < 2 THEN
+    RAISE EXCEPTION 'FAIL: chybí výchozí šablony SNMP'; END IF;
+  RAISE NOTICE 'OK 20o šablony SNMP jen pro čtení zákazníkem';
+END $$;
+COMMIT;
+
 -- 21) výjimky zařízení (řízený režim) izolované mezi tenanty
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
