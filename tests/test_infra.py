@@ -285,3 +285,27 @@ def test_flooded_external_neighbour_is_drawn_once():
     infra.place_ext(out, {"links": [{"key": "K", "label": "MLtoKR", "sub": "a ↔ b", "where": {"device_id": "mlyn", "port": "ether5"}, "macs": [],
                                     "names": ["MICH-AP-MLYN", "Kravin-CL"], "ips": ["192.168.93.50", "192.168.93.51"]}], "devs": []})
     assert [x["label"] for x in out["externals"]] == ["tiskarna"]
+
+
+def test_neighbours_reported_on_vlan_interface_get_port_from_mac_table():
+    """Discovery jen v síti správy (interface list = VLAN rozhraní na bridge): soused je hlášen na „vlan93-bridge“ na
+    každém zařízení. Port se bere z tabulky MAC adres a soused se nakreslí jednou, na koncovém portu."""
+    A, B = "a", "b"
+    devs = [{"id": A, "identity": "KR-TELE-SW", "role": "gateway", "state": "adopted"}, {"id": B, "identity": "KR-TELE-SW2", "role": "switch", "state": "adopted"}]
+    vlan = lambda mac: {"name": "vlan93-bridge", "type": "vlan", "mac-address": mac, "running": "true", "disabled": "false"}
+    nb = lambda mac, ident: {"interface": "vlan93-bridge", "mac-address": mac, "identity": ident, "platform": "NanoStation 5AC loco", "address": "192.168.93.52"}
+    host = lambda mac, port: {"mac-address": mac, "on-interface": port, "local": "false"}
+    RADIO, PRN = "B4:FB:E4:68:AF:C5", "00:11:32:EB:C1:3B"
+    invs = {A: {"interfaces": [_if("ether8", "AA:00:00:00:00:08"), _if("ether5", "AA:00:00:00:00:05"), vlan("AA:00:00:00:00:08")],
+                "neighbors": [nb(RADIO, "Kravin-AP"), nb(PRN, "tiskarna"), nb("0E:00:00:00:00:01", "bez-mac-v-tabulce")],
+                "bridge_hosts": [host("BB:00:00:00:00:01", "ether8"), host(RADIO, "ether8"), host(PRN, "ether8")]},
+            B: {"interfaces": [_if("ether1", "BB:00:00:00:00:01"), _if("ether4", "BB:00:00:00:00:04"), vlan("BB:00:00:00:00:01")],
+                "neighbors": [nb(RADIO, "Kravin-AP"), nb(PRN, "tiskarna"), nb("0E:00:00:00:00:01", "bez-mac-v-tabulce")],
+                "bridge_hosts": [host("AA:00:00:00:00:08", "ether1"), host(RADIO, "ether4"), host(PRN, "ether1")]}}
+    r = infra.site_infra(devs, invs)
+    n = {x["id"]: x for x in r["nodes"]}
+    assert (n[B]["parent"], n[B]["parent_port"], n[B]["uplink_port"]) == (A, "ether8", "ether1")
+    got = sorted((e["label"], e["parent"], e["port"]) for e in r["externals"])
+    # rádio visí na B:ether4 (koncový port); tiskárna je vidět jen přes spoj A–B → u portu směrem dolů; bez MAC v tabulce jednou a bez portu
+    assert got == [("Kravin-AP", B, "ether4"), ("bez-mac-v-tabulce", A, ""), ("tiskarna", A, "ether8")]
+    assert all("_mac" not in e for e in r["externals"]) and not any(e["port"] == "vlan93-bridge" for e in r["externals"])

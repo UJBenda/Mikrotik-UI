@@ -2040,3 +2040,10 @@ spoji mezi dvěma switchi „vidí“ každý switch na uplinku nebo na portu k 
 „Další zařízení“ kreslila na každém z nich. Soused se proto nechává jen tam, kde opravdu je: na koncovém portu,
 kde je vidět; jinak u nejhlubšího portu směrem dolů (leží na spoji); a je-li vidět jen přes uplinky, u zařízení
 nejblíž kořeni. Cizí zařízení, které známe a kreslíme jako spoj nebo uzel, mezi „dalšími zařízeními“ není vůbec.
+
+**Discovery jen v síti správy.** Na zabezpečených sítích běží discovery jen na rozhraní VLAN správy (interface
+list s VLAN rozhraním na bridge). Soused je pak hlášen na „vlan93-bridge“, ne na portu, a vidí ho tak každé
+zařízení v té VLAN. Pro spoje mezi spravovanými zařízeními se proto už dřív bere tabulka MAC adres bridge; totéž
+teď platí pro sousedy mimo správu: je-li soused hlášen na virtuálním rozhraní, jeho port se dohledá podle MAC
+v tabulce (`bridge_hosts`). Kde MAC v tabulce není, port zůstane prázdný a soused se nakreslí jen jednou
+a bez portu – rozhraní VLAN se jako port nikdy nekreslí.

@@ -161,7 +161,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                     ext_seen.add(key)
                     externals.append({"parent": a, "port": port, "label": n.get("identity") or n.get("mac-address"),
                                       "platform": n.get("board") or n.get("platform"), "address": n.get("address"),
-                                      "version": n.get("version")})
+                                      "version": n.get("version"), "_mac": str(n.get("mac-address") or "").upper()})
     # tabulka MAC adres bridge (FDB): na kterém portu zařízení vidí MAC ostatních spravovaných zařízení.
     # Je spolehlivější než sousedé – zná každé zařízení, přes které jde provoz, i když discovery hlásí
     # jen rozhraní VLAN nebo je vypnuté. Sousedé hlášení bez portu (jen VLAN / bridge) se nepočítají.
@@ -172,14 +172,23 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
         virtual[a] = {str(i.get("name")) for i in _rows(inv, "interfaces")
                        if str(i.get("type") or "").startswith(("vlan", "bridge", "vrrp", "veth", "loopback", "wg", "gre",
                                                                "eoip", "ipip", "vxlan", "pppoe", "sstp", "l2tp", "ovpn"))}
+        fdb: dict[str, str] = {}
         for h in _rows(inv, "bridge_hosts"):
             if _true(h.get("local")):
                 continue
-            b = owner.get(str(h.get("mac-address") or "").upper())
+            mac = str(h.get("mac-address") or "").upper()
+            b = owner.get(mac)
             port = str(h.get("on-interface") or "")
+            if port and port not in virtual[a]:
+                fdb.setdefault(mac, port)
             if b and b != a and port:
                 seen.setdefault((a, port), set()).add(b)
                 has_nb.add(a)
+        # Soused mimo správu hlášený jen na rozhraní VLAN nebo bridge (discovery běží jen v síti správy): skutečný
+        # port říká tabulka MAC adres. Kde v ní není, port neznáme – a neznámý port se nesmí kreslit jako port.
+        for e in externals:
+            if e["parent"] == a and (not e["port"] or e["port"] in virtual[a]):
+                e["port"] = fdb.get(e["_mac"], "")
     # syrový pohled každého zařízení (pro paměť) a doplnění z paměti tam, kde zařízení teď nevidí nikoho
     contrib: dict[str, dict[str, list[str]]] = {}
     for (a, p), bs in seen.items():
@@ -424,6 +433,8 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
         if infos[did]["state"] == "offline":
             warnings.append({"severity": "warning", "text": f"{infos[did]['label']}: offline – spoj k němu je přerušený"})
     externals = dedupe_externals(externals, infos)
+    for e in externals:
+        e.pop("_mac", None)
     # nespravovaní sousedé vidění přes hub jen jednou (pod hubem)
     ext_out, ext_keys = [], set()
     for e in externals:
@@ -567,17 +578,24 @@ def dedupe_externals(externals: list[dict], infos: dict[str, dict]) -> list[dict
     „vidí“ každý switch – na svém uplinku nebo na portu k dalšímu switchi. Kreslit ho všude je šum. Pravidlo:
     je-li vidět na koncovém portu (ani uplink, ani port k dalšímu spravovanému zařízení), platí jen ta místa;
     jinak leží na spoji mezi dvěma zařízeními a patří k nejhlubšímu portu směrem dolů; a je-li vidět jen přes
-    uplinky, k zařízení nejblíž kořeni (odtud ho případně převezme uzel nespravovaného switche)."""
+    uplinky, k zařízení nejblíž kořeni (odtud ho případně převezme uzel nespravovaného switche). Místa, kde port
+    neznáme (prázdný – soused hlášený jen na rozhraní VLAN a MAC není v tabulce), ustupují těm, kde ho známe."""
     down = {(n["parent"], n["parent_port"]) for n in infos.values() if n.get("parent") and n.get("parent_port")}
     groups: dict[str, list[dict]] = {}
     for e in externals:
         groups.setdefault(str(e["label"]), []).append(e)
     keep: set[int] = set()
     for es in groups.values():
+        lvl = lambda e: (infos.get(e["parent"]) or {}).get("level") or 0
+        known = [e for e in es if e["port"]]
+        if not known:
+            # nikde neznáme port (discovery jen v síti správy a MAC není v žádné tabulce): jednou, u zařízení nejblíž kořeni
+            keep.add(id(min(es, key=lvl)))
+            continue
+        es = known
         if len(es) == 1:
             keep.add(id(es[0]))
             continue
-        lvl = lambda e: (infos.get(e["parent"]) or {}).get("level") or 0
         ups = [e for e in es if e["port"] and e["port"] == (infos.get(e["parent"]) or {}).get("uplink_port")]
         downs = [e for e in es if (e["parent"], e["port"]) in down and e not in ups]
         edge = [e for e in es if e not in ups and e not in downs]
