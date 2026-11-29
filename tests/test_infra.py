@@ -265,3 +265,23 @@ def test_parent_is_held_until_new_one_wins_three_times():
             assert tx.fetchall("SELECT device_id, parent, cand_count FROM infra_state ORDER BY device_id") == before
     finally:
         drop_db(name)
+
+
+def test_flooded_external_neighbour_is_drawn_once():
+    """Rádio na spoji mezi dvěma switchi ohlašuje samo sebe celé síti – každý switch ho „vidí“. V mapě smí být jednou."""
+    info = lambda i, parent=None, pp=None, up=None, level=0: {"id": i, "parent": parent, "parent_port": pp, "uplink_port": up, "level": level}
+    infos = {"gw": info("gw"), "mlyn": info("mlyn", "gw", "ether2", "ether1", 1), "kravin": info("kravin", "mlyn", "ether5", "ether1", 2),
+             "statek": info("statek", "kravin", "ether8", "ether1", 3)}
+    e = lambda parent, port, label: {"parent": parent, "port": port, "label": label}
+    ext = [e("gw", "ether2", "Kravin-CL"), e("mlyn", "ether5", "Kravin-CL"), e("kravin", "ether1", "Kravin-CL"), e("statek", "ether1", "Kravin-CL"),   # na spoji mlyn–kravin
+           e("gw", "ether2", "tiskarna"), e("mlyn", "ether5", "tiskarna"), e("kravin", "ether4", "tiskarna"), e("statek", "ether1", "tiskarna"),     # na koncovém portu
+           e("gw", "ether1", "isp-modem"),                                                                                                          # viděný jednou
+           e("mlyn", "ether1", "nad-koren"), e("kravin", "ether1", "nad-koren"), e("statek", "ether1", "nad-koren")]                                   # jen přes uplinky
+    got = [(x["label"], x["parent"], x["port"]) for x in infra.dedupe_externals(ext, infos)]
+    assert got == [("Kravin-CL", "mlyn", "ether5"), ("tiskarna", "kravin", "ether4"), ("isp-modem", "gw", "ether1"), ("nad-koren", "mlyn", "ether1")]
+    # cizí zařízení, které kreslíme jako spoj, mezi „dalšími zařízeními“ nezůstane
+    out = {"nodes": [{"id": "mlyn", "kind": None, "parent": None, "parent_port": None, "level": 0, "clients": []}],
+           "externals": [e("mlyn", "ether5", "Kravin-CL"), e("mlyn", "ether4", "tiskarna"), dict(e("mlyn", "ether5", "68:D7:9A:BE:0D:09"), address="192.168.93.50")]}
+    infra.place_ext(out, {"links": [{"key": "K", "label": "MLtoKR", "sub": "a ↔ b", "where": {"device_id": "mlyn", "port": "ether5"}, "macs": [],
+                                    "names": ["MICH-AP-MLYN", "Kravin-CL"], "ips": ["192.168.93.50", "192.168.93.51"]}], "devs": []})
+    assert [x["label"] for x in out["externals"]] == ["tiskarna"]

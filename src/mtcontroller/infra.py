@@ -423,6 +423,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
     for did in ids:
         if infos[did]["state"] == "offline":
             warnings.append({"severity": "warning", "text": f"{infos[did]['label']}: offline – spoj k němu je přerušený"})
+    externals = dedupe_externals(externals, infos)
     # nespravovaní sousedé vidění přes hub jen jednou (pod hubem)
     ext_out, ext_keys = [], set()
     for e in externals:
@@ -559,6 +560,37 @@ def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None) ->
     return added
 
 
+def dedupe_externals(externals: list[dict], infos: dict[str, dict]) -> list[dict]:
+    """Souseda mimo správu nechá v mapě jen tam, kde opravdu je.
+
+    Discovery (MNDP, CDP, LLDP přeposlané mostem, discovery Ubiquiti) se šíří celou sítí, takže stejné zařízení
+    „vidí“ každý switch – na svém uplinku nebo na portu k dalšímu switchi. Kreslit ho všude je šum. Pravidlo:
+    je-li vidět na koncovém portu (ani uplink, ani port k dalšímu spravovanému zařízení), platí jen ta místa;
+    jinak leží na spoji mezi dvěma zařízeními a patří k nejhlubšímu portu směrem dolů; a je-li vidět jen přes
+    uplinky, k zařízení nejblíž kořeni (odtud ho případně převezme uzel nespravovaného switche)."""
+    down = {(n["parent"], n["parent_port"]) for n in infos.values() if n.get("parent") and n.get("parent_port")}
+    groups: dict[str, list[dict]] = {}
+    for e in externals:
+        groups.setdefault(str(e["label"]), []).append(e)
+    keep: set[int] = set()
+    for es in groups.values():
+        if len(es) == 1:
+            keep.add(id(es[0]))
+            continue
+        lvl = lambda e: (infos.get(e["parent"]) or {}).get("level") or 0
+        ups = [e for e in es if e["port"] and e["port"] == (infos.get(e["parent"]) or {}).get("uplink_port")]
+        downs = [e for e in es if (e["parent"], e["port"]) in down and e not in ups]
+        edge = [e for e in es if e not in ups and e not in downs]
+        if edge:
+            keep.update(id(e) for e in edge)
+        elif downs:
+            keep.add(id(max(downs, key=lvl)))
+        else:
+            top = min(lvl(e) for e in ups)
+            keep.update(id(e) for e in ups if lvl(e) == top)
+    return [e for e in externals if id(e) in keep]
+
+
 def _xt(kind: str, x: dict) -> dict:
     """Co o cizím zařízení nebo spoji potřebuje mapa vědět (uzel dostane tohle jako `xt`)."""
     out = {"type": kind, "label": x["label"], "sub": x["sub"], "bad": bool(x.get("bad"))}
@@ -580,6 +612,11 @@ def place_ext(out: dict, pl: dict) -> int:
     nodes = out.get("nodes") or []
     by_id = {n["id"]: n for n in nodes}
     done = 0
+    # cizí zařízení, které známe a kreslíme jako spoj nebo uzel, se nesmí ukázat ještě jako „další zařízení“ na portu
+    names = {n for x in (pl.get("links") or []) + (pl.get("devs") or []) for n in x.get("names") or []}
+    ips = {i for x in (pl.get("links") or []) + (pl.get("devs") or []) for i in x.get("ips") or []}
+    if out.get("externals"):
+        out["externals"] = [e for e in out["externals"] if e.get("label") not in names and not (e.get("address") and e["address"] in ips)]
 
     def bump(nid: str, seen: set[str]) -> None:
         for x in nodes:

@@ -2034,3 +2034,9 @@ a přesto vracejí 64bitová počítadla `ifHC*`; `snmp_read` proto čte `ifXTab
 kde 64bitová nejsou. Výchozí šablona „MikroTik · SwOS (porty)“ (migrace 0047) se nabídne podle sysObjectID
 `1.3.6.1.4.1.14988.2`. SwOS vrací i tabulku MAC adres po portech (BRIDGE-MIB) – z ní půjde určit, co visí za
 kterým portem cizího switche; zatím se nečte.
+
+**Sousedé mimo správu jen jednou** (`infra.dedupe_externals`). Discovery se šíří celou sítí – rádio Ubiquiti na
+spoji mezi dvěma switchi „vidí“ každý switch na uplinku nebo na portu k dalšímu switchi a mapa ho s volbou
+„Další zařízení“ kreslila na každém z nich. Soused se proto nechává jen tam, kde opravdu je: na koncovém portu,
+kde je vidět; jinak u nejhlubšího portu směrem dolů (leží na spoji); a je-li vidět jen přes uplinky, u zařízení
+nejblíž kořeni. Cizí zařízení, které známe a kreslíme jako spoj nebo uzel, mezi „dalšími zařízeními“ není vůbec.
