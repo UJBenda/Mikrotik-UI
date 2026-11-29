@@ -528,6 +528,10 @@ def test_swos_counters_over_v1_and_template():
         a.table["1.3.6.1.2.1.31.1.1.1.6.1"] = _u(0x46, 675075406146 + 7_500_000_000)       # 1 Gb/s po dobu minuty: 32 bitů by přeteklo
         d2 = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=1), tpl, d, now=60.0)
         assert d2["ifs"][0]["rx_bps"] == 1_000_000_000
+        # nesmyslný skok počítadla (víc, než port unese) se jako rychlost neukáže
+        a.table["1.3.6.1.2.1.31.1.1.1.6.1"] = _u(0x46, 675075406146 + 7_500_000_000 + 2 ** 40)
+        d3 = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=1), tpl, d2, now=120.0)
+        assert d3["ifs"][0]["rx_bps"] is None and d3["ifs"][0]["tx_bps"] == 0
     finally:
         a.close()
 

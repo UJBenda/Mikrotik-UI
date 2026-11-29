@@ -321,6 +321,11 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
                 if isinstance(new, int) and isinstance(was, int):
                     rate[key] = round(((new - was) % mod) * 8 / dt)
         hs = _i(r.get("high_speed"))
+        cap = hs * 1_000_000 if hs else _i(r.get("speed"))
+        for key in ("rx_bps", "tx_bps"):
+            # víc, než port unese, je vadné počítadlo (některé firmwary vracejí v 64bitových hodnotách nesmysly) – raději nic
+            if rate[key] is not None and cap and rate[key] > cap * 1.5:
+                rate[key] = None
         ifs.append({"index": _i(idx), "name": (snmp.text(r.get("name")) or snmp.text(r.get("descr")) or str(idx))[:64],
                     "alias": snmp.text(r.get("alias"))[:64], "up": r.get("oper") == 1, "admin": r.get("admin") != 2,
                     "speed": hs * 1_000_000 if hs else _i(r.get("speed")), "mac": snmp.mac(r.get("mac")),
