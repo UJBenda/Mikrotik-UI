@@ -131,6 +131,12 @@ class FakeAirOS:
         self.token = "t1"
         self.status = status("ap")
         self.bodies: list[str] = []
+        # tabulka MAC adres mostu, jak ji vrací airOS 8.7 (brmacs.cgi) – stejná adresa může být v každém mostu jinde
+        self.brmacs = {"brmacs": [{"bridge": "br0", "port": "eth0", "hwaddr": "dc:2c:6e:12:3a:1a", "ageing": "21.1"},
+                                  {"bridge": "br1", "port": "eth0.93", "hwaddr": "dc:2c:6e:12:3a:1a", "ageing": "0.5"},
+                                  {"bridge": "br0", "port": "eth0", "hwaddr": "94:40:c9:4d:e1:91", "ageing": "0.7"},
+                                  {"bridge": "br1", "port": "ath0.93", "hwaddr": "94:40:c9:4d:e1:91", "ageing": "0.1"},
+                                  {"bridge": "br1", "port": "ath0.93", "hwaddr": "38:32:7a:a0:6f:2d", "ageing": "0.4"}, None]}
 
 
 def _server(state: FakeAirOS, certfile: Path, keyfile: Path):
@@ -160,11 +166,12 @@ def _server(state: FakeAirOS, certfile: Path, keyfile: Path):
             self._send(200, b"{}", [("Set-Cookie", f"AIROS_ABC={state.token}; Path=/; Secure; HttpOnly"), ("X-CSRF-ID", "csrf-1")])
 
         def do_GET(self):
-            if self.path != "/status.cgi":
+            if self.path not in ("/status.cgi", "/brmacs.cgi?brmacs=y"):
                 return self._send(404)
             if self.headers.get("Cookie") != f"AIROS_ABC={state.token}" or self.headers.get("X-CSRF-ID") != "csrf-1":
                 return self._send(403, b"")
-            self._send(200, json.dumps(state.status).encode(), [("Content-Type", "application/json")])
+            body = state.status if self.path == "/status.cgi" else state.brmacs
+            self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -185,11 +192,16 @@ def test_airos_client_pins_certificate_and_reuses_session():
         assert state.bodies == []                                           # čtení otisku nic neposílá
         st = extdev.airos_status("127.0.0.1", port, "dohled", "tajne-heslo", fp, cache_key="k1")
         assert st["host"]["hostname"] == "MICH-AP-MLYN" and state.logins == 1
+        # s jedním přihlášením přijde i tabulka MAC adres mostu: adresa → [kolikrát na kabelu, kolikrát na vzduchu]
+        assert extdev.normalize(st)["fdb"] == {"DC:2C:6E:12:3A:1A": [2, 0], "94:40:C9:4D:E1:91": [1, 1], "38:32:7A:A0:6F:2D": [0, 1]}
+        state.brmacs = "nesmysl"                                            # zařízení bez tabulky: stav platí dál
+        assert extdev.normalize(extdev.airos_status("127.0.0.1", port, "dohled", "tajne-heslo", fp))["fdb"] == {}
+        assert state.logins == 2
         extdev.airos_status("127.0.0.1", port, "dohled", "tajne-heslo", fp, cache_key="k1")
-        assert state.logins == 1                                            # druhý dotaz jede na uloženou relaci
+        assert state.logins == 2                                            # druhý dotaz jede na uloženou relaci
         state.token = "t2"                                                  # relace vypršela → jedno nové přihlášení
         extdev.airos_status("127.0.0.1", port, "dohled", "tajne-heslo", fp, cache_key="k1")
-        assert state.logins == 2
+        assert state.logins == 3
         with pytest.raises(extdev.AuthFailed):
             extdev.airos_status("127.0.0.1", port, "dohled", "spatne", fp)
         # jiný certifikát, než je připnutý: spojení skončí dřív, než se pošle heslo
@@ -608,6 +620,29 @@ def test_map_placement_of_links_and_snmp_devices():
     infra.place_ext(out, {"links": [], "devs": [{**velin, "where": None, "behind": {"Uplink": ["gw"], "Uplink DR3": ["rozvodna"]}}]})
     by = {x["id"]: x for x in out["nodes"]}
     assert by["rozvodna"]["parent"] == "xt-dev-e9" and (by["xt-dev-e9"]["parent"], by["xt-dev-e9"]["parent_port"]) == ("gw", "ether18")
+
+    # 6) dva spoje za sebou na jednom portu kořene (Mlýn —MLtoKR— Kravín —KRtoCL— Statek): rádia říkají, co mají za sebou.
+    #    Vnější spoj má za sebou switch v Kravíně i AP na Statku, vnitřní jen AP na Statku → vyjdou za sebou, AP pod vnitřním.
+    rad = lambda m: {"mac": m, "port": "ether19"}
+    out = {"nodes": [n("gw", clients=[rad("68:D7:9A:BE:0D:09"), rad("68:D7:9A:BE:0A:E1"), rad("B4:FB:E4:68:AF:C5"), rad("68:D7:9A:BE:0C:E0")]),
+                     n("kr-sw", "gw", "ether19", "ether8", 1), n("st-ap01", "gw", "ether19", "ether1", 1), n("st-ap02", "gw", "ether19", "ether1", 1),
+                     n("jinde", "gw", "ether2", "ether1", 1)]}
+    assert infra.insert_unmanaged(out) == 1
+    outer = {**link, "where": {"device_id": "gw", "port": "ether19"}, "sides": [{"wire": ["gw", "jinde"], "air": ["kr-sw", "st-ap01", "st-ap02"]}]}
+    inner = {**link, "key": "K2", "label": "KRtoCL", "where": {"device_id": "gw", "port": "ether19"}, "macs": ["B4:FB:E4:68:AF:C5", "68:D7:9A:BE:0C:E0"],
+             "sides": [{"wire": ["st-ap01", "st-ap02"], "air": ["gw", "kr-sw", "jinde"]}, {"wire": ["gw", "kr-sw"], "air": ["st-ap01", "st-ap02"]}]}
+    assert infra.place_ext(out, {"links": [inner, outer], "devs": []}) == 2                 # pořadí na vstupu nerozhoduje
+    by = {x["id"]: x for x in out["nodes"]}
+    first = by["usw-gw-ether19"]
+    assert first["xt"]["key"] == "K1" and first["clients"] == []                              # odhad se proměnil ve vnější spoj, rádia nejsou klienti
+    assert by["kr-sw"]["parent"] == "usw-gw-ether19" and by["xt-link-K2"]["parent"] == "usw-gw-ether19"
+    assert by["st-ap01"]["parent"] == by["st-ap02"]["parent"] == "xt-link-K2" and by["jinde"]["parent"] == "gw"
+    assert (first["level"], by["xt-link-K2"]["level"], by["st-ap01"]["level"]) == (1, 2, 3)
+    # 7) rádio hlásí, že za spojem nic spravovaného není → list na portu, potomky cizího portu si nepřivlastní
+    out = {"nodes": [n("gw"), n("kr-sw", "gw", "ether19", "ether8", 1)]}
+    infra.place_ext(out, {"links": [{**link, "where": {"device_id": "gw", "port": "ether19"}, "sides": [{"wire": ["gw", "kr-sw"], "air": []}]}], "devs": []})
+    by = {x["id"]: x for x in out["nodes"]}
+    assert by["kr-sw"]["parent"] == "gw" and (by["xt-link-K1"]["parent"], by["xt-link-K1"]["parent_port"], by["xt-link-K1"]["members"]) == ("gw", "ether19", ["gw"])
 
     # topologie: spoj na hraně z portu; soused, kterého rádio ohlásilo samo, se nekreslí dvakrát
     nodes = [{"id": "mlyn", "label": "sw-mlyn", "managed": True}, {"id": "kravin", "label": "sw-kravin", "managed": True},

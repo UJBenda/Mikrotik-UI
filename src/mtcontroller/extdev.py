@@ -44,6 +44,7 @@ log = logging.getLogger("mtcontroller.extdev")
 KINDS = ("airos", "snmp")
 PORTS = {"airos": 443, "snmp": 161}
 MAX_IFS = 128
+MAX_FDB = 1024          # nejvýš tolik MAC adres z tabulky mostu cizího zařízení
 POLL_EVERY_S = 60
 SAMPLE_EVERY_MIN = 5
 SAMPLE_DAYS = 45
@@ -176,6 +177,15 @@ def airos_status(host: str, port: int, user: str, password: str, fingerprint: st
             raise ExtError("odpověď nevypadá jako stav airOS")
         if cache_key:
             _sessions[cache_key] = sess
+        # Tabulka MAC adres mostu rádia: u každé adresy strana (kabel × vzduch). Podle ní mapa pozná, co je za
+        # spojem. Je to navíc – když ji zařízení nevrátí, stav platí i bez ní.
+        try:
+            r2, d2 = _read(conn, "GET", "/brmacs.cgi?brmacs=y", headers=hdr)
+            j = json.loads(d2.decode("utf-8", "replace")) if r2.status == 200 else None
+            if isinstance(j, dict) and isinstance(j.get("brmacs"), list):
+                st["_brmacs"] = j["brmacs"][:4 * MAX_FDB]
+        except (ValueError, OSError, ssl.SSLError, http.client.HTTPException, ExtError):
+            pass
         return st
     except PinMismatch:
         raise ExtError("zařízení má jiný certifikát, než jaký je připnutý – přihlašovací údaje se neposlaly") from None
@@ -256,7 +266,18 @@ def normalize(st: dict) -> dict:
                      "uptime": _i(rem.get("uptime")), "power_time": _i(rem.get("power_time")),
                      "txpower": _i(rem.get("tx_power")), "antenna_gain": _i(rem.get("antenna_gain")),
                      "eth": _eth(re0)}})
+    # tabulka MAC adres: {MAC: [kolikrát na kabelu, kolikrát na vzduchu]} – stejná adresa může být v každém mostu
+    # (VLAN) jinde, o straně zařízení pak rozhodne většina (extdev.placements)
+    fdb: dict[str, list[int]] = {}
+    for e in st.get("_brmacs") or []:
+        if not isinstance(e, dict):
+            continue
+        m, port = _mac(e.get("hwaddr")), str(e.get("port") or "")
+        side = 0 if port.startswith("eth") else 1 if port.startswith(("ath", "wifi")) else None
+        if m and side is not None and (m in fdb or len(fdb) < MAX_FDB):
+            fdb.setdefault(m, [0, 0])[side] += 1
     return {
+        "fdb": fdb,
         "name": str(host.get("hostname") or "")[:100], "model": str(host.get("devmodel") or "")[:100],
         "fw": _fw(host.get("fwversion")), "mode": mode, "ptp": "ptp" in raw_mode,
         "essid": str(w.get("essid") or "")[:64], "freq": _i(w.get("frequency")), "chanbw": _i(w.get("chanbw")),
@@ -276,7 +297,6 @@ _IF = "1.3.6.1.2.1.2.2.1"
 _IFX = "1.3.6.1.2.1.31.1.1.1"
 _FDB_PORT = "1.3.6.1.2.1.17.4.3.1.2"        # BRIDGE-MIB dot1dTpFdbPort: MAC → číslo portu mostu
 _BASE_PORT_IF = "1.3.6.1.2.1.17.1.4.1.2"    # dot1dBasePortIfIndex: číslo portu mostu → ifIndex
-MAX_FDB = 1024
 _IF_COLS = {"descr": 2, "speed": 5, "mac": 6, "admin": 7, "oper": 8, "in": 10, "in_err": 14, "out": 16, "out_err": 20}
 _IFX_COLS = {"name": 1, "in_hc": 6, "out_hc": 10, "high_speed": 15, "alias": 18}
 
@@ -889,18 +909,7 @@ def placements(tx: Tx, site_id: Any) -> dict:
     Bez známého portu (MAC není na žádném portu vidět) se do mapy nedostane."""
     v = site_view(tx, site_id)
     links, devs = [], []
-    for x in v["links"]:
-        w = x["ap"].get("where") or x["sta"].get("where")
-        if not w:
-            continue
-        links.append({"key": x["key"], "label": x["essid"] or "?", "sub": f"{x['ap']['name'] or '?'} ↔ {x['sta']['name'] or '?'}",
-                      "where": w, "macs": [m for m in (x["ap"]["mac"], x["sta"]["mac"]) if m],
-                      "names": [n for n in (x["ap"]["name"], x["sta"]["name"]) if n],
-                      "ips": [i for i in (x["ap"]["ip"], x["sta"]["ip"]) if i],
-                      "signal": x["sta"]["signal"], "cap": x["cap_dl"], "distance": x["distance"],
-                      "bad": any(f["severity"] != "info" for f in x["findings"])})
-    rows = {str(r["id"]): r for r in tx.fetchall("SELECT id, data FROM ext_device WHERE site_id = %(s)s AND kind = 'snmp'",
-                                                  {"s": str(site_id)})}
+    rows = {str(r["id"]): r for r in tx.fetchall("SELECT id, kind, data FROM ext_device WHERE site_id = %(s)s", {"s": str(site_id)})}
     owner: dict[str, str] = {}          # MAC rozhraní spravovaných zařízení lokality → zařízení
     if rows:
         for r in tx.fetchall(
@@ -909,6 +918,31 @@ def placements(tx: Tx, site_id: Any) -> dict:
             for i in r["data"] if isinstance(r["data"], list) else []:
                 if isinstance(i, dict) and i.get("mac-address"):
                     owner[str(i["mac-address"]).upper()] = str(r["id"])
+
+    def sides(ext_id: Any) -> dict | None:
+        """Spravovaná zařízení na kabelové a na bezdrátové straně rádia (většinou z jeho tabulky MAC adres)."""
+        fdb = ((rows.get(str(ext_id)) or {}).get("data") or {}).get("fdb")
+        if not isinstance(fdb, dict) or not fdb:
+            return None
+        tally: dict[str, list[int]] = {}
+        for m, cnt in fdb.items():
+            if m in owner and isinstance(cnt, list) and len(cnt) == 2:
+                t = tally.setdefault(owner[m], [0, 0])
+                t[0] += int(cnt[0])
+                t[1] += int(cnt[1])
+        return {"wire": sorted(d for d, (w, a) in tally.items() if w > a), "air": sorted(d for d, (w, a) in tally.items() if a > w)}
+
+    for x in v["links"]:
+        w = x["ap"].get("where") or x["sta"].get("where")
+        sd = [s for s in (sides(x["ap"].get("ext_id")), sides(x["sta"].get("ext_id"))) if s]
+        if not w and not sd:
+            continue
+        links.append({"key": x["key"], "label": x["essid"] or "?", "sub": f"{x['ap']['name'] or '?'} ↔ {x['sta']['name'] or '?'}",
+                      "where": w, "sides": sd, "macs": [m for m in (x["ap"]["mac"], x["sta"]["mac"]) if m],
+                      "names": [n for n in (x["ap"]["name"], x["sta"]["name"]) if n],
+                      "ips": [i for i in (x["ap"]["ip"], x["sta"]["ip"]) if i],
+                      "signal": x["sta"]["signal"], "cap": x["cap_dl"], "distance": x["distance"],
+                      "bad": any(f["severity"] != "info" for f in x["findings"])})
     for d in v["devices"]:
         if d["kind"] != "snmp":
             continue

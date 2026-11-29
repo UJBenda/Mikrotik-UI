@@ -618,15 +618,40 @@ def _xt(kind: str, x: dict) -> dict:
     return out
 
 
+def _link_below(x: dict, root: str | None, by_id: dict) -> set[str] | None:
+    """Spravovaná zařízení za spojem (na straně od kořene mapy), podle tabulek MAC adres jeho rádií.
+
+    Rádio zná u každé MAC adresy stranu: kabel, nebo vzduch. Strana, na které je kořen, je „nahoře“; zařízení na
+    druhé straně jsou za spojem. Bez kořene v tabulce se bere menší strana. Známe-li tabulky obou konců, platí
+    průnik. None = žádná tabulka (spoj se pak umístí jen podle polohy MAC rádia)."""
+    cands = []
+    for sd in x.get("sides") or []:
+        w = {i for i in sd.get("wire") or [] if i in by_id}
+        a = {i for i in sd.get("air") or [] if i in by_id}
+        if not w and not a:
+            continue
+        cands.append(a if root in w else w if root in a else (w if len(w) <= len(a) else a))
+    if not cands:
+        return None
+    out = cands[0]
+    for c in cands[1:]:
+        out = (out & c) or out
+    return out
+
+
 def place_ext(out: dict, pl: dict) -> int:
     """Zakreslí do stromu mapy cizí zařízení (extdev.placements): bezdrátové spoje a zařízení čtená přes SNMP.
 
-    Cizí rádia jsou mosty – ve stromu spravovaných zařízení je spoj vidět jen jako port, za kterým je další
+    Cizí rádia a switche jsou mosty – ve stromu spravovaných zařízení jsou vidět jen jako port, za kterým je další
     zařízení a „nějací drátoví klienti“, tedy přesně to, z čeho `insert_unmanaged` odhaduje nespravovaný switch.
-    Proto se volá až po něm: odhadnutý uzel na daném portu se promění ve známý spoj (nebo switch), MAC adresy
-    cizího zařízení se z klientů vyřadí; kde odhad není, uzel se vloží mezi rodiče a potomka na tom portu,
-    a kde za portem nic spravovaného není, přibude jako list. Uzel je druhu `hub` (rozhraní i ostatní kód ho
-    tak umí kreslit) a nese `xt` s údaji. Vrací počet zakreslených."""
+    Proto se volá až po něm a dává jméno tomu, co ve stromu už je.
+
+    Kam cizí zařízení patří, říká nejlíp jeho vlastní tabulka MAC adres: která spravovaná zařízení má pod sebou
+    (switch: za porty jinými než uplink; spoj: na straně od kořene). Uzel pak přijde nad ně – odhadnutý switch,
+    který má právě tyhle potomky, se v něj promění, jinak se vloží mezi rodiče a potomky. Vnější zařízení se
+    umisťují dřív než vnitřní, takže dva spoje za sebou vyjdou za sebou. Bez tabulky zbývá poloha vlastní MAC
+    (`where`): odhad na tom portu, vložení mezi rodiče a potomka, nebo list. Uzel je druhu `hub` (rozhraní
+    i ostatní kód ho tak umí kreslit) a nese `xt` s údaji. Vrací počet zakreslených."""
     nodes = out.get("nodes") or []
     by_id = {n["id"]: n for n in nodes}
     done = 0
@@ -635,6 +660,7 @@ def place_ext(out: dict, pl: dict) -> int:
     ips = {i for x in (pl.get("links") or []) + (pl.get("devs") or []) for i in x.get("ips") or []}
     if out.get("externals"):
         out["externals"] = [e for e in out["externals"] if e.get("label") not in names and not (e.get("address") and e["address"] in ips)]
+    root = next((n["id"] for n in nodes if not n.get("parent") and n.get("kind") != "hub"), None)
 
     def bump(nid: str, seen: set[str]) -> None:
         for x in nodes:
@@ -643,61 +669,96 @@ def place_ext(out: dict, pl: dict) -> int:
                 x["level"] = by_id[nid]["level"] + 1
                 bump(x["id"], seen)
 
-    root = next((n["id"] for n in nodes if not n.get("parent") and n.get("kind") != "hub"), None)
+    def new_node(nid: str, x: dict, xt: dict, parent: dict, port: str | None, kids: list[dict]) -> None:
+        node = {"id": nid, "kind": "hub", "guess": False, "label": x["label"], "model": None, "role": "hub", "state": "adopted",
+                "version": None, "cpu": None, "mem": None, "poe_w": 0, "stp_root": False, "stp_priority": None, "ports": [],
+                "wans": [], "members": [parent["id"]] + [k["id"] for k in kids], "parent": parent["id"],
+                "level": parent.get("level", 0) + 1, "uplink_port": None, "parent_port": port, "clients": [], "xt": xt}
+        for k in kids:
+            k["parent"], k["parent_port"] = nid, None
+        nodes.insert(nodes.index(parent) + 1, node)
+        by_id[nid] = node
+        bump(nid, {nid})
+
+    def take_hub(hub: dict, x: dict, xt: dict, macs: set[str]) -> None:
+        hub["xt"], hub["guess"], hub["label"] = xt, False, x["label"]
+        hub["clients"] = [c for c in hub.get("clients") or [] if c.get("mac") not in macs]
+
+    def above(top: list[str], nid: str, x: dict, xt: dict, macs: set[str]) -> bool:
+        """Umístí uzel přímo nad zařízení `top` (ta mají společného rodiče)."""
+        parents = {by_id[i].get("parent") for i in top}
+        par = by_id.get(next(iter(parents))) if len(parents) == 1 else None
+        if par is None:
+            return False
+        if par.get("kind") == "hub":
+            kids = {n["id"] for n in nodes if n.get("parent") == par["id"]}
+            if not par.get("xt") and kids == set(top):
+                take_hub(par, x, xt, macs)                      # odhad nad právě těmihle zařízeními je tohle zařízení
+            else:
+                new_node(nid, x, xt, par, None, [by_id[i] for i in top])   # pod jiným (už pojmenovaným) uzlem: za sebou
+            return True
+        ports = {by_id[i].get("parent_port") for i in top}
+        if len(ports) != 1:
+            return False
+        port = next(iter(ports))
+        par["clients"] = [c for c in par.get("clients") or [] if not (c.get("port") == port and c.get("mac") in macs)]
+        new_node(nid, x, xt, par, port, [by_id[i] for i in top])
+        return True
+
+    jobs = []
     for kind, items in (("link", pl.get("links") or []), ("dev", pl.get("devs") or [])):
         for x in items:
-            macs = set(x.get("macs") or [])
             xt = _xt(kind, x)
-            where = x.get("where")
-            # Cizí switch s tabulkou MAC adres ví, která spravovaná zařízení má za kterým portem. Port, za kterým je
-            # kořen mapy, je jeho uplink; zařízení za ostatními porty jsou pod ním. To je spolehlivější než poloha
-            # jeho vlastní MAC (tu u zařízení na společném segmentu vidí každý na svém uplinku).
-            behind = {port: [i for i in ids if i in by_id] for port, ids in (x.get("behind") or {}).items()}
-            behind = {port: ids for port, ids in behind.items() if ids}
-            if behind:
-                up = next((port for port, ids in behind.items() if root in ids), None) or max(behind, key=lambda q: len(behind[q]))
-                below = {i: port for port, ids in behind.items() if port != up for i in ids}
-                top = [i for i in below if by_id[i].get("parent") not in below]        # přímo pod ním, ne až za dalším zařízením
-                xt["down"] = sorted(f"{by_id[i].get('label') or i}: {below[i]}" for i in top)
-                xt["uplink"] = up
-                parents = {by_id[i].get("parent") for i in top}
-                if len(parents) == 1 and top:
-                    par = by_id.get(next(iter(parents)))
-                    if par is not None and par.get("kind") == "hub" and not par.get("xt"):
-                        par["xt"], par["guess"], par["label"] = xt, False, x["label"]
-                        par["clients"] = [c for c in par.get("clients") or [] if c.get("mac") not in macs]
-                        done += 1
-                        continue
-                    ports = {by_id[i].get("parent_port") for i in top}
-                    if par is not None and par.get("kind") != "hub" and len(ports) == 1:
-                        where = {"device_id": par["id"], "port": next(iter(ports))}
-            if not where:
-                continue
-            a, p = where["device_id"], where["port"]
-            parent = by_id.get(a)
-            if parent is None or parent.get("kind") == "hub":
-                continue
-            hub = by_id.get(f"usw-{a}-{p}")
-            if hub is not None and not hub.get("xt"):
-                hub["xt"], hub["guess"], hub["label"] = xt, False, x["label"]
-                hub["clients"] = [c for c in hub.get("clients") or [] if c.get("mac") not in macs]
+            below: set[str] | None = None
+            if kind == "link":
+                below = _link_below(x, root, by_id)
+            else:
+                behind = {port: [i for i in ids if i in by_id] for port, ids in (x.get("behind") or {}).items()}
+                behind = {port: ids for port, ids in behind.items() if ids}
+                if behind:
+                    up = next((port for port, ids in behind.items() if root in ids), None) or max(behind, key=lambda q: len(behind[q]))
+                    via = {i: port for port, ids in behind.items() if port != up for i in ids}
+                    below = set(via)
+                    xt["uplink"] = up
+                    xt["down"] = sorted(f"{by_id[i].get('label') or i}: {via[i]}" for i in via if by_id[i].get("parent") not in via)
+            jobs.append((kind, x, xt, below))
+    # vnější dřív (víc zařízení pod sebou), ať se vnitřní vloží pod ně; při shodě spoje před switchi
+    jobs.sort(key=lambda j: (-(len(j[3]) if j[3] else 0), j[0] != "link"))
+    for kind, x, xt, below in jobs:
+        macs = set(x.get("macs") or [])
+        nid = f"xt-{kind}-{x.get('key') or x.get('id')}"
+        if below:
+            top = [i for i in below if by_id[i].get("parent") not in below and by_id[i].get("kind") != "hub"]
+            if top and above(top, nid, x, xt, macs):
                 done += 1
                 continue
-            # nad uzlem, který už na portu je (odhad proměněný v jiný spoj), přibude jako list; jinak mezi rodiče a potomka
-            kids = [] if hub is not None else [n for n in nodes if n.get("parent") == a and n.get("parent_port") == p
-                                                and n.get("kind") != "hub"]
-            nid = f"xt-{kind}-{x.get('key') or x.get('id')}"
-            node = {"id": nid, "kind": "hub", "guess": False, "label": x["label"], "model": None, "role": "hub", "state": "adopted",
-                    "version": None, "cpu": None, "mem": None, "poe_w": 0, "stp_root": False, "stp_priority": None, "ports": [],
-                    "wans": [], "members": [a] + [k["id"] for k in kids], "parent": a, "level": parent.get("level", 0) + 1,
-                    "uplink_port": None, "parent_port": p, "clients": [], "xt": xt}
-            parent["clients"] = [c for c in parent.get("clients") or [] if not (c.get("port") == p and c.get("mac") in macs)]
-            for k in kids:
-                k["parent"], k["parent_port"] = nid, None
-            nodes.insert(nodes.index(parent) + 1, node)
-            by_id[nid] = node
-            bump(nid, {nid})
+        where = x.get("where")
+        if not where:
+            continue
+        a, p = where["device_id"], where["port"]
+        parent = by_id.get(a)
+        if parent is None or parent.get("kind") == "hub":
+            continue
+        hub = by_id.get(f"usw-{a}-{p}")
+        if below is None and hub is not None and not hub.get("xt"):
+            take_hub(hub, x, xt, macs)
             done += 1
+            continue
+        # Tabulka říká, že pod ním nic spravovaného není (below == set()), nebo je port už obsazený: list na portu.
+        # Bez tabulky a bez odhadu: mezi rodiče a potomka na tom portu.
+        kids = [] if (hub is not None or below is not None) else [n for n in nodes if n.get("parent") == a
+                                                                     and n.get("parent_port") == p and n.get("kind") != "hub"]
+        parent["clients"] = [c for c in parent.get("clients") or [] if not (c.get("port") == p and c.get("mac") in macs)]
+        if hub is not None:
+            hub["clients"] = [c for c in hub.get("clients") or [] if c.get("mac") not in macs]
+        new_node(nid, x, xt, parent, p, kids)
+        done += 1
+    # MAC adresy zakreslených cizích zařízení nejsou „klienti“ nikde ve stromu (vnitřní spoj je vidět i z vnějšího uzlu)
+    placed = {m for _k, x, xt, _b in jobs for m in (x.get("macs") or []) if any(n.get("xt") is xt for n in nodes)}
+    if placed:
+        for n in nodes:
+            if n.get("clients"):
+                n["clients"] = [c for c in n["clients"] if c.get("mac") not in placed]
     return done
 
 

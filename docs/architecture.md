@@ -2089,3 +2089,12 @@ klientů ho přiřadí k některému z nich. Proto se u zařízení SNMP čte i 
 vezme port, za kterým je kořen mapy, jako uplink a zařízení za ostatními porty jako jeho potomky; odhadnutý
 „nespravovaný switch“ nad nimi se promění v tenhle switch, a kde odhad není, switch se vloží mezi rodiče
 a potomka. Bublina uzlu ukazuje uplink a „co za kterým portem“. V Linkách se zatím použije jen poloha MAC.
+
+**Spoj podle tabulky MAC adres rádia.** airOS vrací tabulku mostu (`/brmacs.cgi?brmacs=y`: most, port, MAC) – čte
+se stejnou relací hned po stavu a ukládá jako `{MAC: [kolikrát na kabelu, kolikrát na vzduchu]}`. Stejná adresa
+může být v každém mostu (VLAN) jinde, o straně spravovaného zařízení proto rozhoduje většina přes všechny jeho
+MAC adresy (`extdev.placements` → `sides`). `infra._link_below`: strana, kde je kořen mapy, je „nahoře“,
+zařízení na druhé straně jsou za spojem; z tabulek obou konců platí průnik. `place_ext` pak uzly umisťuje od
+vnějších (víc zařízení pod sebou) k vnitřním, takže dva spoje za sebou na jednom portu vyjdou za sebou
+a zařízení visí pod tím spojem, za kterým opravdu jsou. Spoj, za kterým podle tabulky nic spravovaného není,
+je list na portu a cizí potomky si nepřivlastní. Bez tabulky zůstává původní umístění podle polohy MAC rádia.
