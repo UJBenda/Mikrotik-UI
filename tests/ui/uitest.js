@@ -1099,6 +1099,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     const stpRows = byId["stp-bridges"].children.length;
     if (stpRows !== 3) errors.push("stp: čekány 3 bridge, je " + stpRows);
     if (!byId["stp-roots"].textContent.includes("core")) errors.push("stp: chybí root");
+    const stpTxt = byId["stp-bridges"].textContent;
+    if (!stpTxt.includes("110× za hodinu") || !stpTxt.includes("poslední před chvílí") || !stpTxt.includes("nejvíc portem sfp1"))
+      errors.push("stp: změny topologie v tabulce: " + stpTxt.slice(0, 200));
     // adopce na jeden krok: dialog (jméno, role podle modelu, skupina AP) a průběh u zařízení
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };

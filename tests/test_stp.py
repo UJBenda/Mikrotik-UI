@@ -112,3 +112,69 @@ def test_consistency_of_protocol_region_and_cost_mode():
     core = next(x for x in s["bridges"] if x["device"] == "core" and x["protocol"] == "mstp")
     assert (core["region"], core["cost_mode"]) == ("micharna", "long")
     assert any(w.get("code") == "mstp_region" for w in s["warnings"])
+
+
+def test_topology_changes_are_counted_per_ten_minutes():
+    t0 = 1_800_000_000.0
+    inv = lambda n, last="5m": {"stp_bridges": [{"name": "bridge", "topology-changes": str(n), "last-topology-change": last}]}
+    h = stp.health(None, inv(100), t0)                                     # první čtení je jen základ
+    assert stp.tc_stats(h, "bridge", t0) == {"tc_total": 100, "tc_hour": 0, "tc_day": 0, "tc_last_s": 300}
+    for i in range(1, 7):
+        h = stp.health(h, inv(100 + 10 * i, "49s"), t0 + 300 * i)
+    got = stp.tc_stats(h, "bridge", t0 + 1800 + 30)
+    assert (got["tc_total"], got["tc_hour"], got["tc_day"], got["tc_last_s"]) == (160, 60, 60, 79)
+    assert stp.tc_stats(h, "bridge", t0 + 1800 + 2 * 3600)["tc_hour"] == 0 and stp.tc_stats(h, "bridge", t0 + 1800 + 2 * 3600)["tc_day"] == 60
+    h2 = stp.health(h, inv(3), t0 + 2100)                                  # restart: počítadlo začalo od nuly
+    assert stp.tc_stats(h2, "bridge", t0 + 2100)["tc_hour"] == 63
+    h3 = stp.health(h, inv(900), t0 + 1800 + 7200)                         # dlouhá mezera: jen nový základ
+    assert stp.tc_stats(h3, "bridge", t0 + 1800 + 7200)["tc_day"] == 60
+    assert stp.health(h, {"stp_bridges": [{"name": "bridge"}]}, t0)["bridges"] == {}        # verze bez počítadla
+    assert stp.tc_stats(None, "bridge", t0)["tc_hour"] is None
+    # porty: přírůstek mezi dvěma plnými inventurami, bez nového čtení zůstává poslední stav
+    pm = lambda a, b: dict(inv(160), stp_port_monitor=[{"interface": "sfp1", "topology-changes": str(a)},
+                                                       {"interface": "ether2", "topology-changes": str(b)}])
+    h = stp.health(h, pm(500, 7), t0 + 3600)
+    assert stp.top_port(h) is None
+    h = stp.health(h, pm(580, 9), t0 + 7200)
+    assert stp.top_port(h) == {"port": "sfp1", "d": 80, "span": 3600}
+    assert stp.top_port(stp.health(h, inv(161), t0 + 7500)) == {"port": "sfp1", "d": 80, "span": 3600}
+
+
+def test_flapping_warning_once_per_site():
+    row = lambda dev, n, port=None: {"device": dev, "bridge": "bridge", "tc_hour": n, "tc_port": port}
+    assert stp.flapping([row("a", 0), row("b", 5), row("c", None)]) == []
+    w = stp.flapping([row("a", 8), row("b", 110, {"port": "sfp1", "d": 80, "span": 3600}), row("c", 0)])
+    assert len(w) == 1 and (w[0]["code"], w[0]["severity"]) == ("stp_flapping", "critical")
+    assert "b bridge 110×, nejvíc portem sfp1; a bridge 8×" in w[0]["text"]
+    assert stp.flapping([row("a", 8)])[0]["severity"] == "warning"
+    t0 = 1_800_000_000.0
+    invs = _invs()
+    name = invs[CORE]["bridges"][0]["name"]
+    invs[CORE]["stp_health"] = {"bridges": {name: {"n": 50, "at": t0, "last_s": 20, "b": {str(int(t0 // 600)): 30}}}}
+    s = stp.site_stp(DEVS, invs, now=t0 + 60)
+    core = next(x for x in s["bridges"] if x["device"] == "core" and x["bridge"] == name)
+    assert (core["tc_hour"], core["tc_last_s"]) == (30, 80) and any(w.get("code") == "stp_flapping" for w in s["warnings"])
+
+
+def test_collect_port_monitor_only_on_full_inventory():
+    from test_inventory_backup import FakeApi
+
+    responses = {s.path: [] for s in inventory.SECTIONS}
+    responses["/interface/bridge"] = [{"name": "bridge", "protocol-mode": "rstp"}]
+    responses["/interface/bridge/port"] = [{".id": "*1", "interface": "ether1", "bridge": "bridge"},
+                                           {".id": "*2", "interface": "ether2", "bridge": "bridge", "inactive": "true"},
+                                           {".id": "*3", "interface": "sfp1", "bridge": "bridge"}]
+    responses[("POST", "/interface/bridge/monitor")] = lambda b: [{"root-bridge": "true", "topology-changes": "7"}]
+    responses[("POST", "/interface/bridge/port/monitor")] = lambda b: [{"topology-changes": "1", "role": "designated-port"},
+                                                                       {"topology-changes": "5"}]
+    api = FakeApi(responses)
+    data, errors = inventory.collect(api)
+    body = next(c[2] for c in api.calls if c[1] == "/interface/bridge/port/monitor")
+    assert body["numbers"] == "*1,*3" and errors == []
+    assert data["stp_port_monitor"] == [{"interface": "ether1", "topology-changes": "1"}, {"interface": "sfp1", "topology-changes": "5"}]
+    api = FakeApi(responses)
+    data, errors = inventory.collect(api, full=False)
+    assert "stp_port_monitor" not in data and not [c for c in api.calls if c[1] == "/interface/bridge/port/monitor"]
+    api = FakeApi(responses, {"/interface/bridge/port/monitor": RosApiError(500, "boom")})
+    data, errors = inventory.collect(api)
+    assert errors == [] and "stp_port_monitor" not in data

@@ -3,17 +3,28 @@
 Zdroj: inventura – /interface/bridge (protocol-mode), /interface/bridge/monitor
 once (root-bridge, root-bridge-id, root-port), /interface/bridge/port (role,
 forwarding) a sousedé (MNDP/LLDP) pro rozpoznání linek mezi spravovanými zařízeními.
+
+Zdraví stromu: počítadlo `topology-changes` z monitoru bridge. Každá změna topologie znamená, že switche zahodí
+naučené MAC adresy a provoz se chvíli rozesílá na všechny porty – v klidné síti počítadlo stojí. Při uložení
+inventury se z přírůstku počítadla skládají desetiminutové součty za posledních 24 hodin (sekce `stp_health`).
 """
 
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 from .clients import uplink_ports
 
 _BLOCKING_ROLES = {"alternate-port", "backup-port"}
 _MAC = re.compile(r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})")
+
+TC_BUCKET_S = 600           # šířka jednoho součtu změn topologie
+TC_KEEP_S = 86400           # jak dlouho se součty drží
+TC_GAP_S = 3600             # delší mezera mezi inventurami: přírůstek nejde přiřadit času, bere se jen nový základ
+TC_WARN_HOUR = 6            # změn topologie za hodinu: varování
+TC_CRIT_HOUR = 60           # … kritické (strom se přestavuje v průměru každou minutu)
 
 
 def _rows(inv: dict, key: str) -> list[dict]:
@@ -29,6 +40,96 @@ def root_mac(root_id: Any) -> str | None:
     """"0x8000.48:A9:8A:12:34:56" / "8000.48:A9:..." → "48:A9:8A:12:34:56"."""
     m = _MAC.search(str(root_id or ""))
     return m.group(1).upper() if m else None
+
+
+def _int(v: Any) -> int | None:
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def health(prev: Any, data: dict, now: float) -> dict:
+    """Nový obsah sekce `stp_health` z předchozího a z čerstvé inventury (čistá funkce).
+
+    {"bridges": {jméno: {"n": počítadlo, "at": čas, "last_s": sekund od poslední změny, "b": {desetiminutovka: přírůstek}}},
+     "ports": {rozhraní: {"n": počítadlo, "at": čas, "d": přírůstek od minulého čtení, "span": za kolik sekund}}}
+    Počítadlo menší než minule = restart zařízení; přírůstek je pak celé nové počítadlo."""
+    from .wlink import parse_duration
+
+    prev = prev if isinstance(prev, dict) else {}
+    old_b = prev.get("bridges") if isinstance(prev.get("bridges"), dict) else {}
+    old_p = prev.get("ports") if isinstance(prev.get("ports"), dict) else {}
+    out: dict = {"bridges": {}, "ports": old_p}
+    key = str(int(now // TC_BUCKET_S))
+    for b in _rows(data, "stp_bridges"):
+        n, name = _int(b.get("topology-changes")), str(b.get("name") or "")
+        if n is None or not name:
+            continue
+        old = old_b.get(name) if isinstance(old_b.get(name), dict) else {}
+        buckets = {k: v for k, v in (old.get("b") or {}).items()
+                   if str(k).isdigit() and (int(k) + 1) * TC_BUCKET_S > now - TC_KEEP_S}
+        was = _int(old.get("n"))
+        if was is not None and now - (old.get("at") or 0) <= TC_GAP_S:
+            d = n - was if n >= was else n
+            if d > 0:
+                buckets[key] = int(buckets.get(key) or 0) + d
+        out["bridges"][name] = {"n": n, "at": int(now), "last_s": parse_duration(b.get("last-topology-change")), "b": buckets}
+    if "stp_port_monitor" in data:
+        ports: dict = {}
+        for p in _rows(data, "stp_port_monitor"):
+            n, iface = _int(p.get("topology-changes")), str(p.get("interface") or "")
+            if n is None or not iface:
+                continue
+            old = old_p.get(iface) if isinstance(old_p.get(iface), dict) else {}
+            was, span = _int(old.get("n")), int(now - (old.get("at") or 0))
+            ok = was is not None and 0 < span <= 3 * TC_GAP_S
+            ports[iface] = {"n": n, "at": int(now), "d": (n - was if n >= was else n) if ok else None, "span": span if ok else None}
+        out["ports"] = ports
+    return out
+
+
+def tc_stats(h: Any, bridge: str, now: float) -> dict:
+    """Změny topologie jednoho bridge: {tc_total, tc_hour, tc_day, tc_last_s}; bez dat samé None."""
+    b = ((h or {}).get("bridges") or {}).get(bridge) if isinstance(h, dict) else None
+    if not isinstance(b, dict) or now - (b.get("at") or 0) > TC_KEEP_S:
+        return {"tc_total": None, "tc_hour": None, "tc_day": None, "tc_last_s": None}
+    hour = day = 0
+    for k, v in (b.get("b") or {}).items():
+        end = (int(k) + 1) * TC_BUCKET_S
+        if end > now - TC_KEEP_S:
+            day += int(v)
+        if end > now - 3600:
+            hour += int(v)
+    last = b.get("last_s")
+    return {"tc_total": b.get("n"), "tc_hour": hour, "tc_day": day,
+            "tc_last_s": int(last + max(0, now - b["at"])) if isinstance(last, (int, float)) else None}
+
+
+def top_port(h: Any) -> dict | None:
+    """Port, kterým za poslední čtení přišlo nejvíc změn topologie: {port, d, span}."""
+    ports = (h or {}).get("ports") if isinstance(h, dict) else None
+    best = None
+    for iface, p in (ports or {}).items() if isinstance(ports, dict) else []:
+        if isinstance(p, dict) and (p.get("d") or 0) > 0 and (best is None or p["d"] > best["d"]):
+            best = {"port": iface, "d": int(p["d"]), "span": p.get("span")}
+    return best
+
+
+def flapping(rows: list[dict]) -> list[dict]:
+    """Strom, který se nepřestává přestavovat. rows: [{device, bridge, tc_hour, tc_port}] → žádné nebo jedno varování
+    za lokalitu (změnu topologie vidí a počítá každý switch stromu, takže jich hlásí víc najednou)."""
+    bad = sorted((r for r in rows if (r.get("tc_hour") or 0) >= TC_WARN_HOUR), key=lambda r: (-r["tc_hour"], r["device"]))
+    if not bad:
+        return []
+    parts = []
+    for r in bad[:4]:
+        p = r.get("tc_port")
+        parts.append(f"{r['device']} {r['bridge']} {r['tc_hour']}×" + (f", nejvíc portem {p['port']}" if p else ""))
+    more = f" a další {len(bad) - 4}" if len(bad) > 4 else ""
+    return [{"severity": "critical" if bad[0]["tc_hour"] >= TC_CRIT_HOUR else "warning", "code": "stp_flapping",
+             "text": f"topologie STP se pořád přestavuje – změn za poslední hodinu: {'; '.join(parts)}{more}. Při každé změně "
+                     "switche zahodí naučené MAC adresy a provoz se chvíli rozesílá na všechny porty"}]
 
 
 def _groups(bridges: list[dict], key: str) -> str:
@@ -69,7 +170,8 @@ def consistency(bridges: list[dict]) -> list[dict]:
     return out
 
 
-def site_stp(devices: list[dict], invs: dict[str, dict]) -> dict:
+def site_stp(devices: list[dict], invs: dict[str, dict], now: float | None = None) -> dict:
+    now = time.time() if now is None else now
     infra_macs: set[str] = set()
     owner: dict[str, str] = {}
     names = {str(d["id"]): d.get("identity") or d.get("serial") for d in devices}
@@ -116,6 +218,7 @@ def site_stp(devices: list[dict], invs: dict[str, dict]) -> dict:
                 "root": _true(m.get("root-bridge")), "root_id": rid,
                 "root_device": names.get(owner.get(rmac or "", "")), "root_port": m.get("root-port") or None,
                 "root_path_cost": m.get("root-path-cost"), "managed_links": links,
+                **tc_stats(inv.get("stp_health"), bname, now), "tc_port": top_port(inv.get("stp_health")),
             })
             if mode == "none" and len(links) >= 2:
                 warnings.append({"severity": "warning",
@@ -129,6 +232,7 @@ def site_stp(devices: list[dict], invs: dict[str, dict]) -> dict:
                 blocked.append({"device_id": did, "device": label, "port": p.get("interface"),
                                 "bridge": p.get("bridge"), "role": role})
 
+    warnings.extend(flapping(bridges))
     warnings.extend(consistency(bridges))
     roots = {}
     for b in bridges:
@@ -150,22 +254,26 @@ def site_stp(devices: list[dict], invs: dict[str, dict]) -> dict:
             "roots": [{"root_id": rid, "device": b["root_device"]} for rid, b in roots.items()]}
 
 
-def alerts(tx: Any) -> list[dict]:
-    """Nesoulad nastavení STP mezi switchi lokality jako alerty (k bráně lokality, jinak k prvnímu zařízení):
-    [{tenant_id, device_id, kind, subject, severity, message}]. Čte jen sekce `bridges` a `bridge_cost`."""
+def alerts(tx: Any, now: float | None = None) -> list[dict]:
+    """Nesoulad nastavení STP mezi switchi lokality a strom, který se pořád přestavuje, jako alerty (k bráně lokality,
+    jinak k prvnímu zařízení): [{tenant_id, device_id, kind, subject, severity, message}].
+    Čte jen sekce `bridges`, `bridge_cost` a `stp_health`."""
+    now = time.time() if now is None else now
     rows = tx.fetchall(
         """SELECT d.tenant_id, d.site_id, d.id, coalesce(nullif(d.identity, ''), d.serial) AS label, d.role::text AS role,
                   i.section, i.data
-           FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section IN ('bridges', 'bridge_cost')
+           FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section IN ('bridges', 'bridge_cost', 'stp_health')
            WHERE d.state = 'adopted' AND d.site_id IS NOT NULL ORDER BY d.site_id, d.id""")
     sites: dict[str, dict[str, dict]] = {}
     for r in rows:
-        dev = sites.setdefault(str(r["site_id"]), {}).setdefault(str(r["id"]), {"row": r, "bridges": [], "bridge_cost": []})
-        dev[r["section"]] = r["data"] if isinstance(r["data"], list) else []
+        dev = sites.setdefault(str(r["site_id"]), {}).setdefault(
+            str(r["id"]), {"row": r, "bridges": [], "bridge_cost": [], "stp_health": {}})
+        if r["section"] == "stp_health":
+            dev["stp_health"] = r["data"] if isinstance(r["data"], dict) else {}
+        else:
+            dev[r["section"]] = r["data"] if isinstance(r["data"], list) else []
     out: list[dict] = []
     for devs in sites.values():
-        if len(devs) < 2:
-            continue
         bridges = []
         for did, dv in devs.items():
             for br in dv["bridges"]:
@@ -173,10 +281,12 @@ def alerts(tx: Any) -> list[dict]:
                     continue
                 cost = next((str(c.get("port-cost-mode") or "") for c in dv["bridge_cost"]
                              if isinstance(c, dict) and str(c.get("name")) == str(br["name"])), "")
-                bridges.append({"device": dv["row"]["label"], "protocol": str(br.get("protocol-mode") or "none"),
+                bridges.append({"device": dv["row"]["label"], "bridge": str(br["name"]),
+                                "protocol": str(br.get("protocol-mode") or "none"),
                                 "region": str(br.get("region-name") or ""), "revision": str(br.get("region-revision") or "0"),
-                                "cost_mode": cost})
-        found = consistency(bridges)
+                                "cost_mode": cost, **tc_stats(dv["stp_health"], str(br["name"]), now),
+                                "tc_port": top_port(dv["stp_health"])})
+        found = flapping(bridges) + (consistency(bridges) if len(devs) >= 2 else [])
         if not found:
             continue
         anchor = min(devs.values(), key=lambda dv: (dv["row"]["role"] != "gateway", str(dv["row"]["id"])))["row"]

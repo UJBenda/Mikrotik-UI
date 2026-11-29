@@ -113,7 +113,7 @@ SECTIONS: list[Section] = [
             "interface-type,comment"),
     # STP stav portů zvlášť (mění se často – nesmí do bridge_ports, ze kterých se počítá basis plánů)
     Section("stp_ports", "/interface/bridge/port",
-            "interface,bridge,role,edge-port,point-to-point-port,forwarding,learning,root-path-cost,"
+            ".id,interface,bridge,role,edge-port,point-to-point-port,forwarding,learning,root-path-cost,"
             "designated-bridge,path-cost,inactive,disabled"),
     # bezpečnostní audit (hardening.py) – jen nastavení, žádná tajemství
     Section("ip_services", "/ip/service", "name,port,disabled,address,certificate"),
@@ -287,6 +287,22 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
             for name, r in zip(stp, rows):
                 if isinstance(r, dict):
                     r.setdefault("name", name)
+    # Počítadla změn topologie po portech (kterým portem změny přicházejí) – jen při plné inventuře. Příkaz nemusí
+    # na starší verzi existovat a přehled se bez něj obejde, proto se jeho chyba nezapisuje.
+    ids = [(str(p[".id"]), str(p["interface"])) for p in data.get("stp_ports") or []
+           if isinstance(p, dict) and p.get(".id") and p.get("interface") and str(p.get("bridge")) in stp
+           and p.get("disabled") != "true" and p.get("inactive") != "true"]
+    if full and ids:
+        _fetch(api, data, [], "stp_port_monitor", "POST", "/interface/bridge/port/monitor",
+               body={"numbers": ",".join(i for i, _ in ids), "once": "true"})
+        rows = data.pop("stp_port_monitor", None)
+        if isinstance(rows, dict):
+            rows = [rows]
+        if isinstance(rows, list) and len(rows) == len(ids):
+            data["stp_port_monitor"] = [
+                {"interface": str(r.get("interface") or name),
+                 **{k: r[k] for k in ("topology-changes", "last-topology-change", "forward-transitions", "discard-transitions") if k in r}}
+                for (_, name), r in zip(ids, rows) if isinstance(r, dict)]
     # skutečný kanál rádií (konfigurace bývá „auto“): /interface/wifi/monitor once
     radios = [str(w["name"]) for w in data.get("wifi") or []
               if isinstance(w, dict) and w.get("name") and w.get("disabled") != "true"]
@@ -341,7 +357,9 @@ def interface_samples(data: dict[str, Any]) -> list[dict[str, Any]]:
 def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], errors: list[str], full: bool = True) -> None:
     """Uloží inventuru. Částečná (`full=False`) přepíše jen sekce, které přinesla; chyby pomalých sekcí z poslední
     plné inventury přitom zůstávají zapsané."""
-    from . import porthistory
+    import time
+
+    from . import porthistory, stp
     from .hardening import audit as hardening_audit
     from .health import dhcp_pools
 
@@ -364,6 +382,9 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
             old = tx.fetchone("SELECT inventory_error FROM device WHERE id = %(d)s", {"d": str(device_id)})
             keep = [e for e in str((old or {}).get("inventory_error") or "").split("; ") if e.split(":", 1)[0] in SLOW]
             errors = list(errors) + [e for e in keep if e not in errors]
+        if "stp_bridges" in data:
+            # změny topologie STP: přírůstek počítadla proti předchozí inventuře
+            data = dict(data, stp_health=stp.health(load(tx, device_id, ["stp_health"]).get("stp_health"), data, time.time()))
         # chybové čítače portů: přírůstek proti předchozí inventuře (před přepsáním)
         porthealth.record(tx, tenant_id, device_id, data)
         if "interfaces" in data:

@@ -1794,6 +1794,7 @@
      "device": "core",
      "bridge": "bridge",
      "protocol": "rstp",
+     "tc_total": 7410, "tc_hour": 110, "tc_day": 2600, "tc_last_s": 49, "tc_port": {"port": "sfp1", "d": 80, "span": 3600},
      "root": true,
      "root_id": "0x8000.48:A9:8A:00:00:01",
      "root_device": "core",

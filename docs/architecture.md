@@ -176,7 +176,7 @@ Topologie lokality se skládá ze snapshotu všech jejích zařízení ve stejn�
 5. **Rádiové spoje**: registration table na obou koncích (MAC protistrany, signál, CCQ, rate) → hrana typu rádio s metrikou kvality.
 6. **Identita klienta**: IP a hostname z DHCP leases a ARP gatewaye.
 7. **Provoz**: wifi bytes z registration table; drát z čítačů portu, pokud je na portu jediný klient; jinak z IPFIX podle IP.
-8. **STP**: root bridge z `/interface/bridge/monitor`, role a stav portů z `bridge/port`; alert na změnu rootu a časté přepínání portů.
+8. **STP**: root bridge z `/interface/bridge/monitor`, role a stav portů z `bridge/port`; alert na změnu rootu a časté přepínání portů. **Zdraví stromu** (`stp.health`): z monitoru bridge se čte počítadlo `topology-changes` a `last-topology-change`; při uložení inventury se z přírůstku skládají desetiminutové součty za 24 h (sekce `stp_health`, restart = počítadlo od nuly, mezera delší než hodina = jen nový základ). Při plné inventuře se navíc čte `/interface/bridge/port/monitor` (počítadla po portech – kterým portem změny přicházejí; chyba příkazu se nezapisuje). Mapa → STP ukazuje změny za hodinu/den a čas od poslední; od 6 změn za hodinu alert `stp_flapping` (od 60 kritický), jeden za lokalitu u brány – změnu vidí každý switch stromu. Switche SwOS: šablona čte `dot1dStpTopChanges` a `dot1dStpTimeSinceTopologyChange` (mez 300 s).
 9. **Chyby portů**: delty čítačů (FCS, align, too-short, link-downs) za interval; alert na růst, ne na absolutní hodnotu.
 
 Historie polohy klientů se ukládá jako intervaly (MAC, port, VLAN, od–do), takže jde zpětně dohledat „kde byl klient X ve 14:00“.

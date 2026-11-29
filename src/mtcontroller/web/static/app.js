@@ -570,6 +570,7 @@ function alertReactions(a) {
     mstp_region: [__("MSTP funguje jako jeden celek jen mezi switchi se stejným jménem regionu, revizí a přiřazením VLAN k instancím. Switch s jiným nebo prázdným jménem je pro ostatní cizí region."), [actBtn(__("STP v mapě"), () => openSub("map", "stp"), "small")]],
     mstp_revision: [__("Revize MSTP regionu musí být na všech switchích stejná, jinak se chovají jako různé regiony."), [actBtn(__("STP v mapě"), () => openSub("map", "stp"), "small")]],
     stp_cost_mode: [__("Některé switche počítají cenu portu krátkým způsobem (short) a jiné dlouhým (long). Ceny cest pak nejsou srovnatelné. Sjednoť port-cost-mode na bridge všech switchů."), [actBtn(__("STP v mapě"), () => openSub("map", "stp"), "small")]],
+    stp_flapping: [__("Strom STP se nepřestává přestavovat. V klidné síti počítadlo změn topologie stojí; každá změna znamená zahození naučených MAC adres na všech switchích a krátké rozesílání provozu na všechny porty. Jdi po portu, kterým změny přicházejí, od switche ke switchi: na konci bývá port bez nastaveného edge, kterému padá linka, nebo spoj, přes který se ztrácejí BPDU (rádio, špatný kabel)."), [actBtn(__("STP v mapě"), () => openSub("map", "stp"), "small")]],
     ext_value: [__("Hodnota čtená přes SNMP je mimo meze nastavené v šabloně."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
     ext_memory: [__("Cizímu zařízení dochází paměť – pomůže restart v jeho rozhraní."), [actBtn(__("Cizí zařízení"), () => openSub("devices", "ext"), "small")]],
     unmanaged_switch: [__("Na portu přibylo zařízení, které větví síť a controller ho nespravuje. Pokud o něm víš, schval ho – přestane se hlásit."), [actBtn(__("Nespravované switche"), () => openSub("devices", "unm"), "small")]],
@@ -1239,7 +1240,7 @@ const ALERT_KIND = {
   change_rolled_back: __("Změna vrácena"), change_unconfirmed: __("Nepotvrzená změna"), dhcp_pool_full: __("Plný DHCP rozsah"), security_exposed: __("Bezpečnostní nález"),
   ext_down: __("Cizí zařízení neodpovídá"), ext_link_down: __("Cizí spoj je dole"), ext_signal: __("Signál pod očekávaným"), ext_channel: __("Spoje na stejném kanálu"),
   ext_firmware: __("Různý firmware na spoji"), ext_memory: __("Málo paměti v cizím zařízení"), ext_value: __("Hodnota mimo meze"),
-  stp_protocol: __("Různý protokol STP"), mstp_region: __("MSTP: různé jméno regionu"), mstp_revision: __("MSTP: různá revize regionu"), stp_cost_mode: __("STP: různé počítání ceny portu"),
+  stp_protocol: __("Různý protokol STP"), mstp_region: __("MSTP: různé jméno regionu"), mstp_revision: __("MSTP: různá revize regionu"), stp_cost_mode: __("STP: různé počítání ceny portu"), stp_flapping: __("STP: topologie se pořád mění"),
   ntp_unsynced: __("Čas není synchronizován"), rogue_dhcp: __("Cizí DHCP server"), rogue_ap: __("Cizí AP"), upgrade_failed: __("Aktualizace selhala"), anomaly: __("Neobvyklé hodnoty"),
 };
 const alertKind = (k) => ALERT_KIND[k] || String(k).replace(/_/g, " ");
@@ -8123,14 +8124,18 @@ function renderStp(s) {
   const uProto = usual((b) => b.protocol, act), uRegion = usual(region, act.filter((b) => b.protocol === "mstp")), uCost = usual((b) => b.cost_mode, act.filter((b) => b.cost_mode));
   for (const b of s.bridges) {
     const tr = el("tr"), on = b.protocol !== "none";
+    // změny topologie: v klidné síti nula; každá změna = zahození naučených MAC na všech switchích stromu
+    const tc = b.tc_hour == null ? "–" : __`${b.tc_hour}× za hodinu` + (b.tc_day ? " · " + __`${b.tc_day}× za den` : "")
+      + (b.tc_last_s == null ? "" : " · " + (b.tc_last_s < 60 ? __("poslední před chvílí") : __`poslední před ${fmtUptime(b.tc_last_s)}`)) + (b.tc_hour >= 6 && b.tc_port ? " · " + __`nejvíc portem ${b.tc_port.port}` : "");
     tr.append(el("td", b.device || "?"), el("td", b.bridge), el("td", b.protocol, !on ? "muted" : b.protocol !== uProto ? "warn" : ""),
               el("td", region(b) || "–", b.protocol !== "mstp" ? "muted" : region(b) !== uRegion ? "warn" : ""),
               el("td", b.cost_mode || "–", !on || !b.cost_mode ? "muted" : b.cost_mode !== uCost ? "warn" : ""),
+              el("td", tc, b.tc_hour == null ? "muted" : b.tc_hour >= 60 ? "bad" : b.tc_hour >= 6 ? "warn" : ""),
               el("td", b.root ? __("ano") : (b.root_device || b.root_id || "–")), el("td", b.root_port || "–"),
               el("td", b.root_path_cost != null ? String(b.root_path_cost) : "–"), el("td", b.managed_links.join(", ")));
     tb.appendChild(tr);
   }
-  if (!s.bridges.length) { const tr = el("tr"); const td = el("td", __("Žádné bridge (inventura běží každých 5 min)"), "muted"); td.colSpan = 7; tr.appendChild(td); tb.appendChild(tr); }
+  if (!s.bridges.length) { const tr = el("tr"); const td = el("td", __("Žádné bridge (inventura běží každých 5 min)"), "muted"); td.colSpan = 10; tr.appendChild(td); tb.appendChild(tr); }
 }
 
 // --- detail zařízení -----------------------------------------------------------------

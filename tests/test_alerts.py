@@ -148,6 +148,30 @@ def test_half_duplex_alert():
         drop_db(name)
 
 
+def test_stp_flapping_alert_from_inventory_counters():
+    """Dvě inventury po sobě: přírůstek počítadla změn topologie → sekce stp_health → alert u brány lokality."""
+    from mtcontroller import stp
+
+    db, name, settings, box, app, tid, sid = _env()
+    try:
+        sw = _adopted(db, box, tid, sid, "S1", "10.200.1.9", "sw")
+        inv = lambda n: {"bridges": [{"name": "bridge", "protocol-mode": "rstp"}],
+                         "stp_bridges": [{"name": "bridge", "topology-changes": str(n), "last-topology-change": "49s"}]}
+        inventory.store(db, tid, sw, inv(100), [], full=False)
+        alerts.reconcile(db)
+        assert ("stp_flapping", "STP") not in _kinds(db)
+        inventory.store(db, tid, sw, inv(140), [], full=False)
+        with operator_scope(db) as tx:
+            h = inventory.load(tx, sw, ["stp_health"])["stp_health"]
+            got = stp.alerts(tx)
+        assert h["bridges"]["bridge"]["n"] == 140 and sum(h["bridges"]["bridge"]["b"].values()) == 40
+        assert [(g["kind"], g["severity"], str(g["device_id"])) for g in got] == [("stp_flapping", "warning", str(sw))]
+        alerts.reconcile(db)
+        assert ("stp_flapping", "STP") in _kinds(db)
+    finally:
+        drop_db(name)
+
+
 def _mail_target(tmp: Path, url="smtp://alerts%40firma.cz@mail.firma.cz:587") -> NotifyTarget:
     sec = tmp / "smtp.secret"
     sec.write_text("smtp-heslo\n")
