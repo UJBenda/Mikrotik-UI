@@ -1968,7 +1968,7 @@ jsou vidět v rozhraní). Ztlumení funguje jako u ostatních alertů.
 **Rozhraní.** Zařízení → Cizí: seznam se signálem proti očekávanému, kapacitou a portem MikroTiku, zjištění, panel
 přidání (zkouška → potvrzení otisku → přihlášení → přidání). Spoje: pod spoji MikroTik tabulka spojů cizích
 zařízení a karta spoje – schéma, kde spoj v síti leží, oba konce, průběh signálu s očekávanou hodnotou, co s tím
-a odkazy do airOS. Do Mapy a Topologie se spoj zatím nekreslí.
+a odkazy do airOS. Zakreslení do Mapy a Topologie viz „Cizí zařízení v mapě“.
 
 API: `GET/POST …/sites/{id}/ext`, `POST …/sites/{id}/ext/probe`, `GET …/sites/{id}/ext/links/{klíč}`,
 `PUT/DELETE …/ext/{id}`.
@@ -2010,3 +2010,27 @@ zatím neukládá.
 
 API: `GET/POST /api/admin/snmp-templates`, `PUT/DELETE /api/admin/snmp-templates/{id}`; přidání a zkouška jdou
 přes stejné cesty jako airOS s `kind: "snmp"`, `snmp_version`, `template_id` a community v `password`.
+
+## Cizí zařízení v mapě a topologii
+
+Cizí rádia jsou mosty. Ve stromu spravovaných zařízení je spoj vidět jen jako port, za kterým je další zařízení
+a „nějací drátoví klienti“ – tedy přesně to, z čeho `insert_unmanaged` odhaduje nespravovaný switch. Zakreslení
+proto nestaví nový strom, ale dává jméno tomu, co v něm už je.
+
+- `extdev.placements` vrací spoje a zařízení SNMP s portem MikroTiku, na kterém visí (`_where`, podle MAC adres
+  v přehledu klientů). Obě rádia jednoho spoje bývají vidět na stejném portu rodiče – port potomka je uplink
+  a ten se jako poloha klienta nebere – takže stačí poloha kteréhokoli konce. Bez známého portu se nic nekreslí.
+- **Mapa** (`infra.place_ext`, po `insert_unmanaged`): odhadnutý uzel na daném portu se promění ve známý spoj
+  nebo switch (`xt` s údaji, `guess = false`) a MAC adresy cizího zařízení zmizí z jeho klientů; kde odhad není,
+  uzel se vloží mezi rodiče a potomka na tom portu; kde za portem nic spravovaného není, přibude jako list.
+  Uzel zůstává druhu `hub`, takže ho umí i starší kód (cesta klienta, snímky pro cestování v čase).
+- **Topologie** (`infra.overlay_topology`): uzel na hraně z portu, kde zařízení visí; soused, kterého cizí
+  zařízení ohlásilo samo (LLDP/MNDP) a je to tentýž kus (jméno nebo adresa), se nekreslí podruhé.
+- Rozhraní: uzel spoje (≋) má barvu podle zjištění a úsek za ním k dalšímu zařízení je tečkovaný – vzduch; uzel
+  zařízení SNMP (▤) ukazuje počet aktivních portů. Klik otevře kartu spoje, resp. Zařízení → Cizí.
+
+**SwOS.** Switche MikroTik se SwOS (ověřeno na výpisu z CSS106-1G-4P-1S, SwOS 2.16) odpovídají na SNMP v1
+a přesto vracejí 64bitová počítadla `ifHC*`; `snmp_read` proto čte `ifXTable` vždy a 32bitová použije jen tam,
+kde 64bitová nejsou. Výchozí šablona „MikroTik · SwOS (porty)“ (migrace 0047) se nabídne podle sysObjectID
+`1.3.6.1.4.1.14988.2`. SwOS vrací i tabulku MAC adres po portech (BRIDGE-MIB) – z ní půjde určit, co visí za
+kterým portem cizího switche; zatím se nečte.

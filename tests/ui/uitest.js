@@ -72,7 +72,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
 
 (async () => {
   try {
-    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear };", ctx);
+    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle };", ctx);
     await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
@@ -1073,6 +1073,21 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/dhcp/dhcp10/network"))) errors.push("DHCP síť: uložení");
     }
     const topoEls = byId["topo"].children.length;
+    // topologie s cizím spojem a zařízením SNMP: uzel se značkou, bezdrátový úsek za spojem, popisky
+    {
+      const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
+      const xl = { type: "link", key: "K1", label: "MLtoKR", sub: "MICH-AP-MLYN ↔ Kravin-CL", bad: true, signal: -75, cap: 363285, distance: 150 };
+      const xd = { type: "dev", id: "e9", label: "SW-Velin", sub: "MikroTik SwOS (porty)", bad: false, ports: 6, ports_up: 3 };
+      if (ctx.__t.extMapSub(xl) !== "−75 dBm · 363 Mb/s · 150 m" || ctx.__t.extMapSub(xd) !== "3 z 6 portů aktivních") errors.push("mapa: popisek cizího uzlu " + ctx.__t.extMapSub(xl) + " / " + ctx.__t.extMapSub(xd));
+      if (!ctx.__t.extMapTitle(xl).includes("Bezdrátový spoj MLtoKR (cizí zařízení, jen čtení)") || !ctx.__t.extMapTitle(xl).includes("Má upozornění.")) errors.push("mapa: bublina cizího spoje");
+      ctx.__t.drawTopology({ root: "a", warnings: [], nodes: [{ id: "a", label: "sw-mlyn", managed: true, state: "adopted" }, { id: "b", label: "sw-kravin", managed: true, state: "adopted" },
+        { id: "xt-link-K1", label: "MLtoKR", managed: false, model: xl.sub, xt: xl }, { id: "xt-dev-e9", label: "SW-Velin", managed: false, model: xd.sub, xt: xd }],
+        edges: [{ a: "a", b: "xt-link-K1", ports: { a: "ether5" } }, { a: "xt-link-K1", b: "b", ports: { b: "ether1" } }, { a: "b", b: "xt-dev-e9", ports: { b: "ether3" } }] });
+      const cls = (n) => String(n.attrs && n.attrs.class), svg = byId["topo"];
+      const xn = all(svg, (n) => cls(n).startsWith("node ext xt"));
+      if (xn.length !== 2 || !xn.some((n) => cls(n).includes(" bad") && n.textContent.includes("≋ MLtoKR")) || !xn.some((n) => !cls(n).includes(" bad") && n.textContent.includes("▤ SW-Velin"))) errors.push("topologie: uzly cizích zařízení " + xn.map((n) => cls(n) + ":" + n.textContent));
+      if (all(svg, (n) => cls(n) === "link wless s-degraded").length !== 1 || all(svg, (n) => cls(n) === "wl-mark s-degraded").length !== 1) errors.push("topologie: bezdrátový úsek za cizím spojem");
+    }
     const clientRows = byId["clients"].children.length;
     const wifiRows = byId["wifi-radios"].children.length;
     if (wifiRows !== 5) errors.push("wifi: čekáno 5 rádií, je " + wifiRows);

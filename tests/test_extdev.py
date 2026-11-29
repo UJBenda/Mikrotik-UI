@@ -268,6 +268,19 @@ def test_store_poll_alerts_and_api(monkeypatch):
         key = v["links"][0]["key"]
         assert me["link"] == peer["link"] == key and v["links"][0]["ap"]["where"]["port"] == "ether5"
 
+        # 3b) mapa a topologie: spoj visí na portu MikroTiku, kde je vidět MAC rádia (tady bez zařízení za spojem → list)
+        from mtcontroller import infra
+        with tenant_scope(db, tid) as tx:
+            tx.execute("UPDATE client SET last_seen = now() WHERE mac = %(m)s", {"m": AP_MAC})
+            mv, tv = infra.site_view(tx, sid), infra.topology_view(tx, sid)
+        xn = next(n for n in mv["nodes"] if n.get("xt"))
+        assert (xn["id"], xn["kind"], xn["parent"], xn["parent_port"], xn["label"]) == (f"xt-link-{key}", "hub", sw, "ether5", "MLtoKR")
+        assert xn["xt"] == {"type": "link", "label": "MLtoKR", "sub": "MICH-AP-MLYN ↔ Kravin-CL", "bad": True, "key": key, "signal": -75,
+                            "cap": 363285, "distance": 150}
+        assert not any(c["mac"] == AP_MAC for n in mv["nodes"] for c in n.get("clients") or [])      # rádio už není „klient“
+        tn = next(n for n in tv["nodes"] if n.get("xt"))
+        assert tn["label"] == "MLtoKR" and {"a": sw, "b": tn["id"], "ports": {sw: "ether5"}} in tv["edges"]
+
         # 4) dotazy workeru: stav, vzorek po pěti minutách jen jeden, výpadek až po třetím neúspěchu
         assert extdev.poll(db, box, force=True) == 1
         assert extdev.poll(db, box, force=True) == 1
@@ -409,7 +422,7 @@ def test_snmp_devices_templates_and_api(monkeypatch):
 
         # 1) šablony: výchozí dvě, nová má verzi 1, změna obsahu zvedne verzi, přejmenování ne
         tl = c.get(T).json()
-        assert tl["can_edit"] is True and {(t["vendor"], t["builtin"]) for t in tl["templates"]} == {("Obecné", True), ("Ubiquiti", True)}
+        assert tl["can_edit"] is True and {(t["vendor"], t["builtin"]) for t in tl["templates"]} == {("Obecné", True), ("Ubiquiti", True), ("MikroTik", True)}
         r = c.post(T, json_body=UBNT)
         assert r.status_code == 200, r.text
         t1 = r.json()["template"]
@@ -489,3 +502,86 @@ def test_snmp_devices_templates_and_api(monkeypatch):
     finally:
         a.close()
         drop_db(name)
+
+
+def test_swos_counters_over_v1_and_template():
+    """SwOS (CSS106, v2.16) odpovídá na SNMP v1 a přesto vrací 64bitová počítadla – použijí se. Hodnoty z jeho výpisu."""
+    from test_snmp import _int, _oid, _tlv, _u
+    t = {"1.3.6.1.2.1.1.1.0": _tlv(0x04, b"CSS106-1G-4P-1S SwOS v2.16"), "1.3.6.1.2.1.1.2.0": _oid("1.3.6.1.4.1.14988.2"),
+         "1.3.6.1.2.1.1.3.0": _u(0x43, 333427655), "1.3.6.1.2.1.1.5.0": _tlv(0x04, b"SW-Velin")}
+    for i, (nm, oper, hi, mac, cin, cout, err) in enumerate((("Uplink", 1, 1000, "D401C3581313", 675075406146, 2309765282134, 156),
+                                                             ("SW-Velin", 2, 0, "D401C3581314", 104622802735, 52629787618, 0)), 1):
+        t.update({f"1.3.6.1.2.1.2.2.1.2.{i}": _tlv(0x04, nm.encode()), f"1.3.6.1.2.1.2.2.1.5.{i}": _u(0x42, hi * 1000000),
+                  f"1.3.6.1.2.1.2.2.1.6.{i}": _tlv(0x04, bytes.fromhex(mac)), f"1.3.6.1.2.1.2.2.1.7.{i}": _int(1), f"1.3.6.1.2.1.2.2.1.8.{i}": _int(oper),
+                  f"1.3.6.1.2.1.2.2.1.10.{i}": _u(0x41, cin % 2 ** 32), f"1.3.6.1.2.1.2.2.1.14.{i}": _u(0x41, err),
+                  f"1.3.6.1.2.1.2.2.1.16.{i}": _u(0x41, cout % 2 ** 32), f"1.3.6.1.2.1.2.2.1.20.{i}": _u(0x41, 0),
+                  f"1.3.6.1.2.1.31.1.1.1.1.{i}": _tlv(0x04, nm.encode()), f"1.3.6.1.2.1.31.1.1.1.6.{i}": _u(0x46, cin),
+                  f"1.3.6.1.2.1.31.1.1.1.10.{i}": _u(0x46, cout), f"1.3.6.1.2.1.31.1.1.1.15.{i}": _u(0x42, hi), f"1.3.6.1.2.1.31.1.1.1.18.{i}": _tlv(0x04, b"")})
+    a = Agent(t, versions=(0,))
+    try:
+        tpl = {"id": "t", "vendor": "MikroTik", "model": "SwOS (porty)", "version": 1, "match_oid": "1.3.6.1.4.1.14988.2", "ports": True, "items": []}
+        d = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=1), tpl, None, now=0.0)
+        assert (d["name"], d["descr"], d["object_id"]) == ("SW-Velin", "CSS106-1G-4P-1S SwOS v2.16", "1.3.6.1.4.1.14988.2")
+        assert [(i["name"], i["up"], i["speed"], i["hc"], i["in"], i["in_err"]) for i in d["ifs"]] == [
+            ("Uplink", True, 1000000000, True, 675075406146, 156), ("SW-Velin", False, 0, True, 104622802735, 0)]
+        assert snmptpl.suggest([tpl, {"id": "u", "match_oid": "1.3.6.1.4.1.10002.1"}], d["object_id"]) == "t"
+        a.table["1.3.6.1.2.1.31.1.1.1.6.1"] = _u(0x46, 675075406146 + 7_500_000_000)       # 1 Gb/s po dobu minuty: 32 bitů by přeteklo
+        d2 = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=1), tpl, d, now=60.0)
+        assert d2["ifs"][0]["rx_bps"] == 1_000_000_000
+    finally:
+        a.close()
+
+
+def _tree():
+    n = lambda i, parent=None, pp=None, up=None, level=0, clients=(): {"id": i, "label": i, "kind": None, "parent": parent, "parent_port": pp,
+                                                                       "uplink_port": up, "level": level, "clients": list(clients), "state": "adopted"}
+    return n
+
+
+def test_map_placement_of_links_and_snmp_devices():
+    from mtcontroller import infra
+    n = _tree()
+    radio = {"mac": "68:D7:9A:BE:0D:09", "port": "ether5"}
+    pc = {"mac": "AA:AA:AA:AA:AA:01", "port": "ether5"}
+    link = {"key": "K1", "label": "MLtoKR", "sub": "MICH-AP-MLYN ↔ Kravin-CL", "where": {"device_id": "mlyn", "port": "ether5"}, "macs": [radio["mac"], "68:D7:9A:BE:0A:E1"],
+            "names": ["MICH-AP-MLYN", "Kravin-CL"], "ips": ["192.168.93.50"], "signal": -75, "cap": 363285, "distance": 150, "bad": True}
+    sw = {"id": "e9", "label": "SW-Velin", "sub": "MikroTik SwOS (porty)", "where": {"device_id": "kravin", "port": "ether3"}, "macs": ["D4:01:C3:58:13:13"],
+          "names": ["SW-Velin"], "ips": ["192.168.93.64"], "ports": 6, "ports_up": 3, "bad": False}
+
+    # 1) odhadnutý „nespravovaný switch“ na portu se promění ve známý spoj; rádio zmizí z klientů, cizí klient zůstane
+    out = {"nodes": [n("mlyn", clients=[radio, pc]), n("kravin", "mlyn", "ether5", "ether1", 1), n("statek", "kravin", "ether8", "ether1", 2)]}
+    assert infra.insert_unmanaged(out) == 1
+    assert infra.place_ext(out, {"links": [link], "devs": [sw]}) == 2
+    by = {x["id"]: x for x in out["nodes"]}
+    hub = by["usw-mlyn-ether5"]
+    assert hub["xt"]["type"] == "link" and hub["xt"]["key"] == "K1" and hub["guess"] is False and hub["label"] == "MLtoKR"
+    assert hub["clients"] == [pc] and by["kravin"]["parent"] == "usw-mlyn-ether5"
+    # zařízení SNMP bez čehokoli za sebou: list pod portem, kde visí
+    leaf = by["xt-dev-e9"]
+    assert (leaf["parent"], leaf["parent_port"], leaf["level"], leaf["xt"]["ports"], leaf["members"]) == ("kravin", "ether3", 3, 6, ["kravin"])
+
+    # 2) bez odhadu (na portu nejsou vidět žádní klienti): uzel se vloží mezi rodiče a potomka, patra se posunou
+    out = {"nodes": [n("mlyn"), n("kravin", "mlyn", "ether5", "ether1", 1), n("statek", "kravin", "ether8", "ether1", 2)]}
+    assert infra.insert_unmanaged(out) == 0 and infra.place_ext(out, {"links": [link], "devs": []}) == 1
+    by = {x["id"]: x for x in out["nodes"]}
+    assert by["kravin"]["parent"] == "xt-link-K1" and by["kravin"]["parent_port"] is None and by["xt-link-K1"]["parent"] == "mlyn"
+    assert (by["xt-link-K1"]["level"], by["kravin"]["level"], by["statek"]["level"]) == (1, 2, 3)
+    assert [x["id"] for x in out["nodes"]][:2] == ["mlyn", "xt-link-K1"]
+    # 3) port na zařízení, které v mapě není: nic se nestane
+    assert infra.place_ext({"nodes": [n("jiny")]}, {"links": [link], "devs": [sw]}) == 0
+    # 4) dva spoje na stejném portu: první promění odhad, druhý visí vedle jako list
+    out = {"nodes": [n("mlyn", clients=[radio, pc]), n("kravin", "mlyn", "ether5", "ether1", 1)]}
+    infra.insert_unmanaged(out)
+    infra.place_ext(out, {"links": [link, {**link, "key": "K2", "label": "Jiny"}], "devs": []})
+    by = {x["id"]: x for x in out["nodes"]}
+    assert by["usw-mlyn-ether5"]["xt"]["key"] == "K1" and by["xt-link-K2"]["parent"] == "mlyn" and by["kravin"]["parent"] == "usw-mlyn-ether5"
+
+    # topologie: spoj na hraně z portu; soused, kterého rádio ohlásilo samo, se nekreslí dvakrát
+    nodes = [{"id": "mlyn", "label": "sw-mlyn", "managed": True}, {"id": "kravin", "label": "sw-kravin", "managed": True},
+             {"id": "ext:Kravin-CL", "label": "Kravin-CL", "managed": False}, {"id": "ext:tiskarna", "label": "tiskarna", "managed": False}]
+    edges = [{"a": "mlyn", "b": "kravin", "ports": {"mlyn": "ether5", "kravin": "ether1"}}, {"a": "mlyn", "b": "ext:Kravin-CL", "ports": {"mlyn": "ether5"}},
+             {"a": "kravin", "b": "ext:tiskarna", "ports": {"kravin": "ether4"}}]
+    infra.overlay_topology(nodes, edges, {"links": [link], "devs": [sw]})
+    assert [x["id"] for x in nodes] == ["mlyn", "kravin", "ext:tiskarna", "xt-link-K1", "xt-dev-e9"]
+    assert {"a": "mlyn", "b": "xt-link-K1", "ports": {"mlyn": "ether5"}} in edges and {"a": "xt-link-K1", "b": "kravin", "ports": {"kravin": "ether1"}} in edges
+    assert {"a": "kravin", "b": "xt-dev-e9", "ports": {"kravin": "ether3"}} in edges and len(edges) == 4

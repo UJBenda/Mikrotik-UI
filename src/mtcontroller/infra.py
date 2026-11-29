@@ -559,6 +559,92 @@ def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None) ->
     return added
 
 
+def _xt(kind: str, x: dict) -> dict:
+    """Co o cizím zařízení nebo spoji potřebuje mapa vědět (uzel dostane tohle jako `xt`)."""
+    out = {"type": kind, "label": x["label"], "sub": x["sub"], "bad": bool(x.get("bad"))}
+    for k in ("key", "id", "signal", "cap", "distance", "ports", "ports_up"):
+        if x.get(k) is not None:
+            out[k] = x[k]
+    return out
+
+
+def place_ext(out: dict, pl: dict) -> int:
+    """Zakreslí do stromu mapy cizí zařízení (extdev.placements): bezdrátové spoje a zařízení čtená přes SNMP.
+
+    Cizí rádia jsou mosty – ve stromu spravovaných zařízení je spoj vidět jen jako port, za kterým je další
+    zařízení a „nějací drátoví klienti“, tedy přesně to, z čeho `insert_unmanaged` odhaduje nespravovaný switch.
+    Proto se volá až po něm: odhadnutý uzel na daném portu se promění ve známý spoj (nebo switch), MAC adresy
+    cizího zařízení se z klientů vyřadí; kde odhad není, uzel se vloží mezi rodiče a potomka na tom portu,
+    a kde za portem nic spravovaného není, přibude jako list. Uzel je druhu `hub` (rozhraní i ostatní kód ho
+    tak umí kreslit) a nese `xt` s údaji. Vrací počet zakreslených."""
+    nodes = out.get("nodes") or []
+    by_id = {n["id"]: n for n in nodes}
+    done = 0
+
+    def bump(nid: str, seen: set[str]) -> None:
+        for x in nodes:
+            if x.get("parent") == nid and x["id"] not in seen:
+                seen.add(x["id"])
+                x["level"] = by_id[nid]["level"] + 1
+                bump(x["id"], seen)
+
+    for kind, items in (("link", pl.get("links") or []), ("dev", pl.get("devs") or [])):
+        for x in items:
+            a, p = x["where"]["device_id"], x["where"]["port"]
+            parent = by_id.get(a)
+            if parent is None or parent.get("kind") == "hub":
+                continue
+            macs = set(x.get("macs") or [])
+            xt = _xt(kind, x)
+            hub = by_id.get(f"usw-{a}-{p}")
+            if hub is not None and not hub.get("xt"):
+                hub["xt"], hub["guess"], hub["label"] = xt, False, x["label"]
+                hub["clients"] = [c for c in hub.get("clients") or [] if c.get("mac") not in macs]
+                done += 1
+                continue
+            # nad uzlem, který už na portu je (odhad proměněný v jiný spoj), přibude jako list; jinak mezi rodiče a potomka
+            kids = [] if hub is not None else [n for n in nodes if n.get("parent") == a and n.get("parent_port") == p
+                                                and n.get("kind") != "hub"]
+            nid = f"xt-{kind}-{x.get('key') or x.get('id')}"
+            node = {"id": nid, "kind": "hub", "guess": False, "label": x["label"], "model": None, "role": "hub", "state": "adopted",
+                    "version": None, "cpu": None, "mem": None, "poe_w": 0, "stp_root": False, "stp_priority": None, "ports": [],
+                    "wans": [], "members": [a] + [k["id"] for k in kids], "parent": a, "level": parent.get("level", 0) + 1,
+                    "uplink_port": None, "parent_port": p, "clients": [], "xt": xt}
+            parent["clients"] = [c for c in parent.get("clients") or [] if not (c.get("port") == p and c.get("mac") in macs)]
+            for k in kids:
+                k["parent"], k["parent_port"] = nid, None
+            nodes.insert(nodes.index(parent) + 1, node)
+            by_id[nid] = node
+            bump(nid, {nid})
+            done += 1
+    return done
+
+
+def overlay_topology(nodes: list[dict], edges: list[dict], pl: dict) -> None:
+    """Totéž pro Topologii: spoj nebo zařízení SNMP jako uzel na hraně z portu, kde visí. Soused, kterého zařízení
+    ohlásilo samo (LLDP/MNDP) a je to tentýž kus, se nekreslí podruhé."""
+    names = {n for x in (pl.get("links") or []) + (pl.get("devs") or []) for n in x.get("names") or []}
+    ips = {i for x in (pl.get("links") or []) + (pl.get("devs") or []) for i in x.get("ips") or []}
+    gone = {n["id"] for n in nodes if str(n["id"]).startswith("ext:") and (n.get("label") in names or (n.get("address") and n["address"] in ips))}
+    nodes[:] = [n for n in nodes if n["id"] not in gone]
+    edges[:] = [e for e in edges if e["a"] not in gone and e["b"] not in gone]
+    for kind, items in (("link", pl.get("links") or []), ("dev", pl.get("devs") or [])):
+        for x in items:
+            a, p = x["where"]["device_id"], x["where"]["port"]
+            if not any(n["id"] == a for n in nodes):
+                continue
+            nid = f"xt-{kind}-{x.get('key') or x.get('id')}"
+            nodes.append({"id": nid, "label": x["label"], "managed": False, "model": x["sub"], "xt": _xt(kind, x)})
+            e = next((e for e in edges if not e.get("pending") and e["a"] == a and e["ports"].get(a) == p
+                      and not str(e["b"]).startswith(("ext:", "xt-"))), None)
+            if e is None:
+                edges.append({"a": a, "b": nid, "ports": {a: p}})
+                continue
+            b, pb = e["b"], e["ports"].get(e["b"])
+            e["b"], e["ports"] = nid, {a: p}
+            edges.append({"a": nid, "b": b, "ports": {b: pb}})
+
+
 # sekce inventury, ze kterých se mapa lokality skládá
 SECTIONS = ["interfaces", "neighbors", "resource", "ethernet_monitor", "poe_monitor", "stp_bridges",
             "stp_ports", "bridges", "bridge_ports", "routes_default", "dhcp_client", "addresses", "bridge_hosts"]
@@ -594,6 +680,9 @@ def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
     for n in out["nodes"]:
         n["clients"] = by_dev.get(n["id"], [])
     insert_unmanaged(out, wl)
+    from . import extdev
+
+    place_ext(out, extdev.placements(tx, sid))
     return out
 
 
@@ -650,5 +739,8 @@ def topology_view(tx: Any, site_id: Any) -> dict:
         nodes.append({"id": eid, "label": label, "managed": False, "model": e.get("platform"), "address": e.get("address"),
                       "platform": e.get("platform"), "version": e.get("version")})
         edges.append({"a": e["parent"], "b": eid, "ports": {e["parent"]: e.get("port")}})
+    from . import extdev
+
+    overlay_topology(nodes, edges, extdev.placements(tx, sid))
     root = next((n["id"] for n in tree["nodes"] if not n["parent"]), None)
     return {"nodes": nodes, "edges": edges, "root": root, "warnings": tree["warnings"]}

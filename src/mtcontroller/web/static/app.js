@@ -1172,6 +1172,13 @@ function drawTopology(t) {
     svg.appendChild(svgEl("path", { d: `M${x1} ${y1}H${bus}V${y2}H${x2}`, class: "link" }));
     // výpadek jen na úseku k potomkovi – společná svislice patří i ostatním
     if (byId[id].state === "offline" || byId[p].state === "offline") svg.appendChild(svgEl("path", { d: `M${bus} ${y2}H${x2}`, class: "link down" }));
+    const xl = byId[p].xt && byId[p].xt.type === "link" ? byId[p].xt : null;
+    if (xl) {
+      // za uzlem cizího spoje vede vzduch: tečkovaně v barvě stavu
+      const st = xl.bad ? "degraded" : "ok";
+      svg.appendChild(svgEl("path", { d: `M${bus} ${y2}H${x2}`, class: "link wless s-" + st }));
+      svg.appendChild(svgEl("text", { x: bus + 12, y: y2 + 15, class: "wl-mark s-" + st }, "≋"));
+    }
     const wlk = wlOf(p, id);
     if (wlk) {
       // bezdrátový spoj: úsek k potomkovi tečkovaně v barvě stavu, značka ≋, klik otevře kartu spoje
@@ -1204,13 +1211,14 @@ function drawTopology(t) {
   }
   for (const n of t.nodes) {
     const x = X(n.id), y = Y(n.id) - TOPO.boxH / 2;
-    const cls = !n.managed ? "ext" : n.state === "offline" ? "offline" : "managed";
+    const cls = n.xt ? "ext xt clickable" + (n.xt.bad ? " bad" : "") : !n.managed ? "ext" : n.state === "offline" ? "offline" : "managed";
     const g = svgEl("g", { class: "node " + cls });
     g.appendChild(svgEl("rect", { x, y, width: TOPO.boxW, height: TOPO.boxH, rx: 7 }));
     g.appendChild(svgEl("circle", { cx: x + 12, cy: y + TOPO.boxH / 2, r: 4 }));
-    g.appendChild(svgEl("text", { x: x + 23, y: y + TOPO.boxH / 2 + 4 }, short(n.label, 24)));
-    g.appendChild(svgEl("title", {}, [n.label, n.model, n.address, n.managed ? (n.state === "offline" ? "offline" : "online") : __("nespravované")]
+    g.appendChild(svgEl("text", { x: x + 23, y: y + TOPO.boxH / 2 + 4 }, short(n.xt ? (n.xt.type === "link" ? "≋ " : "▤ ") + n.label : n.label, 24)));
+    g.appendChild(svgEl("title", {}, n.xt ? extMapTitle(n.xt) : [n.label, n.model, n.address, n.managed ? (n.state === "offline" ? "offline" : "online") : __("nespravované")]
       .filter(Boolean).join(" – ")));
+    if (n.xt) g.addEventListener("click", () => extMapOpen(n.xt));
     if (n.managed) g.addEventListener("click", () => openDetail(n.id));
     svg.appendChild(g);
   }
@@ -5827,6 +5835,12 @@ function extFinding(f, withLink) {
   if (withLink && f.link) { const b = el("button", __("Otevřít spoj"), "ux-link"); b.type = "button"; b.addEventListener("click", () => openExtLink(f.link)); r.appendChild(b); }
   return r;
 }
+// cizí zařízení v Mapě a Topologii (uzel s `xt`): popisek, bublina, kam vede klik
+const extMapSub = (t) => t.type === "link" ? [t.signal != null ? extDbm(t.signal) : null, t.cap != null ? extMb(t.cap) + " Mb/s" : null, t.distance != null ? t.distance + " m" : null].filter(Boolean).join(" · ") || t.sub
+  : (t.ports ? __`${t.ports_up} z ${t.ports} portů aktivních` : t.sub);
+const extMapTitle = (t) => [t.type === "link" ? __`Bezdrátový spoj ${t.label} (cizí zařízení, jen čtení)` : __`${t.label} (cizí zařízení, jen čtení)`, t.sub, t.type === "link" ? extMapSub(t) : null,
+  t.bad ? __("Má upozornění.") : null, t.type === "link" ? __("Kliknutím otevřeš kartu spoje.") : __("Kliknutím otevřeš cizí zařízení.")].filter(Boolean).join("\n");
+function extMapOpen(t) { if (t.type === "link") openExtLink(t.key); else openSub("devices", "ext"); }
 function openExtLink(key) { wl.sel = null; wl.data = null; ext.sel = key; ext.data = null; openSub("links", "links"); }
 
 async function loadExt() {
@@ -7511,7 +7525,8 @@ function drawInfra() {
       const up = n.kind === "hub" && n.guess ? wlOf(n.parent, c.id) : null;
       const wlk = leaf(c) ? null : wlForeign(up) ? up : n.kind === "hub" ? null : wlOf(n.id, c.id);
       const mark = wlForeign(wlk) ? "⇄" : "≋";
-      const cv = curve(bx, by + 14, cx(c), leaf(c) ? y(c) : y(c) - 40, (leaf(c) ? (c.client ? "client" : "ext") : c.state === "offline" ? "down" : "up") + (wlk ? " wless s-" + wlk.state : ""));
+      const xw = n.xt && n.xt.type === "link" && !leaf(c) ? " wless s-" + (n.xt.bad ? "degraded" : "ok") : "";   // za uzlem cizího spoje vede vzduch
+      const cv = curve(bx, by + 14, cx(c), leaf(c) ? y(c) : y(c) - 40, (leaf(c) ? (c.client ? "client" : "ext") : c.state === "offline" ? "down" : "up") + (wlk ? " wless s-" + wlk.state : xw));
       links.appendChild(cv);
       if (wlk) {
         // širší neviditelná čára = pohodlný cíl pro klik; popisek se stavem spoje
@@ -7561,6 +7576,17 @@ function drawInfra() {
       pill.appendChild(svgEl("text", { x, y: top + 17, class: "t1" }, shortName(n.label || "?", 18)));
       pill.appendChild(svgEl("text", { x, y: top + 32, class: "t2" }, n.platform ? shortName(n.platform, 20) : __("nespravované")));
       nodes.appendChild(pill);
+      continue;
+    }
+    if (n.kind === "hub" && n.xt) {
+      // cizí zařízení (jen čtení): bezdrátový spoj airOS nebo zařízení čtené přes SNMP; klik otevře kartu spoje / seznam
+      const t = n.xt, link = t.type === "link", box = g("hub xt clickable" + (t.bad ? " bad" : ""));
+      box.appendChild(svgEl("title", {}, extMapTitle(t)));
+      box.appendChild(svgEl("rect", { x: x - NW / 2, y: top + 8, width: NW, height: NH - 16, rx: 10, class: "card" }));
+      box.appendChild(svgEl("text", { x, y: top + 31, class: "title c" }, shortName((link ? "≋ " : "▤ ") + t.label, 22)));
+      box.appendChild(svgEl("text", { x, y: top + 48, class: "sub c" }, shortName(extMapSub(t), 30)));
+      box.addEventListener("click", () => extMapOpen(t));
+      nodes.appendChild(box);
       continue;
     }
     if (n.kind === "hub") {

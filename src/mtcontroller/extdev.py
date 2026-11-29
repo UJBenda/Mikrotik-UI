@@ -285,9 +285,9 @@ def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | No
                                        (("descr", 1), ("object_id", 2), ("uptime", 3), ("contact", 4), ("name", 5), ("location", 6))},
                                "ifs": {}, "values": {}}
         if tpl and tpl["ports"]:
+            # ifXTable i přes v1: norma tam 64bitová počítadla nepřipouští, ale např. SwOS je vrací – kdo je nemá,
+            # odpoví prázdně a použijí se 32bitová
             for base, cols in ((_IF, _IF_COLS), (_IFX, _IFX_COLS)):
-                if base == _IFX and version == 1:
-                    cols = {"name": 1, "alias": 18}             # 64bitová počítadla SNMP v1 neumí přenést
                 for key, col in cols.items():
                     for oid, v in c.walk(f"{base}.{col}", MAX_IFS):
                         out["ifs"].setdefault(oid.rsplit(".", 1)[1], {})[key] = v
@@ -307,7 +307,7 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
     s = raw.get("sys") or {}
     up = _i(s.get("uptime"))
     old = {str(i.get("index")): i for i in ((prev or {}).get("ifs") or [])}
-    dt = now - (prev or {}).get("at", 0) if prev and prev.get("at") else None
+    dt = now - prev["at"] if prev and prev.get("at") is not None else None
     rebooted = prev is not None and up is not None and (prev.get("uptime") or 0) > up / 100
     ifs = []
     for idx, r in sorted((raw.get("ifs") or {}).items(), key=lambda kv: _i(kv[0]) or 0)[:MAX_IFS]:
@@ -846,6 +846,34 @@ def link_detail(tx: Tx, site_id: Any, key: str, hours: int = 24) -> dict | None:
                         "ap_where": x["ap"].get("where"), "sta_where": x["sta"].get("where"),
                         "distance": x["distance"], "signal": x["sta"]["signal"], "cap": x["cap_dl"],
                         "bad": any(f["severity"] != "info" for f in x["findings"])} for x in v["links"]]}
+
+
+def placements(tx: Tx, site_id: Any) -> dict:
+    """Kam cizí zařízení patří v mapě: spoje a zařízení SNMP s portem MikroTiku, na kterém visí.
+    → {"links": [{key, label, sub, where, macs, names, ips, signal, cap, bad}], "devs": [{id, label, sub, where, macs, …}]}.
+    Bez známého portu (MAC není na žádném portu vidět) se do mapy nedostane."""
+    v = site_view(tx, site_id)
+    links, devs = [], []
+    for x in v["links"]:
+        w = x["ap"].get("where") or x["sta"].get("where")
+        if not w:
+            continue
+        links.append({"key": x["key"], "label": x["essid"] or "?", "sub": f"{x['ap']['name'] or '?'} ↔ {x['sta']['name'] or '?'}",
+                      "where": w, "macs": [m for m in (x["ap"]["mac"], x["sta"]["mac"]) if m],
+                      "names": [n for n in (x["ap"]["name"], x["sta"]["name"]) if n],
+                      "ips": [i for i in (x["ap"]["ip"], x["sta"]["ip"]) if i],
+                      "signal": x["sta"]["signal"], "cap": x["cap_dl"], "distance": x["distance"],
+                      "bad": any(f["severity"] != "info" for f in x["findings"])})
+    rows = {str(r["id"]): r for r in tx.fetchall("SELECT id, data FROM ext_device WHERE site_id = %(s)s AND kind = 'snmp'",
+                                                  {"s": str(site_id)})}
+    for d in v["devices"]:
+        if d["kind"] != "snmp" or not d["where"]:
+            continue
+        macs = ((rows.get(d["id"]) or {}).get("data") or {}).get("macs") or []
+        devs.append({"id": d["id"], "label": d["name"], "sub": d["model"] or "SNMP", "where": d["where"], "macs": macs,
+                     "names": [d["name"]], "ips": [d["ip"]], "ports": d["ports"], "ports_up": d["ports_up"],
+                     "bad": d["state"] == "error" or any(x["state"] == "warn" for x in d["values"])})
+    return {"links": links, "devs": devs}
 
 
 def alerts(tx: Tx) -> list[dict]:
