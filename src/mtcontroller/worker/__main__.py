@@ -109,6 +109,7 @@ def verify_provisioning(db: Database, box: SecretBox, timeout: float = 8.0) -> i
 
 
 INVENTORY_EVERY_MIN = 5
+SLOW_EVERY_MIN = 60   # plná inventura (i sekce inventory.SLOW); musí odpovídat inventory.SLOW_EVERY_MIN
 BACKUP_EVERY_HOURS = 24
 POOL_SIZE = 8
 BACKUPS_PER_TICK = 4
@@ -120,7 +121,9 @@ def _due(db: Database, box: SecretBox, where: str, limit: int) -> list[tuple[dic
 
     with operator_scope(db) as tx:
         devs = tx.fetchall(
-            f"""SELECT id, tenant_id, serial, host(tunnel_ip) AS tunnel_ip, api_cert_fingerprint AS fp
+            f"""SELECT id, tenant_id, serial, host(tunnel_ip) AS tunnel_ip, api_cert_fingerprint AS fp,
+                       (inventory_at IS NULL OR inventory_full_at IS NULL
+                        OR inventory_full_at < now() - interval '{SLOW_EVERY_MIN} minutes') AS full_inventory
                 FROM device WHERE state = 'adopted' AND tunnel_ip IS NOT NULL
                   AND api_cert_fingerprint IS NOT NULL AND ({where})
                 ORDER BY id LIMIT {int(limit)}""")
@@ -140,12 +143,14 @@ def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool 
     def one(item) -> bool:
         d, api = item
         try:
-            data, errors = inventory.collect(api)
+            # plná inventura jednou za hodinu a hned po změně konfigurace (inventory_at NULL); jinak jen rychlé sekce
+            full = bool(d["full_inventory"])
+            data, errors = inventory.collect(api, full=full)
             if settings is not None:
                 from .. import pkgmirror
 
                 pkgmirror.fill_update(db, settings, d["id"], data)  # izolované: dostupná verze od controlleru
-            inventory.store(db, d["tenant_id"], d["id"], data, errors)
+            inventory.store(db, d["tenant_id"], d["id"], data, errors, full=full)
             return True
         except Exception as e:  # zařízení nedostupné, pin nesedí apod.
             log.info("inventura %s selhala: %s", d["serial"], e)

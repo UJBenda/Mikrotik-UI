@@ -32,6 +32,18 @@ class Section:
     query: tuple[tuple[str, str], ...] = ()
 
 
+# Sekce, které se mění jen zásahem správce (nastavení služeb, uživatelé, firewall, balíčky…). Čtou se jen při plné
+# inventuře – jednou za SLOW_EVERY_MIN a hned po změně konfigurace přes controller. Ostatní (stav, porty, klienti,
+# tabulka MAC adres) jdou při každé inventuře. Důvod: každý dotaz REST stojí slabé zařízení (CRS1xx, hAP lite)
+# znatelný kus procesoru a 66 dotazů každých pět minut je na 400MHz jádře vidět.
+SLOW_EVERY_MIN = 60
+SLOW = frozenset({
+    "routerboard", "packages", "update", "switch", "mlag", "switch_rules", "bridge_filters", "ntp_server",
+    "dhcp_options", "dhcp_networks", "ip_pools", "dhcp_relays", "dhcp_alerts", "ip_services", "users", "mac_server",
+    "mac_winbox", "neighbor_discovery", "dns", "snmp", "socks", "proxy", "bw_server", "romon", "upnp", "smb", "ssh",
+    "fw_filter", "fw_nat", "fw_admin", "fw_addrlists", "if_lists", "if_list_members", "scripts", "wifi_prov",
+    "wifi_capsman", "wifi_cap"})
+
 SECTIONS: list[Section] = [
     Section("identity", "/system/identity"),
     Section("resource", "/system/resource"),
@@ -164,13 +176,13 @@ def _scrub(obj: Any) -> Any:
     return obj
 
 
-def collect(api: RosApi) -> tuple[dict[str, Any], list[str]]:
-    """Načte všechny sekce. Vrací (data, chyby). Chyba pinningu/přihlášení se
-    vyhazuje hned – nemá smysl zkoušet další sekce."""
+def collect(api: RosApi, full: bool = True) -> tuple[dict[str, Any], list[str]]:
+    """Načte sekce inventury. Vrací (data, chyby). Chyba pinningu/přihlášení se vyhazuje hned – nemá smysl zkoušet
+    další sekce. `full=False` vynechá sekce `SLOW` (v databázi zůstane jejich poslední stav)."""
     data: dict[str, Any] = {}
     errors: list[str] = []
     try:
-        _collect_into(api, data, errors)
+        _collect_into(api, data, errors, full)
     finally:
         close = getattr(api, "close", None)
         if close:
@@ -204,8 +216,10 @@ MONITOR_PROPS = "name,status,rate,full-duplex,auto-negotiation,sfp-module-presen
 POE_PROPS = "name,poe-out-status,poe-out-voltage,poe-out-current,poe-out-power"
 
 
-def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str]) -> None:
+def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bool = True) -> None:
     for s in SECTIONS:
+        if not full and s.name in SLOW:
+            continue
         params = dict(s.query)
         if s.proplist:
             params[".proplist"] = s.proplist
@@ -321,7 +335,9 @@ def interface_samples(data: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], errors: list[str]) -> None:
+def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], errors: list[str], full: bool = True) -> None:
+    """Uloží inventuru. Částečná (`full=False`) přepíše jen sekce, které přinesla; chyby pomalých sekcí z poslední
+    plné inventury přitom zůstávají zapsané."""
     from . import porthistory
     from .hardening import audit as hardening_audit
     from .health import dhcp_pools
@@ -332,6 +348,19 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
     if "ip_services" in data:
         data = dict(data, hardening=hardening_audit(data))
     with tenant_scope(db, tenant_id) as tx:
+        if isinstance(data.get("resource"), dict):
+            # Zátěž procesoru přečtená při inventuře je zkreslená samotnou inventurou (na slabém zařízení výrazně).
+            # Zařízení ji posílá samo každou minutu při ohlášení, změřenou před odesláním – ta má přednost.
+            ci = tx.fetchone("""SELECT last_status->>'cpu' AS cpu FROM device WHERE id = %(d)s
+                                AND last_checkin_at > now() - make_interval(mins => 3)""", {"d": str(device_id)})
+            if ci and str(ci["cpu"] or "").isdigit():
+                res = dict(data["resource"])
+                res["cpu-load-inventory"], res["cpu-load"] = res.get("cpu-load"), str(int(ci["cpu"]))
+                data = dict(data, resource=res)
+        if not full:
+            old = tx.fetchone("SELECT inventory_error FROM device WHERE id = %(d)s", {"d": str(device_id)})
+            keep = [e for e in str((old or {}).get("inventory_error") or "").split("; ") if e.split(":", 1)[0] in SLOW]
+            errors = list(errors) + [e for e in keep if e not in errors]
         # chybové čítače portů: přírůstek proti předchozí inventuře (před přepsáním)
         porthealth.record(tx, tenant_id, device_id, data)
         if "interfaces" in data:
@@ -375,13 +404,14 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
         res = data.get("resource") if isinstance(data.get("resource"), dict) else {}
         tx.execute(
             """UPDATE device SET inventory_at = now(), inventory_error = %(e)s,
+                   inventory_full_at = CASE WHEN %(full)s THEN now() ELSE inventory_full_at END,
                    identity = coalesce(%(i)s, identity),
                    ros_version = coalesce(%(v)s, ros_version),
                    model = coalesce(%(m)s, model)
                WHERE id = %(d)s""",
             {"e": "; ".join(errors)[:1000] or None, "i": (str(ident)[:200] if ident else None),
              "v": (str(res.get("version"))[:50] if res.get("version") else None),
-             "m": (str(res.get("board-name"))[:100] if res.get("board-name") else None), "d": str(device_id)},
+             "m": (str(res.get("board-name"))[:100] if res.get("board-name") else None), "d": str(device_id), "full": full},
         )
 
 

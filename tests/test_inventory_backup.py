@@ -161,3 +161,49 @@ def test_collect_stops_on_network_error():
     api = FakeApi({}, {"/system/routerboard": RosApiError(404, "no such command")})
     data, errors = inventory.collect(api)
     assert "routerboard" not in data and errors == []
+
+
+def test_partial_inventory_skips_slow_sections():
+    """Mezi plnými inventurami se čtou jen rychle se měnící sekce – méně než polovina dotazů."""
+    responses = {s.path: [] for s in inventory.SECTIONS}
+    full = FakeApi(dict(responses)); inventory.collect(full)
+    part = FakeApi(dict(responses)); data, errors = inventory.collect(part, full=False)
+    asked = {c[1] for c in part.calls}
+    assert errors == [] and len(part.calls) < len(full.calls) / 2 + 2
+    for must in ("/system/resource", "/interface", "/interface/bridge/host", "/ip/neighbor", "/interface/bridge/port", "/ip/arp"):
+        assert must in asked
+    for slow in ("/user", "/ip/service", "/ip/firewall/filter", "/system/package", "/system/script", "/ip/neighbor/discovery-settings"):
+        assert slow not in asked and slow in {c[1] for c in full.calls}
+    assert not (inventory.SLOW & set(data)) and inventory.SLOW <= {s.name for s in inventory.SECTIONS}
+
+
+def test_partial_store_keeps_slow_sections_and_cpu_comes_from_checkin():
+    from helpers import drop_db
+    from test_modules import _adopted, _env
+
+    from mtcontroller.db import operator_scope
+    db, name, settings, box, app, tid, sid = _env()
+    try:
+        d = _adopted(db, box, tid, sid, "SW1", "10.200.1.2", "sw")
+        inventory.store(db, tid, d, {"resource": {"cpu-load": "97"}, "users": [{"name": "admin"}], "interfaces": []}, ["switch_rules: RouterOS API 500"])
+        with operator_scope(db) as tx:
+            r = tx.fetchone("SELECT inventory_full_at, inventory_error FROM device WHERE id = %(d)s", {"d": d})
+            assert r["inventory_full_at"] is not None and r["inventory_error"] == "switch_rules: RouterOS API 500"
+            tx.execute("UPDATE device SET inventory_full_at = now() - interval '30 minutes', last_status = %(st)s WHERE id = %(d)s", {"d": d, "st": {"cpu": 12}})
+        # částečná inventura: sekce `users` zůstane, chyba pomalé sekce zůstane zapsaná, čas plné se nehýbe
+        inventory.store(db, tid, d, {"resource": {"cpu-load": "97"}, "interfaces": []}, [], full=False)
+        with operator_scope(db) as tx:
+            r = tx.fetchone("SELECT inventory_full_at < now() - interval '29 minutes' AS old, inventory_error FROM device WHERE id = %(d)s", {"d": d})
+            assert r["old"] is True and r["inventory_error"] == "switch_rules: RouterOS API 500"
+            inv = {x["section"]: x["data"] for x in tx.fetchall("SELECT section, data FROM device_inventory WHERE device_id = %(d)s", {"d": d})}
+            assert inv["users"] == [{"name": "admin"}]
+            # zátěž z ohlášení zařízení (12 %) má přednost před hodnotou změřenou během inventury (97 %)
+            assert inv["resource"]["cpu-load"] == "12" and inv["resource"]["cpu-load-inventory"] == "97"
+            tx.execute("UPDATE device SET last_checkin_at = now() - interval '10 minutes' WHERE id = %(d)s", {"d": d})
+        # zařízení se dlouho neohlásilo → platí hodnota z inventury; plná inventura chybu pomalé sekce smaže
+        inventory.store(db, tid, d, {"resource": {"cpu-load": "40"}, "interfaces": []}, [])
+        with operator_scope(db) as tx:
+            assert tx.fetchone("SELECT data->>'cpu-load' AS c FROM device_inventory WHERE device_id = %(d)s AND section = 'resource'", {"d": d})["c"] == "40"
+            assert tx.fetchone("SELECT inventory_error FROM device WHERE id = %(d)s", {"d": d})["inventory_error"] is None
+    finally:
+        drop_db(name)

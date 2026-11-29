@@ -2047,3 +2047,20 @@ zařízení v té VLAN. Pro spoje mezi spravovanými zařízeními se proto už 
 teď platí pro sousedy mimo správu: je-li soused hlášen na virtuálním rozhraní, jeho port se dohledá podle MAC
 v tabulce (`bridge_hosts`). Kde MAC v tabulce není, port zůstane prázdný a soused se nakreslí jen jednou
 a bez portu – rozhraní VLAN se jako port nikdy nekreslí.
+
+## Inventura: rychlé a pomalé sekce, zátěž procesoru z ohlášení
+
+Inventura je 66 dotazů REST na zařízení. Na běžném hardwaru se ztratí, na slabém jádře (CRS112-8P-4S, 400 MHz)
+je každý dotaz vidět a pět minut mezi inventurami nestačí, aby se procesor vrátil do klidu.
+
+- Sekce v `inventory.SLOW` (nastavení služeb, uživatelé, firewall, balíčky, skripty, DHCP volby… – 37 z 66) se mění
+  jen zásahem správce. Čtou se při **plné** inventuře: jednou za `SLOW_EVERY_MIN` (60 min), při první inventuře
+  a hned po změně konfigurace přes controller (`inventory_at` NULL). Mezi tím jde jen 29 rychle se měnících sekcí
+  (stav, porty, sousedé, tabulka MAC adres, klienti, DHCP leases). Čas poslední plné je `device.inventory_full_at`
+  (migrace 0048).
+- Částečná inventura přepisuje jen sekce, které přinesla; chyby pomalých sekcí z poslední plné zůstávají zapsané.
+- Důsledek: ruční změnu pomalé sekce mimo controller (např. pravidlo firewallu ve WinBoxu) uvidí controller
+  nejpozději do hodiny, ne do pěti minut.
+- **Zátěž procesoru** (`resource.cpu-load`) čtená při inventuře je zkreslená samotnou inventurou. Zařízení ji
+  posílá samo každou minutu při ohlášení (`last_status.cpu`, změřeno před odesláním); je-li ohlášení čerstvé
+  (do 3 minut), uloží se tahle hodnota a původní zůstane v `cpu-load-inventory`.
