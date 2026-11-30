@@ -145,6 +145,32 @@ def test_collector_and_api():
         assert col.flush() == 2 and col.flush() == 0
         with operator_scope(db) as tx:
             tx.execute("UPDATE flow_hourly SET hour = date_trunc('hour', now())")
+        with operator_scope(db) as tx:
+            # pětiminutovky: dva klienti v jedné; posunout do právě uzavřené pětiminutovky
+            five = tx.fetchall("SELECT host(client) AS c, bytes_up, bytes_down, flows FROM flow_5min ORDER BY client")
+            tx.execute("UPDATE flow_5min SET at = date_bin('5 minutes', now(), 'epoch') - interval '10 minutes'")
+        assert [(x["c"], x["bytes_up"], x["bytes_down"], x["flows"]) for x in five] == [("192.168.88.10", 3000, 90000, 3), ("192.168.88.11", 200, 0, 1)]
+        r = c.get(url + "?hours=24").json()
+        assert r["step"] == 300 and len(r["series"]) == 1 and (r["series"][0]["up"], r["series"][0]["down"]) == (3200, 90000)
+        assert r["gateways"][0]["flows_per_s"] == round(4 / 300, 1)
+        assert c.get(url + "?hours=720").json()["step"] == 3600                # delší okno jde z hodinových součtů
+        # úsek: klienti přesně z pětiminutovek; úsek mimo data je prázdný
+        from datetime import datetime, timedelta, timezone
+        t0 = datetime.now(timezone.utc)
+        iso = lambda t: t.isoformat().replace("+00:00", "Z")
+        seg = c.get(url + f"?hours=24&from={iso(t0 - timedelta(minutes=20))}&to={iso(t0)}").json()
+        assert seg["total"]["up"] == 3200 and [x["ip"] for x in seg["clients"]] == ["192.168.88.10", "192.168.88.11"]
+        assert len(seg["series"]) == 1                                         # řada zůstává za celé okno
+        empty = c.get(url + f"?hours=24&from={iso(t0 - timedelta(hours=5))}&to={iso(t0 - timedelta(hours=4))}").json()
+        assert empty["total"]["up"] == 0 and empty["clients"] == []
+        assert c.get(url + "?hours=24&from=nesmysl").status_code == 400
+        # skupina: jen provoz jejích klientů
+        from mtcontroller import groups as grp
+        g = grp.create(db, tid, "Kancelář", members=[{"kind": "client", "ref": "50:00:00:00:00:01"}])
+        only = c.get(url + f"?hours=24&group={g['id']}").json()
+        assert only["total"]["up"] == 3000 and [x["ip"] for x in only["clients"]] == ["192.168.88.10"]
+        none = grp.create(db, tid, "Prázdná")
+        assert c.get(url + f"?hours=24&group={none['id']}").json()["total"]["flows"] == 0
         r = c.get(url + "?hours=24").json()
         assert r["gateways"][0]["id"] == gw and r["gateways"][0]["enabled"] is True and r["gateways"][0]["last_hour"]
         assert r["total"] == {"up": 3200, "down": 90000, "flows": 4, "clients": 2}
@@ -205,9 +231,12 @@ def test_collector_memory_cap(monkeypatch):
     col = flow.Collector.__new__(flow.Collector)
     col.parser, col.devices, col.agg, col.dropped, col.settings = flow.Parser(), {"10.0.0.1": {"id": "d", "tenant": "t", "site": "s"}}, {}, 0, S
     from collections import defaultdict
-    col.rate = defaultdict(lambda: [0, 0])
+    col.rate, col.agg5 = defaultdict(lambda: [0, 0]), {}
     monkeypatch.setattr(flow, "MAX_KEYS", 3)
     recs = [record(f"192.168.{i}.1", "1.1.1.1", 1000, 443, 6, 100, 1) for i in range(40)]
     assert col.receive(v9(recs), "10.0.0.1", 1_700_000_000.0) == 40
     assert len(col.agg) == 4                                              # 3 klíče + jediný „ostatní“ na bránu
     assert sum(v[0] for v in col.agg.values()) == 4000                    # nic se neztratilo
+    assert len(col.agg5) == 4 and sum(v[0] for v in col.agg5.values()) == 4000    # totéž pro pětiminutovky
+    rows = flow._five_rows({("d", 1, f"10.0.0.{i}"): [i, 0, 1] for i in range(1, 6)}, limit=2)
+    assert rows == {("d", 1, "10.0.0.5"): [5, 0, 1], ("d", 1, "10.0.0.4"): [4, 0, 1], ("d", 1, "0.0.0.0"): [6, 0, 3]}

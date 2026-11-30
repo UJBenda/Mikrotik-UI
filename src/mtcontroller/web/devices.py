@@ -1372,7 +1372,9 @@ async def site_traffic(request: Request, p: Principal, tid: str) -> Response:
         with tenant_scope(st.db, tid) as tx:
             if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
                 raise NotFound("lokalita neexistuje")
-            out = flow.site_traffic(tx, sid, hours, client)
+            qp = request.query_params
+            out = flow.site_traffic(tx, sid, hours, client, start=qp.get("from") or None, end=qp.get("to") or None,
+                                    group=_uuid(qp["group"]) if qp.get("group") else None)
         out["retention_days"] = st.settings.flow.retention_days
         return out
 

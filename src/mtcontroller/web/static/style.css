@@ -2226,3 +2226,18 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .grp-dot.red { background: var(--bad); } .grp-dot.gray { background: var(--muted); } .grp-dot.purple { background: #7a5fe0; }
 .grp-form label.row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
 .grp-form label.row input { flex: none; margin-top: 3px; }
+
+/* Aktivita → Provoz: plošný graf s výběrem úseku, karty kdo / kam / co */
+.fl-svg { display: block; width: 100%; height: auto; padding: 4px 6px 0; cursor: crosshair; touch-action: none; user-select: none; }
+.fl-grid { stroke: var(--line); stroke-dasharray: 2 4; }
+.fl-ax { font-size: 10.5px; fill: var(--muted); }
+.fl-area { stroke: none; fill-opacity: .16; } .fl-line { fill: none; stroke-width: 1.4; }
+.fl-area.dn { fill: var(--accent); } .fl-line.dn { stroke: var(--accent); }
+.fl-area.up { fill: #7a4fd0; } .fl-line.up { stroke: #7a4fd0; }
+.fl-legend .up { background: #7a4fd0; }
+.fl-sel { fill: var(--warn); fill-opacity: .14; stroke: var(--warn); stroke-opacity: .5; }
+.fl-filter { display: flex; gap: 8px; flex-wrap: wrap; }
+.fl-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--accent-weak); color: var(--accent); font-size: 12.5px; }
+.fl-card .dz-name { flex: 0 1 46%; }
+.dz-track i.ok { background: var(--ok); }
+.fl-head select { height: 28px; }

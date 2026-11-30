@@ -28,6 +28,8 @@ from .services import NotFound, ServiceError, _s, audit, enqueue
 log = logging.getLogger("mtc.flow")
 
 FLUSH_SECONDS = 300
+FIVE_KEEP_HOURS = 48        # jak dlouho se drží pětiminutové součty (pak už jen hodinové)
+FIVE_MAX_CLIENTS = 2000     # strop klientů na bránu a pětiminutovku; zbytek do řádku 0.0.0.0
 OTHER = ("0.0.0.0", 0, 0)   # peer, proto, port řádku „ostatní“
 MAX_TEMPLATES = 4096
 MAX_KEYS = 200_000          # strop klíčů v paměti mezi zápisy (pak se nové klíče sčítají do „ostatní“)
@@ -297,6 +299,7 @@ class Collector:
         self.devices: dict[str, dict] = {}
         self.loaded = 0.0
         self.agg: dict[tuple, list[int]] = {}       # (zařízení, hodina, klient, peer, proto, port) → [ven, dovnitř, pakety, toky]
+        self.agg5: dict[tuple, list[int]] = {}      # (zařízení, pětiminutovka, klient) → [ven, dovnitř, toky]
         self.rate: dict[str, list] = defaultdict(lambda: [0, 0])
         self.dropped = 0
         self.last_flush = time.monotonic()
@@ -327,6 +330,7 @@ class Collector:
             self.dropped += 1
             return 0
         hour = datetime.fromtimestamp(now - now % 3600, timezone.utc)
+        five = datetime.fromtimestamp(now - now % 300, timezone.utc)
         n = 0
         for rec in self.parser.parse(data, addr):
             c = classify(rec)
@@ -344,8 +348,34 @@ class Collector:
             a[1] += down
             a[2] += int(rec.get("pkts") or 0)
             a[3] += 1
+            k5 = (d["id"], five, client)
+            b = self.agg5.get(k5)
+            if b is None:
+                if len(self.agg5) >= MAX_KEYS:
+                    k5 = (d["id"], five, "0.0.0.0")
+                b = self.agg5.setdefault(k5, [0, 0, 0])
+            b[0] += up
+            b[1] += down
+            b[2] += 1
             n += 1
         return n
+
+    def _flush5(self, agg5: dict[tuple, list[int]], dev: dict[str, dict]) -> None:
+        by_tenant: dict[str, list] = defaultdict(list)
+        for (did, at, client), val in _five_rows(agg5).items():
+            if did in dev:
+                by_tenant[dev[did]["tenant"]].append((did, at, client, val))
+        for tenant, items in by_tenant.items():
+            with tenant_scope(self.db, tenant) as tx:
+                for did, at, client, (up, down, flows) in items:
+                    tx.execute(
+                        """INSERT INTO flow_5min (tenant_id, site_id, device_id, at, client, bytes_up, bytes_down, flows)
+                           VALUES (%(t)s, %(s)s, %(d)s, %(a)s, %(c)s::inet, %(u)s, %(dn)s, %(f)s)
+                           ON CONFLICT (device_id, at, client) DO UPDATE SET
+                               bytes_up = flow_5min.bytes_up + EXCLUDED.bytes_up,
+                               bytes_down = flow_5min.bytes_down + EXCLUDED.bytes_down,
+                               flows = flow_5min.flows + EXCLUDED.flows""",
+                        {"t": tenant, "s": dev[did]["site"], "d": did, "a": at, "c": client, "u": up, "dn": down, "f": flows})
 
     def due(self) -> bool:
         return time.monotonic() - self.last_flush >= FLUSH_SECONDS
@@ -354,10 +384,12 @@ class Collector:
         """Zapíše součty. Na bránu a hodinu jde do DB nejvýš max_rows_per_hour největších řádků z této dávky,
         zbytek se sečte po klientech do „ostatní“."""
         agg, self.agg = self.agg, {}
+        agg5, self.agg5 = self.agg5, {}
         self.last_flush = time.monotonic()
         if not agg:
             return 0
         dev = {d["id"]: d for d in self.devices.values()}
+        self._flush5(agg5, dev)
         groups: dict[tuple, list] = defaultdict(list)
         for key, val in agg.items():
             groups[key[:2]].append((key, val))
@@ -398,6 +430,26 @@ class Collector:
         return n
 
 
+def _five_rows(agg5: dict[tuple, list[int]], limit: int = FIVE_MAX_CLIENTS) -> dict[tuple, list[int]]:
+    """Na bránu a pětiminutovku nejvýš `limit` největších klientů, zbytek do řádku 0.0.0.0."""
+    groups: dict[tuple, list] = defaultdict(list)
+    for key, val in agg5.items():
+        groups[key[:2]].append((key, val))
+    out: dict[tuple, list[int]] = {}
+    for items in groups.values():
+        items.sort(key=lambda kv: kv[1][0] + kv[1][1], reverse=True)
+        for i, (key, val) in enumerate(items):
+            if i >= limit:
+                key = (*key[:2], "0.0.0.0")
+            cur = out.get(key)
+            if cur is None:
+                out[key] = list(val)
+            else:
+                for j in range(3):
+                    cur[j] += val[j]
+    return out
+
+
 def compact(db: Database, keep: int) -> int:
     """Uzavřené hodiny (poslední tři): nad `keep` největších řádků na bránu a hodinu se zbytek sečte do „ostatní“."""
     with operator_scope(db) as tx:
@@ -430,40 +482,92 @@ def retention(db: Database, days: int) -> int:
     with operator_scope(db) as tx:
         r = tx.fetchone("""WITH d AS (DELETE FROM flow_hourly WHERE hour < now() - make_interval(days => %(n)s::int)
                            RETURNING 1) SELECT count(*) AS n FROM d""", {"n": int(days)})
+        tx.execute("DELETE FROM flow_5min WHERE at < now() - make_interval(hours => %(h)s::int)", {"h": FIVE_KEEP_HOURS})
     return int(r["n"])
 
 
 # --- čtení pro UI ----------------------------------------------------------------------------------
 
-def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = None, top: int = 15) -> dict:
-    """Provoz lokality za posledních `hours` hodin: brány a stav sběru, součty, hodinová řada,
-    nejaktivnější klienti, protistrany a služby. S `client` (IP) jen pro jednoho klienta."""
+def _when(v: Any) -> datetime | None:
+    if not v:
+        return None
+    try:
+        t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        raise ServiceError("neplatný čas úseku") from None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = None, top: int = 15,
+                 start: Any = None, end: Any = None, group: Any = None) -> dict:
+    """Provoz lokality za posledních `hours` hodin: brány a stav sběru, součty, časová řada, nejaktivnější klienti,
+    protistrany a služby. S `client` (IP) jen pro jednoho klienta, s `group` (id skupiny) jen pro její klienty.
+
+    Řada je po 5 minutách, dokud okno sahá jen do doby, kdy se pětiminutové součty drží (`FIVE_KEEP_HOURS`), jinak po
+    hodinách. `start`/`end` vybírají úsek: klienti se pak počítají přesně z pětiminutovek, protistrany a služby
+    z hodin, do kterých úsek zasahuje (jemněji se neukládají)."""
     if client:
         try:
             client = str(ipaddress.ip_address(client))
         except ValueError:
             raise ServiceError("neplatná adresa klienta")
+    start, end = _when(start), _when(end)
+    if start and end and end <= start:
+        raise ServiceError("úsek končí dřív, než začíná")
     gws = tx.fetchall(
         """SELECT d.id, coalesce(nullif(d.identity, ''), d.serial) AS name, d.state, d.flow_enabled,
                   (d.tunnel_ip IS NOT NULL) AS tunnel,
-                  (SELECT max(hour) FROM flow_hourly f WHERE f.device_id = d.id) AS last_hour
+                  (SELECT max(hour) FROM flow_hourly f WHERE f.device_id = d.id) AS last_hour,
+                  (SELECT coalesce(sum(flows), 0) FROM flow_5min m WHERE m.device_id = d.id
+                     AND m.at >= date_bin('5 minutes', now(), 'epoch') - interval '10 minutes'
+                     AND m.at < date_bin('5 minutes', now(), 'epoch') - interval '5 minutes') AS flows_5m
            FROM device d WHERE d.site_id = %(s)s AND d.state IN ('adopted', 'offline')
              AND (d.role = 'gateway' OR d.flow_enabled) ORDER BY name""", {"s": str(site_id)})
-    p = {"s": str(site_id), "h": int(hours), "c": client, "n": int(top)}
-    where = """f.site_id = %(s)s AND f.hour > now() - make_interval(hours => %(h)s::int)
-               AND (%(c)s::text IS NULL OR f.client = %(c)s::inet)"""
-    tot = tx.fetchone(f"""SELECT coalesce(sum(bytes_up), 0) AS up, coalesce(sum(bytes_down), 0) AS down,
-                                 coalesce(sum(flows), 0) AS flows, count(DISTINCT client) AS clients
-                          FROM flow_hourly f WHERE {where}""", p)
-    series = tx.fetchall(f"""SELECT f.hour, sum(bytes_up) AS up, sum(bytes_down) AS down FROM flow_hourly f
-                             WHERE {where} GROUP BY f.hour ORDER BY f.hour""", p)
+    ips = None
+    if group:
+        # klienti skupiny → jejich adresy v lokalitě (skupina vázaná na jinou lokalitu tu žádné nemá)
+        ips = [r["ip"] for r in tx.fetchall(
+            """SELECT DISTINCT c.ip FROM grp g JOIN grp_member m ON m.grp_id = g.id AND m.kind = 'client'
+                    JOIN client c ON c.mac = m.ref AND c.site_id = %(s)s AND c.ip IS NOT NULL
+               WHERE g.id = %(g)s AND (g.site_id IS NULL OR g.site_id = %(s)s)""", {"s": str(site_id), "g": str(group)})]
+    p = {"s": str(site_id), "h": int(hours), "c": client, "n": int(top), "a": start, "b": end,
+         "ips": ",".join(ips) if ips is not None else None}
+    scope = """f.site_id = %(s)s AND (%(c)s::text IS NULL OR f.client = %(c)s::inet)
+               AND (%(ips)s::text IS NULL OR host(f.client) = ANY(string_to_array(%(ips)s::text, ',')))"""
+    # hodinové součty: okno, nebo hodiny, do kterých zasahuje vybraný úsek
+    where = scope + """ AND f.hour > now() - make_interval(hours => %(h)s::int)
+               AND (%(a)s::timestamptz IS NULL OR f.hour >= date_trunc('hour', %(a)s::timestamptz))
+               AND (%(b)s::timestamptz IS NULL OR f.hour < %(b)s::timestamptz)"""
+    five = scope + """ AND f.at > now() - make_interval(hours => %(h)s::int)
+               AND (%(a)s::timestamptz IS NULL OR f.at >= %(a)s::timestamptz)
+               AND (%(b)s::timestamptz IS NULL OR f.at < %(b)s::timestamptz)"""
+    fine = int(hours) <= FIVE_KEEP_HOURS and bool(tx.fetchone(f"SELECT 1 FROM flow_5min f WHERE {five} LIMIT 1", p))
+    exact = fine and bool(start or end)                  # úsek: klienti a součet přesně z pětiminutovek
+    if exact:
+        tot = tx.fetchone(f"""SELECT coalesce(sum(bytes_up), 0) AS up, coalesce(sum(bytes_down), 0) AS down,
+                                     coalesce(sum(flows), 0) AS flows, count(DISTINCT client) AS clients
+                              FROM flow_5min f WHERE {five}""", p)
+    else:
+        tot = tx.fetchone(f"""SELECT coalesce(sum(bytes_up), 0) AS up, coalesce(sum(bytes_down), 0) AS down,
+                                     coalesce(sum(flows), 0) AS flows, count(DISTINCT client) AS clients
+                              FROM flow_hourly f WHERE {where}""", p)
+    if fine:
+        # řada vždy za celé okno (úsek se v grafu jen zvýrazní), ne jen za vybraný úsek
+        series = tx.fetchall(f"""SELECT f.at AS hour, sum(bytes_up) AS up, sum(bytes_down) AS down FROM flow_5min f
+                                 WHERE {scope} AND f.at > now() - make_interval(hours => %(h)s::int)
+                                 GROUP BY f.at ORDER BY f.at""", p)
+    else:
+        series = tx.fetchall(f"""SELECT f.hour, sum(bytes_up) AS up, sum(bytes_down) AS down FROM flow_hourly f
+                                 WHERE {scope} AND f.hour > now() - make_interval(hours => %(h)s::int)
+                                 GROUP BY f.hour ORDER BY f.hour""", p)
+    ctab, cwhere = ("flow_5min", five) if exact else ("flow_hourly", where)
     clients = tx.fetchall(
         f"""SELECT host(f.client) AS ip, sum(f.bytes_up) AS up, sum(f.bytes_down) AS down, sum(f.flows) AS flows,
                    (SELECT c.mac FROM client c WHERE c.site_id = %(s)s AND c.ip = host(f.client)
                     ORDER BY c.last_seen DESC LIMIT 1) AS mac,
                    (SELECT c.hostname FROM client c WHERE c.site_id = %(s)s AND c.ip = host(f.client)
                     ORDER BY c.last_seen DESC LIMIT 1) AS hostname
-            FROM flow_hourly f WHERE {where}
+            FROM {ctab} f WHERE {cwhere} AND f.client <> '0.0.0.0'::inet
             GROUP BY f.client ORDER BY sum(f.bytes_up) + sum(f.bytes_down) DESC LIMIT %(n)s""", p)
     peers = tx.fetchall(
         f"""SELECT host(peer) AS ip, sum(bytes_up) AS up, sum(bytes_down) AS down, count(DISTINCT client) AS clients,
@@ -480,9 +584,11 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
         return {**r, **{k: int(r[k] or 0) for k in keys}}
 
     return {
-        "hours": int(hours), "client": client,
+        "hours": int(hours), "client": client, "group": str(group) if group else None,
+        "start": start, "end": end, "step": 300 if fine else 3600, "five_keep_hours": FIVE_KEEP_HOURS,
         "gateways": [{"id": str(g["id"]), "name": g["name"], "state": g["state"], "enabled": g["flow_enabled"],
-                      "tunnel": bool(g["tunnel"]), "last_hour": g["last_hour"]} for g in gws],
+                      "tunnel": bool(g["tunnel"]), "last_hour": g["last_hour"],
+                      "flows_per_s": round(int(g["flows_5m"] or 0) / 300, 1)} for g in gws],
         "total": num(tot, "up", "down", "flows", "clients"),
         "series": [num(r, "up", "down") for r in series],
         "clients": [num(r, "up", "down", "flows") for r in clients],

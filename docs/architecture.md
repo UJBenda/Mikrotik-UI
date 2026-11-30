@@ -2182,3 +2182,19 @@ Zařízení i Klientů (včetně „bez skupiny“), správa v dialogu Skupiny�
 Hlídání (`watch`): klient hlídané skupiny, který se 15 minut neozval (a naposledy byl vidět před méně než 14 dny),
 dá alert `group_client_offline` u zařízení, kde byl naposledy vidět, jinak u brány lokality. Klient viděný čerstvě
 v jiné lokalitě se nehlásí. Zařízení mají vlastní alert o nedostupnosti.
+
+## NetFlow – krok 1: pětiminutové součty a nový přehled provozu
+
+Návrh celku je v maketách 20–22 (přehled, klient a konverzace, zjištění a nastavení sběru). Postavený je krok 1:
+
+- **`flow_5min`** (migrace 0053): brána × pětiminutovka × klient → bajty ven / dovnitř, toky. Bez protistrany
+  a služby (ty zůstávají v `flow_hourly`), proto je tabulka malá; na bránu a pětiminutovku nejvýš 2000 klientů,
+  zbytek do řádku 0.0.0.0. Drží se 48 hodin (`flow.FIVE_KEEP_HOURS`), úklid s hodinovou retencí.
+- **`flow.site_traffic`**: řada po 5 minutách, dokud okno nepřesahuje 48 h a data jsou (`step` 300), jinak po hodinách.
+  `from`/`to` vybírají úsek – klienti a součet přesně z pětiminutovek, protistrany a služby z hodin, do kterých úsek
+  zasahuje. `group` (id skupiny) omezí provoz na klienty skupiny (podle jejich adres v lokalitě). U brány
+  `flows_per_s` z poslední uzavřené pětiminutovky.
+- **UI** (Aktivita → Provoz): plošný graf s výběrem úseku tažením, rozsah 1 h, filtr skupiny, karty kdo / kam / co.
+
+Další kroky: jména cílů (DNS paměť brány), země a sítě (DB-IP), provoz klienta s konverzacemi, zjištění z provozu
+a pravidla skupin, nastavení uchování a soukromí.
