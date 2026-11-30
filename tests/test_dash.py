@@ -62,6 +62,7 @@ def test_dash_and_wan_probe(monkeypatch):
         assert pr["samples"] == 2 and pr["availability"] == 50.0 and len(pr["points"]) >= 1
         assert {t["target"] for t in pr["targets"]} == {"1.1.1.1", "8.8.8.8"} and pr["targets"][0]["loss"] == 100.0
         assert r["top_aps"] == [{"device_id": ap, "name": "ap-sklad", "bytes": 1600000 * 450, "clients": 2}]
+        assert r["top_switches"] == [{"device_id": gw, "name": "gw-hala", "bytes": 9600000 * 450 // 2, "ports": 2}]   # Wi-Fi se nepočítá
         assert [(x["name"], x["port"], x["bytes"]) for x in r["top_clients"]] == [("pc-vera", "ether5", 800000 * 450)]
         assert r["signal"] == [{"device_id": ap, "name": "ap-sklad", "signal": -66, "clients": 2}]
         assert r["top_clients"][0]["device_id"] == gw and r["top_clients"][0]["mac"] == "50:00:00:00:00:01"

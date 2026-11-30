@@ -2811,6 +2811,8 @@ function renderDash() {
   const empty = (box, t) => { box.textContent = ""; box.appendChild(el("p", t, "muted")); };
   if (d.top_aps.length) dashBars($("dash-aps"), d.top_aps.map((a) => ({ name: a.name, value: a.bytes, text: `${fmtBytes(a.bytes)} · ${a.clients}`, title: __`${a.clients} klientů teď`, act: () => openDetail(a.device_id) })));
   else empty($("dash-aps"), __("Žádné AP s provozem."));
+  if ((d.top_switches || []).length) dashBars($("dash-switches"), d.top_switches.map((a) => ({ name: a.name, value: a.bytes, text: fmtBytes(a.bytes), title: __`provoz po kabelu · ${a.ports} portů s provozem`, act: () => openDetail(a.device_id) })), "tx");
+  else empty($("dash-switches"), __("Žádný provoz na kabelových portech."));
   if (d.top_clients.length) dashBars($("dash-clients"), d.top_clients.map((c) => ({ name: c.name, value: c.bytes, text: fmtBytes(c.bytes), title: `${c.device} · ${c.port}`, act: () => openClientTraffic(c.mac) })), "tx");
   else empty($("dash-clients"), __("Zatím nic – počítají se drátoví klienti, kteří jsou na portu sami."));
   const w = $("dash-watch"); w.textContent = "";

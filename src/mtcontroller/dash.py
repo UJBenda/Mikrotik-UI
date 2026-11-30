@@ -11,6 +11,7 @@ from . import alertmute
 from .db import Tx
 
 WIFI_IFACE_RE = r"^(wifi|wlan|cap)"
+WIRED_IFACE_RE = r"^(ether|sfp|qsfp|combo)"
 _BYTES = "sum((coalesce(h.rx_bps_avg, 0) + coalesce(h.tx_bps_avg, 0)) * 450)::bigint"   # bps × 3600 s / 8
 
 
@@ -66,6 +67,17 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
     top_aps = [{"device_id": str(r["device_id"]), "name": names.get(str(r["device_id"]), "?"), "bytes": int(r["bytes"] or 0),
                 "clients": int(wcl.get(str(r["device_id"]), {}).get("n") or 0)} for r in aps
                if str(r["device_id"]) not in link_ends or wcl.get(str(r["device_id"]))][:5]
+    # Nejvytíženější switche: provoz na kabelových portech. Každý přepnutý rámec jedním portem přijde a druhým odejde,
+    # proto polovina součtu (příjem + odeslání přes všechny porty) ≈ kolik dat zařízením prošlo. AP se switchem
+    # (hAP) tak má Wi-Fi provoz mezi AP a to, co přes něj jen protéká po kabelu, tady.
+    sw = tx.fetchall(
+        f"""SELECT h.device_id, {_BYTES} AS bytes, count(DISTINCT h.name) FILTER (
+                       WHERE coalesce(h.rx_bps_avg, 0) + coalesce(h.tx_bps_avg, 0) > 0) AS ports
+            FROM interface_hourly h JOIN device d ON d.id = h.device_id
+            WHERE d.site_id = %(s)s AND h.hour > now() - make_interval(hours => %(h)s) AND h.name ~ %(re)s
+            GROUP BY h.device_id ORDER BY 2 DESC LIMIT 5""", dict(p, re=WIRED_IFACE_RE))
+    top_switches = [{"device_id": str(r["device_id"]), "name": names.get(str(r["device_id"]), "?"),
+                     "bytes": int(r["bytes"] or 0) // 2, "ports": int(r["ports"] or 0)} for r in sw if int(r["bytes"] or 0) > 0]
     signal = [{"device_id": k, "name": names.get(k, "?"), "signal": v["signal"], "clients": int(v["n"])}
               for k, v in wcl.items() if v["signal"] is not None]
 
@@ -105,6 +117,6 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
         """SELECT count(*) AS n FROM alert a JOIN device d ON d.id = a.device_id
            WHERE d.site_id = %(s)s AND a.resolved_at IS NULL AND NOT {MUTED}""".replace("{MUTED}", alertmute.IS_MUTED), p)["n"])
     return {"hours": int(hours), "gateway": gateway, "counts": counts, "probe": wanprobe.series(tx, site_id, hours),
-            "top_aps": top_aps, "top_clients": top_clients, "links": links[:6], "ports": ports[:6], "signal": signal,
+            "top_aps": top_aps, "top_switches": top_switches, "top_clients": top_clients, "links": links[:6], "ports": ports[:6], "signal": signal,
             "wifi_auth": {"ok": int(wf["ok"] or 0), "fail": int(wf["fail"] or 0)},
             "todo": [dict(t, id=str(t["id"]), device_id=str(t["device_id"])) for t in todo], "todo_total": todo_n}

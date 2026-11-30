@@ -187,7 +187,12 @@ def analyze_vlan(inv: dict) -> VlanReport:
                                      [f"{v.get('name')} na {name}"]))
             for p in ports:
                 if p.get("bridge") == name and str(p.get("ingress-filtering", "true")).lower() in ("false", "no"):
-                    f.append(Finding("ingress_filtering_off", "warning",
+                    # přístupový port, který tagované rámce nepřijímá vůbec, ingress-filtering k ničemu nepotřebuje
+                    # (netagovaný provoz jde do VLAN podle pvid, kde port členem vždy je) – jen poznámka pro jednotnost
+                    access = str(p.get("frame-types") or "") == "admit-only-untagged-and-priority-tagged"
+                    f.append(Finding("ingress_filtering_off", "info" if access else "warning",
+                                     "Přístupový port bez ingress-filtering – tagované rámce nepřijímá, riziko to není; "
+                                     "zapni ho jen kvůli jednotnému nastavení." if access else
                                      "Port bez ingress-filtering – riziko VLAN hoppingu.",
                                      [f"{p.get('interface')} ({name})"]))
 

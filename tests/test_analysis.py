@@ -178,3 +178,12 @@ def test_pvid_against_bridge_vlan_table():
     inv["bridges"][0]["pvid"] = "1"
     inv["bridge_vlans"].append({"bridge": "bridge", "vlan-ids": "99", "tagged": "", "untagged": "bridge", "disabled": "false", "dynamic": "false"})
     assert [(g["code"], g["object"]) for g in analysis.vlan_conflicts(inv)] == [("pvid_mismatch", "bridge bridge")]
+
+
+def test_ingress_filtering_off_is_only_a_note_on_untagged_only_port():
+    inv = modern()
+    inv["bridge_ports"][1].update({"ingress-filtering": "false", "frame-types": "admit-only-untagged-and-priority-tagged"})
+    f = [x for x in analysis.analyze_vlan(inv).findings if x.code == "ingress_filtering_off"]
+    assert [x.severity for x in f] == ["info"]
+    inv["bridge_ports"][1]["frame-types"] = "admit-all"
+    assert [x.severity for x in analysis.analyze_vlan(inv).findings if x.code == "ingress_filtering_off"] == ["warning"]

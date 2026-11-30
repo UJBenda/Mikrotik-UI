@@ -210,7 +210,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!side.includes("Linka lte1 není aktivní") || !side.includes("↓ 5.2 Mb/s")) errors.push("přehled: linka a provoz " + side.slice(0, 200));
       const svg = byId["dash-chart"].children[0];
       if (!svg || !svg.children.some((x) => x.attrs.class === "rx") || !svg.children.some((x) => x.attrs.class === "avail-down")) errors.push("přehled: graf");
-      if (!byId["dash-aps"].textContent.includes("ap-kancelar") || !byId["dash-clients"].textContent.includes("pc-martina") || !byId["dash-watch"].textContent.includes("sw-hala · ether4")) errors.push("přehled: karty");
+      if (!byId["dash-aps"].textContent.includes("ap-kancelar") || !byId["dash-clients"].textContent.includes("pc-martina") || !byId["dash-switches"].textContent.includes("sw-hala") || !byId["dash-watch"].textContent.includes("sw-hala · ether4")) errors.push("přehled: karty");
       if (!byId["dash-auth"].textContent.includes("97 %") || byId["dash-signal"].children.length !== 2) errors.push("přehled: Wi-Fi");
       if (byId["dash-range"].children.length !== 4 || byId["dash-layers"].children.length !== 3) errors.push("přehled: ovládání grafu");
       await byId["nav-map"].fire("click"); await tlTick();

@@ -2147,3 +2147,9 @@ Na bridge s vlan-filtering se `pvid` každého portu (i samotného bridge) porov
 `admit-only-vlan-tagged` a řádky, které si RouterOS přidal sám, se nepočítají. Rozpory (spolu s `bridge_not_tagged`)
 se při uložení inventury zapisují do sekce `vlan_check` a hlásí alertem `vlan_conflict` – u všech adoptovaných
 zařízení včetně sledovaných; controller sám nic neopravuje. Soulad VLAN mezi oběma konci linky se zatím nekontroluje.
+
+Přehled lokality: **Nejvytíženější AP** počítá jen provoz rádiových rozhraní (`wifi*`, `wlan*`, `cap*`),
+**Nejvytíženější switche** polovinu součtu příjmu a odeslání na kabelových portech (`ether*`, `sfp*`, `qsfp*`,
+`combo*`) – AP se switchem je tak v obou žebříčcích každou částí provozu zvlášť. Počítadla portů se čtou při každé
+inventuře (5 min) a skládají do hodinových průměrů (`interface_hourly`), ze kterých žebříčky počítají.
+Nález `ingress_filtering_off` je u portu `admit-only-untagged-and-priority-tagged` jen poznámka.
