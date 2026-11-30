@@ -737,6 +737,8 @@ table.deploy pre{margin:0;max-width:640px;white-space:pre-wrap;word-break:break-
 .dev-table th.sortable:hover { color: var(--text); }
 .dev-table th.sorted { color: var(--accent); }
 .dev-table .sort-ind { font-size: 12px; }
+.dev-table th.sortable .sort-ind:empty::after { content: " ↕"; opacity: .3; }
+.dev-table th.sortable:hover .sort-ind:empty::after { opacity: .8; }
 .dev-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dev-table td.warn { color: var(--warn); } .dev-table td.ok { color: var(--ok); }
 .dev-act { white-space: nowrap; text-align: right; }
@@ -2181,3 +2183,13 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .poll-row select { width: 110px; }
 .poll-acts { display: flex; align-items: center; gap: 12px; padding: 8px 10px 4px; }
 .so-t td.warn { color: var(--warn); } .so-t td.bad { color: var(--bad); }
+
+/* Levý panel a řádek nad ním (záložky, výběr zařízení) zůstávají při rolování na místě. Karta nesmí být rolovací
+   kontejner (.card má overflow-x: auto), jinak se lepení vztahuje k ní a panel odjede se stránkou. */
+.card.ux { overflow: visible; }
+.ux > .site-head { position: sticky; top: 53px; z-index: 3; background: var(--card); margin-right: 1px; }
+.ux .ux-side { top: 101px; max-height: calc(100vh - 112px); }
+@media (max-width: 900px) {
+  .ux > .site-head { position: static; margin-right: 0; }
+  .ux .ux-side { position: static; max-height: none; }
+}

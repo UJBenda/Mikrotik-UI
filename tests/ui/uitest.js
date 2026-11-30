@@ -85,6 +85,10 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const iUp = head().findIndex((h) => h.startsWith("Uptime"));
       await byId["devices-head"].children[iUp].fire("click");
       if (!byId["devices"].children[0].textContent.includes("SW1")) errors.push("zařízení: třídění podle uptime");
+      // řazení podle topologie má přednost; klik na hlavičku ho vypne, aby třídění podle sloupce platilo
+      byId["dev-topo"].checked = true; await byId["dev-topo"].fire("change");
+      await byId["devices-head"].children[iUp].fire("click");
+      if (byId["dev-topo"].checked || !byId["devices-head"].children[iUp].className.includes("sorted")) errors.push("zařízení: klik na sloupec nevypnul řazení podle topologie");
       if (!byId["devices"].children[0].children[iUp].textContent.includes("20 min")) errors.push("zařízení: uptime " + byId["devices"].children[0].children[iUp].textContent);
       await byId["devices-head"].children[iUp].fire("click");
       if (!byId["devices"].children[0].textContent.includes("GW1")) errors.push("zařízení: třídění sestupně");

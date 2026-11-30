@@ -9173,10 +9173,17 @@ function renderDevices() {
   // hlavička s tříděním
   const head = $("devices-head"); head.textContent = "";
   for (const [k, label] of cols) {
-    const th = el("th", null, "sortable" + (devView.sort === k ? " sorted" : ""));
-    th.append(document.createTextNode(label), el("span", devView.sort === k ? (devView.dir > 0 ? " ▲" : " ▼") : "", "sort-ind"));
+    // řazení podle topologie má přednost před sloupcem – klik na hlavičku ho proto vypne, jinak by se nic nestalo
+    const on = devView.sort === k && !devView.topo;
+    const th = el("th", null, "sortable" + (on ? " sorted" : ""));
+    th.append(document.createTextNode(label), el("span", on ? (devView.dir > 0 ? " ▲" : " ▼") : "", "sort-ind"));
     th.title = __("Seřadit");
-    th.addEventListener("click", () => { devView.dir = devView.sort === k ? -devView.dir : 1; devView.sort = k; saveDevView(); renderDevices(); });
+    th.setAttribute("aria-sort", on ? (devView.dir > 0 ? "ascending" : "descending") : "none");
+    th.addEventListener("click", () => {
+      devView.dir = on ? -devView.dir : 1; devView.sort = k;
+      devView.topo = false; $("dev-topo").checked = false;
+      saveDevView(); renderDevices();
+    });
     head.appendChild(th);
   }
   head.appendChild(el("th", ""));
