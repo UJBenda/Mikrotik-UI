@@ -64,6 +64,7 @@ class RosApi:
         self.host, self.port = u.hostname, u.port or 443
         self.fingerprint = fingerprint
         self.timeout = timeout
+        self.user = user
         token = base64.b64encode(f"{user}:{password}".encode()).decode()
         self._auth = f"Basic {token}"
 

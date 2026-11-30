@@ -2033,6 +2033,25 @@ async def device_hardening_fix(request: Request, p: Principal, tid: str) -> Resp
 
 
 @endpoint(READ)
+async def device_changes(request: Request, p: Principal, tid: str) -> Response:
+    """Historie změn konfigurace zařízení: controller, mimo controller, automatika."""
+    from .. import changelog
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    qp = request.query_params
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s", {"d": did}):
+                raise NotFound("zařízení neexistuje")
+            return changelog.listing(tx, did, _int(qp.get("days"), 30, 0, 400), str(qp.get("src") or ""),
+                                     str(qp.get("q") or "")[:100])
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def device_logs(request: Request, p: Principal, tid: str) -> Response:
     """Logy zařízení (syslog) + úroveň a objem dat po dnech."""
     from .. import devlog
@@ -2448,6 +2467,7 @@ def routes() -> list[Route]:
         Route(d + "/modules", device_module, methods=["POST"]),
         Route(d + "/activity", device_activity, methods=["GET"]),
         Route(d + "/logs", device_logs, methods=["GET"]),
+        Route(d + "/changes", device_changes, methods=["GET"]),
         Route(d + "/syslog", device_syslog, methods=["POST"]),
         Route(d + "/flow", device_flow, methods=["POST"]),
         Route(s + "/syslog", site_syslog, methods=["POST"]),

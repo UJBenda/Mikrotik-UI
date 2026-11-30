@@ -731,6 +731,19 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 20p) historie změn konfigurace izolovaná mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM pg_class WHERE relname = 'config_change' AND relrowsecurity AND relforcerowsecurity) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: config_change bez FORCE RLS'; END IF;
+  IF (SELECT count(*) FROM pg_policies WHERE tablename = 'config_change'
+        AND qual LIKE '%mtc_current_tenant()%' AND qual LIKE '%mtc_is_operator()%') <> 1 THEN
+    RAISE EXCEPTION 'FAIL: config_change bez politiky tenanta'; END IF;
+  RAISE NOTICE 'OK 20p historie změn konfigurace izolovaná';
+END $$;
+COMMIT;
+
 -- 21) výjimky zařízení (řízený režim) izolované mezi tenanty
 BEGIN;
 SELECT set_config('app.operator', 'on', true);

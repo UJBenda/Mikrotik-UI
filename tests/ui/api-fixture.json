@@ -3969,6 +3969,13 @@
    "device": "gw",
    "mac": "B0:BE:76:12:34:56"
   },
+  "/api/admin/tenants/061b0f18-cf0a-4a0a-83f8-f5e9d813870c/devices/06813aef-ac70-438a-a7d6-7859862f16ed/changes?days=30&src=&q=": {"items": [
+   {"key": "p7", "at": "2026-11-30T14:52:08+00:00", "source": "controller", "who": "martin@firma.cz", "origin": "controller", "summary": "Port ether7: VLAN 1 → 30", "n": 2, "commands": [{"op": "+", "text": "/interface bridge port set [find interface=ether7] pvid=30"}, {"op": "+", "text": "/interface ethernet poe set ether7 poe-out=auto-on"}], "result": "applied", "backup_id": null},
+   {"key": "c3", "at": "2026-11-30T11:07:00+00:00", "source": "outside", "who": "admin", "origin": "WinBox · 192.168.93.20", "summary": "bridge changed", "n": 1, "commands": [{"op": "-", "text": "/interface bridge set bridge protocol-mode=rstp"}, {"op": "+", "text": "/interface bridge set bridge protocol-mode=mstp"}], "result": null, "backup_id": null}
+  ], "counts": {"all": 2, "controller": 1, "outside": 1, "auto": 0}},
+  "/api/admin/tenants/061b0f18-cf0a-4a0a-83f8-f5e9d813870c/devices/06813aef-ac70-438a-a7d6-7859862f16ed/changes?days=30&src=outside&q=": {"items": [
+   {"key": "c3", "at": "2026-11-30T11:07:00+00:00", "source": "outside", "who": "admin", "origin": "WinBox · 192.168.93.20", "summary": "bridge changed", "n": 1, "commands": [{"op": "-", "text": "/interface bridge set bridge protocol-mode=rstp"}, {"op": "+", "text": "/interface bridge set bridge protocol-mode=mstp"}], "result": null, "backup_id": null}
+  ], "counts": {"all": 2, "controller": 1, "outside": 1, "auto": 0}},
   "/api/admin/tenants/061b0f18-cf0a-4a0a-83f8-f5e9d813870c/devices/06813aef-ac70-438a-a7d6-7859862f16ed/logs?q=&sev=7": {
    "level": "errors",
    "retention_days": 14,

@@ -4180,9 +4180,9 @@ function setBadge(key, n, cls) {
 }
 
 // panel zařízení: Přehled · Porty · Wi-Fi · Diagnostika a logy (ta má vlastní podzáložky)
-const DETAIL_TABS = ["over", "ports", "manage", "wifi", "diag"];
+const DETAIL_TABS = ["over", "ports", "manage", "wifi", "chg", "diag"];
 const DIAG_TABS = ["sec", "vlan", "tools", "logs"];
-const DETAIL_LOADERS = { over: (id) => loadControl(id), manage: (id) => loadControl(id), wifi: (id) => loadDevWifi(id), logs: (id) => loadLogs(id), tools: (id) => loadBw(id) };
+const DETAIL_LOADERS = { over: (id) => loadControl(id), manage: (id) => loadControl(id), wifi: (id) => loadDevWifi(id), chg: (id) => loadChanges(id), logs: (id) => loadLogs(id), tools: (id) => loadBw(id) };
 function showDetailTab(key) {
   if (DIAG_TABS.includes(key)) { prefs.diagTab = key; key = "diag"; }
   if (!DETAIL_TABS.includes(key) || $("dt-" + key).hidden) key = "over";
@@ -8137,6 +8137,82 @@ function renderStp(s) {
   }
   if (!s.bridges.length) { const tr = el("tr"); const td = el("td", __("Žádné bridge (inventura běží každých 5 min)"), "muted"); td.colSpan = 10; tr.appendChild(td); tb.appendChild(tr); }
 }
+
+// --- historie změn konfigurace zařízení (panel zařízení → Změny) -----------------------
+const chgState = { id: null, src: "", q: "", days: 30, open: {}, data: null };
+const CHG_SRC = { controller: __("controller"), outside: __("mimo controller"), auto: __("automatika") };
+const CHG_RESULT = { applied: __("použito"), failed: __("selhalo"), rolled_back: __("vráceno zařízením"), confirming: __("čeká na potvrzení") };
+
+async function loadChanges(id) {
+  if (!id) return;
+  if (chgState.id !== id) { chgState.open = {}; chgState.data = null; }
+  let v;
+  try { v = await api("GET", `/tenants/${tenantId}/devices/${id}/changes?days=${chgState.days}&src=${chgState.src}&q=${encodeURIComponent(chgState.q)}`); }
+  catch (e) { return msg(e.message, true); }
+  if (detailId !== id) return;
+  chgState.id = id; chgState.data = v;
+  renderChanges();
+}
+
+function chgWhen(t) {
+  const d = new Date(t), now = new Date(), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const hm = d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+  const diff = Math.round((day(now) - day(d)) / 86400000);
+  return diff === 0 ? __`dnes ${hm}` : diff === 1 ? __`včera ${hm}` : d.toLocaleDateString(LOCALE, { day: "numeric", month: "numeric" }) + " " + hm;
+}
+
+function renderChanges() {
+  const v = chgState.data, id = chgState.id, c = v.counts;
+  segmented($("chg-src"), [["", __`Vše · ${c.all}`], ["controller", __`Controller · ${c.controller}`], ["outside", __`Mimo controller · ${c.outside}`], ["auto", __`Automatika · ${c.auto}`]],
+            chgState.src, (x) => { chgState.src = x; loadChanges(id); });
+  segmented($("chg-days"), [[7, __("7 dní")], [30, __("30 dní")], [0, __("vše")]], chgState.days, (x) => { chgState.days = x; loadChanges(id); });
+  const box = $("chg-list"); box.textContent = "";
+  for (const it of v.items) {
+    const wrap = el("div", null, "chg-item" + (chgState.open[it.key] ? " open" : ""));
+    const head = el("button", null, "chg-row"); head.type = "button";
+    head.setAttribute("aria-expanded", String(!!chgState.open[it.key]));
+    const who = el("span", null, "chg-who"); who.append(el("b", it.who), el("small", it.origin || "", "muted"));
+    head.append(el("span", chgWhen(it.at), "chg-at muted"), who, el("span", CHG_SRC[it.source] || it.source, "chg-pill " + it.source),
+                el("span", it.summary, "chg-sum"), el("span", it.n ? __`${it.n}× příkaz` : "", "chg-n muted"));
+    head.addEventListener("click", () => { chgState.open[it.key] = !chgState.open[it.key]; renderChanges(); });
+    wrap.appendChild(head);
+    if (chgState.open[it.key]) {
+      const body = el("div", null, "chg-body");
+      const meta = [new Date(it.at).toLocaleString(LOCALE)];
+      if (it.result) meta.push(__`výsledek: ${CHG_RESULT[it.result] || it.result}`);
+      body.appendChild(el("p", meta.join(" · "), "muted small" + (it.result === "failed" || it.result === "rolled_back" ? " sev-warning" : "")));
+      if (it.commands.length) {
+        const code = el("div", null, "chg-code");
+        for (const ln of it.commands) {
+          const row = el("div", null, "chg-ln" + (ln.op === "+" ? " add" : ln.op === "-" ? " del" : ""));
+          row.append(el("span", ln.op === " " ? "" : ln.op, "chg-op"), el("span", ln.text));
+          code.appendChild(row);
+        }
+        body.appendChild(code);
+        const copy = el("button", __("Zkopírovat příkazy"), "small"); copy.type = "button";
+        copy.addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(it.commands.filter((x) => x.op !== "-").map((x) => x.text).join("\n")); msg(__("Příkazy zkopírovány")); }
+          catch (e) { msg(__("Schránka není dostupná"), true); }
+        });
+        body.appendChild(copy);
+      } else if (it.backup_id) {
+        const pre = el("pre", __("Načítám rozdíl proti předchozí záloze…"));
+        body.appendChild(pre);
+        api("GET", `/tenants/${tenantId}/devices/${id}/backups/${it.backup_id}/diff`)
+          .then((r) => { pre.textContent = r.diff || __("Záloha se od předchozí neliší."); })
+          .catch((e) => { pre.textContent = e.message; });
+      }
+      wrap.appendChild(body);
+    }
+    box.appendChild(wrap);
+  }
+  if (!v.items.length) box.appendChild(el("p", chgState.q || chgState.src ? __("Nic neodpovídá filtru.") : __("Zatím žádná zaznamenaná změna."), "muted"));
+}
+let chgTimer = null;
+$("chg-q").addEventListener("input", () => {
+  clearTimeout(chgTimer);
+  chgTimer = setTimeout(() => { chgState.q = $("chg-q").value.trim(); if (detailId) loadChanges(detailId); }, 300);
+});
 
 // --- detail zařízení -----------------------------------------------------------------
 

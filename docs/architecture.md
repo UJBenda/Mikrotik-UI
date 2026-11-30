@@ -2098,3 +2098,25 @@ zařízení na druhé straně jsou za spojem; z tabulek obou konců platí průn
 vnějších (víc zařízení pod sebou) k vnitřním, takže dva spoje za sebou na jednom portu vyjdou za sebou
 a zařízení visí pod tím spojem, za kterým opravdu jsou. Spoj, za kterým podle tabulky nic spravovaného není,
 je list na portu a cizí potomky si nepřivlastní. Bez tabulky zůstává původní umístění podle polohy MAC rádia.
+
+## Historie změn konfigurace (`changelog.py`)
+
+Panel zařízení → **Změny**: kdo, kdy, odkud a jakými příkazy změnil konfiguraci; řádek jde rozkliknout na příkazy.
+Skládá tři zdroje:
+
+- **controller / automatika** – `config_plan` ve stavu použito, selhalo, vráceno, čeká na potvrzení; kdo plán
+  schválil a skript, který se poslal. Plán bez člověka = automatika. Nic se neukládá podruhé.
+- **mimo controller** – `/system/history` zařízení (akce, uživatel, čas, příkazy redo/undo, pokud je verze vrací),
+  čtená při každé inventuře i u sledovaných zařízení. Nové položky podle rostoucího `.id`; ukazatel je v sekci
+  inventury `history_cursor`, samotná historie se do inventury neukládá. Nejvyšší `.id` menší než minule = restart
+  zařízení (historie je jen v paměti) → vše je nové. První čtení bere jen poslední týden. Čas položky se přepočítá
+  podle rozdílu proti `/system/clock` (nezáleží na pásmu ani na špatných hodinách). Položky téhož uživatele do
+  5 minut po sobě tvoří jednu změnu. Tabulka `config_change` (RLS, 400 dní). Odkud změna přišla (WinBox, SSH,
+  adresa) se doplní z `device_log`, pokud zařízení posílá logy (řádky „… changed by winbox:admin@adresa“).
+  Zápis servisním účtem controlleru mimo plán má zdroj `api` a ukazuje se jako controller; v době běhu plánu se
+  skryje (je to tentýž plán).
+- **porovnání záloh** – audit `device.config_changed` bez `by_controller`, když změnu nevysvětluje historie
+  (žádná položka za 26 h před zálohou). Jméno chybí, rozklik ukáže rozdíl záloh.
+
+Hodnoty hesel a klíčů se v příkazech nahrazují `***` před uložením (`changelog.redact`), u skriptů plánů při čtení.
+Vracení změn a náhled s ruční úpravou příkazů (maketa 17) jsou další krok.

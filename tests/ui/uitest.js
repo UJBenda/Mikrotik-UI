@@ -1140,6 +1140,18 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
+      // historie změn: seznam, rozklik na příkazy, filtr podle zdroje
+      await byId["dt-chg"].fire("click"); await tick();
+      const cl = byId["chg-list"];
+      if (byId["dp-chg"].hidden || cl.children.length !== 2 || !cl.textContent.includes("WinBox · 192.168.93.20") || !cl.textContent.includes("mimo controller"))
+        errors.push("změny: seznam " + cl.children.length + " " + cl.textContent.slice(0, 120));
+      if (!byId["chg-src"].textContent.includes("Mimo controller · 1")) errors.push("změny: počty ve filtru " + byId["chg-src"].textContent);
+      await cl.children[1].children[0].fire("click"); await tick();
+      if (!byId["chg-list"].textContent.includes("protocol-mode=mstp") || !find(byId["chg-list"], (n) => n.className === "chg-ln del"))
+        errors.push("změny: rozklik neukázal příkazy");
+      await byId["chg-src"].children[2].fire("click"); await tick();
+      if (byId["chg-list"].children.length !== 1 || !requests.some((r) => r.includes("/changes?days=30&src=outside")))
+        errors.push("změny: filtr mimo controller");
       await byId["dt-diag"].fire("click"); await tick();
       if (byId["dp-diag"].hidden || byId["dp-sec"].hidden) errors.push("diagnostika: výchozí podzáložka");
       await byId["dt-logs"].fire("click"); await tick();

@@ -871,6 +871,7 @@
         <button id="dt-ports" type="button">Porty</button>
         <button id="dt-manage" type="button">Řízení</button>
         <button id="dt-wifi" type="button">Wi-Fi</button>
+        <button id="dt-chg" type="button">Změny</button>
         <button id="dt-diag" type="button">Diagnostika a logy</button>
       </div>
       <div id="dp-over" class="dpane">
@@ -989,6 +990,15 @@
         <div class="traffic-bar"><div id="d-ph-range"></div><select id="d-ph-port" aria-label="Port"></select></div>
         <div id="d-ph"></div>
       </details>
+      </div>
+      <div id="dp-chg" class="dpane" hidden>
+        <div class="chg-bar">
+          <span id="chg-src" class="seg"></span>
+          <input id="chg-q" placeholder="Hledat v příkazech…" size="16" aria-label="Hledat v příkazech">
+          <span id="chg-days" class="seg"></span>
+        </div>
+        <div id="chg-list" class="chg-list"></div>
+        <p class="muted small">Změny z controlleru se zapisují přesně. Změny mimo controller se čtou z historie zařízení při každé inventuře – stejně i u sledovaných zařízení. Odkud změna přišla, je vidět jen u zařízení, která posílají logy. Když se zařízení restartuje dřív, než controller historii přečte, pozná se změna jen porovnáním záloh a jméno chybí.</p>
       </div>
       <div id="dp-wifi" class="dpane" hidden>
         <div id="d-wifi"></div>

@@ -273,6 +273,14 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
     except RosApiError as e:
         if e.status in (401, 403):
             raise
+    # Historie změn (/system/history): kdo a kdy co změnil. Je jen v paměti zařízení a restartem se maže, proto se
+    # čte pokaždé. Do inventury se neukládá – při uložení z ní vzniknou záznamy změn (changelog.record).
+    _fetch(api, data, [], "history", "GET", "/system/history", params={".proplist": ".id,action,by,time,redo,undo"})
+    if isinstance(data.get("history"), list):
+        me = getattr(api, "user", None)
+        data["history"] = {"rows": data["history"], "api_user": me if isinstance(me, str) else None}
+    else:
+        data.pop("history", None)
     stp = [str(b["name"]) for b in data.get("bridges") or []
            if isinstance(b, dict) and b.get("name") and b.get("protocol-mode") not in (None, "", "none")
            and b.get("disabled") != "true"]
@@ -382,6 +390,14 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
             old = tx.fetchone("SELECT inventory_error FROM device WHERE id = %(d)s", {"d": str(device_id)})
             keep = [e for e in str((old or {}).get("inventory_error") or "").split("; ") if e.split(":", 1)[0] in SLOW]
             errors = list(errors) + [e for e in keep if e not in errors]
+        if "history" in data:
+            from . import changelog
+
+            data = dict(data)
+            hist = data.pop("history")
+            data["history_cursor"] = changelog.record(
+                tx, tenant_id, device_id, hist.get("rows"), data.get("clock"),
+                load(tx, device_id, ["history_cursor"]).get("history_cursor"), time.time(), hist.get("api_user"))
         if "stp_bridges" in data:
             # změny topologie STP: přírůstek počítadla proti předchozí inventuře
             data = dict(data, stp_health=stp.health(load(tx, device_id, ["stp_health"]).get("stp_health"), data, time.time()))

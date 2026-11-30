@@ -2143,3 +2143,33 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 /* mapa: zařízení, jehož zapojení mapa jen drží z paměti (neposlal sousedy / čeká se na potvrzení změny) */
 .node.uncertain rect.card { stroke-dasharray: 5 4; }
 #topo .link.extra.pending { stroke: var(--warn); stroke-width: 2; stroke-dasharray: 6 4; }
+
+/* historie změn konfigurace u zařízení */
+.chg-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 4px 0 10px; }
+.chg-bar input { flex: 1; min-width: 120px; }
+.chg-list { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 8px; }
+.chg-list > p { margin: 10px 12px; }
+.chg-item + .chg-item { border-top: 1px solid var(--line); }
+.chg-item.open { background: var(--accent-weak); }
+.chg-row { display: grid; grid-template-columns: 78px minmax(90px, 130px) auto minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%;
+  padding: 7px 10px; border: 0; border-radius: 0; background: none; color: var(--text); text-align: left; font-size: 12.5px; cursor: pointer; }
+.chg-row:hover { background: var(--hover); }
+.chg-who { display: flex; flex-direction: column; min-width: 0; }
+.chg-who b, .chg-who small, .chg-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chg-who small { font-size: 11px; }
+.chg-at, .chg-n { font-size: 11.5px; white-space: nowrap; }
+.chg-pill { padding: 1px 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.chg-pill.controller { background: var(--accent-weak); color: var(--accent); }
+.chg-pill.outside { background: var(--warn-weak); color: var(--warn); }
+.chg-pill.auto { background: var(--hover); color: var(--muted); }
+.chg-item.open .chg-sum { white-space: normal; }
+.chg-body { padding: 0 10px 10px; }
+.chg-body p { margin: 0 0 6px; }
+.chg-code { border: 1px solid var(--line); border-radius: 6px; background: var(--card); padding: 4px 0; margin-bottom: 8px;
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.6; overflow: hidden; }
+.chg-ln { display: flex; padding: 0 8px; white-space: pre-wrap; word-break: break-all; }
+.chg-ln.add { background: var(--ok-weak); }
+.chg-ln.del { background: var(--bad-weak); }
+.chg-op { flex: none; width: 14px; font-weight: 700; }
+.chg-ln.add .chg-op { color: var(--ok); }
+.chg-ln.del .chg-op { color: var(--bad); }
