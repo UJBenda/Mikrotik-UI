@@ -517,6 +517,27 @@ async def site_auto_adopt(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_polling(request: Request, p: Principal, tid: str) -> Response:
+    """Intervaly čtení lokality a zátěž zařízení čtením. PUT {"traffic_s", "inventory_min"}."""
+    from .. import polling
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    if request.method == "PUT":
+        if not p.can(tid, MANAGE):
+            return _err(403, "nedostatečná oprávnění")
+        data = await _json(request)
+        return json_response(await run_in_threadpool(polling.set_site, st.db, tid, sid, data.get("traffic_s"),
+                                                     data.get("inventory_min"), p.user_id, client_ip(request)))
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return polling.site_view(tx, sid)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def sites(request: Request, p: Principal, tid: str) -> Response:
     st = get_state(request)
     if request.method == "POST":
@@ -804,6 +825,7 @@ def routes() -> list[Route]:
         Route("/api/admin/tenants", tenants, methods=["GET", "POST"]),
         Route(t + "/sites", sites, methods=["GET", "POST"]),
         Route(t + "/sites/{site_id}/auto-adopt", site_auto_adopt, methods=["PUT"]),
+        Route(t + "/sites/{site_id}/polling", site_polling, methods=["GET", "PUT"]),
         Route(t + "/adoption-tokens", adoption_tokens, methods=["POST"]),
         Route(t + "/devices", devices, methods=["GET"]),
         Route(t + "/devices/{device_id}/adopt", adopt_decide, methods=["POST"]),

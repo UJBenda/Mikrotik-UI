@@ -801,6 +801,10 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     }
     {
       // nastavení → zabezpečení: skóre lokality, oblasti, nálezy zařízení, filtr závažnosti a oprava jedním klikem
+      await byId["poll-btn"].fire("click"); await tlTick(); await tlTick();
+      const pb = byId["poll-body"].textContent;
+      if (!pb.includes("KR-TELE-SW") || !pb.includes("zpomaleno: procesor zařízení je na 97 %") || !pb.includes("216 čtení za hodinu") || !pb.includes("140 ms"))
+        errors.push("čtení dat: přehled zátěže " + pb.slice(0, 200));
       await byId["setsec-btn"].fire("click"); await tlTick(); await tlTick();
       const sb = byId["setsec-body"], all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const txt = () => byId["setsec-body"].textContent;

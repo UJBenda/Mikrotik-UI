@@ -362,6 +362,18 @@ def interface_samples(data: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def insert_samples(tx: Any, tenant_id: Any, device_id: Any, samples: list[dict[str, Any]]) -> None:
+    """Vzorky počítadel rozhraní – z inventury i ze samostatného čtení provozu (polling.store_traffic)."""
+    for smp in samples:
+        tx.execute(
+            """INSERT INTO interface_sample (tenant_id, device_id, name, running, rx_bytes, tx_bytes,
+                   rx_errors, tx_errors, rx_drops, tx_drops, link_downs)
+               VALUES (%(t)s, %(d)s, %(name)s, %(running)s, %(rx_bytes)s, %(tx_bytes)s,
+                   %(rx_errors)s, %(tx_errors)s, %(rx_drops)s, %(tx_drops)s, %(link_downs)s)""",
+            dict(smp, t=str(tenant_id), d=str(device_id)),
+        )
+
+
 def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], errors: list[str], full: bool = True) -> None:
     """Uloží inventuru. Částečná (`full=False`) přepíše jen sekce, které přinesla; chyby pomalých sekcí z poslední
     plné inventury přitom zůstávají zapsané."""
@@ -419,14 +431,7 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
                 {"t": str(tenant_id), "d": str(device_id), "s": section,
                  "v": value if isinstance(value, (dict, list)) else {"value": value}},
             )
-        for smp in interface_samples(data):
-            tx.execute(
-                """INSERT INTO interface_sample (tenant_id, device_id, name, running, rx_bytes, tx_bytes,
-                       rx_errors, tx_errors, rx_drops, tx_drops, link_downs)
-                   VALUES (%(t)s, %(d)s, %(name)s, %(running)s, %(rx_bytes)s, %(tx_bytes)s,
-                       %(rx_errors)s, %(tx_errors)s, %(rx_drops)s, %(tx_drops)s, %(link_downs)s)""",
-                dict(smp, t=str(tenant_id), d=str(device_id)),
-            )
+        insert_samples(tx, tenant_id, device_id, interface_samples(data))
         if "wifi_clients" in data or "wireless_clients" in data:
             # vzorky klientů pro Wi-Fi časovou osu (AP, signál, rychlost)
             from .wifidiag import record_samples

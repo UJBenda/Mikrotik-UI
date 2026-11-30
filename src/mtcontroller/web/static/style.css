@@ -2173,3 +2173,11 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .chg-op { flex: none; width: 14px; font-weight: 700; }
 .chg-ln.add .chg-op { color: var(--ok); }
 .chg-ln.del .chg-op { color: var(--bad); }
+
+/* Nastavení → Čtení dat */
+.poll-row { display: flex; align-items: center; gap: 12px; padding: 6px 10px; max-width: 620px; }
+.poll-lab { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 13px; }
+.poll-lab small { font-size: 12px; }
+.poll-row select { width: 110px; }
+.poll-acts { display: flex; align-items: center; gap: 12px; padding: 8px 10px 4px; }
+.so-t td.warn { color: var(--warn); } .so-t td.bad { color: var(--bad); }

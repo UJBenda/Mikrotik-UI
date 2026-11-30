@@ -2153,3 +2153,16 @@ Přehled lokality: **Nejvytíženější AP** počítá jen provoz rádiových r
 `combo*`) – AP se switchem je tak v obou žebříčcích každou částí provozu zvlášť. Počítadla portů se čtou při každé
 inventuře (5 min) a skládají do hodinových průměrů (`interface_hourly`), ze kterých žebříčky počítají.
 Nález `ingress_filtering_off` je u portu `admit-only-untagged-and-priority-tagged` jen poznámka.
+
+## Intervaly čtení a hlídání zátěže (`polling.py`)
+
+Nastavení → Čtení dat, po lokalitách: interval **provozu portů** (`site.poll_traffic_s`: 30 s až 10 min) a **inventury**
+(`site.poll_inventory_min`: 2 až 30 min). Výchozí je 5 minut pro obojí – provoz se pak čte s inventurou a žádný
+dotaz navíc nevzniká. Kde je interval provozu kratší, čte ho worker samostatně (`poll_traffic`): jeden dotaz na
+`/interface` jen s počítadly, vzorky jdou do `interface_sample` jako z inventury, takže grafy a hodinové průměry
+berou jemnější data bez dalších změn. Worker na to kontroluje každých 5 s, co je na řadě.
+
+Zátěž: u zařízení se ukládá doba posledního čtení provozu a běžné inventury (`traffic_ms`, `inventory_ms`) a ukazuje
+se spolu se zatížením procesoru z ohlášení. Zařízení s procesorem od 90 % nebo se čtením delším než čtvrtina
+intervalu se z častějšího čtení na 15 minut samo vyřadí (`traffic_slow_until`, důvod v `traffic_slow_why`) a čte se
+dál jen s inventurou; změna nastavení vyřazení ruší. Nepovedené čtení se opakuje až po celém intervalu.

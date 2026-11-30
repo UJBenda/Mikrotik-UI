@@ -2612,7 +2612,7 @@ const SUBTABS = {
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
   ports: [["ports", null, null, () => loadPortMap()]],
-  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["fw", "setfw-btn", "setfw-wrap", () => loadSetFirewall()], ["sec", "setsec-btn", "setsec-wrap", () => loadSetSecurity()],
+  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["fw", "setfw-btn", "setfw-wrap", () => loadSetFirewall()], ["sec", "setsec-btn", "setsec-wrap", () => loadSetSecurity()], ["poll", "poll-btn", "poll-wrap", () => loadPolling()],
              ["net", "net-btn", "net-wrap", () => loadNetworks()], ["wifi", "wifi-btn", "wifiset-wrap", () => { loadIntent(); loadWifi(); }],
              ["prof", "prof-btn", "prof-wrap", () => loadProfiles()],
              ["devbk", "devbk-btn", "devbk-wrap", () => loadDevBackups()],
@@ -2850,7 +2850,7 @@ const SET_ICON = {
   "setov-btn": "M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z",
   "wifi-btn": NAV_ICON.links, "net-btn": "M6 2h4v3H6zM8 5v3M3 13v-3h10v3M8 8v2", "prof-btn": NAV_ICON.ports,
   "inet-btn": "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12",
-  "devbk-btn": NAV_ICON.backups, "sys-btn": NAV_ICON.system,
+  "devbk-btn": NAV_ICON.backups, "poll-btn": "M8 2.2a5.8 5.8 0 1 0 5.8 5.8M8 4.6V8l2.3 1.5M11.6 2.2h2.2v2.2", "sys-btn": NAV_ICON.system,
   "setfw-btn": "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
   "setsec-btn": "M8 1.8 13 3.6v4c0 3-2.1 5.3-5 6.6-2.9-1.3-5-3.6-5-6.6v-4zM5.8 8l1.6 1.6 2.9-3.2",
 };
@@ -8144,6 +8144,65 @@ function renderStp(s) {
     tb.appendChild(tr);
   }
   if (!s.bridges.length) { const tr = el("tr"); const td = el("td", __("Žádné bridge (inventura běží každých 5 min)"), "muted"); td.colSpan = 10; tr.appendChild(td); tb.appendChild(tr); }
+}
+
+// --- Nastavení → Čtení dat: intervaly čtení provozu a inventury, zátěž zařízení ---------
+let pollData = null;
+async function loadPolling() {
+  if (!tenantId || !siteId()) return;
+  const site = siteId(), box = $("poll-body");
+  let d = null, err = null;
+  try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/polling`); } catch (e) { err = e.message; }
+  if (site !== siteId()) return;
+  pollData = d;
+  if (!d) { box.textContent = ""; box.appendChild(el("p", err || __("Nastavení se nepodařilo načíst."), "muted wl-note")); return; }
+  renderPolling();
+}
+function pollEvery(s) { return s < 60 ? __`${s} s` : __`${s / 60} min`; }
+function renderPolling() {
+  const d = pollData, box = $("poll-body"); box.textContent = "";
+  const form = el("div", null, "so-block");
+  form.appendChild(el("div", __("Jak často controller čte data ze zařízení"), "so-h"));
+  const pick = (label, hint, choices, value, fmt) => {
+    const row = el("label", null, "poll-row"), sel = el("select");
+    for (const c of choices) { const o = el("option", fmt(c)); o.value = String(c); o.selected = c === value; sel.appendChild(o); }
+    const t = el("span", null, "poll-lab"); t.append(el("b", label), el("small", hint, "muted"));
+    row.append(t, sel); form.appendChild(row);
+    return sel;
+  };
+  const tr = pick(__("Provoz portů"), __("počítadla rozhraní – grafy provozu a žebříčky v přehledu"), d.traffic_choices, d.traffic_s, pollEvery);
+  const inv = pick(__("Inventura"), __("všechno ostatní – porty, klienti, sousedé, STP, změny"), d.inventory_choices, d.inventory_min, (m) => pollEvery(m * 60));
+  const save = el("button", __("Uložit"), "primary"); save.type = "button";
+  save.addEventListener("click", async () => {
+    try {
+      pollData = await api("PUT", `/tenants/${tenantId}/sites/${siteId()}/polling`, { traffic_s: Number(tr.value), inventory_min: Number(inv.value) });
+      msg(__("Intervaly čtení uloženy")); renderPolling();
+    } catch (e) { msg(e.message, true); }
+  });
+  const acts = el("div", null, "poll-acts"); acts.append(save, el("span", __`teď asi ${d.reads_per_hour} čtení za hodinu na celou lokalitu`, "muted small"));
+  form.appendChild(acts);
+  form.appendChild(el("p", d.separate
+    ? __("Provoz se čte samostatným lehkým dotazem. Zařízení, které je vytížené nebo odpovídá pomalu, controller z častějšího čtení na čtvrt hodiny sám vyřadí a čte ho dál jen s inventurou.")
+    : __("Provoz se čte spolu s inventurou – žádný dotaz navíc. Samostatně se začne číst, když mu nastavíš kratší interval než inventuře."), "muted"));
+  box.appendChild(form);
+
+  const load = el("div", null, "so-block");
+  load.appendChild(el("div", __("Zátěž zařízení čtením"), "so-h"));
+  const t = el("table", null, "so-t"), hd = el("tr");
+  for (const h of [__("Zařízení"), __("Procesor"), __("Čtení provozu"), __("Inventura"), __("Stav")]) hd.appendChild(el("th", h));
+  t.appendChild(hd);
+  const ms = (v) => v == null ? "–" : v < 1000 ? __`${v} ms` : __`${(v / 1000).toFixed(1)} s`;
+  for (const x of d.devices) {
+    const r = el("tr");
+    r.append(el("td", x.name), el("td", x.cpu == null ? "–" : x.cpu + " %", x.cpu >= 90 ? "bad" : x.cpu >= 70 ? "warn" : ""),
+             el("td", ms(x.traffic_ms)), el("td", ms(x.inventory_ms), x.inventory_ms > 20000 ? "warn" : ""),
+             el("td", x.slowed ? __`zpomaleno: ${x.why}` : __("v pořádku"), x.slowed ? "warn" : "muted"));
+    t.appendChild(r);
+  }
+  load.appendChild(t);
+  if (!d.devices.length) load.appendChild(el("p", __("V lokalitě není žádné adoptované zařízení."), "muted"));
+  load.appendChild(el("p", __("Procesor je z posledního ohlášení zařízení. Doba čtení říká, jak dlouho zařízení odpovídalo – když roste, zařízení nestíhá a interval je na něj krátký."), "muted"));
+  box.appendChild(load);
 }
 
 // --- historie změn konfigurace zařízení (panel zařízení → Změny) -----------------------

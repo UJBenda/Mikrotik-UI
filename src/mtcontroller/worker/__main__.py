@@ -130,14 +130,48 @@ def _due(db: Database, box: SecretBox, where: str, limit: int) -> list[tuple[dic
         return [(d, device_api(tx, box, d)) for d in devs]
 
 
+def poll_traffic(db: Database, box: SecretBox, limit: int = 200) -> int:
+    """Samostatné čtení provozu portů tam, kde má lokalita kratší interval provozu než inventury (polling.py).
+    Jeden lehký dotaz na počítadla rozhraní; vytížené nebo pomalé zařízení se z častějšího čtení samo vyřadí."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .. import polling
+
+    due = _due(db, box, polling.DUE, limit)
+
+    def one(item) -> bool:
+        d, api = item
+        try:
+            t0 = time.monotonic()
+            rows = api.request("GET", "/interface", params={".proplist": polling.TRAFFIC_PROPLIST})
+            why = polling.store_traffic(db, d["tenant_id"], d["id"], rows, round((time.monotonic() - t0) * 1000))
+            if why:
+                log.info("čtení provozu %s zpomaleno: %s", d["serial"], why)
+            return True
+        except Exception as e:
+            log.info("čtení provozu %s selhalo: %s", d["serial"], e)
+            try:
+                polling.store_traffic_error(db, d["tenant_id"], d["id"])
+            except Exception:
+                log.exception("zápis chyby čtení provozu selhal")
+            return False
+
+    if not due:
+        return 0
+    with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
+        return sum(pool.map(one, due))
+
+
 def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool = False, settings=None) -> int:
     """urgent = jen zařízení, kterým se právě změnila konfigurace (inventory_at NULL po ack)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from .. import inventory
+    from .. import inventory, polling
 
+    # interval inventury je nastavení lokality (výchozí INVENTORY_EVERY_MIN); zařízení bez lokality výchozí
     where = ("inventory_at IS NULL" if urgent else
-             f"inventory_at IS NULL OR inventory_at < now() - interval '{INVENTORY_EVERY_MIN} minutes'")
+             f"""inventory_at IS NULL OR inventory_at < now() - make_interval(mins => coalesce(
+                     (SELECT s.poll_inventory_min FROM site s WHERE s.id = device.site_id), {INVENTORY_EVERY_MIN}))""")
     due = _due(db, box, where, limit)
 
     def one(item) -> bool:
@@ -145,12 +179,16 @@ def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool 
         try:
             # plná inventura jednou za hodinu a hned po změně konfigurace (inventory_at NULL); jinak jen rychlé sekce
             full = bool(d["full_inventory"])
+            t0 = time.monotonic()
             data, errors = inventory.collect(api, full=full)
+            took = round((time.monotonic() - t0) * 1000)
             if settings is not None:
                 from .. import pkgmirror
 
                 pkgmirror.fill_update(db, settings, d["id"], data)  # izolované: dostupná verze od controlleru
             inventory.store(db, d["tenant_id"], d["id"], data, errors, full=full)
+            if not full:                                 # doba běžné inventury; hodinová plná by obraz zkreslila
+                polling.note_inventory(db, d["tenant_id"], d["id"], took)
             return True
         except Exception as e:  # zařízení nedostupné, pin nesedí apod.
             log.info("inventura %s selhala: %s", d["serial"], e)
@@ -265,6 +303,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                            ("requeue", lambda: requeue_stale(db)),
                            ("verify", lambda: verify_provisioning(db, box)),
                            ("inventory", lambda: poll_inventory(db, box, settings=settings)),
+                           ("traffic", lambda: poll_traffic(db, box)),
                            ("backup", lambda: run_backups(db, box, keep_default=settings.backup.keep)),
                            ("updates", lambda: check_updates(db, box)),
                            ("autoupdate", lambda: autoupdate.run(db)),
@@ -337,6 +376,10 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                 poll_inventory(db, box, limit=20, urgent=True, settings=settings)
             except Exception:
                 log.exception("rychlá inventura selhala")
+            try:
+                poll_traffic(db, box)
+            except Exception:
+                log.exception("čtení provozu selhalo")
     log.info("worker zastaven")
 
 
