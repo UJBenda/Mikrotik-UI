@@ -744,6 +744,19 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 20q) skupiny izolované mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM pg_class WHERE relname IN ('grp', 'grp_member') AND relrowsecurity AND relforcerowsecurity) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: grp / grp_member bez FORCE RLS'; END IF;
+  IF (SELECT count(*) FROM pg_policies WHERE tablename IN ('grp', 'grp_member')
+        AND qual LIKE '%mtc_current_tenant()%' AND qual LIKE '%mtc_is_operator()%') <> 2 THEN
+    RAISE EXCEPTION 'FAIL: grp / grp_member bez politiky tenanta'; END IF;
+  RAISE NOTICE 'OK 20q skupiny izolované';
+END $$;
+COMMIT;
+
 -- 21) výjimky zařízení (řízený režim) izolované mezi tenanty
 BEGIN;
 SELECT set_config('app.operator', 'on', true);

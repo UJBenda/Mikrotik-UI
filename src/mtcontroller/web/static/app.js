@@ -557,6 +557,7 @@ function alertReactions(a) {
     port_flapping: [__("Port často padá – zkontroluj kabel a protějšek."), []],
     port_errors: [__("Chyby na portu – kabel, konektor nebo duplex."), []],
     port_half_duplex: [__("Port jede v half-duplexu – zkontroluj autonegociaci."), []],
+    group_client_offline: [__("Klient z hlídané skupiny se přestal ozývat. Zkontroluj napájení a kabel, port je uvedený v hlášení. Hlídání skupiny vypneš v Zařízení nebo Klienti → Skupiny…"), [actBtn(__("Klienti"), () => showView("clients"), "small")]],
     vlan_conflict: [__("Nastavení VLAN na zařízení si odporuje: pvid portu a tabulka VLAN na bridge musí říkat totéž. Oprav jedno z nich – buď pvid portu, nebo řádek v /interface bridge vlan. Controller to hlásí i u sledovaných zařízení, sám nic nemění."), []],
     link_down: [__("Bezdrátový spoj je dole – zkontroluj napájení a směrování protistrany."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
     link_degraded: [__("Bezdrátový spoj je horší než obvykle – na kartě spoje je vidět, co a kdy se změnilo."), [actBtn(__("Spoje"), () => openSub("links", "links"), "small")]],
@@ -1237,7 +1238,7 @@ const ALERT_KIND = {
   offline: __("Zařízení offline"), tunnel_down: __("Tunel nespojen"), rest_unreachable: __("REST nedostupné"), rest_pin_mismatch: __("Nesouhlasí certifikát REST"),
   wifi_package: __("Wi-Fi ovladač"), package_version: __("Verze balíčků"), cpu_high: __("Vytížení CPU"), memory_high: __("Obsazená paměť"),
   backup_stale: __("Stará záloha"), ros_issue: __("Známá chyba RouterOS"), port_flapping: __("Kmitající port"), port_errors: __("Chyby na portu"),
-  port_half_duplex: __("Poloviční duplex"), vlan_conflict: __("Rozpor v nastavení VLAN"), port_loop: __("Smyčka na portu"), cert_changed: __("Změna certifikátu"), config_drift: __("Změna konfigurace mimo controller"),
+  port_half_duplex: __("Poloviční duplex"), vlan_conflict: __("Rozpor v nastavení VLAN"), group_client_offline: __("Klient ze skupiny se neozývá"), port_loop: __("Smyčka na portu"), cert_changed: __("Změna certifikátu"), config_drift: __("Změna konfigurace mimo controller"),
   change_rolled_back: __("Změna vrácena"), change_unconfirmed: __("Nepotvrzená změna"), dhcp_pool_full: __("Plný DHCP rozsah"), security_exposed: __("Bezpečnostní nález"),
   ext_down: __("Cizí zařízení neodpovídá"), ext_link_down: __("Cizí spoj je dole"), ext_signal: __("Signál pod očekávaným"), ext_channel: __("Spoje na stejném kanálu"),
   ext_firmware: __("Různý firmware na spoji"), ext_memory: __("Málo paměti v cizím zařízení"), ext_value: __("Hodnota mimo meze"),
@@ -1378,7 +1379,7 @@ async function loadClients() {
   if (clView.site !== siteId()) { clView.site = siteId(); clView.timeline = null; clView.at = null; }
   try {
     const q = clView.at ? `?at=${encodeURIComponent(clView.at)}` : $("clients-history").checked ? "?history=1" : "";
-    clientsCache = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/clients${q}`);
+    [clientsCache] = await Promise.all([api("GET", `/tenants/${tenantId}/sites/${siteId()}/clients${q}`), loadGroups()]);
     clFilterOptions();
     renderClients();
   } catch (e) { msg(e.message, true); }
@@ -1460,12 +1461,23 @@ for (const k of ["all", "wifi", "wired"]) {
 }
 
 // filtry klientů v levém panelu: kam je klient připojený, Wi-Fi síť, VLAN, výrobce (s počty)
+// skupiny (štítky): stav a pomocné funkce; zbytek v bloku „skupiny“ níž
+let groupsCache = [];
+async function loadGroups() {
+  try { groupsCache = await api("GET", `/tenants/${tenantId}/groups`); } catch (_e) { groupsCache = []; }
+}
+const grpVisible = () => groupsCache.filter((g) => !g.site_id || g.site_id === siteId());
+const grpKey = (kind) => kind === "device" ? "devices" : "clients";
+const grpOf = (kind, ref) => grpVisible().filter((g) => g[grpKey(kind)].includes(ref));
+const grpFacet = (kind, ref) => { if (!grpVisible().length) return null; const g = grpOf(kind, ref); return g.length ? g.map((x) => x.id) : "none"; };
+const grpFacetName = (v) => v === "none" ? __("bez skupiny") : (groupsCache.find((g) => g.id === v) || {}).name || v;
 const CL_FACETS = [
   ["state", __("Stav"), (c) => c.online === false ? "off" : "on", (v) => v === "on" ? __("Online") : __("Offline")],
   ["dev", __("Připojeno k"), (c) => c.device || null],
   ["ssid", __("Wi-Fi síť"), (c) => (c.wifi ? c.wifi.ssid : c.ssid) || null],
   ["vlan", __("Síť (VLAN)"), (c) => c.vlan ? String(c.vlan) : null, (v) => "VLAN " + v],
-  ["vendor", __("Výrobce"), (c) => c.vendor || null]];
+  ["vendor", __("Výrobce"), (c) => c.vendor || null],
+  ["grp", __("Skupina"), (c) => grpFacet("client", c.mac), grpFacetName]];
 clView.f = {};
 const clKindOk = (c) => clView.kind === "all" || (clView.kind === "wifi") === clIsWifi(c);
 function clFilterOptions() {
@@ -1574,6 +1586,7 @@ function renderClients() {
     if (isNew(c)) name.appendChild(el("span", __(" nový"), "badge"));
     if (c.label && c.hostname && c.label !== c.hostname) name.appendChild(el("div", c.hostname, "muted small"));
     if (c.note) name.appendChild(el("div", c.note, "muted small"));
+    const gch = grpChips("client", c.mac); if (gch) name.appendChild(gch);
     // připojení: Wi-Fi = AP a síť, kabel = switch a port
     const conn = el("td");
     const wifi = clIsWifi(c);
@@ -1615,6 +1628,7 @@ function openClient(c) {
   $("cl-avatar").textContent = ""; $("cl-avatar").appendChild(clientAvatar(c, "big"));
   $("cl-label").value = c.label || ""; $("cl-label").placeholder = c.hostname || __("např. Tiskárna 2. patro");
   $("cl-note").value = c.note || "";
+  grpPicker($("cl-groups"), "client", c.mac, () => renderClients());
   $("cl-addr").textContent = [c.ip ? `IP ${c.ip}` : __("IP zatím neznámá"), c.vlan ? `VLAN ${c.vlan}` : "",
     c.device ? `${c.device}${c.port ? " · " + c.port : ""}` : ""].filter(Boolean).join(" · ");
   $("cl-logo-vendor").hidden = !c.vendor_key;
@@ -8146,6 +8160,109 @@ function renderStp(s) {
   if (!s.bridges.length) { const tr = el("tr"); const td = el("td", __("Žádné bridge (inventura běží každých 5 min)"), "muted"); td.colSpan = 10; tr.appendChild(td); tb.appendChild(tr); }
 }
 
+// --- skupiny (štítky) zařízení a klientů -------------------------------------------------
+// Skupina patří celému zákazníkovi (site_id null) nebo jedné lokalitě; v lokalitě se nabízí obě.
+// (stav a pomocné funkce skupin jsou výš u filtrů klientů – filtry je potřebují při načtení skriptu)
+function grpPut(g) { const i = groupsCache.findIndex((x) => x.id === g.id); if (i >= 0) groupsCache[i] = g; else groupsCache.push(g); groupsCache.sort((a, b) => a.name.localeCompare(b.name, LOCALE)); }
+function grpChip(g, onRemove) {
+  const c = el("span", null, "grp-chip " + g.color); c.appendChild(el("span", g.name));
+  if (g.watch) c.title = __("hlídaná skupina");
+  if (onRemove) {
+    const x = el("button", "×", "grp-x"); x.type = "button"; x.title = __`Odebrat ze skupiny ${g.name}`; x.setAttribute("aria-label", x.title);
+    x.addEventListener("click", (ev) => { ev.stopPropagation && ev.stopPropagation(); onRemove(); });
+    c.appendChild(x);
+  }
+  return c;
+}
+// štítky do řádku seznamu (jen čtení)
+function grpChips(kind, ref) {
+  const gs = grpOf(kind, ref); if (!gs.length) return null;
+  const box = el("div", null, "grp-chips"); for (const g of gs) box.appendChild(grpChip(g));
+  return box;
+}
+// Pole se štítky a našeptávačem: existující skupiny, a když žádná nesedí, založení nové rovnou odsud.
+function grpPicker(box, kind, ref, onChange) {
+  box.textContent = "";
+  const edit = canOperate(), mine = grpOf(kind, ref), me = [{ kind, ref }];
+  const done = () => { grpPicker(box, kind, ref, onChange); if (onChange) onChange(); };
+  const call = async (fn) => { try { grpPut(await fn()); done(); } catch (e) { msg(e.message, true); } };
+  for (const g of mine)
+    box.appendChild(grpChip(g, edit ? () => call(() => api("PUT", `/tenants/${tenantId}/groups/${g.id}/members`, { remove: me })) : null));
+  if (!edit) { if (!mine.length) box.appendChild(el("span", "–", "muted")); return; }
+  const wrap = el("span", null, "grp-in"), inp = el("input"), drop = el("div", null, "grp-drop");
+  inp.type = "text"; inp.maxLength = 40; inp.placeholder = __("Přidat do skupiny…"); inp.setAttribute("aria-label", inp.placeholder); inp.autocomplete = "off";
+  drop.hidden = true; wrap.append(inp, drop); box.appendChild(wrap);
+  let first = null;
+  const fill = () => {
+    const q = inp.value.trim(), ql = q.toLowerCase(); drop.textContent = ""; first = null;
+    const opt = (node, act) => {
+      const b = el("button", null, "grp-opt"); b.type = "button"; b.appendChild(node);
+      b.addEventListener("mousedown", (ev) => { ev.preventDefault && ev.preventDefault(); act(); });
+      drop.appendChild(b); if (!first) first = act;
+    };
+    const rest = grpVisible().filter((g) => !mine.includes(g) && (!ql || g.name.toLowerCase().includes(ql)));
+    for (const g of rest.slice(0, 8)) {
+      const row = el("span", null, "grp-optrow");
+      row.append(grpChip(g), el("small", __`${g.clients.length} klientů · ${g.devices.length} zařízení` + (g.site_id ? " · " + __("jen tato lokalita") : ""), "muted"));
+      opt(row, () => call(() => api("PUT", `/tenants/${tenantId}/groups/${g.id}/members`, { add: me })));
+    }
+    if (q && !grpVisible().some((g) => g.name.toLowerCase() === ql)) {
+      const mk = (site) => call(() => api("POST", `/tenants/${tenantId}/groups`, { name: q, site_id: site, members: me }));
+      opt(el("b", __`+ Vytvořit skupinu „${q}“ pro celého zákazníka`), () => mk(null));
+      if (siteId()) opt(el("b", __`+ Vytvořit skupinu „${q}“ jen pro tuto lokalitu`), () => mk(siteId()));
+    }
+    if (!drop.children.length) drop.appendChild(el("p", __("Žádná další skupina – začni psát jméno nové."), "muted small"));
+    drop.hidden = false;
+  };
+  inp.addEventListener("focus", fill);
+  inp.addEventListener("input", fill);
+  inp.addEventListener("blur", () => { drop.hidden = true; });
+  inp.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && first) { ev.preventDefault(); first(); }
+    else if (ev.key === "Escape") { inp.value = ""; drop.hidden = true; ev.stopPropagation(); }
+  });
+}
+// správa skupin: přejmenování, barva, hlídání, smazání
+const GRP_COLORS = ["blue", "orange", "green", "purple", "red", "gray"];
+let grpEdit = null;
+async function openGroups() { grpEdit = null; await loadGroups(); $("grp-dlg").hidden = false; renderGroups(); }
+function grpChanged() { renderGroups(); if (!$("view-devices").hidden) renderDevices(); if (!$("view-clients").hidden) renderClients(); }
+function renderGroups() {
+  const box = $("grp-body"); box.textContent = "";
+  if (!groupsCache.length) box.appendChild(el("p", __("Zatím žádná skupina. Založíš ji u klienta nebo zařízení – do pole Skupiny začni psát jméno."), "muted"));
+  for (const g of groupsCache) {
+    const row = el("div", null, "grp-row"), st = sites.find((x) => x.id === g.site_id);
+    const info = el("span", null, "grp-info");
+    info.append(grpChip(g), el("small", (g.site_id ? __`lokalita ${st ? st.name : "?"}` : __("celý zákazník")) + " · " + __`${g.devices.length} zařízení · ${g.clients.length} klientů` + (g.watch ? " · " + __("hlídá se") : ""), "muted"));
+    row.appendChild(info);
+    if (canOperate()) row.appendChild(actBtn(grpEdit && grpEdit.id === g.id ? __("Zavřít") : __("Upravit"), () => { grpEdit = grpEdit && grpEdit.id === g.id ? null : { id: g.id, name: g.name, color: g.color, watch: g.watch }; renderGroups(); }, "small secondary"));
+    box.appendChild(row);
+    if (!grpEdit || grpEdit.id !== g.id) continue;
+    const f = el("div", null, "grp-form"), name = el("input"); name.type = "text"; name.maxLength = 40; name.value = grpEdit.name;
+    name.setAttribute("aria-label", __("Jméno skupiny")); name.addEventListener("input", () => { grpEdit.name = name.value; });
+    const cols = el("div", null, "grp-colors");
+    for (const c of GRP_COLORS) {
+      const b = el("button", "", "grp-dot " + c + (grpEdit.color === c ? " on" : "")); b.type = "button"; b.title = c; b.setAttribute("aria-label", c);
+      b.addEventListener("click", () => { grpEdit.color = c; renderGroups(); }); cols.appendChild(b);
+    }
+    const wl = el("label", null, "row"), wc = el("input"); wc.type = "checkbox"; wc.checked = grpEdit.watch; wc.addEventListener("change", () => { grpEdit.watch = wc.checked; });
+    wl.append(wc, el("span", __("Hlídat dostupnost klientů – alert, když se klient ze skupiny 15 minut neozve")));
+    const acts = el("div", null, "intent-acts");
+    acts.append(actBtn(__("Uložit"), async () => {
+      try { grpPut(await api("PUT", `/tenants/${tenantId}/groups/${g.id}`, { name: grpEdit.name, color: grpEdit.color, watch: grpEdit.watch })); grpEdit = null; grpChanged(); }
+      catch (e) { msg(e.message, true); }
+    }, "small primary"), actBtn(__("Smazat skupinu"), async () => {
+      if (!(await ask(__`Smazat skupinu „${g.name}“? Zařízení a klienti zůstanou, jen o označení přijdou.`, __("Smazat")))) return;
+      try { await api("DELETE", `/tenants/${tenantId}/groups/${g.id}`); groupsCache = groupsCache.filter((x) => x.id !== g.id); grpEdit = null; grpChanged(); }
+      catch (e) { msg(e.message, true); }
+    }, "small danger"));
+    f.append(name, cols, wl, acts); box.appendChild(f);
+  }
+}
+$("grp-close").addEventListener("click", () => { $("grp-dlg").hidden = true; });
+$("dev-groups").addEventListener("click", openGroups);
+$("cl-groups-btn").addEventListener("click", openGroups);
+
 // --- Nastavení → Čtení dat: intervaly čtení provozu a inventury, zátěž zařízení ---------
 let pollData = null;
 async function loadPolling() {
@@ -8447,6 +8564,7 @@ async function openDetail(id) {
   $("d-issues").hidden = !nIss;
   $("d-issues-sum").textContent = nIss ? __`⚠ ${nIss} upozornění – zobrazit` : __("Co přinese aktualizace – zobrazit");
   $("d-issues-sum").className = crit ? "sev-error" : "sev-warning";
+  grpPicker($("d-groups"), "device", d.id, () => { if (!$("view-devices").hidden) renderDevices(); });
   kv($("d-summary"), [
     [__("Sériové číslo"), dev.serial], ["RouterOS", dev.ros_version], [__("Kanál / dostupná"), sm.update_channel ? `${sm.update_channel} / ${sm.latest_version || "?"}` : null],
     ["RouterBOOT", sm.firmware ? `${sm.firmware}${sm.firmware_upgrade && sm.firmware_upgrade !== sm.firmware ? " → " + sm.firmware_upgrade : ""}` : null],
@@ -9062,7 +9180,8 @@ const DEV_FACETS = [
     (v) => TODO_NAME[v] || v],
   ["ros", "RouterOS", (d) => d.ros_version ? String(d.ros_version).split(" ")[0] : null],
   ["model", __("Model"), (d) => d.model || __("neznámý model")],
-  ["site", __("Lokalita"), (d) => d.site || __("bez lokality")]];
+  ["site", __("Lokalita"), (d) => d.site || __("bez lokality")],
+  ["grp", __("Skupina"), (d) => grpFacet("device", d.id), grpFacetName]];
 const devFacetOk = (d, skip) => facetOk(DEV_FACETS, devView.f, d, skip);
 function renderDevFacets() {
   const box = $("dev-facets"); if (!box) return;
@@ -9127,6 +9246,7 @@ function devNameCell(d) {
   }
   if (d.identity) who.appendChild(el("div", d.serial, "muted small mono"));
   if (flowActive(d)) who.appendChild(flowChip(d));
+  const gch = grpChips("device", d.id); if (gch) who.appendChild(gch);
   if (d.state !== "pending" && d.state !== "removed") {
     who.title = __("Dvojklik = přejmenovat");
     who.addEventListener("dblclick", (ev) => { ev.stopPropagation && ev.stopPropagation(); renameDevice(d); });
@@ -9158,7 +9278,7 @@ function devVersionCell(d) {
 }
 
 async function loadDevices() {
-  const list = await api("GET", `/tenants/${tenantId}/devices`);
+  const [list] = await Promise.all([api("GET", `/tenants/${tenantId}/devices`), loadGroups()]);
   devicesCache = list; devicesLoaded = true;
   setBadge("devices", list.filter((d) => d.state === "pending").length, "warn");
   renderDevices();
@@ -9321,7 +9441,7 @@ function layerList() {
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
     ["dbv-dlg", () => { $("dbv-dlg").hidden = true; }, true],
     ["port-edit", () => { $("port-edit").hidden = true; }, false],
-    ["cl-dlg", clClose, false], ["ext-side", extClose, false], ["pm-side", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); }, false], ["detail", closeDetail, false],
+["grp-dlg", () => { $("grp-dlg").hidden = true; }, false], ["cl-dlg", clClose, false], ["ext-side", extClose, false], ["pm-side", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); }, false], ["detail", closeDetail, false],
   ];
 }
 function closeTopLayer() {

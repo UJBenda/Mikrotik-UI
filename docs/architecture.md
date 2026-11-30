@@ -2166,3 +2166,19 @@ Zátěž: u zařízení se ukládá doba posledního čtení provozu a běžné 
 se spolu se zatížením procesoru z ohlášení. Zařízení s procesorem od 90 % nebo se čtením delším než čtvrtina
 intervalu se z častějšího čtení na 15 minut samo vyřadí (`traffic_slow_until`, důvod v `traffic_slow_why`) a čte se
 dál jen s inventurou; změna nastavení vyřazení ruší. Nepovedené čtení se opakuje až po celém intervalu.
+
+## Skupiny (štítky) zařízení a klientů (`groups.py`)
+
+Skupina je jen označení pro hledání, filtrování a hlídání; sama nic nenastavuje. Tabulky `grp` (jméno, barva,
+`site_id` NULL = celý zákazník, jinak jedna lokalita; `watch`) a `grp_member` (zařízení podle id, klient podle MAC;
+člen může být ve více skupinách). Jméno je jedinečné bez ohledu na velikost písmen, i mezi rozsahem zákazníka
+a lokality. API `/tenants/{t}/groups` (seznam i s členy, založení i rovnou s členy), `/groups/{id}` (úprava,
+smazání), `/groups/{id}/members` (přidat, odebrat); vše zapisuje audit.
+
+UI: pole Skupiny v panelu klienta a zařízení – štítky, našeptávač existujících skupin, a když žádná nesedí, založení
+nové (pro zákazníka nebo jen pro lokalitu) rovnou odsud. Štítky v řádcích seznamů, filtr „Skupina“ v levém panelu
+Zařízení i Klientů (včetně „bez skupiny“), správa v dialogu Skupiny… (jméno, barva, hlídání, smazání).
+
+Hlídání (`watch`): klient hlídané skupiny, který se 15 minut neozval (a naposledy byl vidět před méně než 14 dny),
+dá alert `group_client_offline` u zařízení, kde byl naposledy vidět, jinak u brány lokality. Klient viděný čerstvě
+v jiné lokalitě se nehlásí. Zařízení mají vlastní alert o nedostupnosti.

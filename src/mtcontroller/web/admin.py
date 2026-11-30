@@ -517,6 +517,53 @@ async def site_auto_adopt(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def groups_view(request: Request, p: Principal, tid: str) -> Response:
+    """Skupiny zákazníka i s členy. POST {name, site_id?, color?, watch?, members?} založí novou."""
+    from .. import groups
+
+    st = get_state(request)
+    if request.method == "POST":
+        if not p.can(tid, OPERATE):
+            return _err(403, "nedostatečná oprávnění")
+        d = await _json(request)
+        site = _uuid(d["site_id"]) if d.get("site_id") else None
+        return json_response(await run_in_threadpool(
+            groups.create, st.db, tid, d.get("name"), site, d.get("color", "blue"), d.get("watch"), d.get("members"),
+            p.user_id, client_ip(request)), 201)
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return groups.listing(tx)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(OPERATE)
+async def group_item(request: Request, p: Principal, tid: str) -> Response:
+    """PUT {name?, color?, watch?} | DELETE."""
+    from .. import groups
+
+    st = get_state(request)
+    gid = _uuid(request.path_params["group_id"])
+    if request.method == "DELETE":
+        await run_in_threadpool(groups.delete, st.db, tid, gid, p.user_id, client_ip(request))
+        return json_response({"ok": True})
+    return json_response(await run_in_threadpool(groups.update, st.db, tid, gid, await _json(request), p.user_id,
+                                                 client_ip(request)))
+
+
+@endpoint(OPERATE)
+async def group_members(request: Request, p: Principal, tid: str) -> Response:
+    """PUT {add: [{kind, ref}], remove: [{kind, ref}]}."""
+    from .. import groups
+
+    st = get_state(request)
+    d = await _json(request)
+    return json_response(await run_in_threadpool(groups.members, st.db, tid, _uuid(request.path_params["group_id"]),
+                                                 d.get("add"), d.get("remove"), p.user_id, client_ip(request)))
+
+
+@endpoint(READ)
 async def site_polling(request: Request, p: Principal, tid: str) -> Response:
     """Intervaly čtení lokality a zátěž zařízení čtením. PUT {"traffic_s", "inventory_min"}."""
     from .. import polling
@@ -826,6 +873,9 @@ def routes() -> list[Route]:
         Route(t + "/sites", sites, methods=["GET", "POST"]),
         Route(t + "/sites/{site_id}/auto-adopt", site_auto_adopt, methods=["PUT"]),
         Route(t + "/sites/{site_id}/polling", site_polling, methods=["GET", "PUT"]),
+        Route(t + "/groups", groups_view, methods=["GET", "POST"]),
+        Route(t + "/groups/{group_id}", group_item, methods=["PUT", "DELETE"]),
+        Route(t + "/groups/{group_id}/members", group_members, methods=["PUT"]),
         Route(t + "/adoption-tokens", adoption_tokens, methods=["POST"]),
         Route(t + "/devices", devices, methods=["GET"]),
         Route(t + "/devices/{device_id}/adopt", adopt_decide, methods=["POST"]),

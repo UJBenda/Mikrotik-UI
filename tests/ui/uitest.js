@@ -72,7 +72,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
 
 (async () => {
   try {
-    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle };", ctx);
+    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker };", ctx);
     await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
@@ -92,6 +92,28 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!byId["devices"].children[0].children[iUp].textContent.includes("20 min")) errors.push("zařízení: uptime " + byId["devices"].children[0].children[iUp].textContent);
       await byId["devices-head"].children[iUp].fire("click");
       if (!byId["devices"].children[0].textContent.includes("GW1")) errors.push("zařízení: třídění sestupně");
+      // skupiny (štítky): štítek v řádku, filtr Skupina, pole s našeptávačem a založením nové, správa
+      {
+        const find = (n, pred) => { if (pred(n)) return n; for (const x of n.children || []) { if (x instanceof El) { const r = find(x, pred); if (r) return r; } } return null; };
+        const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+        const facets = byId["dev-facets"].children.map((x) => x.children[0].textContent);
+        if (!facets.includes("Skupina")) errors.push("skupiny: chybí filtr Skupina " + facets.join(","));
+        const sec = byId["dev-facets"].children.find((x) => x.children[0].textContent === "Skupina");
+        if (!sec.textContent.includes("Výroba") || !sec.textContent.includes("bez skupiny") || sec.textContent.includes("Jinde")) errors.push("skupiny: hodnoty filtru " + sec.textContent);
+        if (!find(byId["devices"], (n) => n.className === "grp-chip orange")) errors.push("skupiny: štítek v seznamu zařízení");
+        const box = new El("div");
+        ctx.__t.grpPicker(box, "client", "AA:BB:CC:00:00:01");
+        const inp = find(box, (n) => n.tagName === "INPUT");
+        inp.value = "Kam"; await inp.fire("input");
+        const drop = find(box, (n) => n.className === "grp-drop");
+        if (drop.hidden || !drop.textContent.includes("Vytvořit skupinu „Kam“ pro celého zákazníka") || !drop.textContent.includes("jen pro tuto lokalitu") || drop.textContent.includes("Jinde"))
+          errors.push("skupiny: nabídka založení " + drop.textContent);
+        inp.value = "výr"; await inp.fire("input");
+        if (!find(box, (n) => n.className === "grp-drop").textContent.includes("0 klientů · 1 zařízení")) errors.push("skupiny: nabídka existující skupiny");
+        await byId["dev-groups"].fire("click"); await tick();
+        if (byId["grp-dlg"].hidden || !byId["grp-body"].textContent.includes("celý zákazník · 1 zařízení · 0 klientů · hlídá se")) errors.push("skupiny: správa " + byId["grp-body"].textContent.slice(0, 160));
+        await byId["grp-close"].fire("click");
+      }
       // levý panel: skupiny filtrů s počty; zaškrtnutí zúží seznam, „Zrušit filtry“ vrátí vše
       {
         const groups = byId["dev-facets"].children.map((x) => x.children[0].textContent);

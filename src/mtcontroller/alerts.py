@@ -138,6 +138,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in stp.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # klienti hlídaných skupin, kteří se přestali ozývat
+    from . import groups
+
+    for r in groups.alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
     # nově přibylé nespravované switche (něco, co větví síť bez vědomí správce)
     from . import unmanaged
 
