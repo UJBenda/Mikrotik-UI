@@ -50,6 +50,7 @@ SAMPLE_EVERY_MIN = 5
 SAMPLE_DAYS = 45
 TIMEOUT = 8.0
 MAX_BODY = 2 * 1024 * 1024
+FDB_KEEP_DAYS = 7           # jak dlouho si mapa pamatuje, za kterým portem cizího zařízení spravované zařízení bylo
 FAILS_DOWN = 3          # tolikrát po sobě bez odpovědi, než se ohlásí výpadek
 LINK_LOST_MIN = 2       # jak dlouho smí spoj být bez protistrany (restart, aktualizace)
 SIGNAL_GAP_DB = 6       # signál horší než očekávaný o tolik dB
@@ -301,41 +302,69 @@ _IF_COLS = {"descr": 2, "speed": 5, "mac": 6, "admin": 7, "oper": 8, "in": 10, "
 _IFX_COLS = {"name": 1, "in_hc": 6, "out_hc": 10, "high_speed": 15, "alias": 18}
 
 
-def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | None, timeout: float = 2.0) -> dict:
-    """Přečte systémové údaje, podle šablony porty (IF-MIB) a hodnoty. Vrací syrová data pro `normalize_snmp`."""
-    c = snmp.Snmp(host, port, community, version, timeout=timeout, retries=2)
+def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | None, timeout: float = 2.0,
+              budget: float = 45.0, retries: int = 3) -> dict:
+    """Přečte systémové údaje, podle šablony porty (IF-MIB) a hodnoty. Vrací syrová data pro `normalize_snmp`.
+
+    Bez odpovědi na systémové údaje je zařízení nedostupné (výjimka). Další části (porty, tabulka MAC adres, hodnoty
+    šablony) se čtou každá zvlášť: když některá selže, ostatní platí a v `failed` je, která chybí – `normalize_snmp`
+    pak za ni vezme poslední známý stav. Zařízení kvůli jedné nepovedené tabulce nevypadne.
+    `retries`: pravidelné čtení je trpělivé (3 opakování), zkouška z formuláře jen jedno, ať člověk nečeká."""
+    c = snmp.Snmp(host, port, community, version, timeout=timeout, retries=retries, budget=budget)
+    t0 = time.monotonic()
     try:
-        sysv = c.get([f"{_SYS}.{i}.0" for i in (1, 2, 3, 4, 5, 6)])
+        try:
+            sysv = c.get([f"{_SYS}.{i}.0" for i in (1, 2, 3, 4, 5, 6)])
+        except snmp.Timeout as e:
+            raise NoAnswer(str(e)) from None
+        except snmp.SnmpError as e:
+            raise ExtError(str(e)) from None
         if not sysv:
             raise ExtError("zařízení na SNMP odpovědělo, ale nevrátilo ani systémové údaje")
         out: dict[str, Any] = {"sys": {k: sysv.get(f"{_SYS}.{i}.0") for k, i in
                                        (("descr", 1), ("object_id", 2), ("uptime", 3), ("contact", 4), ("name", 5), ("location", 6))},
-                               "ifs": {}, "values": {}}
-        if tpl and tpl["ports"]:
+                               "failed": []}
+
+        def part(name: str, read: Any) -> None:
+            try:
+                read()
+            except (snmp.SnmpError, ValueError) as e:
+                out["failed"].append(name)
+                log.info("SNMP %s: %s se nepodařilo přečíst: %s", host, name, e)
+
+        def ports() -> None:
             # ifXTable i přes v1: norma tam 64bitová počítadla nepřipouští, ale např. SwOS je vrací – kdo je nemá,
             # odpoví prázdně a použijí se 32bitová
-            for base, cols in ((_IF, _IF_COLS), (_IFX, _IFX_COLS)):
-                for idx, row in c.table({k: f"{base}.{col}" for k, col in cols.items()}, MAX_IFS).items():
-                    out["ifs"].setdefault(idx, {}).update(row)
-            # tabulka MAC adres switche (má ji i SwOS): co je za kterým portem – podle toho ho mapa umí zařadit
-            # mezi spravovaná zařízení. Kdo ji nemá nebo na ni neodpoví, o nic nepřijde.
+            ifs: dict[str, dict] = {}
+            for idx, row in c.table({k: f"{_IF}.{col}" for k, col in _IF_COLS.items()}, MAX_IFS).items():
+                ifs.setdefault(idx, {}).update(row)
             try:
-                base_if = {o.rsplit(".", 1)[1]: v for o, v in c.walk(_BASE_PORT_IF, MAX_IFS) if isinstance(v, int)}
-                fdb: dict[str, int] = {}
-                for o, v in c.walk(_FDB_PORT, MAX_FDB):
-                    arcs = o[len(_FDB_PORT) + 1:].split(".")
-                    if len(arcs) == 6 and isinstance(v, int) and v > 0:
-                        fdb[":".join(f"{int(a):02X}" for a in arcs)] = base_if.get(str(v), v)
-                out["fdb"] = fdb
-            except (snmp.SnmpError, ValueError):
-                out["fdb"] = {}
-        if tpl and tpl["items"]:
+                for idx, row in c.table({k: f"{_IFX}.{col}" for k, col in _IFX_COLS.items()}, MAX_IFS).items():
+                    ifs.setdefault(idx, {}).update(row)
+            except snmp.SnmpError:
+                pass                                    # rozšířená tabulka je navíc; bez ní stačí základní
+            out["ifs"] = ifs
+
+        def table_fdb() -> None:
+            # tabulka MAC adres switche (má ji i SwOS): co je za kterým portem – podle toho ho mapa umí zařadit
+            base_if = {o.rsplit(".", 1)[1]: v for o, v in c.walk(_BASE_PORT_IF, MAX_IFS) if isinstance(v, int)}
+            fdb: dict[str, int] = {}
+            for o, v in c.walk(_FDB_PORT, MAX_FDB):
+                arcs = o[len(_FDB_PORT) + 1:].split(".")
+                if len(arcs) == 6 and isinstance(v, int) and v > 0:
+                    fdb[":".join(f"{int(a):02X}" for a in arcs)] = base_if.get(str(v), v)
+            out["fdb"] = fdb
+
+        def values() -> None:
             out["values"] = c.get([it["oid"] for it in tpl["items"]])
+
+        if tpl and tpl["ports"]:
+            part("ports", ports)
+            part("fdb", table_fdb)
+        if tpl and tpl["items"]:
+            part("values", values)
+        out["stats"] = {"requests": c.requests, "lost": c.lost, "ms": round((time.monotonic() - t0) * 1000)}
         return out
-    except snmp.Timeout as e:
-        raise NoAnswer(str(e)) from None
-    except snmp.SnmpError as e:
-        raise ExtError(str(e)) from None
     finally:
         c.close()
 
@@ -346,6 +375,8 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
     now = time.time() if now is None else now
     s = raw.get("sys") or {}
     up = _i(s.get("uptime"))
+    partial = [str(x) for x in raw.get("failed") or []]
+    failed = partial if prev else []                             # bez minulého stavu není čím nahradit
     old = {str(i.get("index")): i for i in ((prev or {}).get("ifs") or [])}
     dt = now - prev["at"] if prev and prev.get("at") is not None else None
     rebooted = prev is not None and up is not None and (prev.get("uptime") or 0) > up / 100
@@ -371,6 +402,9 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
                     "speed": hs * 1_000_000 if hs else _i(r.get("speed")), "mac": snmp.mac(r.get("mac")),
                     "in": cin if isinstance(cin, int) else None, "out": cout if isinstance(cout, int) else None, "hc": hc,
                     "in_err": _i(r.get("in_err")), "out_err": _i(r.get("out_err")), **rate})
+    if "ports" in failed:
+        # porty se nepovedlo přečíst: platí poslední známé, bez počítadel (příští rychlost by z nich vyšla špatně)
+        ifs = [dict(i, **{"in": None, "out": None, "rx_bps": None, "tx_bps": None}) for i in prev.get("ifs") or []]
     values = []
     for it in (tpl or {}).get("items") or []:
         v = (raw.get("values") or {}).get(it["oid"])
@@ -390,10 +424,14 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
                 val, state = txt, "ok"
         values.append({"label": it["label"], "oid": it["oid"], "unit": it.get("unit") or "", "value": val, "state": state,
                        "min": it.get("min"), "max": it.get("max")})
+    if "values" in failed:
+        values = prev.get("values") or values
     fdb: dict[str, list[str]] = {}
     for m, port in sorted((raw.get("fdb") or {}).items())[:MAX_FDB]:
         fdb.setdefault(str(port), []).append(m)
-    return {"fdb": fdb, "name": snmp.text(s.get("name"))[:100], "descr": snmp.text(s.get("descr"))[:200],
+    if "fdb" in failed:
+        fdb = prev.get("fdb") or {}
+    return {"partial": partial, "stats": raw.get("stats"), "fdb": fdb, "name": snmp.text(s.get("name"))[:100], "descr": snmp.text(s.get("descr"))[:200],
             "object_id": snmp.text(s.get("object_id"))[:120], "location": snmp.text(s.get("location"))[:100],
             "uptime": up // 100 if up is not None else None, "at": now, "mode": "snmp", "ptp": False, "links": [],
             "macs": sorted({i["mac"] for i in ifs if i["mac"]}), "ifs": ifs, "values": values,
@@ -457,12 +495,12 @@ def probe_snmp(db: Database, address: Any, community: Any, version: Any, templat
     tpls = snmptpl.listing(db)
     tpl = _template(db, template_id) if template_id else None
     try:
-        bare = normalize_snmp(snmp_read(host, port, comm, ver, None), None)
+        bare = normalize_snmp(snmp_read(host, port, comm, ver, None, retries=1), None)
     except NoAnswer:
         # Bez odpovědi bývá jen jiná verze: část zařízení (SwOS, airOS) umí jen v1, jiná jen v2c. Zkusit druhou.
         other = 1 if ver == 2 else 2
         try:
-            bare = normalize_snmp(snmp_read(host, port, comm, other, None), None)
+            bare = normalize_snmp(snmp_read(host, port, comm, other, None, retries=1), None)
         except NoAnswer:
             raise NoAnswer("zařízení na SNMP neodpovídá na v1 ani v2c – zkontroluj community, jestli je SNMP zapnuté "
                            "a jestli ho firewall pustí z adresy controlleru") from None
@@ -470,7 +508,7 @@ def probe_snmp(db: Database, address: Any, community: Any, version: Any, templat
     if tpl is None:
         sug = snmptpl.suggest(tpls, bare["object_id"])
         tpl = next((t for t in tpls if t["id"] == sug), None)
-    d = normalize_snmp(snmp_read(host, port, comm, ver, tpl), tpl) if tpl else bare
+    d = normalize_snmp(snmp_read(host, port, comm, ver, tpl, retries=1), tpl) if tpl else bare
     return {"summary": _snmp_summary(d), "template": tpl["id"] if tpl else None, "snmp_version": ver}
 
 
@@ -516,7 +554,7 @@ def add(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, kind: Any, a
         if tx.fetchone("SELECT 1 FROM ext_device WHERE site_id = %(s)s AND address = %(a)s", {"s": str(site_id), "a": addr}):
             raise ServiceError("tahle adresa už v lokalitě je")
     if kind == "snmp":
-        d = normalize_snmp(snmp_read(host, port, pw, ver, tpl), tpl)
+        d = normalize_snmp(snmp_read(host, port, pw, ver, tpl, retries=1), tpl)
     else:
         d = normalize(airos_status(host, port, user, pw, fp))
     eid = str(uuid.uuid4())
@@ -543,7 +581,7 @@ def _update_snmp(db: Database, box: SecretBox, tenant_id: Any, row: dict, commun
     ver = _snmp_version(version) if version else row["snmp_version"]
     tpl = _template(db, template_id or row["template_id"])
     host, port = parse_address(row["address"], PORTS["snmp"])
-    d = normalize_snmp(snmp_read(host, port, comm, ver, tpl), tpl)
+    d = normalize_snmp(snmp_read(host, port, comm, ver, tpl, retries=1), tpl)
     sealed = box.seal(comm.encode(), _ctx(row["id"]))
     with tenant_scope(db, tenant_id) as tx:
         tx.execute(
@@ -610,7 +648,41 @@ def remove(tx: Tx, tenant_id: Any, ext_id: Any, *, user_id: Any = None, ip: str 
 _last_retention = float("-inf")
 
 
+def remember_fdb(prev: Any, d: dict, managed: set[str], now: float) -> dict:
+    """Paměť topologie: u MAC adres spravovaných zařízení si drží, kde je cizí zařízení naposledy vidělo
+    ({MAC: {"p": port | [kabel, vzduch], "t": čas}}), `FDB_KEEP_DAYS` dní. Tabulka MAC adres zapomíná po pár
+    minutách bez provozu a občas se nepřečte celá – mapa se podle toho nesmí přeskládávat. Nové pozorování starší
+    přepíše, takže přepojené zařízení se v mapě přesune hned."""
+    keep = {m: v for m, v in (prev if isinstance(prev, dict) else {}).items()
+            if isinstance(v, dict) and now - (v.get("t") or 0) <= FDB_KEEP_DAYS * 86400 and m in managed}
+    fdb = d.get("fdb") or {}
+    if d.get("mode") == "snmp":
+        for port, macs in fdb.items():
+            for m in macs:
+                if m in managed:
+                    keep[m] = {"p": str(port), "t": int(now)}
+    else:
+        for m, cnt in fdb.items():
+            if m in managed and isinstance(cnt, list) and len(cnt) == 2 and cnt[0] != cnt[1]:
+                keep[m] = {"p": [int(cnt[0]), int(cnt[1])], "t": int(now)}
+    return keep
+
+
+def _managed_macs(tx: Tx, site_id: Any) -> dict[str, str]:
+    """MAC adresy rozhraní spravovaných zařízení lokality → zařízení."""
+    owner: dict[str, str] = {}
+    for r in tx.fetchall(
+            """SELECT d.id, i.data FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'interfaces'
+               WHERE d.site_id = %(s)s AND d.state IN ('adopted', 'offline')""", {"s": str(site_id)}):
+        for i in r["data"] if isinstance(r["data"], list) else []:
+            if isinstance(i, dict) and i.get("mac-address"):
+                owner[str(i["mac-address"]).upper()] = str(r["id"])
+    return owner
+
+
 def _store(tx: Tx, row: dict, d: dict | None, err: str | None) -> None:
+    if d is not None and row.get("site_id"):
+        d["fdb_keep"] = remember_fdb((row.get("data") or {}).get("fdb_keep"), d, set(_managed_macs(tx, row["site_id"])), time.time())
     if d is None:
         tx.execute("""UPDATE ext_device SET state = 'error', error = %(e)s, fails = fails + 1, polled_at = now()
                       WHERE id = %(i)s""", {"e": (err or "")[:300], "i": str(row["id"])})
@@ -642,7 +714,7 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
     global _last_retention
     with operator_scope(db) as tx:
         rows = tx.fetchall(
-            """SELECT id, tenant_id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp, data,
+            """SELECT id, tenant_id, site_id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp, data,
                       snmp_version, template_id
                FROM ext_device
                WHERE %(force)s OR polled_at IS NULL OR polled_at < now() - make_interval(secs => %(s)s)
@@ -837,6 +909,7 @@ def site_view(tx: Tx, site_id: Any) -> dict:
                 "ifs": [dict({k: i.get(k) for k in ("index", "name", "alias", "up", "admin", "speed", "rx_bps", "tx_bps", "in_err", "out_err")},
                              hosts=len((d.get("fdb") or {}).get(str(i.get("index"))) or [])) for i in d.get("ifs") or []],
                 "ports": len(d.get("ifs") or []), "ports_up": sum(1 for i in d.get("ifs") or [] if i.get("up")),
+                "partial": d.get("partial") or [], "stats": d.get("stats"),
                 "signal": None, "expect": None, "gap": None, "cap": None, "cap_expect": None, "link": None,
                 "where": _where(tx, site_id, d.get("macs") or []), "via": None})
             continue
@@ -910,19 +983,22 @@ def placements(tx: Tx, site_id: Any) -> dict:
     v = site_view(tx, site_id)
     links, devs = [], []
     rows = {str(r["id"]): r for r in tx.fetchall("SELECT id, kind, data FROM ext_device WHERE site_id = %(s)s", {"s": str(site_id)})}
-    owner: dict[str, str] = {}          # MAC rozhraní spravovaných zařízení lokality → zařízení
-    if rows:
-        for r in tx.fetchall(
-                """SELECT d.id, i.data FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'interfaces'
-                   WHERE d.site_id = %(s)s AND d.state IN ('adopted', 'offline')""", {"s": str(site_id)}):
-            for i in r["data"] if isinstance(r["data"], list) else []:
-                if isinstance(i, dict) and i.get("mac-address"):
-                    owner[str(i["mac-address"]).upper()] = str(r["id"])
+    owner = _managed_macs(tx, site_id) if rows else {}     # MAC rozhraní spravovaných zařízení lokality → zařízení
+
+    def seen(data: dict) -> dict:
+        """Kde zařízení vidí spravovaná zařízení: paměť topologie, pro starší záznamy bez ní přímo tabulka MAC adres."""
+        keep = data.get("fdb_keep")
+        if isinstance(keep, dict):
+            return {m: v.get("p") for m, v in keep.items() if isinstance(v, dict)}
+        fdb = data.get("fdb") or {}
+        if data.get("mode") == "snmp":
+            return {m: str(port) for port, ms in fdb.items() for m in ms}
+        return dict(fdb)
 
     def sides(ext_id: Any) -> dict | None:
         """Spravovaná zařízení na kabelové a na bezdrátové straně rádia (většinou z jeho tabulky MAC adres)."""
-        fdb = ((rows.get(str(ext_id)) or {}).get("data") or {}).get("fdb")
-        if not isinstance(fdb, dict) or not fdb:
+        fdb = seen((rows.get(str(ext_id)) or {}).get("data") or {})
+        if not fdb:
             return None
         tally: dict[str, list[int]] = {}
         for m, cnt in fdb.items():
@@ -951,10 +1027,12 @@ def placements(tx: Tx, site_id: Any) -> dict:
         # spravovaná zařízení za jednotlivými porty cizího switche (z jeho tabulky MAC adres)
         names = {str(i.get("index")): i.get("name") for i in data.get("ifs") or []}
         behind: dict[str, list[str]] = {}
-        for port, ms in (data.get("fdb") or {}).items():
-            ids = sorted({owner[m] for m in ms if m in owner})
-            if ids:
-                behind[str(names.get(port) or port)] = ids
+        for m, port in sorted(seen(data).items()):
+            if m in owner and isinstance(port, str):
+                ids = behind.setdefault(str(names.get(port) or port), [])
+                if owner[m] not in ids:
+                    ids.append(owner[m])
+        behind = {k: sorted(v) for k, v in behind.items()}
         if not d["where"] and not behind:
             continue
         devs.append({"id": d["id"], "label": d["name"], "sub": d["model"] or "SNMP", "where": d["where"], "macs": macs,

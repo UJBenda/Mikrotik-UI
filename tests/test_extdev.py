@@ -428,7 +428,7 @@ def test_snmp_devices_templates_and_api(monkeypatch):
                           VALUES (%(t)s, %(s)s, '68:D7:9A:BF:0C:E0', %(d)s, 'sw-statek', 'ether2')""", {"t": tid, "s": sid, "d": sw})
         # síť: dotazy na 192.168.93.53 jdou na napodobeného agenta
         real = extdev.snmp_read
-        monkeypatch.setattr(extdev, "snmp_read", lambda host, port, comm, ver, tpl, timeout=2.0: real("127.0.0.1", a.port, comm, ver, tpl, 0.5))
+        monkeypatch.setattr(extdev, "snmp_read", lambda host, port, comm, ver, tpl, timeout=2.0, **kw: real("127.0.0.1", a.port, comm, ver, tpl, 0.5, retries=1))
         c = _login(app)
         T = "/api/admin/snmp-templates"
 
@@ -653,3 +653,41 @@ def test_map_placement_of_links_and_snmp_devices():
     assert [x["id"] for x in nodes] == ["mlyn", "kravin", "ext:tiskarna", "xt-link-K1", "xt-dev-e9"]
     assert {"a": "mlyn", "b": "xt-link-K1", "ports": {"mlyn": "ether5"}} in edges and {"a": "xt-link-K1", "b": "kravin", "ports": {"kravin": "ether1"}} in edges
     assert {"a": "kravin", "b": "xt-dev-e9", "ports": {"kravin": "ether3"}} in edges and len(edges) == 4
+
+
+def test_snmp_partial_read_keeps_last_known_ports():
+    """Zařízení odpovídá, ale tabulku portů nevrátí: nevypadne, porty zůstanou z minula a je vidět, co chybí."""
+    tpl = {"id": "t1", "version": 3, **snmptpl.clean(UBNT)}
+    a = Agent(versions=(0,))
+    try:
+        d1 = extdev.normalize_snmp(extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=0.1), tpl, None, now=1000.0)
+        assert d1["partial"] == [] and len(d1["ifs"]) == 2 and d1["stats"]["lost"] == 0
+        a.silent = ("1.3.6.1.2.1.2.2",)
+        raw = extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=0.1)
+        assert raw["failed"] == ["ports"] and raw["stats"]["lost"] >= 4 and "values" in raw
+        d2 = extdev.normalize_snmp(raw, tpl, d1, now=1060.0)
+        assert d2["partial"] == ["ports"] and [i["name"] for i in d2["ifs"]] == [i["name"] for i in d1["ifs"]]
+        assert d2["ifs"][0]["in"] is None and d2["ifs"][0]["rx_bps"] is None and d2["name"] == "Statek-CL"
+        assert [v["value"] for v in d2["values"]] == [v["value"] for v in d1["values"]]
+        a.silent = ("1.3.6.1.2.1.1",)                          # ani systémové údaje: teprve to je výpadek
+        with pytest.raises(extdev.NoAnswer):
+            extdev.snmp_read("127.0.0.1", a.port, "public", 1, tpl, timeout=0.05, budget=1)
+    finally:
+        a.close()
+
+
+def test_topology_memory_survives_aged_out_and_failed_fdb():
+    sw, ap = "48:A9:8A:00:00:01", "48:A9:8A:00:00:02"
+    managed = {sw, ap}
+    d = {"mode": "snmp", "fdb": {"1": [sw, "AA:BB:CC:00:00:09"], "3": [ap]}}
+    k1 = extdev.remember_fdb(None, d, managed, 1000.0)
+    assert k1 == {sw: {"p": "1", "t": 1000}, ap: {"p": "3", "t": 1000}}                 # cizí MAC se nepamatují
+    k2 = extdev.remember_fdb(k1, {"mode": "snmp", "fdb": {"1": [sw]}}, managed, 2000.0)   # ap z tabulky vypadlo (stárnutí)
+    assert k2[ap] == {"p": "3", "t": 1000} and k2[sw]["t"] == 2000
+    assert extdev.remember_fdb(k2, {"mode": "snmp", "fdb": {}}, managed, 3000.0) == k2    # tabulka se nepřečetla
+    moved = extdev.remember_fdb(k2, {"mode": "snmp", "fdb": {"2": [ap]}}, managed, 4000.0)
+    assert moved[ap] == {"p": "2", "t": 4000}                                             # přepojeno: platí nové místo
+    assert ap not in extdev.remember_fdb(k2, {"mode": "snmp", "fdb": {}}, managed, 1000.0 + 8 * 86400)
+    assert extdev.remember_fdb(k2, {"mode": "snmp", "fdb": {}}, {sw}, 3000.0) == {sw: k2[sw]}   # zařízení už není spravované
+    air = extdev.remember_fdb(None, {"mode": "sta", "fdb": {sw: [2, 0], ap: [1, 1]}}, managed, 1000.0)
+    assert air == {sw: {"p": [2, 0], "t": 1000}}                                          # nerozhodné pozorování nic neříká

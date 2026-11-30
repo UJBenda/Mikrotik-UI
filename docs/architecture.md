@@ -2120,3 +2120,21 @@ Skládá tři zdroje:
 
 Hodnoty hesel a klíčů se v příkazech nahrazují `***` před uložením (`changelog.redact`), u skriptů plánů při čtení.
 Vracení změn a náhled s ruční úpravou příkazů (maketa 17) jsou další krok.
+
+## Odolné čtení přes SNMP a paměť topologie
+
+Malá zařízení (SwOS, UPS, rádia) odpovídají pomalu, zahazují dotazy a na široký dotaz někdy neodpoví. Klient
+(`snmp.Snmp`) proto: opakuje nezodpovězený dotaz s delším čekáním, po první ztrátě vkládá mezi dotazy krátkou pauzu,
+poškozený paket bere jako ztracený, dotaz na víc hodnot při chybě (příliš velká odpověď, obecná chyba, neúplná
+odpověď) dělí na menší až po jednu hodnotu, a celé čtení má časový strop. Pravidelné čtení má 3 opakování, zkouška
+z formuláře jedno.
+
+`extdev.snmp_read` čte po částech: bez systémových údajů je zařízení nedostupné, ale porty, tabulka MAC adres
+a hodnoty šablony se čtou každá zvlášť. Co se nepřečte, je v `failed` a `normalize_snmp` za to vezme poslední známý
+stav (`partial` v datech; počítadla portů se přitom zahodí, aby příští rychlost nevyšla špatně). V detailu zařízení
+je vidět, co chybí, a statistika posledního čtení (dotazy, ztracené, doba).
+
+**Paměť topologie** (`fdb_keep`, `extdev.remember_fdb`): tabulka MAC adres zapomíná po pár minutách bez provozu
+a občas se nepřečte celá; mapa podle ní řadí cizí switche a spoje mezi spravovaná zařízení a nesmí se kvůli tomu
+přeskládávat. U MAC adres spravovaných zařízení se proto 7 dní drží, kde je cizí zařízení naposledy vidělo; nové
+pozorování starší přepíše (přepojené zařízení se přesune hned). Platí pro SNMP i airOS.

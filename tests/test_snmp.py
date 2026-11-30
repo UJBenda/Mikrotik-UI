@@ -43,6 +43,9 @@ class Agent:
     def __init__(self, table=None, community=b"public", versions=(0, 1)):
         self.table = dict(table or WALK)
         self.community, self.versions, self.requests = community, versions, 0
+        # zlobivé zařízení: zahazuje každý N-tý dotaz, před odpovědí pošle smetí, nesnese víc hodnot v dotazu,
+        # na některé větve neodpovídá vůbec
+        self.drop_every, self.garbage, self.max_binds, self.silent = 0, False, 0, ()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
@@ -84,6 +87,12 @@ class Agent:
                 _, vb, p = _read(binds, p)
                 _, ob, _ = _read(vb, 0)
                 oids.append(snmp._dec_oid(ob))
+            if self.drop_every and self.requests % self.drop_every == 1:
+                continue
+            if any(o.startswith(p) for p in self.silent for o in oids):
+                continue
+            if self.garbage:
+                self.sock.sendto(b"\x30\x03abc", peer)
             v1, err, idx, out = ver[0] == 0, 0, 0, []
             if tag == snmp.GET:
                 for i, o in enumerate(oids, 1):
@@ -110,6 +119,8 @@ class Agent:
                         curs[i] = nxt
                     if err:
                         break
+            if self.max_binds and len(oids) > self.max_binds:
+                err, idx, out = 1, 0, [_oid(x) + b"\x05\x00" for x in oids]
             body = _tlv(0x02, rid) + _int(err) + _int(idx) + _tlv(0x30, b"".join(_tlv(0x30, x) for x in out))
             self.sock.sendto(_tlv(0x30, _tlv(0x02, ver) + _tlv(0x04, comm) + _tlv(snmp.RESPONSE, body)), peer)
 
@@ -202,6 +213,43 @@ def test_table_reads_many_columns_per_request(version):
                      "7": {"descr": b"ath0", "speed": 0, "oper": 2, "in": 2530688458, "out_err": 60}}
         assert c.requests <= 8, c.requests                 # dřív sloupec po sloupci: přes dvacet dotazů
         assert c.table({"x": "1.3.6.1.2.1.77.1"}) == {} and list(c.table(cols, limit=1)) == ["2"]
+        c.close()
+    finally:
+        a.close()
+
+
+def test_client_survives_lossy_and_limited_agent():
+    """Zahozené dotazy, smetí před odpovědí a zařízení, které nesnese široký dotaz: výsledek je stejný jako v klidu."""
+    cols = {"descr": "1.3.6.1.2.1.2.2.1.2", "speed": "1.3.6.1.2.1.2.2.1.5", "oper": "1.3.6.1.2.1.2.2.1.8", "in": "1.3.6.1.2.1.2.2.1.10"}
+    for ver, versions in ((1, (0,)), (2, (0, 1))):
+        a = Agent(versions=versions)
+        try:
+            c = snmp.Snmp("127.0.0.1", a.port, "public", ver, timeout=0.2, retries=3)
+            want = c.table(cols)
+            sysv = c.get(["1.3.6.1.2.1.1.5.0", "1.3.6.1.2.1.1.1.0", "1.3.6.1.2.1.1.3.0"])
+            assert want and len(sysv) == 3 and c.lost == 0
+            c.close()
+            a.drop_every, a.garbage = 3, True
+            c = snmp.Snmp("127.0.0.1", a.port, "public", ver, timeout=0.2, retries=3)
+            assert c.table(cols) == want and c.get(list(sysv)) == sysv and c.lost > 0
+            c.close()
+            a.drop_every, a.garbage, a.max_binds = 0, False, 1
+            c = snmp.Snmp("127.0.0.1", a.port, "public", ver, timeout=0.2, retries=3)
+            assert c.table(cols) == want and c.get(list(sysv)) == sysv
+            c.close()
+        finally:
+            a.close()
+
+
+def test_client_gives_up_within_budget():
+    a = Agent()
+    try:
+        a.silent = ("1.3.6.1.2.1.2",)
+        c = snmp.Snmp("127.0.0.1", a.port, "public", 2, timeout=0.1, retries=50, budget=0.6)
+        t0 = __import__("time").monotonic()
+        with pytest.raises(snmp.Timeout):
+            c.table({"descr": "1.3.6.1.2.1.2.2.1.2"})
+        assert __import__("time").monotonic() - t0 < 2
         c.close()
     finally:
         a.close()

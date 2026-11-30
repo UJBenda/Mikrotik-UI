@@ -6019,6 +6019,11 @@ function extDetail(d) {
   kv(__("Adresa"), d.address); kv(__("Popis zařízení"), d.descr); kv(__("Umístění"), d.location); kv(__("Běží"), d.uptime == null ? null : fmtUptime(d.uptime));
   kv(__("Šablona"), d.template && d.template.vendor ? extTplName(d.template) : null); kv(__("Připojeno k"), d.where ? extWhere(d.where) : null); kv(__("Naposledy"), fmtTime(d.seen_at));
   if (d.state === "error" && d.error) body.appendChild(el("p", d.error, "wl-bad"));
+  if (d.stats) kv(__("Poslední čtení"), __`${d.stats.requests} dotazů, ${d.stats.lost} bez odpovědi, ${(d.stats.ms / 1000).toFixed(1)} s`);
+  if ((d.partial || []).length) {
+    const PART = { ports: __("porty"), fdb: __("tabulka MAC adres"), values: __("hodnoty šablony") };
+    body.appendChild(el("p", __`Nepodařilo se přečíst: ${d.partial.map((x) => PART[x] || x).join(", ")}. Platí poslední známý stav.`, "sev-warning small"));
+  }
   if (d.values.length) {
     body.appendChild(el("h4", __("Hodnoty ze šablony")));
     for (const v of d.values) {
