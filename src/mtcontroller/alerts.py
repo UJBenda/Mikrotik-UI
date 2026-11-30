@@ -210,6 +210,16 @@ def conditions(tx: Tx) -> list[Active]:
         out.append(Active(r["tenant_id"], r["device_id"], "port_half_duplex", r["name"], "warning",
                           f"{_label(r)}: port {r['name']} běží v half-duplexu ({r['rate'] or '?'}) – "
                           "nesoulad autonegociace s protistranou?"))
+    # rozpory v nastavení VLAN (pvid portu proti tabulce VLAN na bridge…) – i u sledovaných zařízení
+    for r in tx.fetchall(
+            """SELECT i.tenant_id, i.device_id, e->>'code' AS code, e->>'text' AS text, e->>'object' AS object,
+                      d.identity, d.serial, d.id
+               FROM device_inventory i JOIN device d ON d.id = i.device_id,
+                    jsonb_array_elements(CASE WHEN jsonb_typeof(i.data) = 'array' THEN i.data ELSE '[]'::jsonb END) e
+               WHERE i.section = 'vlan_check' AND d.state = 'adopted'"""):
+        out.append(Active(r["tenant_id"], r["device_id"], "vlan_conflict", f"{r['object']} {r['code']}"[:200],
+                          "warning" if r["code"] == "untagged_multiple" else "critical",
+                          f"{_label(r)}: {r['object']}: {r['text'][0].lower() + r['text'][1:]}"))
     # cizí DHCP server: /ip dhcp-server alert hlásí unknown-server
     for r in tx.fetchall(
             """SELECT i.tenant_id, i.device_id, e->>'interface' AS iface, e->>'unknown-server' AS srv,

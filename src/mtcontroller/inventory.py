@@ -376,6 +376,11 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
         data = dict(data, dhcp_usage=dhcp_pools(data))
     if "ip_services" in data:
         data = dict(data, hardening=hardening_audit(data))
+    if all(k in data for k in ("bridges", "bridge_ports", "bridge_vlans", "interfaces")):
+        # rozpory v nastavení VLAN (pvid proti tabulce VLAN…) – odvozené při uložení, alerty čtou jen tuhle sekci
+        from .analysis import vlan_conflicts
+
+        data = dict(data, vlan_check=vlan_conflicts(data))
     with tenant_scope(db, tenant_id) as tx:
         if isinstance(data.get("resource"), dict):
             # Zátěž procesoru přečtená při inventuře je zkreslená samotnou inventurou (na slabém zařízení výrazně).

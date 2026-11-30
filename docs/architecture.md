@@ -2138,3 +2138,12 @@ je vidět, co chybí, a statistika posledního čtení (dotazy, ztracené, doba)
 a občas se nepřečte celá; mapa podle ní řadí cizí switche a spoje mezi spravovaná zařízení a nesmí se kvůli tomu
 přeskládávat. U MAC adres spravovaných zařízení se proto 7 dní drží, kde je cizí zařízení naposledy vidělo; nové
 pozorování starší přepíše (přepojené zařízení se přesune hned). Platí pro SNMP i airOS.
+
+## Kontrola nastavení VLAN (`analysis.pvid_findings`)
+
+Na bridge s vlan-filtering se `pvid` každého portu (i samotného bridge) porovnává s ručně zapsanými řádky tabulky
+`/interface bridge vlan`: `pvid_mismatch` (port je netagovaný v jiné VLAN, než kam ukazuje pvid), `pvid_tagged`
+(port je ve VLAN svého pvid tagovaný), `untagged_multiple` (netagovaný ve více VLAN). Porty
+`admit-only-vlan-tagged` a řádky, které si RouterOS přidal sám, se nepočítají. Rozpory (spolu s `bridge_not_tagged`)
+se při uložení inventury zapisují do sekce `vlan_check` a hlásí alertem `vlan_conflict` – u všech adoptovaných
+zařízení včetně sledovaných; controller sám nic neopravuje. Soulad VLAN mezi oběma konci linky se zatím nekontroluje.

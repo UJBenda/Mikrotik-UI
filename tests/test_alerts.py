@@ -172,6 +172,27 @@ def test_stp_flapping_alert_from_inventory_counters():
         drop_db(name)
 
 
+def test_vlan_conflict_alert_also_for_observed_device():
+    from fixtures import modern
+
+    db, name, settings, box, app, tid, sid = _env()
+    try:
+        sw = _adopted(db, box, tid, sid, "S2", "10.200.1.8", "sw")
+        inv = modern()
+        inv["bridge_ports"][1]["pvid"] = "20"
+        inventory.store(db, tid, sw, inv, [], full=False)
+        with operator_scope(db) as tx:
+            found = [a for a in alerts.conditions(tx) if a.kind == "vlan_conflict"]
+        assert [(a.subject, a.severity) for a in found] == [("ether2 (bridge) pvid_mismatch", "critical")]
+        assert "pvid 20" in found[0].message
+        inv["bridge_ports"][1]["pvid"] = "10"
+        inventory.store(db, tid, sw, inv, [], full=False)
+        with operator_scope(db) as tx:
+            assert not [a for a in alerts.conditions(tx) if a.kind == "vlan_conflict"]
+    finally:
+        drop_db(name)
+
+
 def _mail_target(tmp: Path, url="smtp://alerts%40firma.cz@mail.firma.cz:587") -> NotifyTarget:
     sec = tmp / "smtp.secret"
     sec.write_text("smtp-heslo\n")

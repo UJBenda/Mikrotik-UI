@@ -73,6 +73,61 @@ class VlanReport:
         return {"status": self.status, "findings": [f.as_dict() for f in self.findings], "summary": self.summary}
 
 
+# nálezy, které znamenají, že si nastavení VLAN odporuje a provoz nejde tam, kam má – hlásí se i jako alert
+CONFLICT_CODES = ("pvid_mismatch", "pvid_tagged", "untagged_multiple", "bridge_not_tagged")
+
+
+def pvid_findings(bridges: list[dict], ports: list[dict], bvlans: list[dict]) -> list[Finding]:
+    """PVID portu proti tabulce VLAN na bridge (jen bridge s vlan-filtering).
+
+    Netagovaný rámec, který na port přijde, jde do VLAN podle `pvid` portu; ven z portu jde bez tagu VLAN, ve které
+    je port v tabulce uvedený jako netagovaný. Když se ty dvě nastavení liší, jde provoz jedním směrem do jedné
+    VLAN a druhým do jiné – zařízení za portem nekomunikuje, nebo komunikuje v cizí síti.
+    Berou se jen ručně zapsané řádky tabulky; řádek, který si RouterOS podle pvid přidá sám, v pořádku je."""
+    out: list[Finding] = []
+    for b in bridges:
+        name = b.get("name")
+        if str(b.get("vlan-filtering", "false")).lower() not in ("true", "yes"):
+            continue
+        untagged: dict[str, set[int]] = {}
+        tagged: dict[str, set[int]] = {}
+        for bv in bvlans:
+            if bv.get("bridge") != name:
+                continue
+            vids = _vids(bv.get("vlan-ids"))
+            for i in _split(bv.get("untagged")):
+                untagged.setdefault(i, set()).update(vids)
+            for i in _split(bv.get("tagged")):
+                tagged.setdefault(i, set()).update(vids)
+        members = [(str(p.get("interface")), p) for p in ports if p.get("bridge") == name] + [(str(name), b)]
+        for iface, p in members:
+            pv = str(p.get("pvid") or "1")
+            if not pv.isdigit() or str(p.get("frame-types") or "") == "admit-only-vlan-tagged":
+                continue                                 # port jen pro tagovaný provoz: pvid se nepoužije
+            pvid, un = int(pv), untagged.get(iface, set())
+            where = f"{iface} ({name})" if iface != name else f"bridge {name}"
+            if un and pvid not in un:
+                out.append(Finding("pvid_mismatch", "error",
+                                   f"Port má pvid {pvid}, ale v tabulce VLAN na bridge je netagovaný ve VLAN "
+                                   f"{', '.join(str(v) for v in sorted(un))} – příchozí provoz jde do VLAN {pvid}, odchozí bez tagu "
+                                   f"z VLAN {', '.join(str(v) for v in sorted(un))}. Sjednoť pvid portu s tabulkou.", [where]))
+            if len(un) > 1:
+                out.append(Finding("untagged_multiple", "warning",
+                                   f"Port je netagovaný ve více VLAN najednou ({', '.join(str(v) for v in sorted(un))}) – "
+                                   "bez tagu z něj odchází provoz všech, přijímá jen do VLAN podle pvid.", [where]))
+            if pvid in tagged.get(iface, set()):
+                out.append(Finding("pvid_tagged", "error",
+                                   f"Port má pvid {pvid}, ale ve VLAN {pvid} je v tabulce uvedený jako tagovaný – "
+                                   "netagované zařízení za portem dostává odpovědi s tagem a nekomunikuje.", [where]))
+    return out
+
+
+def vlan_conflicts(inv: dict) -> list[dict]:
+    """Rozpory v nastavení VLAN pro alerty (ukládá se při inventuře do sekce `vlan_check`): [{code, text, object}]."""
+    return [{"code": x.code, "text": x.text, "object": (x.objects or [""])[0]}
+            for x in analyze_vlan(inv).findings if x.code in CONFLICT_CODES]
+
+
 def analyze_vlan(inv: dict) -> VlanReport:
     if "bridges" not in inv or "interfaces" not in inv:
         return VlanReport("unknown", [Finding("no_data", "info", "Inventura zatím neproběhla.")], {})
@@ -135,6 +190,8 @@ def analyze_vlan(inv: dict) -> VlanReport:
                     f.append(Finding("ingress_filtering_off", "warning",
                                      "Port bez ingress-filtering – riziko VLAN hoppingu.",
                                      [f"{p.get('interface')} ({name})"]))
+
+    f.extend(pvid_findings(bridges, ports, bvlans))
 
     legacy_codes = {"multiple_bridges", "nested_bridge", "vlan_iface_bridged", "bridge_vlan_without_filtering"}
     has_vlans = bool(vlans or bvlans)

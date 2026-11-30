@@ -144,3 +144,37 @@ def test_topology_matches_neighbors_by_mac():
     assert {n["id"] for n in t["nodes"]} == {"A", "B", "ext:CC:CC:CC:00:00:01"}
     e = next(e for e in t["edges"] if set((e["a"], e["b"])) == {"A", "B"})
     assert e["ports"] == {"A": "ether1", "B": "ether1"}
+
+
+def test_pvid_against_bridge_vlan_table():
+    inv = modern()
+    assert analysis.vlan_conflicts(inv) == []
+    # port netagovaný ve VLAN 10, ale pvid ukazuje jinam (nebo zůstal výchozí 1)
+    inv["bridge_ports"][1]["pvid"] = "20"
+    got = analysis.vlan_conflicts(inv)
+    assert [(g["code"], g["object"]) for g in got] == [("pvid_mismatch", "ether2 (bridge)")]
+    assert "pvid 20" in got[0]["text"] and "VLAN 10" in got[0]["text"]
+    assert analysis.analyze_vlan(inv).status == "conforming"            # je to chyba nastavení, ne starý způsob VLAN
+    # pvid ve VLAN, kde je port tagovaný
+    inv = modern()
+    inv["bridge_ports"][0]["pvid"] = "10"
+    assert [g["code"] for g in analysis.vlan_conflicts(inv)] == ["pvid_tagged"]
+    # port jen pro tagovaný provoz pvid nepoužívá; řádek, který si RouterOS přidal sám, se nepočítá
+    inv["bridge_ports"][0]["frame-types"] = "admit-only-vlan-tagged"
+    assert analysis.vlan_conflicts(inv) == []
+    inv = modern()
+    inv["bridge_ports"][1]["pvid"] = "20"
+    inv["bridge_vlans"][0]["dynamic"] = "true"
+    assert not [g for g in analysis.vlan_conflicts(inv) if g["code"].startswith("pvid")]
+    # netagovaný ve dvou VLAN najednou; bridge bez filtrování se nekontroluje
+    inv = modern()
+    inv["bridge_vlans"].append({"bridge": "bridge", "vlan-ids": "30-31", "tagged": "bridge", "untagged": "ether2",
+                                "disabled": "false", "dynamic": "false"})
+    assert [g["code"] for g in analysis.vlan_conflicts(inv)] == ["untagged_multiple"]
+    inv["bridges"][0]["vlan-filtering"] = "false"
+    assert not [g for g in analysis.vlan_conflicts(inv) if g["code"] in ("pvid_mismatch", "untagged_multiple")]
+    # samotný bridge (pvid bridge proti tabulce)
+    inv = modern()
+    inv["bridges"][0]["pvid"] = "1"
+    inv["bridge_vlans"].append({"bridge": "bridge", "vlan-ids": "99", "tagged": "", "untagged": "bridge", "disabled": "false", "dynamic": "false"})
+    assert [(g["code"], g["object"]) for g in analysis.vlan_conflicts(inv)] == [("pvid_mismatch", "bridge bridge")]
