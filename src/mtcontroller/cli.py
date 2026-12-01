@@ -78,6 +78,40 @@ def cmd_migrate(a) -> int:
     return 0
 
 
+def cmd_geoip_import(a) -> int:
+    """Nahraje databázi zemí / sítí (DB-IP Lite, CSV nebo CSV.gz) ze souboru."""
+    from . import geoip
+    from .db import PsycopgDatabase
+    db = PsycopgDatabase(get_settings().database.dsn)
+    with geoip.open_text(a.file) as f:
+        n = geoip.load(db, a.kind, f, a.file.rsplit("/", 1)[-1])
+    print(f"nahráno {n} rozsahů ({a.kind})")
+    return 0
+
+
+def cmd_geoip_download(a) -> int:
+    """Stáhne aktuální databázi z db-ip.com a nahraje ji. Controller se ven připojí jen tímto příkazem."""
+    import datetime
+    import os
+    import tempfile
+
+    from . import geoip
+    from .db import PsycopgDatabase
+    db = PsycopgDatabase(get_settings().database.dsn)
+    ym = a.month or datetime.date.today().strftime("%Y-%m")
+    for kind in geoip.KINDS:
+        fd, path = tempfile.mkstemp(suffix=".csv.gz")
+        os.close(fd)
+        try:
+            url = geoip.download(kind, path, ym)
+            with geoip.open_text(path) as f:
+                n = geoip.load(db, kind, f, url.rsplit("/", 1)[-1])
+            print(f"{kind}: {n} rozsahů z {url}")
+        finally:
+            os.unlink(path)
+    return 0
+
+
 def cmd_gen_master_key(a) -> int:
     from .security import SecretBox
     print(SecretBox.generate_master_key())
@@ -569,6 +603,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("concentrator-check").set_defaults(fn=cmd_concentrator_check)
     x = sub.add_parser("notify-test"); x.add_argument("name"); x.set_defaults(fn=cmd_notify_test)
     sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
+    x = sub.add_parser("geoip-import"); x.add_argument("kind", choices=["country", "asn"]); x.add_argument("file")
+    x.set_defaults(fn=cmd_geoip_import)
+    x = sub.add_parser("geoip-download"); x.add_argument("--month", help="RRRR-MM, výchozí tento měsíc")
+    x.set_defaults(fn=cmd_geoip_download)
     sub.add_parser("setup-code").set_defaults(fn=cmd_setup_code)
     sub.add_parser("setup-apply").set_defaults(fn=cmd_setup_apply)
     x = sub.add_parser("backup"); x.add_argument("--scheduled", action="store_true")

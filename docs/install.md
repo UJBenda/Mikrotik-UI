@@ -208,3 +208,19 @@ mtc-admin token Lab "Stůl"            # adopční příkaz z CLI
 journalctl -u mtc-web -u mtc-worker -f
 systemd-analyze security mtc-web
 ```
+
+## Země a sítě cílů provozu (volitelné)
+
+Přehled provozu umí u cílů ukázat zemi a síť (ASN). Potřebuje k tomu volně dostupnou databázi DB-IP Lite
+(<https://db-ip.com/db/lite.php>, licence CC BY 4.0). Controller ji sám nestahuje:
+
+```
+# ručně: stáhni „IP to Country Lite“ a „IP to ASN Lite“ (CSV) a nahraj
+sudo -u mtc mtcontroller geoip-import country dbip-country-lite-2026-12.csv.gz
+sudo -u mtc mtcontroller geoip-import asn dbip-asn-lite-2026-12.csv.gz
+
+# nebo jedním příkazem (controller se při něm připojí na download.db-ip.com)
+sudo -u mtc mtcontroller geoip-download
+```
+
+Databáze vychází jednou měsíčně; starší verze funguje dál, jen je méně přesná.

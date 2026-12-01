@@ -690,10 +690,14 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
         """SELECT DISTINCT ON (c.ip) c.ip, c.hostname, c.mac FROM client c
            WHERE c.site_id = %(s)s AND c.ip IS NOT NULL ORDER BY c.ip, c.last_seen DESC""", {"s": str(site_id)})} if (peers or conv) else {}
 
+    from . import geoip
+
+    geo = geoip.lookup(tx, {r["ip"] for r in peers} | {r["ip"] for r in conv}) if (peers or conv) else {}
+
     def who(ip: str) -> dict:
-        """Popis protistrany: jméno z DNS, nebo klient téže lokality (provoz mezi sítěmi)."""
-        n = found.get(ip)
-        return {"name": n, "domain": registrable(n) if n else None, "local": local.get(ip)}
+        """Popis protistrany: jméno z DNS, klient téže lokality (provoz mezi sítěmi), země a síť."""
+        n, g = found.get(ip), geo.get(ip) or {}
+        return {"name": n, "domain": registrable(n) if n else None, "local": local.get(ip), "cc": g.get("cc"), "asn": g.get("asn")}
 
     return {
         "hours": int(hours), "client": client, "group": str(group) if group else None,
@@ -706,7 +710,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
         "clients": [num(r, "up", "down", "flows") for r in clients],
         "peers": [dict(num(r, "up", "down", "clients"), service=service_name(int(r["proto"]), int(r["port"])), **who(r["ip"]))
                   for r in peers],
-        "names": bool(names),
+        "names": bool(names), "geo": geoip.status(tx)["attribution"],
         "conversations": [dict(num(r, "up", "down", "flows"), service=service_name(int(r["proto"]), int(r["port"])),
                                fresh=bool(r["fresh"]) and bool(baseline and baseline["days"]), **who(r["ip"])) for r in conv],
         "baseline": baseline,

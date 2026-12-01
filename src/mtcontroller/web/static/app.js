@@ -3806,8 +3806,9 @@ function renderFlow() {
     card(__("Nejaktivnější klienti"), null, d.clients.map((c) => ({ name: c.hostname || c.mac || c.ip, value: tot(c), text: fmtBytes(tot(c)),
       title: `${c.ip} · ↓ ${fmtBytes(c.down)} · ↑ ${fmtBytes(c.up)} · ${c.flows.toLocaleString(LOCALE)} ${__("spojení")}`, act: () => { flowv.client = c.ip; loadFlow(); } })));
   // protistrana: jméno, na které se klienti ptali (DNS brány), klient téže lokality, jinak adresa
-  const peerName = (p) => p.domain || p.local || p.ip;
-  card(__("Kam provoz směřuje"), null, d.peers.map((p) => ({ name: peerName(p), value: tot(p), text: fmtBytes(tot(p)), title: `${p.name ? p.name + " · " : ""}${p.ip} · ${p.service} · ↓ ${fmtBytes(p.down)} · ↑ ${fmtBytes(p.up)} · ${__`${p.clients} klientů`}` })), "tx");
+  const peerName = (p) => (p.cc ? p.cc + " · " : "") + (p.domain || p.local || p.ip);
+  const peerNet = (p) => [p.cc, p.asn].filter(Boolean).join(" · ");
+  card(__("Kam provoz směřuje"), null, d.peers.map((p) => ({ name: peerName(p), value: tot(p), text: fmtBytes(tot(p)), title: `${p.name ? p.name + " · " : ""}${p.ip}${peerNet(p) ? " · " + peerNet(p) : ""} · ${p.service} · ↓ ${fmtBytes(p.down)} · ↑ ${fmtBytes(p.up)} · ${__`${p.clients} klientů`}` })), "tx");
   card(__("Služby"), null, d.services.map((s2) => ({ name: s2.name === "ostatní" ? __("ostatní") : s2.name, value: tot(s2), text: fmtBytes(tot(s2)), title: `↓ ${fmtBytes(s2.down)} · ↑ ${fmtBytes(s2.up)} · ${__`${s2.clients} klientů`}` })), "ok");
   box.appendChild(row);
   if (flowv.client) {
@@ -3821,14 +3822,15 @@ function renderFlow() {
       box.appendChild(line);
     }
     const when = (r) => { const f = (t) => new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }); return r.first === r.last ? f(r.first) : f(r.first) + " – " + f(r.last); };
-    setBlock(box, __("S kým mluvil"), "globe", [__("Protistrana"), __("Adresa"), __("Služba"), __("Staženo"), __("Odesláno"), __("Spojení"), __("Kdy")],
+    setBlock(box, __("S kým mluvil"), "globe", [__("Protistrana"), __("Adresa"), __("Země a síť"), __("Služba"), __("Staženo"), __("Odesláno"), __("Spojení"), __("Kdy")],
       (d.conversations || []).map((r) => {
         const who = el("span"); who.appendChild(el("b", r.name || r.local || r.ip));
         if (r.fresh) who.appendChild(el("span", __("nový cíl"), "pill warn"));
-        return [who, r.name || r.local ? r.ip : "", r.service, fmtBytes(r.down), fmtBytes(r.up), r.flows.toLocaleString(LOCALE), when(r)];
+        return [who, r.name || r.local ? r.ip : "", peerNet(r) || (r.local ? __("v lokalitě") : ""), r.service, fmtBytes(r.down), fmtBytes(r.up), r.flows.toLocaleString(LOCALE), when(r)];
       }), [], none);
   }
-  box.appendChild(el("p", __`Graf je po 5 minutách za posledních ${d.five_keep_hours || 48} hodin, starší po hodinách; uchovávají se ${d.retention_days} dní. U vybraného úseku jsou klienti přesně za úsek, cíle a služby za hodiny, do kterých zasahuje. Služba se odhaduje z portu.` + " " + (d.names ? __("Jména cílů jsou z DNS paměti brány – jen pro adresy, na které se klienti ptali přes bránu.") : __("Jména cílů vidí jen správce.")), "muted small wl-note"));
+  box.appendChild(el("p", __`Graf je po 5 minutách za posledních ${d.five_keep_hours || 48} hodin, starší po hodinách; uchovávají se ${d.retention_days} dní. U vybraného úseku jsou klienti přesně za úsek, cíle a služby za hodiny, do kterých zasahuje. Služba se odhaduje z portu.` + " " + (d.names ? __("Jména cílů jsou z DNS paměti brány – jen pro adresy, na které se klienti ptali přes bránu.") : __("Jména cílů vidí jen správce."))
+    + " " + (d.geo ? __`Země a sítě: ${d.geo}.` : __("Země a sítě cílů se ukážou po nahrání databáze DB-IP (příkaz mtcontroller geoip-import).")), "muted small wl-note"));
 }
 
 // --- Nastavení → Zabezpečení: skóre a nálezy lokality (seccheck.py) ------------------------------------

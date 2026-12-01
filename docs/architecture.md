@@ -2212,3 +2212,13 @@ a pravidla skupin, nastavení uchování a soukromí.
   UI zvýrazní, když klient odeslal víc než trojnásobek obvyklého dne a aspoň o 100 MB víc.
 
 Zbývá: země a sítě cílů (DB-IP), zjištění z provozu a pravidla skupin, nastavení uchování a soukromí.
+
+## NetFlow – krok 2b: země a sítě cílů (`geoip.py`)
+
+Rozsahy adres z DB-IP Lite (CC BY 4.0, v UI uveden zdroj „IP Geolocation by DB-IP“) v tabulkách `geo_range`
+(`country` → kód země, `asn` → „AS číslo název“) a `geo_meta`; společné pro všechny zákazníky, zapisuje jen
+provozovatel (RLS). Controller si nic nestahuje sám: `mtcontroller geoip-import country|asn soubor.csv[.gz]`
+nahraje stažený soubor, `mtcontroller geoip-download [--month RRRR-MM]` stáhne oba z db-ip.com a nahraje – jen na
+výslovný příkaz (kdo chce pravidelnost, pustí ho z vlastního časovače). Import nahradí celou sadu v jedné transakci;
+nečitelný soubor stará data nesmaže. `geoip.lookup` hledá jen veřejné adresy (největší začátek rozsahu ≤ adresa
+a kontrola konce). `flow.site_traffic` doplní protistranám `cc` a `asn`.

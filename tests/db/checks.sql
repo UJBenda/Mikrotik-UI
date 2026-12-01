@@ -757,6 +757,18 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 20r) země a sítě: společná data, zapisuje jen provozovatel
+BEGIN;
+DO $$ BEGIN
+  IF (SELECT count(*) FROM pg_class WHERE relname IN ('geo_range', 'geo_meta') AND relrowsecurity AND relforcerowsecurity) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: geo_range / geo_meta bez FORCE RLS'; END IF;
+  IF (SELECT count(*) FROM pg_policies WHERE tablename IN ('geo_range', 'geo_meta') AND cmd = 'INSERT'
+        AND with_check LIKE '%mtc_is_operator()%') <> 2 THEN
+    RAISE EXCEPTION 'FAIL: geo_range / geo_meta smí zapisovat i někdo jiný než provozovatel'; END IF;
+  RAISE NOTICE 'OK 20r země a sítě zapisuje jen provozovatel';
+END $$;
+COMMIT;
+
 -- 21) výjimky zařízení (řízený režim) izolované mezi tenanty
 BEGIN;
 SELECT set_config('app.operator', 'on', true);

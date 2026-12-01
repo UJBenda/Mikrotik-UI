@@ -818,7 +818,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (all(byId["flow-body"], (n) => n.className === "dz-card fl-card").length !== 3 || !txt().includes("Všechny skupiny")) errors.push("provoz: karty kdo / kam / co a výběr skupiny");
       await all(byId["flow-body"], (n) => n.tagName === "BUTTON" && n.className === "dz-bar" && n.textContent.startsWith("pc-martina"))[0].fire("click"); await tlTick(); await tlTick();
       if (!txt().includes("Klient 192.168.10.21") || txt().includes("Nejaktivnější klienti") || txt().includes("SSH")) errors.push("provoz: filtr klienta " + txt().slice(0, 200));
-      if (!txt().includes("S kým mluvil") || !txt().includes("upload.example-cloud.cn") || !txt().includes("nový cíl") || !txt().includes("nvr-01") || !txt().includes("Odesílá výrazně víc než obvykle") || !txt().includes("nových cílů: 1"))
+      if (!txt().includes("S kým mluvil") || !txt().includes("upload.example-cloud.cn") || !txt().includes("nový cíl") || !txt().includes("nvr-01") || !txt().includes("Odesílá výrazně víc než obvykle") || !txt().includes("nových cílů: 1") || !txt().includes("CN · AS45102 Alibaba") || !txt().includes("IP Geolocation by DB-IP"))
         errors.push("provoz: konverzace klienta " + txt().slice(-400));
       await all(byId["flow-body"], (n) => n.tagName === "BUTTON" && n.textContent.startsWith("×"))[0].fire("click"); await tlTick(); await tlTick();
       if (!txt().includes("Nejaktivnější klienti")) errors.push("provoz: zrušení filtru");
