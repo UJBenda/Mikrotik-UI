@@ -57,7 +57,9 @@ def test_api_and_custom_dictionary(tmp_path):
         (d / "zz.json").write_text("{neplatné")
         langs = {x["code"]: x["language"] for x in c.get("/i18n/index.json").json()["languages"]}
         assert langs.get("de") == "Deutsch" and "zz" not in langs
-        assert c.get("/i18n/de.json").json()["strings"] == {"Uložit": "Speichern"}
+        de = c.get("/i18n/de.json").json()
+        # co jazyk nemá, doplní angličtina (ne čeština)
+        assert de["strings"]["Uložit"] == "Speichern" and de["strings"]["Zrušit"] == "Cancel" and de["fallback"] > 100
         en = c.get("/i18n/en.json").json()
         assert en["strings"]["Lokalita"] == "Location" and en["strings"]["Uložit"] == "Save" and en["language"] == "English"
     finally:

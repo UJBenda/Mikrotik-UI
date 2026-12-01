@@ -1231,8 +1231,22 @@ restart, nová inventura) → `takeover` → `takeover_wait` → `wifi` → `don
   (`message`, `text`, `summary`, `fix`, `warnings`, `reason`…), nikdy `name`, `note`, `label` ani jiná data
   zadaná uživatelem. Šablona skoro bez pevného textu („na {0}“) nesmí spolknout nepřeloženou větu. Test
   `tests/ui/trtest.js` (z `test_ui.py`) to hlídá nad skutečným `en.json`.
-- **Zatím nepřeloženo**: průvodce instalací (`setup.html/js`), e-maily a webhooky notifikací, audit a texty
-  serveru bez diakritiky mimo výjimky. Návod pro překladatele: `docs/TRANSLATING.md`.
+- **Mimo prohlížeč** (`translate.py`): stejný postup jako `trServer`, jen v Pythonu (test hlídá, že oba dávají
+  stejný výsledek). Používají ho notifikace (e-mail, webhook, Talk – jazyk `language` cíle `[[notify]]`, jinak
+  `language` v `config.toml`, výchozí `cs`), `mtc-admin recovery-kit` a průvodce instalací. Text bez diakritiky
+  se k překladu označí `_T("…")`.
+- **Průvodce instalací** (`setup.html/js`) běží přes stejný zavaděč (`i18n.js`, slovníky na `/setup/i18n/`,
+  veřejné bez kódu). Jazyk se volí na první obrazovce (uloží se do `mtc-lang`, takže ho převezme i
+  administrace), odpovědi serveru průvodce se překládají podle hlavičky `X-Lang`, zvolený jazyk jde v plánu
+  do `config.toml` (`language`, komentáře v něm také) a záchranné údaje se píšou v něm. Výchozí země a časová
+  zóna se berou z prohlížeče, ne napevno Česko.
+- **Neúplný jazyk**: co slovník nemá, doplní angličtina (ne čeština) – `translate.load_dict` vrací `fallback`
+  a `/i18n/index.json` u jazyka `done` (procento vlastních textů), výběr jazyka ho ukazuje. Nejmenší užitečný
+  překlad je průvodce instalací: `tools/i18n.py setup <kód>`; test `test_translate.py` hlídá, že ho každý
+  slovník v balíčku má celý.
+- **Audit** se nepřekládá: záznamy jsou kódy akcí nezávislé na jazyce (`device.adopt`, `site.update`…).
+- **Zatím nepřeloženo**: texty serveru bez diakritiky mimo výjimky a označení `_T`. Návod pro překladatele:
+  `docs/TRANSLATING.md`.
 
 ## Řízená brána – gateway mode, krok 1 (etapa 10)
 

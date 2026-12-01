@@ -4,6 +4,7 @@
 // texty vznikaly už přeložené. Jazyk: uložená volba (localStorage mtc-lang), jinak podle prohlížeče.
 (function () {
   const me = document.currentScript;
+  const BASE = me.dataset.dict || "/i18n/";          // průvodce instalací má slovníky na /setup/i18n/
   const SOURCE = "cs";
   let lang = null;
   try { lang = localStorage.getItem("mtc-lang"); } catch (e) { /* soukromý režim */ }
@@ -18,7 +19,7 @@
     }
   };
   const norm = (s) => s.replace(/\s+/g, " ").trim();
-  const ATTRS = ["title", "placeholder", "aria-label", "alt"];
+  const ATTRS = ["title", "placeholder", "aria-label", "alt", "data-title"];
 
   // statické HTML: každý textový uzel a vybrané atributy jsou samostatný klíč
   function translateDom(root, dict) {
@@ -32,7 +33,7 @@
       const tr = key && dict[key];
       if (tr) n.nodeValue = n.nodeValue.replace(/^(\s*)[\s\S]*?(\s*)$/, (m, a, b) => a + tr + b);
     }
-    for (const e of root.querySelectorAll("[title],[placeholder],[aria-label],[alt]")) {
+    for (const e of root.querySelectorAll("[title],[placeholder],[aria-label],[alt],[data-title]")) {
       for (const a of ATTRS) {
         const v = e.getAttribute(a);
         const tr = v && dict[norm(v)];
@@ -42,9 +43,12 @@
   }
 
   if (lang === SOURCE) { start(); return; }
-  fetch(`/i18n/${encodeURIComponent(lang)}.json`, { credentials: "same-origin" })
-    .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+  const get = (code) => fetch(`${BASE}${encodeURIComponent(code)}.json`, { credentials: "same-origin" })
+    .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); });
+  // jazyk, který tu není (průvodce jich má víc než administrace), padá na angličtinu, ne na češtinu
+  get(lang).catch((e) => { if (lang === "en") throw e; lang = "en"; return get("en"); })
     .then((j) => {
+      window.MTC_LANG = j.code || lang;
       const dict = j.strings || {};
       window.MTC_DICT = dict;
       window.MTC_LOCALE = j.locale || lang;

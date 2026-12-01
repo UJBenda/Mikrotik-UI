@@ -37,6 +37,7 @@ from pydantic import BaseModel, field_validator, model_validator
 
 from . import sysbackup
 from .config import SiteDefaults, _hostname
+from .translate import _T
 
 log = logging.getLogger("mtcontroller.firstrun")
 
@@ -71,6 +72,17 @@ class SetupPlan(BaseModel):
     timezone: str = "Europe/Prague"
     country: str = "Czech Republic"
     ntp: list[str] = ["tik.cesnet.cz", "tak.cesnet.cz"]
+    # jazyk, ve kterém průvodce běžel – controller jím pak píše notifikace a záchranné údaje
+    language: str = "cs"
+
+    @field_validator("language")
+    @classmethod
+    def _language(cls, v: str) -> str:
+        from .translate import valid_lang
+
+        if not valid_lang(v):
+            raise ValueError("neplatný kód jazyka")
+        return v
 
     @field_validator("timezone")
     @classmethod
@@ -152,6 +164,8 @@ def render_config(plan: SetupPlan, device_ca: Path = DEVICE_CA) -> str:
     j = json.dumps
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     L = [f"# Vytvořil průvodce prvního spuštění {now}. Úpravy: viz /usr/share/mtcontroller/config.toml.example",
+         "", "# jazyk notifikací a záchranných údajů (rozhraní si jazyk volí každý uživatel sám)",
+         f"language = {j(plan.language)}",
          "", "[web]", f"ui_host = {j(plan.ui_host)}", f"checkin_host = {j(plan.checkin_host)}",
          "", "[security]", 'device_check_certificate = "yes-without-crl"']
     # CA controlleru existuje vždy (první certifikát nginx je od ní); zařízení si ji stáhnou
@@ -171,7 +185,10 @@ def render_config(plan: SetupPlan, device_ca: Path = DEVICE_CA) -> str:
               "# [[tunnel.concentrators]]", '# name = "vpn1"', '# connect_host = "vpn1.example.cz"',
               '# api_url = "https://10.10.0.1:8443"', '# api_password_file = "/etc/mtcontroller/vpn1.password"',
               '# api_fingerprint = "..."']
-    return "\n".join(L) + "\n"
+    from .translate import translator
+
+    t = translator(plan.language)           # komentáře v jazyce, ve kterém průvodce běžel
+    return "\n".join(t(x) if x.startswith("# ") else x for x in L) + "\n"
 
 
 # --- certifikáty (vlastní CA) ---------------------------------------------------------
@@ -425,11 +442,11 @@ def kit(plan, passphrase: str, admin: str = "", restored: dict | None = None) ->
     }
 
 
-def kit_text(k: dict) -> str:
-    """Záchranné údaje jako text k uložení (správce hesel, tisk)."""
+def kit_text(k: dict, t: Callable[[str], str] = _T) -> str:
+    """Záchranné údaje jako text k uložení (správce hesel, tisk); `t` je přeloží (translate.translator)."""
     L = ["MikroTik Controller – záchranné údaje",
          "=" * 40,
-         f"Adresa:           {k['url']}",
+         _T(f"Adresa:           {k['url']}"),
          f"Režim:            {'lokální' if k['mode'] == 'local' else 'vzdálená správa'} (controller {k['controller_ip']})"]
     if k.get("admin"):
         L.append(f"Administrátor:    {k['admin']} (MFA se nastaví při prvním přihlášení)")
@@ -440,15 +457,15 @@ def kit_text(k: dict) -> str:
           "",
           f"Databáze:         {k['db']['name']} – role {k['db']['roles']}",
           f"Přihlášení do DB: {k['db']['auth']}",
-          f"Konfigurace:      {k['files']['config']}",
+          _T(f"Konfigurace:      {k['files']['config']}"),
           f"Hlavní klíč:      {k['files']['master_key']} (je i v každé záloze)",
           "",
           *([f"Obnoveno ze zálohy {k['restored'].get('from')} (verze {k['restored'].get('version')})", ""]
             if k.get("restored") else []),
-          *([f"POZOR: {k['warning']}", ""] if k.get("warning") else []),
+          *([_T(f"POZOR: {k['warning']}"), ""] if k.get("warning") else []),
           "Obnova: nainstaluj balíček na čistý server, v průvodci zvol „Obnovit ze zálohy“,",
           "nahraj soubor .mtcbak a zadej heslo záloh. Nebo: sudo mtc-admin restore SOUBOR"]
-    return "\n".join(L) + "\n"
+    return t("\n".join(L) + "\n")
 
 
 def _install(req: dict, env: Env, sd: Path) -> None:
@@ -811,8 +828,17 @@ def create_setup_app(db, settings, *, etc: Path = ETC, data: Path = DATA):
     def _ip(request: Request) -> str | None:
         return request.client.host if request.client else None
 
-    def denied() -> Response:
-        return JSONResponse({"detail": "neplatný kód průvodce (najdeš ho: sudo mtc-admin setup-code)"}, 403)
+    def _t(request: Request) -> Callable[[str], str]:
+        """Překlad odpovědí do jazyka průvodce (hlavička X-Lang); čeština a neznámý jazyk beze změny."""
+        from .translate import translator
+
+        return translator((request.headers.get("x-lang") or "").strip()[:12])
+
+    def fail(request: Request, detail: str, code: int) -> Response:
+        return JSONResponse({"detail": _t(request)(detail)}, code)
+
+    def denied(request: Request) -> Response:
+        return fail(request, "neplatný kód průvodce (najdeš ho: sudo mtc-admin setup-code)", 403)
 
     def _busy() -> bool:
         try:
@@ -831,13 +857,23 @@ def create_setup_app(db, settings, *, etc: Path = ETC, data: Path = DATA):
 
     async def asset(request: Request) -> Response:
         name = request.path_params["name"]
-        if name not in ("setup.js", "setup.css"):
+        if name not in ("setup.js", "setup.css", "i18n.js"):
             return Response(status_code=404)
         return FileResponse(static / name, headers={"Cache-Control": "no-store"})
 
+    async def lang_file(request: Request) -> Response:
+        """Slovníky pro průvodce (před přihlášením, bez kódu – jsou veřejné i v administraci)."""
+        from . import translate
+
+        name = request.path_params["name"]
+        if name == "index.json":
+            return JSONResponse({"source": "cs", "languages": translate.languages()}, headers={"Cache-Control": "no-store"})
+        d = translate.load_dict(name[:-5], None) if name.endswith(".json") else None
+        return JSONResponse(d, headers={"Cache-Control": "no-store"}) if d else Response(status_code=404)
+
     async def info(request: Request) -> Response:
         if not _code_ok(request):
-            return denied()
+            return denied(request)
         ip = default_ip()
         return JSONResponse({"ip": ip, "hostname": socket.getfqdn(), "nets": guess_nets(ip),
                              "configured": (etc / "config.toml").exists(), "timezone": system_timezone(),
@@ -848,12 +884,12 @@ def create_setup_app(db, settings, *, etc: Path = ETC, data: Path = DATA):
         from .services import ServiceError
 
         if not _code_ok(request):
-            return denied()
+            return denied(request)
         if _busy():
-            return JSONResponse({"detail": "nastavení už probíhá"}, 409)
+            return fail(request, "nastavení už probíhá", 409)
         body = await request.body()
         if len(body) > 16384:
-            return JSONResponse({"detail": "příliš velký požadavek"}, 413)
+            return fail(request, "příliš velký požadavek", 413)
         try:
             d = json.loads(body)
             action = d.get("action") or "install"
@@ -885,13 +921,13 @@ def create_setup_app(db, settings, *, etc: Path = ETC, data: Path = DATA):
                 return JSONResponse({"ok": True})
             raise ServiceError("neznámá akce")
         except (ValueError, ServiceError) as e:
-            return JSONResponse({"detail": _msg(e)}, 400)
+            return fail(request, _msg(e), 400)
 
     async def upload(request: Request) -> Response:
         if not _code_ok(request):
-            return denied()
+            return denied(request)
         if _busy():
-            return JSONResponse({"detail": "nastavení už probíhá"}, 409)
+            return fail(request, "nastavení už probíhá", 409)
         sd.mkdir(mode=0o750, parents=True, exist_ok=True)
         part = sd / "upload.part"
         size, first = 0, b""
@@ -909,27 +945,36 @@ def create_setup_app(db, settings, *, etc: Path = ETC, data: Path = DATA):
                 raise ValueError("to není záloha controlleru (.mtcbak)")
         except ValueError as e:
             part.unlink(missing_ok=True)
-            return JSONResponse({"detail": str(e)}, 400)
+            return fail(request, str(e), 400)
         os.replace(part, sd / "upload.mtcbak")
         return JSONResponse({"ok": True, "size": size})
 
     async def status(request: Request) -> Response:
         if not _code_ok(request):
-            return denied()
+            return denied(request)
         try:
             st = json.loads((sd / "status.json").read_text())
         except (OSError, ValueError):
             st = {"state": "idle"}
+        t = _t(request)
+        for f in ("detail", "warning"):
+            if isinstance(st.get(f), str):
+                st[f] = t(st[f])
         if st.get("state") == "ready":
             try:
                 k = json.loads((sd / "kit.json").read_text())
+                st["kit_text"] = kit_text(k, t)
+                if isinstance(k.get("warning"), str):
+                    k["warning"] = t(k["warning"])
+                if isinstance(k.get("db"), dict):
+                    k["db"] = {**k["db"], "roles": t(str(k["db"].get("roles", ""))), "auth": t(str(k["db"].get("auth", "")))}
                 st["kit"] = k
-                st["kit_text"] = kit_text(k)
             except (OSError, ValueError):
                 pass
         return JSONResponse(st)
 
-    routes = [Route("/", page), Route("/setup/static/{name}", asset), Route("/setup/api/info", info),
+    routes = [Route("/", page), Route("/setup/static/{name}", asset), Route("/setup/i18n/{name}", lang_file),
+              Route("/setup/api/info", info),
               Route("/setup/api/apply", apply, methods=["POST"]),
               Route("/setup/api/upload", upload, methods=["PUT"]), Route("/setup/api/status", status)]
     return Starlette(routes=routes)

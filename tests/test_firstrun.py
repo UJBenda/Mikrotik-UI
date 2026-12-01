@@ -288,6 +288,15 @@ def test_setup_web(tmp_path):
         assert c.get("/setup/static/setup.js").status_code == 200
         assert c.get("/setup/static/setup.css").status_code == 200
         assert c.get("/setup/static/app.js").status_code == 404
+        # průvodce v jiném jazyce: zavaděč, slovníky (bez kódu – před přihlášením) a přeložené odpovědi
+        assert "data-dict" in c.get("/").text and c.get("/setup/static/i18n.js").status_code == 200
+        langs = {x["code"] for x in c.get("/setup/i18n/index.json").json()["languages"]}
+        assert {"cs", "en"} <= langs
+        assert c.get("/setup/i18n/en.json").json()["strings"]["Kód průvodce"] == "Wizard code"
+        for bad in ("template.json", "xx.json", "..%2Fen.json", "en"):
+            assert c.get(f"/setup/i18n/{bad}").status_code == 404, bad
+        r = c.get("/setup/api/info", headers={"x-setup-code": "SPATNY", "x-lang": "en"})
+        assert r.status_code == 403 and r.json()["detail"].startswith("invalid wizard code")
         assert c.get("/setup/api/info").status_code == 403
         assert c.get("/setup/api/info", headers={"x-setup-code": "SPATNY"}).status_code == 403
         h = {"x-setup-code": "abcd-efgh-jklm"}
@@ -300,6 +309,8 @@ def test_setup_web(tmp_path):
         assert r.status_code == 400 and "12" in r.json()["detail"]
         body["admin"] = {"email": "Admin@Firma.cz", "password": "dlouhe-heslo-123", "password2": "jine-heslo-1234"}
         assert "neshodují" in c.post("/setup/api/apply", json_body=body, headers=h).json()["detail"]
+        assert c.post("/setup/api/apply", json_body=body, headers=h | {"x-lang": "en"}).json()["detail"] == "the passwords do not match"
+        assert "neshodují" in c.post("/setup/api/apply", json_body=body, headers=h | {"x-lang": "../../etc"}).json()["detail"]
         body["admin"]["password2"] = "dlouhe-heslo-123"
         body["plan"] = LOCAL | {"checkin_host": "jine.lan"}
         r = c.post("/setup/api/apply", json_body=body, headers=h)
@@ -325,6 +336,9 @@ def test_setup_web(tmp_path):
         (firstrun.setup_dir(data) / "kit.json").write_text(json.dumps(firstrun.kit(firstrun.SetupPlan.model_validate(LOCAL), "heslo-zaloh-123")))
         st = c.get("/setup/api/status", headers=h).json()
         assert st["kit"]["backup_passphrase"] == "heslo-zaloh-123" and "heslo-zaloh-123" in st["kit_text"]
+        assert "záchranné údaje" in st["kit_text"]
+        en = c.get("/setup/api/status", headers=h | {"x-lang": "en"}).json()
+        assert "recovery details" in en["kit_text"] and "heslo-zaloh-123" in en["kit_text"] and "no passwords" in en["kit"]["db"]["auth"]
         # opakované odeslání (např. po chybě aplikace) druhého admina nezaloží
         assert c.post("/setup/api/apply", json_body=body, headers=h).json()["admin"]["created"] is False
         # hádání kódu se zablokuje

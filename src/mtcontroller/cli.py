@@ -483,7 +483,8 @@ def cmd_recovery_kit(a) -> int:
     from types import SimpleNamespace
     plan = SimpleNamespace(ui_host=s.web.ui_host, mode="local" if s.tunnel.local else "remote",
                            controller_ip=s.tunnel.controller_ip)
-    print(firstrun.kit_text(firstrun.kit(plan, pw)), end="")
+    from .translate import translator
+    print(firstrun.kit_text(firstrun.kit(plan, pw), translator(s.language, s.paths.data_dir)), end="")
     return 0
 
 

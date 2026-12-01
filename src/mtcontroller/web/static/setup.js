@@ -1,5 +1,15 @@
 "use strict";
 // Průvodce prvního spuštění: kód → nová instalace / obnova → … → nastavení (root) → záchranné údaje → přepnutí.
+// Texty jsou česky a slouží jako klíče; slovník jazyka načte i18n.js do window.MTC_DICT (viz app.js).
+const MTC_DICT = window.MTC_DICT || null;
+const LANG = window.MTC_LANG || "cs";
+function __(strings, ...vals) {
+  if (typeof strings === "string") return (MTC_DICT && MTC_DICT[strings]) || strings;
+  let key = strings[0];
+  for (let i = 1; i < strings.length; i++) key += `{${i - 1}}` + strings[i];
+  const out = (MTC_DICT && MTC_DICT[key]) || key;
+  return out.replace(/\{(\d+)\}/g, (m, i) => (Number(i) < vals.length ? String(vals[Number(i)]) : m));
+}
 const $ = (id) => document.getElementById(id);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const S = { code: "", info: null, flow: "install", uploaded: false, step: "code", polling: false, kitText: "" };
@@ -10,8 +20,8 @@ const FLOWS = {
 };
 const LOCKED = new Set(["progress", "kit", "done"]);  // odsud zpět nejde
 const PROGRESS = {
-  install: ["Certifikáty a konfigurace", "Webový server a služby", "První záloha", "Záchranné údaje"],
-  restore: ["Obnova databáze a konfigurace ze zálohy", "Certifikáty", "Webový server a služby", "Záchranné údaje"],
+  install: [__("Certifikáty a konfigurace"), __("Webový server a služby"), __("První záloha"), __("Záchranné údaje")],
+  restore: [__("Obnova databáze a konfigurace ze zálohy"), __("Certifikáty"), __("Webový server a služby"), __("Záchranné údaje")],
 };
 // krok ze stavu služby → index v PROGRESS
 const STEP_IDX = { install: { 1: 0, 3: 1, 4: 2, 5: 3 }, restore: { 1: 0, 2: 1, 3: 2, 5: 3 } };
@@ -33,7 +43,7 @@ function toast(text, info) {
 }
 
 async function call(method, path, body, raw) {
-  const opts = { method, headers: { "X-Setup-Code": S.code } };
+  const opts = { method, headers: { "X-Setup-Code": S.code, "X-Lang": LANG } };
   if (raw) opts.body = raw;
   else if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
@@ -67,15 +77,16 @@ function renderRail() {
 
 function show(step) {
   S.step = step;
+  $("lang").hidden = step !== "code" || $("lang").options.length < 2;
   for (const s of $$(".step")) s.hidden = s.dataset.step !== step;
   const nav = $("nav");
   nav.hidden = step === "code" || LOCKED.has(step);
   $("back").style.visibility = step === "start" ? "hidden" : "visible";
   const next = $("next");
   next.textContent = "";
-  next.append(step === "summary" ? (S.flow === "restore" ? "Obnovit controller" : "Nastavit controller") : "Pokračovat", el("i", null, "arr"));
+  next.append(step === "summary" ? (S.flow === "restore" ? __("Obnovit controller") : __("Nastavit controller")) : __("Pokračovat"), el("i", null, "arr"));
   if (step === "kit") nav.hidden = false;
-  if (step === "kit") { next.textContent = ""; next.append("Dokončit a přejít do controlleru", el("i", null, "arr")); $("back").style.visibility = "hidden"; }
+  if (step === "kit") { next.textContent = ""; next.append(__("Dokončit a přejít do controlleru"), el("i", null, "arr")); $("back").style.visibility = "hidden"; }
   syncKit();
   renderRail();
   toast("");
@@ -121,7 +132,7 @@ $("f-code").addEventListener("submit", async (ev) => {
       const st = await call("GET", "/setup/api/status");
       if (st.state === "ready") { S.flow = st.kit && st.kit.restored ? "restore" : "install"; return showKit(st); }
       if (st.state === "done") return showDone(st.url);
-      toast("Controller je už nastavený.", true);
+      toast(__("Controller je už nastavený."), true);
       return;
     }
     prefill(i);
@@ -139,15 +150,21 @@ function prefill(i) {
   $("top-hint").textContent = i.hostname ? `Server ${i.hostname}` : "";
   const sel = $("country"); sel.textContent = "";
   for (const c of i.countries || []) {
-    const o = el("option", `${c.label} (${c.ros})`); o.value = c.ros; o.dataset.ntp = c.ntp.join(", ");
+    const o = el("option", LANG === "cs" ? `${c.label} (${c.ros})` : c.ros); o.dataset.iso = c.iso; o.value = c.ros; o.dataset.ntp = c.ntp.join(", ");
     sel.appendChild(o);
   }
-  sel.value = "Czech Republic";
-  f("ntp").value = (sel.selectedOptions[0] && sel.selectedOptions[0].dataset.ntp) || "tik.cesnet.cz, tak.cesnet.cz";
+  // výchozí země: podle regionu prohlížeče (de-AT → AT), jinak podle jazyka průvodce
+  const region = [...(navigator.languages || []), navigator.language || ""].map((l) => (/-([A-Za-z]{2})\b/.exec(l) || [])[1]).find(Boolean);
+  const guess = (region || { cs: "CZ", de: "DE", pl: "PL", es: "ES", sk: "SK", en: "GB" }[LANG] || "CZ").toUpperCase();
+  const pick = [...sel.options].find((o) => o.dataset.iso === guess) || [...sel.options].find((o) => o.dataset.iso === "CZ");
+  if (pick) sel.value = pick.value;
+  f("ntp").value = (sel.selectedOptions[0] && sel.selectedOptions[0].dataset.ntp) || "pool.ntp.org";
   const dl = $("tz-list"); dl.textContent = "";
   for (const z of i.timezones || []) { const o = el("option"); o.value = z; dl.appendChild(o); }
+  // server v UTC (čistá instalace) → zóna prohlížeče, ze kterého se nastavuje
   const tz = i.timezone || "";
-  f("timezone").value = !tz || tz === "UTC" || tz.startsWith("Etc/") ? "Europe/Prague" : tz;
+  let mine = ""; try { mine = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { /* starý prohlížeč */ }
+  f("timezone").value = !tz || tz === "UTC" || tz.startsWith("Etc/") ? ((i.timezones || []).includes(mine) ? mine : "Europe/Prague") : tz;
 }
 
 $("country").addEventListener("change", (ev) => {
@@ -164,8 +181,8 @@ function syncChoices() {
   $("net-fields").querySelector('[name="controller_ip"]').closest(".field").hidden = S.flow === "restore";
   $("cert-box").hidden = S.flow === "restore";
   $("net-lead").textContent = S.flow === "restore"
-    ? "Adresy a certifikát se převezmou ze zálohy. Tady jen potvrď, odkud smí do administrace (pro zálohy ze starší instalace)."
-    : "Adresy, na kterých bude controller dostupný.";
+    ? __("Adresy a certifikát se převezmou ze zálohy. Tady jen potvrď, odkud smí do administrace (pro zálohy ze starší instalace).")
+    : __("Adresy, na kterých bude controller dostupný.");
   const cert = val("certs");
   for (const e of $$("[data-cert]")) e.hidden = e.dataset.cert !== cert;
   renderRail();
@@ -184,21 +201,21 @@ function upload(file) {
   S.uploaded = false;
   drop.classList.remove("ok");
   $("drop-title").textContent = file.name;
-  $("drop-sub").textContent = "Nahrávám…";
+  $("drop-sub").textContent = __("Nahrávám…");
   const bar = drop.querySelector(".bar"); bar.hidden = false; $("bk-bar").style.width = "0";
   const x = new XMLHttpRequest();
   x.open("PUT", "/setup/api/upload");
-  x.setRequestHeader("X-Setup-Code", S.code);
+  x.setRequestHeader("X-Setup-Code", S.code); x.setRequestHeader("X-Lang", LANG);
   x.upload.onprogress = (e) => { if (e.lengthComputable) $("bk-bar").style.width = (100 * e.loaded / e.total).toFixed(1) + "%"; };
   x.onload = () => {
     let d = {}; try { d = JSON.parse(x.responseText); } catch (e) { /* */ }
     if (x.status === 200) {
       S.uploaded = true; drop.classList.add("ok");
-      $("drop-sub").textContent = `Nahráno · ${(file.size / 1048576).toFixed(1)} MB`;
+      $("drop-sub").textContent = __`Nahráno · ${(file.size / 1048576).toFixed(1)} MB`;
       S.backupName = file.name;
-    } else { $("drop-sub").textContent = d.detail || "Nahrání selhalo"; toast(d.detail || "Nahrání selhalo"); bar.hidden = true; }
+    } else { $("drop-sub").textContent = d.detail || __("Nahrání selhalo"); toast(d.detail || __("Nahrání selhalo")); bar.hidden = true; }
   };
-  x.onerror = () => { $("drop-sub").textContent = "Nahrání selhalo"; bar.hidden = true; };
+  x.onerror = () => { $("drop-sub").textContent = __("Nahrání selhalo"); bar.hidden = true; };
   x.send(file);
 }
 
@@ -211,7 +228,7 @@ document.querySelector('[name="password"]').addEventListener("input", (ev) => {
   const m = $("pw-meter");
   m.style.width = Math.round(score * 100) + "%";
   m.style.background = score < 0.45 ? "var(--bad)" : score < 0.75 ? "var(--warn)" : "var(--ok)";
-  $("pw-hint").textContent = p.length < 12 ? `Ještě ${12 - p.length} znaků.` : score < 0.75 ? "Použitelné – delší je lepší." : "Silné heslo.";
+  $("pw-hint").textContent = p.length < 12 ? __`Ještě ${12 - p.length} znaků.` : score < 0.75 ? __("Použitelné – delší je lepší.") : __("Silné heslo.");
 });
 
 // --- kontrola a souhrn ----------------------------------------------------------------------
@@ -229,35 +246,35 @@ function need(ok, msg, name) {
 
 function validate(step) {
   if (step === "backup") {
-    need(S.uploaded, "Nahraj soubor zálohy.");
-    need($("bk-pass").value.trim().length >= 12, "Zadej heslo záloh.");
+    need(S.uploaded, __("Nahraj soubor zálohy."));
+    need($("bk-pass").value.trim().length >= 12, __("Zadej heslo záloh."));
   }
   if (step === "network") {
     const nets = list(val("admin_nets"));
-    need(nets.length && nets.every((n) => CIDR.test(n)), "Zadej sítě pro správu, např. 192.168.88.0/24.", "admin_nets");
+    need(nets.length && nets.every((n) => CIDR.test(n)), __("Zadej sítě pro správu, např. 192.168.88.0/24."), "admin_nets");
     if (S.flow === "restore") return;
-    need(IP4.test(val("controller_ip")), "IP adresa serveru není platná IPv4.", "controller_ip");
-    if (val("mode") === "local") need(HOST.test(val("host") || val("controller_ip")), "Neplatná adresa controlleru.", "host");
+    need(IP4.test(val("controller_ip")), __("IP adresa serveru není platná IPv4."), "controller_ip");
+    if (val("mode") === "local") need(HOST.test(val("host") || val("controller_ip")), __("Neplatná adresa controlleru."), "host");
     else {
-      need(HOST.test(val("ui_host")) && val("ui_host").includes("."), "Zadej hostname administrace.", "ui_host");
-      need(HOST.test(val("checkin_host")) && val("checkin_host").includes("."), "Zadej hostname check-inu.", "checkin_host");
-      need(val("ui_host") !== val("checkin_host"), "Administrace a check-in musí mít různá jména.", "checkin_host");
+      need(HOST.test(val("ui_host")) && val("ui_host").includes("."), __("Zadej hostname administrace."), "ui_host");
+      need(HOST.test(val("checkin_host")) && val("checkin_host").includes("."), __("Zadej hostname check-inu."), "checkin_host");
+      need(val("ui_host") !== val("checkin_host"), __("Administrace a check-in musí mít různá jména."), "checkin_host");
     }
     if (val("certs") === "letsencrypt") {
-      need(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(val("acme_email")), "Zadej e-mail pro Let's Encrypt.", "acme_email");
+      need(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(val("acme_email")), __("Zadej e-mail pro Let's Encrypt."), "acme_email");
       const hosts = val("mode") === "local" ? [val("host")] : [val("ui_host"), val("checkin_host")];
-      need(!hosts.some((h) => IP4.test(h)), "Let's Encrypt potřebuje DNS jména, ne IP adresu.", "certs");
+      need(!hosts.some((h) => IP4.test(h)), __("Let's Encrypt potřebuje DNS jména, ne IP adresu."), "certs");
     }
   }
   if (step === "region") {
-    need(/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(val("timezone")), "Vyber časovou zónu ze seznamu.", "timezone");
+    need(/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(val("timezone")), __("Vyber časovou zónu ze seznamu."), "timezone");
     const n = list(val("ntp"));
-    need(n.length >= 1 && n.length <= 4 && n.every((h) => HOST.test(h)), "NTP: 1–4 servery.", "ntp");
+    need(n.length >= 1 && n.length <= 4 && n.every((h) => HOST.test(h)), __("NTP: 1–4 servery."), "ntp");
   }
   if (step === "admin") {
-    need(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(val("email")), "Zadej e-mail správce.", "email");
-    need(val("password").length >= 12, "Heslo musí mít alespoň 12 znaků.", "password");
-    need(val("password") === val("password2"), "Hesla se neshodují.", "password2");
+    need(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(val("email")), __("Zadej e-mail správce."), "email");
+    need(val("password").length >= 12, __("Heslo musí mít alespoň 12 znaků."), "password");
+    need(val("password") === val("password2"), __("Hesla se neshodují."), "password2");
   }
 }
 
@@ -269,7 +286,7 @@ function plan() {
     ui_host: mode === "local" ? host : val("ui_host"),
     checkin_host: mode === "local" ? host : val("checkin_host"),
     admin_nets: list(val("admin_nets")), certs: val("certs"), acme_email: val("acme_email"),
-    timezone: val("timezone"), country: val("country"), ntp: list(val("ntp")),
+    timezone: val("timezone"), country: val("country"), ntp: list(val("ntp")), language: LANG,
   };
 }
 
@@ -281,17 +298,17 @@ function dl(target, rows) {
 function fillSummary() {
   const p = plan();
   if (S.flow === "restore") {
-    dl($("summary"), [["Akce", "Obnova ze zálohy"], ["Soubor", S.backupName || ""],
-      ["Síť a certifikát", "ze zálohy"], ["Správa povolena z", p.admin_nets.join(", ")]]);
+    dl($("summary"), [[__("Akce"), __("Obnova ze zálohy")], [__("Soubor"), S.backupName || ""],
+      [__("Síť a certifikát"), __("ze zálohy")], [__("Správa povolena z"), p.admin_nets.join(", ")]]);
     return;
   }
   dl($("summary"), [
-    ["Režim", p.mode === "local" ? "Lokální controller" : "Centrální vzdálená správa"],
-    ["Adresa", "https://" + p.ui_host + "/"], ...(p.mode === "remote" ? [["Check-in", p.checkin_host]] : []),
-    ["IP serveru", p.controller_ip], ["Správa povolena z", p.admin_nets.join(", ")],
-    ["Certifikát", p.certs === "own_ca" ? "Vlastní CA controlleru" : "Let's Encrypt (" + p.acme_email + ")"],
-    ["Země / Wi-Fi", p.country], ["Časová zóna", p.timezone], ["NTP", p.ntp.join(", ")],
-    ["Správce", val("email")], ["Firma / lokalita", [val("tenant"), val("site")].filter(Boolean).join(" / ") || "–"],
+    [__("Režim"), p.mode === "local" ? __("Lokální controller") : __("Centrální vzdálená správa")],
+    [__("Adresa"), "https://" + p.ui_host + "/"], ...(p.mode === "remote" ? [["Check-in", p.checkin_host]] : []),
+    [__("IP serveru"), p.controller_ip], [__("Správa povolena z"), p.admin_nets.join(", ")],
+    [__("Certifikát"), p.certs === "own_ca" ? __("Vlastní CA controlleru") : "Let's Encrypt (" + p.acme_email + ")"],
+    [__("Země / Wi-Fi"), p.country], [__("Časová zóna"), p.timezone], ["NTP", p.ntp.join(", ")],
+    [__("Správce"), val("email")], [__("Firma / lokalita"), [val("tenant"), val("site")].filter(Boolean).join(" / ") || "–"],
   ]);
 }
 
@@ -338,15 +355,15 @@ async function poll() {
       if (st.state === "error") {
         S.polling = false;
         renderChecklist(idx === -1 ? 0 : idx, true);
-        $("prog-title").textContent = "Nastavení se nepovedlo";
+        $("prog-title").textContent = __("Nastavení se nepovedlo");
         await new Promise((r) => setTimeout(r, 1500));
-        $("prog-title").textContent = "Nastavuji controller…";
+        $("prog-title").textContent = __("Nastavuji controller…");
         show("summary");  // oprav a odešli znovu
-        toast("Nastavení se nepovedlo: " + (st.detail || "chyba"));
+        toast(__`Nastavení se nepovedlo: ${st.detail || __("chyba")}`);
         return;
       }
     } catch (e) {
-      if (++misses > 20) { S.polling = false; toast("Služba nastavení neodpovídá: " + e.message); return; }
+      if (++misses > 20) { S.polling = false; toast(__`Služba nastavení neodpovídá: ${e.message}`); return; }
     }
     await new Promise((r) => setTimeout(r, 1200));
   }
@@ -359,11 +376,11 @@ function showKit(st) {
   S.kitText = st.kit_text || "";
   $("kit-pass").textContent = k.backup_passphrase || "";
   const w = $("kit-warning"); w.textContent = k.warning || ""; w.hidden = !k.warning;
-  const rows = [["Adresa", k.url], ["Správce", k.admin], ["Zálohy", k.backup_dir ? k.backup_dir + " (šifrované; plán a kopie do cloudu: Systém → Zálohy)" : ""],
-    ["Databáze", k.db ? `${k.db.name} – ${k.db.roles}` : ""], ["Přihlášení do DB", k.db ? k.db.auth : ""],
-    ["Hlavní klíč", k.files ? k.files.master_key + " (je i v každé záloze)" : ""]];
-  if (k.restored) rows.unshift(["Obnoveno ze zálohy", `${(k.restored.from || "").slice(0, 16).replace("T", " ")} · verze ${k.restored.version || "?"}` +
-                               (k.restored.migrated && k.restored.migrated.length ? ` · převedeno na novou verzi (${k.restored.migrated.length} migrací)` : "")]);
+  const rows = [[__("Adresa"), k.url], [__("Správce"), k.admin], [__("Zálohy"), k.backup_dir ? __`${k.backup_dir} (šifrované; plán a kopie do cloudu: Systém → Zálohy)` : ""],
+    [__("Databáze"), k.db ? `${k.db.name} – ${k.db.roles}` : ""], [__("Přihlášení do DB"), k.db ? k.db.auth : ""],
+    [__("Hlavní klíč"), k.files ? __`${k.files.master_key} (je i v každé záloze)` : ""]];
+  if (k.restored) rows.unshift([__("Obnoveno ze zálohy"), __`${(k.restored.from || "").slice(0, 16).replace("T", " ")} · verze ${k.restored.version || "?"}` +
+                               (k.restored.migrated && k.restored.migrated.length ? __` · převedeno na novou verzi (${k.restored.migrated.length} migrací)` : "")]);
   dl($("kit-list"), rows);
   S.url = k.url;
   show("kit");
@@ -372,13 +389,13 @@ function showKit(st) {
 function syncKit() { if (S.step === "kit") $("next").disabled = !$("kit-ok").checked; }
 $("kit-ok").addEventListener("change", syncKit);
 $("kit-copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("kit-pass").textContent); toast("Heslo zkopírováno", true); }
-  catch (e) { toast("Kopírování nejde – označ heslo a zkopíruj ručně."); }
+  try { await navigator.clipboard.writeText($("kit-pass").textContent); toast(__("Heslo zkopírováno"), true); }
+  catch (e) { toast(__("Kopírování nejde – označ heslo a zkopíruj ručně.")); }
 });
 $("kit-download").addEventListener("click", () => {
   const a = el("a");
   a.href = URL.createObjectURL(new Blob([S.kitText], { type: "text/plain;charset=utf-8" }));
-  a.download = "mtcontroller-zachranne-udaje.txt";
+  a.download = LANG === "cs" ? "mtcontroller-zachranne-udaje.txt" : "mtcontroller-recovery-kit.txt";
   document.body.appendChild(a); a.click(); a.remove();
 });
 $("kit-print").addEventListener("click", () => { $("print-area").textContent = S.kitText; window.print(); });
@@ -402,11 +419,28 @@ function showDone(url) {
   show("done");
   let n = 6;
   const tick = () => {
-    $("done-text").textContent = `Za ${n} s tě přesměruji na přihlášení (${url}). Prohlížeč možná upozorní na certifikát vlastní CA.`;
+    $("done-text").textContent = __`Za ${n} s tě přesměruji na přihlášení (${url}). Prohlížeč možná upozorní na certifikát vlastní CA.`;
     if (n-- <= 0) location.href = url; else setTimeout(tick, 1000);
   };
   tick();
 }
+
+// --- jazyk ------------------------------------------------------------------------------------
+// Výběr jazyka je vidět na první obrazovce; volba se uloží (stejný klíč jako administrace) a stránka
+// se načte znovu už přeložená. Rozepsaný formulář by se tím ztratil, proto jde měnit jen na začátku.
+(async () => {
+  const sel = $("lang");
+  let langs = [];
+  try { const r = await fetch("/setup/i18n/index.json"); if (r.ok) langs = (await r.json()).languages || []; } catch (e) { /* jen čeština */ }
+  if (langs.length < 2) return;
+  for (const l of langs) { const o = el("option", l.language); o.value = l.code; sel.appendChild(o); }
+  sel.value = LANG;
+  sel.hidden = S.step !== "code";
+  sel.addEventListener("change", () => {
+    try { localStorage.setItem("mtc-lang", sel.value); } catch (e) { /* soukromý režim */ }
+    location.reload();
+  });
+})();
 
 syncChoices();
 renderRail();

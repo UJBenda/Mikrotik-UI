@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nastavení controlleru</title>
 <link rel="stylesheet" href="/setup/static/setup.css">
-<script src="/setup/static/setup.js" defer></script>
+<script src="/setup/static/i18n.js" data-app="/setup/static/setup.js" data-dict="/setup/i18n/" defer></script>
 </head>
 <body>
 <div class="bg" aria-hidden="true"></div>
 <header class="top">
   <div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 17h4v3H4zM10 12h4v8h-4zM16 7h4v13h-4z"/></svg></span>
-    <span>MikroTik Controller</span><span class="chip">Nastavení</span></div>
-  <div class="top-hint" id="top-hint"></div>
+    <span>MikroTik Controller</span><span class="chip">Instalace</span></div>
+  <div class="top-right"><span class="top-hint" id="top-hint"></span>
+    <select id="lang" class="lang" aria-label="Language / Jazyk" hidden></select></div>
 </header>
 
 <main class="shell">
@@ -153,7 +154,7 @@
     </section>
 
     <!-- 8 průběh -->
-    <section class="step" data-step="progress" data-title="Nastavení" hidden>
+    <section class="step" data-step="progress" data-title="Instalace" hidden>
       <p class="eyebrow">Pracuji</p>
       <h1 id="prog-title">Nastavuji controller…</h1>
       <ul class="checklist" id="checklist"></ul>

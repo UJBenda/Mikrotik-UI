@@ -8,6 +8,10 @@ registruje příkazem `occ talk:bot:install` a povolí v konverzaci.
 
 JSON webhook: tělo = alert v JSON, hlavička X-MTC-Signature: sha256=<HMAC těla>.
 
+Jazyk zpráv: `language` cíle, jinak `language` controlleru (config.toml). Texty alertů vznikají česky
+a překládají se až tady (translate.py); ve webhooku je `text` a `alert.message` přeložené, `alert.kind`
+a `alert.severity` jsou kódy nezávislé na jazyce.
+
 E-mail: smtps:// (TLS) nebo smtp:// s povinným STARTTLS, heslo v secret_file.
 """
 
@@ -27,6 +31,7 @@ from urllib.parse import unquote, urlsplit
 
 from .config import NotifyTarget, Settings
 from .db import Database, operator_scope
+from .translate import _T, translator
 
 log = logging.getLogger("mtc.notify")
 
@@ -43,10 +48,14 @@ def _post(url: str, body: bytes, headers: dict[str, str], timeout: float = 10.0)
         return r.status
 
 
-def format_text(alert: dict, resolved: bool) -> str:
+def _same(s: str) -> str:
+    return s
+
+
+def format_text(alert: dict, resolved: bool, t=_same) -> str:
     if resolved:
-        return f"✅ Vyřešeno: {alert['message']}"
-    return f"{_ICON.get(alert['severity'], '')} {alert['message']}"
+        return f"✅ {t('Vyřešeno')}: {t(alert['message'])}"
+    return f"{_ICON.get(alert['severity'], '')} {t(alert['message'])}"
 
 
 def _smtp_send(target: NotifyTarget, msg: EmailMessage) -> None:
@@ -67,31 +76,31 @@ def _smtp_send(target: NotifyTarget, msg: EmailMessage) -> None:
         conn.send_message(msg)
 
 
-def email_message(target: NotifyTarget, alert: dict, resolved: bool) -> EmailMessage:
-    sev = {"critical": "KRITICKÉ", "warning": "varování", "info": "info"}.get(alert.get("severity"), "")
-    first = str(alert.get("message", "")).splitlines()[0][:120] if alert.get("message") else ""
+def email_message(target: NotifyTarget, alert: dict, resolved: bool, t=_same) -> EmailMessage:
+    sev = {"critical": t("KRITICKÉ"), "warning": t("varování"), "info": "info"}.get(alert.get("severity"), "")
+    first = t(str(alert.get("message", ""))).splitlines()[0][:120] if alert.get("message") else ""
     msg = EmailMessage()
-    msg["Subject"] = f"[MTC] {'Vyřešeno' if resolved else sev}: {first}"
+    msg["Subject"] = f"[MTC] {t('Vyřešeno') if resolved else sev}: {first}"
     msg["From"] = target.mail_from
     msg["To"] = ", ".join(target.mail_to)
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=target.mail_from.split("@")[-1])
-    lines = [format_text(alert, resolved), ""]
-    for k, label in (("kind", "Typ"), ("severity", "Závažnost"), ("opened_at", "Otevřeno"),
-                     ("resolved_at", "Vyřešeno"), ("device_id", "Zařízení"), ("tenant_id", "Tenant")):
+    lines = [format_text(alert, resolved, t), ""]
+    for k, label in (("kind", t(_T("Typ"))), ("severity", t("Závažnost")), ("opened_at", t("Otevřeno")),
+                     ("resolved_at", t("Vyřešeno")), ("device_id", t("Zařízení")), ("tenant_id", "Tenant")):
         if alert.get(k):
             lines.append(f"{label}: {alert[k]}")
     msg.set_content("\n".join(lines))
     return msg
 
 
-def send(target: NotifyTarget, alert: dict, resolved: bool, post=_post, smtp=_smtp_send) -> None:
+def send(target: NotifyTarget, alert: dict, resolved: bool, post=_post, smtp=_smtp_send, t=_same) -> None:
     if target.kind == "email":
-        smtp(target, email_message(target, alert, resolved))
+        smtp(target, email_message(target, alert, resolved, t))
         return
     secret = target.secret().encode()
     if target.kind == "nextcloud_talk":
-        text = format_text(alert, resolved)
+        text = format_text(alert, resolved, t)
         rnd = secrets.token_hex(32)
         sig = hmac.new(secret, (rnd + text).encode(), hashlib.sha256).hexdigest()
         body = json.dumps({"message": text, "referenceId": hashlib.sha256(
@@ -99,10 +108,16 @@ def send(target: NotifyTarget, alert: dict, resolved: bool, post=_post, smtp=_sm
         post(target.url, body, {"OCS-APIRequest": "true", "X-Nextcloud-Talk-Bot-Random": rnd,
                                 "X-Nextcloud-Talk-Bot-Signature": sig})
     else:
-        body = json.dumps({"alert": alert, "resolved": resolved, "text": format_text(alert, resolved)},
+        shown = {**alert, "message": t(str(alert.get("message", "")))}
+        body = json.dumps({"alert": shown, "resolved": resolved, "text": format_text(alert, resolved, t)},
                           default=str, ensure_ascii=False).encode()
         sig = hmac.new(secret, body, hashlib.sha256).hexdigest()
         post(target.url, body, {"X-MTC-Signature": f"sha256={sig}"})
+
+
+def _lang(settings: Settings, target: NotifyTarget):
+    """Překladová funkce pro cíl: jeho jazyk, jinak jazyk controlleru."""
+    return translator(target.language or settings.language, settings.paths.data_dir)
 
 
 def _targets_for(settings: Settings, alert: dict) -> list[NotifyTarget]:
@@ -140,7 +155,7 @@ def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send) -> in
         ok = True
         for t in targets:
             try:
-                send(t, a, resolved, post, smtp)
+                send(t, a, resolved, post, smtp, _lang(settings, t))
             except Exception as e:  # síť, 4xx/5xx
                 ok = False
                 log.warning("notifikace %s přes %s selhala: %s", a["id"], t.name, e)
@@ -160,4 +175,4 @@ def test_message(settings: Settings, name: str) -> None:
     if not t:
         raise ValueError(f"cíl notifikací {name!r} není v konfiguraci")
     send(t, {"id": 0, "tenant_id": "", "severity": "info", "message": "MikroTik Controller: zkušební notifikace"},
-         False)
+         False, t=_lang(settings, t))

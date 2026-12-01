@@ -184,6 +184,15 @@ class NotifyTarget(BaseModel):
     # jen email
     mail_from: str = ""
     mail_to: list[str] = Field(default_factory=list)
+    # jazyk zpráv tohoto cíle (kód slovníku, např. "en"); prázdné = jazyk controlleru (`language`)
+    language: str = ""
+
+    @field_validator("language")
+    @classmethod
+    def _lang(cls, v: str) -> str:
+        if v and not re.match(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$", v):
+            raise ValueError("notify.language: kód jazyka, např. en")
+        return v
 
     @field_validator("kind")
     @classmethod
@@ -334,6 +343,15 @@ class BackupConfig(BaseModel):
 
 
 class Settings(BaseModel):
+    # jazyk textů, které controller posílá sám (notifikace, záchranné údaje): "cs" nebo kód slovníku
+    language: str = "cs"
+
+    @field_validator("language")
+    @classmethod
+    def _language(cls, v: str) -> str:
+        if not re.match(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$", v):
+            raise ValueError("language: kód jazyka, např. cs nebo en")
+        return v
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)

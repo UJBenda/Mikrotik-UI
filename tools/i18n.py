@@ -3,13 +3,15 @@
 
 Zdrojový jazyk je čeština – český text je zároveň klíč. Texty jsou:
   - v JS: __("text") a __`text ${hodnota}` (klíč má místo hodnot {0}, {1}, …),
-  - ve statickém HTML: každý textový uzel a atributy title / placeholder / aria-label / alt,
+  - ve statickém HTML: každý textový uzel a atributy title / placeholder / aria-label / alt / data-title,
   - v Pythonu: texty, které skládá server (chyby, alerty, nálezy) – vytahuje je tools/i18n_py.py; server zůstává
     česky a prohlížeč je překládá podle šablony (trServer v app.js).
 
   tools/i18n.py template          přepíše src/mtcontroller/i18n/template.json (prázdná šablona pro nový jazyk)
   tools/i18n.py check en          vypíše chybějící a přebytečné klíče slovníku
   tools/i18n.py sync en           doplní do slovníku chybějící klíče (prázdné) a přebytečné odstraní
+  tools/i18n.py setup de          vypíše texty průvodce instalací, které jazyku chybí (nejmenší užitečný překlad;
+                                  co jazyk nemá, zobrazí se anglicky)
 """
 
 from __future__ import annotations
@@ -23,9 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "src/mtcontroller/web/static"
 I18N = ROOT / "src/mtcontroller/i18n"
-JS_FILES = ["app.js"]
-HTML_FILES = ["index.html"]
-ATTRS = ("title", "placeholder", "aria-label", "alt")
+JS_FILES = ["app.js", "setup.js"]
+HTML_FILES = ["index.html", "setup.html"]
+ATTRS = ("title", "placeholder", "aria-label", "alt", "data-title")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from i18n_py import py_keys  # noqa: E402
@@ -119,6 +121,20 @@ def source_keys() -> list[str]:
     return out
 
 
+def setup_keys() -> list[str]:
+    """Texty průvodce instalací (stránka, skript, odpovědi jeho serveru, záchranné údaje) – nejmenší sada,
+    se kterou jde controller v novém jazyce nainstalovat; zbytek rozhraní je do doplnění anglicky."""
+    keys = html_keys((STATIC / "setup.html").read_text(encoding="utf-8"))
+    keys += js_keys((STATIC / "setup.js").read_text(encoding="utf-8"))
+    keys += py_keys(ROOT / "src/mtcontroller", {"firstrun.py"})
+    seen, out = set(), []
+    for k in keys:
+        if k and k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
 def load(code: str) -> dict:
     return json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
 
@@ -155,6 +171,10 @@ if __name__ == "__main__":
             for k in items[:40]:
                 print("  ", json.dumps(k, ensure_ascii=False))
         sys.exit(1 if cmd == "check" and (pr["missing"] or pr["placeholders"]) else 0)
+    elif cmd == "setup" and len(sys.argv) > 2:
+        # texty průvodce instalací, které jazyku chybí (JSON pole – podklad pro překlad)
+        have = load(sys.argv[2])["strings"] if (I18N / f"{sys.argv[2]}.json").exists() else {}
+        print(json.dumps([k for k in setup_keys() if not have.get(k)], ensure_ascii=False, indent=0))
     else:
         print(__doc__)
         sys.exit(2)

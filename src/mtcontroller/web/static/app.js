@@ -120,7 +120,9 @@ let sites = [];
   try { const r = await fetch("/i18n/index.json"); if (r.ok) langs = (await r.json()).languages || langs; } catch (e) { /* jen čeština */ }
   sel.textContent = "";
   for (const l of langs) {
-    const o = document.createElement("option"); o.value = l.code; o.textContent = l.language; sel.appendChild(o);
+    const o = document.createElement("option"); o.value = l.code;
+    // neúplný jazyk: kolik rozhraní má přeloženo (zbytek je anglicky)
+    o.textContent = l.done !== undefined && l.done < 100 ? `${l.language} (${l.done} %)` : l.language; sel.appendChild(o);
   }
   sel.value = cur;
   sel.addEventListener("change", () => {

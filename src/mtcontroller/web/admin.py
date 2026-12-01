@@ -887,24 +887,11 @@ _LANG_RE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
 
 
 def _i18n_load(settings, code: str) -> dict | None:
-    """Slovník jazyka: balíčkový, přes něj vlastní ze `<data_dir>/i18n`. None = jazyk neexistuje."""
-    out: dict | None = None
-    for base in (I18N_DIR, Path(settings.paths.data_dir) / "i18n"):
-        try:
-            j = json.loads((base / f"{code}.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(j, dict) or not isinstance(j.get("strings"), dict):
-            continue
-        strings = {k: v for k, v in j["strings"].items() if isinstance(k, str) and isinstance(v, str) and v}
-        if out is None:
-            out = {"code": code, "language": str(j.get("language") or code), "locale": str(j.get("locale") or code),
-                   "strings": strings}
-        else:
-            out["strings"].update(strings)
-            out["language"] = str(j.get("language") or out["language"])
-            out["locale"] = str(j.get("locale") or out["locale"])
-    return out
+    """Slovník jazyka: balíčkový, přes něj vlastní ze `<data_dir>/i18n`; co jazyk nemá, doplní angličtina.
+    None = jazyk neexistuje."""
+    from .. import translate
+
+    return translate.load_dict(code, settings.paths.data_dir)
 
 
 async def i18n_file(request: Request) -> Response:
@@ -912,18 +899,9 @@ async def i18n_file(request: Request) -> Response:
     settings = get_state(request).settings
     name = request.path_params["name"]
     if name == "index.json":
-        codes = set()
-        for base in (I18N_DIR, Path(settings.paths.data_dir) / "i18n"):
-            try:
-                codes |= {p.stem for p in base.glob("*.json") if _LANG_RE.match(p.stem)}
-            except OSError:
-                pass
-        langs = [{"code": "cs", "language": "Čeština"}]
-        for c in sorted(codes - {"cs", "template"}):
-            d = _i18n_load(settings, c)
-            if d:
-                langs.append({"code": c, "language": d["language"]})
-        return json_response({"source": "cs", "languages": langs})
+        from .. import translate
+
+        return json_response({"source": "cs", "languages": translate.languages(settings.paths.data_dir)})
     code = name[:-5] if name.endswith(".json") else ""
     if not _LANG_RE.match(code):
         return _err(404, "nenalezeno")

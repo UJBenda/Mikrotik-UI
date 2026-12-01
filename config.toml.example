@@ -1,6 +1,10 @@
 # /etc/mtcontroller/config.toml (root:mtcontroller, 0640).
 # Každou hodnotu lze přepsat proměnnou MTC_<SEKCE>__<KLÍČ>, např. MTC_WEB__UI_HOST.
 
+# Jazyk textů, které controller posílá sám (notifikace, záchranné údaje): "cs" nebo kód slovníku ("en", …).
+# Jazyk rozhraní si každý uživatel volí v prohlížeči. Musí být nad první sekcí.
+# language = "en"
+
 [database]
 # libpq conninfo; unix socket + peer autentizace, žádné heslo po síti.
 dsn = "dbname=mtcontroller user=mtc_app host=/run/postgresql"
@@ -69,6 +73,7 @@ api_fingerprint = "0000000000000000000000000000000000000000000000000000000000000
 # url = "https://cloud.example.cz/ocs/v2.php/apps/spreed/api/v1/bot/abcd1234/message"
 # secret_file = "/etc/mtcontroller/talk.secret"
 # min_severity = "warning"
+# language = "en"            # jazyk zpráv tohoto cíle; bez něj platí `language` výše
 #
 # [[notify]]
 # name = "webhook"

@@ -4,9 +4,10 @@ Server zůstává česky (zdrojový jazyk); prohlížeč tyhle texty překládá
 šablony, kde jsou hodnoty nahrazené {0}, {1}, … (viz trServer v app.js). Tady se šablony z kódu vytahují:
 
 - f-řetězec → literály + {n} za každý výraz; spojení řetězců přes + se bere jako jeden text,
-- bere se text, který je česky (má háček/čárku) nebo je argumentem výjimky / funkce `_err`,
-- vynechávají se dokumentační řetězce, SQL, logování, RouterOS skripty, komentáře generovaných souborů,
-  regulární výrazy a texty bez písmen.
+- bere se text, který je česky (má háček/čárku), je argumentem výjimky / funkce `_err`, nebo je označený
+  voláním `_T("…")`,
+- vynechávají se dokumentační řetězce, SQL, logování, RouterOS skripty, regulární výrazy
+  a texty bez písmen.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ SQL = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|GRANT
 SKIP_CALLS = {"debug", "info", "warning", "error", "exception", "critical", "execute", "fetchone", "fetchall", "q", "compile",
               "getLogger", "print", "add_argument", "add_parser", "audit"}
 ERR = re.compile(r"(Error|NotFound|Forbidden|Conflict|Failed|NoAnswer|Denied|Invalid|Timeout|Exception)$")
+FORCE = {"_T"}                              # označený text k překladu (i bez diakritiky): _T("Typ"), _T(f"Adresa: {x}")
 SKIP_FILES = {"cli.py", "migrate.py"}       # příkazová řádka a migrace mluví k provozovateli serveru, ne do rozhraní
 
 
@@ -53,6 +55,7 @@ class Visitor(ast.NodeVisitor):
         self.keys: list[str] = []
         self.skip = 0
         self.err = 0
+        self.force = 0
 
     def _doc(self, node: ast.AST) -> None:
         body = getattr(node, "body", None)
@@ -76,6 +79,11 @@ class Visitor(ast.NodeVisitor):
             self.generic_visit(node)
             self.skip -= 1
             return
+        if name in FORCE and isinstance(node.func, ast.Name):
+            self.force += 1
+            self.generic_visit(node)
+            self.force -= 1
+            return
         if ERR.search(name) or name == "_err":
             self.err += 1
             self.generic_visit(node)
@@ -88,9 +96,12 @@ class Visitor(ast.NodeVisitor):
         if t is None:
             return False
         t = " ".join(t.split()) if "\n" in t else t
-        if t.lstrip().startswith(("#", "(?")):
-            return True                    # komentář do generovaného souboru, regulární výraz
+        if t.lstrip().startswith("(?"):
+            return True                    # regulární výraz
         if self.skip or SQL.match(t) or not re.search(r"[^\W\d_]{2}", re.sub(r"\{\d+\}", "", t)):
+            return True
+        if self.force:
+            self.keys.append(t)
             return True
         if CZ.search(t) or (self.err and " " in t.strip()):
             if t.strip().startswith(("/", ":", "{")) and not CZ.search(t):
@@ -119,19 +130,22 @@ class Visitor(ast.NodeVisitor):
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         self._take(node)
+        force, self.force = self.force, 0  # označení platí pro celý text, ne pro výrazy uvnitř
         for v in node.values:              # texty uvnitř výrazů (podmínky) jsou samostatné klíče
             if isinstance(v, ast.FormattedValue):
                 self.visit(v.value)
+        self.force = force
 
     def visit_Constant(self, node: ast.Constant) -> None:
         if isinstance(node.value, str) and node.value:
             self._take(node)
 
 
-def py_keys(root: Path) -> list[str]:
+def py_keys(root: Path, only: set[str] | None = None) -> list[str]:
+    """Texty ze všech modulů; `only` = jen z vyjmenovaných souborů (průvodce instalací)."""
     keys: list[str] = []
     for f in sorted(root.rglob("*.py")):
-        if f.name in SKIP_FILES or "sql" in f.parts:
+        if f.name in SKIP_FILES or "sql" in f.parts or (only is not None and f.name not in only):
             continue
         v = Visitor()
         v.visit(ast.parse(f.read_text(encoding="utf-8")))
