@@ -1220,8 +1220,19 @@ restart, nová inventura) → `takeover` → `takeover_wait` → `wifi` → `don
   upgrade. `GET /i18n/index.json` (seznam jazyků) a `/i18n/<kód>.json` jsou veřejné – potřebuje je i přihlášení.
 - **Nástroje**: `tools/i18n.py template | check <kód> | sync <kód>`; test `test_i18n.py` hlídá úplnost
   angličtiny, shodu zástupných znaků a mezer na krajích. `tools/i18n_wrap.py` je jednorázový převod starého kódu.
-- **Zatím nepřeloženo**: průvodce instalací (`setup.html/js`) a texty generované serverem (chyby API, alerty,
-  notifikace, audit). Návod pro překladatele: `docs/TRANSLATING.md`.
+- **Texty ze serveru** (chyby API, alerty, nálezy kontrol, kroky plánů): server zůstává česky – čeština je
+  zdrojový jazyk i tam a do notifikací, auditu a logu jde beze změny. Překládá je prohlížeč stejným slovníkem:
+  `tools/i18n_py.py` vytáhne šablony z Pythonu (AST; f-řetězec → `{0}`, `{1}`…, spojení přes `+` jako jeden
+  text, větve podmínek zvlášť; bere texty s diakritikou a argumenty výjimek, vynechává dokumentační řetězce,
+  SQL, logování, audit, `cli.py`, `migrate.py`, komentáře generovaných souborů) a `tools/i18n.py` je přidá ke
+  klíčům z JS a HTML. V `app.js` je `trServer(text)`: přesná shoda → šablona s hodnotami (hodnoty se
+  překládají také, jedno slovo s velkým písmenem se bere jako jméno od uživatele a nechává se) → po částech
+  oddělených `; `, `: `, ` · `, ` – `. `api()` jím překládá `detail` chyby a v odpovědích jen pole z `TR_KEYS`
+  (`message`, `text`, `summary`, `fix`, `warnings`, `reason`…), nikdy `name`, `note`, `label` ani jiná data
+  zadaná uživatelem. Šablona skoro bez pevného textu („na {0}“) nesmí spolknout nepřeloženou větu. Test
+  `tests/ui/trtest.js` (z `test_ui.py`) to hlídá nad skutečným `en.json`.
+- **Zatím nepřeloženo**: průvodce instalací (`setup.html/js`), e-maily a webhooky notifikací, audit a texty
+  serveru bez diakritiky mimo výjimky. Návod pro překladatele: `docs/TRANSLATING.md`.
 
 ## Řízená brána – gateway mode, krok 1 (etapa 10)
 

@@ -21,6 +21,17 @@ def test_ui_renders_without_errors():
     assert "UI OK" in r.stdout
 
 
+def test_server_texts_translate():
+    """Texty složené serverem přeloží prohlížeč stejným slovníkem (trServer v app.js)."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node není k dispozici")
+    r = subprocess.run([node, str(ROOT / "tests/ui/trtest.js"), str(STATIC / "app.js"),
+                        str(ROOT / "src/mtcontroller/i18n/en.json")], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "TR OK" in r.stdout
+
+
 def test_ui_never_uses_innerhtml():
     import re
 

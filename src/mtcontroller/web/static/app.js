@@ -18,6 +18,94 @@ function __(strings, ...vals) {
   const out = (MTC_DICT && MTC_DICT[key]) || key;
   return out.replace(/\{(\d+)\}/g, (m, i) => (Number(i) < vals.length ? String(vals[Number(i)]) : m));
 }
+// Texty, které skládá server (chyby, alerty, nálezy kontrol), přicházejí česky – čeština je zdrojový jazyk i tam.
+// Překládají se tady stejným slovníkem: přesná shoda, jinak podle šablony s hodnotami ({0}, {1}, …), jinak po
+// částech oddělených ": " / "; " / " · " / " – " / " → ". Hodnoty vytažené ze šablony se zkusí přeložit také.
+let trIndex = null;
+function trBuild() {
+  trIndex = { byHead: new Map(), any: [] };
+  for (const [key, val] of Object.entries(MTC_DICT || {})) {
+    if (!val || !/\{\d+\}/.test(key)) continue;
+    const order = [];
+    const rx = "^" + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\{(\d+)\\\}/g, (m, i) => { order.push(Number(i)); return "([\\s\\S]*?)"; }) + "$";
+    const head = key.slice(0, key.search(/\{\d+\}/)).slice(0, 4);
+    const item = { key, val, rx, order, re: null, lit: key.replace(/\{\d+\}/g, "").length };
+    if (head.length === 4) { if (!trIndex.byHead.has(head)) trIndex.byHead.set(head, []); trIndex.byHead.get(head).push(item); }
+    else trIndex.any.push(item);
+  }
+  const byLit = (a, b) => b.lit - a.lit;                    // nejdřív šablony s nejdelším pevným textem
+  trIndex.any.sort(byLit); for (const l of trIndex.byHead.values()) l.sort(byLit);
+}
+function trPattern(text, depth, semi) {
+  for (const list of [trIndex.byHead.get(text.slice(0, 4)) || [], trIndex.any]) {
+    for (const it of list) {
+      if (semi && !it.key.includes("; ")) continue;
+      if (!it.re) it.re = new RegExp(it.rx);
+      const m = it.re.exec(text);
+      if (!m) continue;
+      const vals = {}; let ok = true;
+      it.order.forEach((n, i) => {
+        const raw = m[i + 1];
+        // jedno slovo s velkým písmenem je nejspíš jméno zadané uživatelem (síť „Kamery“) – nepřekládat
+        const own = !!raw && !raw.includes(" ") && raw[0] !== raw[0].toLowerCase();
+        vals[n] = depth < 3 && !own ? trServer(raw, depth + 1) : raw;
+        // šablona skoro bez pevného textu („na {0}“) nesmí spolknout celou nepřeloženou větu
+        if (it.lit <= 8 && vals[n] === raw && raw.split(" ").length > 3) ok = false;
+      });
+      if (!ok) continue;
+      return it.val.replace(/\{(\d+)\}/g, (x, i) => (i in vals ? vals[i] : x));
+    }
+  }
+  return null;
+}
+function trOne(text, depth) {
+  if (MTC_DICT[text]) return MTC_DICT[text];
+  const hit = trPattern(text, depth);
+  if (hit != null) return hit;
+  // server občas text začne velkým písmenem (hlášení alertu) – zkusit i s malým
+  const low = text[0].toLowerCase() + text.slice(1);
+  if (low !== text) {
+    const t = MTC_DICT[low] || trPattern(low, depth);
+    if (t) return t[0].toUpperCase() + t.slice(1);
+  }
+  return null;
+}
+function trServer(text, depth = 0) {
+  if (!MTC_DICT || typeof text !== "string" || text.length < 2 || text.length > 2000) return text;
+  if (!trIndex) trBuild();
+  if (MTC_DICT[text]) return MTC_DICT[text];
+  const split = (sep) => {
+    if (!text.includes(sep) || depth > 3) return null;
+    const parts = text.split(sep), out = parts.map((p) => trServer(p, depth + 1));
+    return out.some((x, i) => x !== parts[i]) ? out.join(sep) : null;
+  };
+  // výčet oddělený středníkem se překládá po položkách dřív, než ho celý spolkne hodnota nějaké šablony;
+  // přednost mají jen šablony, které středník samy obsahují
+  if (text.includes("; ")) {
+    const own = trPattern(text, depth, true) || trPattern(text[0].toLowerCase() + text.slice(1), depth, true);
+    if (own != null) return own;
+    const list = split("; ");
+    if (list != null) return list;
+  }
+  const whole = trOne(text, depth);
+  if (whole != null) return whole;
+  const core = text.trim();                                 // klíče textů ze serveru jsou bez mezer na krajích
+  if (core !== text) { const t = trServer(core, depth); return t === core ? text : text.replace(core, () => t); }
+  for (const sep of [": ", " · ", " – ", " → "]) { const t = split(sep); if (t != null) return t; }
+  const par = depth < 3 && /^(.+) \((.+)\)$/.exec(text);     // „uplink (MAC brány v tabulce bridge)“
+  if (par) { const a = trServer(par[1], depth + 1), b = trServer(par[2], depth + 1); if (a !== par[1] || b !== par[2]) return `${a} (${b})`; }
+  return text;
+}
+// pole odpovědí API, která nesou text složený serverem (ne data zadaná uživatelem)
+const TR_KEYS = new Set(["detail", "message", "text", "summary", "title", "hint", "why", "error", "reason", "status_text", "problem",
+  "advice", "fix", "origin", "step", "steps", "note_auto", "warning", "warnings", "errors", "info", "state_text", "progress", "check", "result",
+  "reasons", "notes", "how", "changes", "tx_reason", "vendor"]);
+function trDeep(v, key) {
+  if (typeof v === "string") return key && TR_KEYS.has(key) ? trServer(v) : v;
+  if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = trDeep(v[i], key); return v; }
+  if (v && typeof v === "object") for (const k of Object.keys(v)) v[k] = trDeep(v[k], k);
+  return v;
+}
 let csrf = "";
 let me = null;
 let tenantId = null;
@@ -172,10 +260,10 @@ async function api(method, path, body) {
     if (r.status === 401 && path !== "/login" && !path.startsWith("/mfa")) show("login");
     // 5xx není chyba uživatele: místo holého „HTTP 500“ srozumitelná hláška s podrobnostmi
     if (r.status >= 500) throw fault({ kind: data.kind === "internal" ? "internal" : "gateway", status: r.status, code: data.error_id || "", method, path });
-    throw new Error(data.detail || ("HTTP " + r.status));
+    throw new Error(trServer(data.detail) || ("HTTP " + r.status));
   }
   faultsClear();
-  return data;
+  return MTC_DICT ? trDeep(data) : data;
 }
 
 // --- chyby controlleru: hláška, která zůstane, + podrobnosti ke zkopírování -------------------------------
@@ -4015,7 +4103,7 @@ function renderSetFirewall() {
         const b = el("button", null, "fwz-c fwz-" + c.decision + (setfw.sel === key ? " sel" : "")); b.type = "button";
         b.append(document.createTextNode(c.decision === "allow" ? __("Povolit") : __("Blokovat")));
         if (c.exceptions.length) b.appendChild(el("b", ` (${c.exceptions.length})`));
-        b.title = c.note || "";
+        b.title = trServer(c.note || "");
         b.addEventListener("click", () => { setfw.sel = setfw.sel === key ? null : key; renderSetFirewall(); });
         const td = el("td"); td.appendChild(b); tr.appendChild(td);
       }
@@ -4047,7 +4135,7 @@ function renderSetFirewall() {
     const [src, dst] = setfw.sel.split("|"), c = dst ? fw.matrix[src][dst] : fw.router[src];
     const idx = new Set([...c.exceptions, ...(c.rule != null ? [c.rule] : [])]);
     list = fw.rules.filter((r) => idx.has(r.index));
-    title = `${src} → ${dst || __("Brána")}: ` + (c.decision === "allow" ? __("povoleno") : __("blokováno")) + (c.note ? ` (${c.note})` : "");
+    title = `${src} → ${dst || __("Brána")}: ` + (c.decision === "allow" ? __("povoleno") : __("blokováno")) + (c.note ? ` (${trServer(c.note)})` : "");
   }
   const act = (r) => el("span", r.action, ["accept", "fasttrack-connection"].includes(r.action) ? "dz-ok-t" : ["drop", "reject", "tarpit"].includes(r.action) ? "dz-bad-t" : "");
   setBlock(box, title, "rules", ["#", __("Řetězec"), __("Akce"), __("Ze zóny"), __("Do zóny"), __("Podmínky"), __("Komentář"), __("Zásahů")],
@@ -9791,7 +9879,7 @@ function fwMatrix(box, fw) {
 function fwShow(fw, src, dst, c) {
   $("d-fw-detail").hidden = false;
   $("d-fw-detail-h").textContent = `${src} → ${dst || __("Router")}: ${c.decision === "allow" ? __("povoleno") : __("blokováno")}` +
-    (c.note ? ` (${c.note})` : "");
+    (c.note ? ` (${trServer(c.note)})` : "");
   const ol = $("d-fw-detail-list"); ol.textContent = "";
   const byIdx = {};
   for (const r of fw.rules) byIdx[r.index] = r;

@@ -3,7 +3,9 @@
 
 Zdrojový jazyk je čeština – český text je zároveň klíč. Texty jsou:
   - v JS: __("text") a __`text ${hodnota}` (klíč má místo hodnot {0}, {1}, …),
-  - ve statickém HTML: každý textový uzel a atributy title / placeholder / aria-label / alt.
+  - ve statickém HTML: každý textový uzel a atributy title / placeholder / aria-label / alt,
+  - v Pythonu: texty, které skládá server (chyby, alerty, nálezy) – vytahuje je tools/i18n_py.py; server zůstává
+    česky a prohlížeč je překládá podle šablony (trServer v app.js).
 
   tools/i18n.py template          přepíše src/mtcontroller/i18n/template.json (prázdná šablona pro nový jazyk)
   tools/i18n.py check en          vypíše chybějící a přebytečné klíče slovníku
@@ -26,6 +28,7 @@ HTML_FILES = ["index.html"]
 ATTRS = ("title", "placeholder", "aria-label", "alt")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from i18n_py import py_keys  # noqa: E402
 from i18n_wrap import skip_expr, skip_string  # noqa: E402
 
 _ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "`": "`", "$": "$", "0": "\0"}
@@ -107,6 +110,7 @@ def source_keys() -> list[str]:
         keys += html_keys((STATIC / f).read_text(encoding="utf-8"))
     for f in JS_FILES:
         keys += js_keys((STATIC / f).read_text(encoding="utf-8"))
+    keys += py_keys(ROOT / "src/mtcontroller")          # texty, které skládá server a rozhraní je zobrazuje
     seen, out = set(), []
     for k in keys:
         if k and k not in seen:
