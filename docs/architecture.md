@@ -1243,7 +1243,8 @@ restart, nová inventura) → `takeover` → `takeover_wait` → `wifi` → `don
 - **Neúplný jazyk**: co slovník nemá, doplní angličtina (ne čeština) – `translate.load_dict` vrací `fallback`
   a `/i18n/index.json` u jazyka `done` (procento vlastních textů), výběr jazyka ho ukazuje. Nejmenší užitečný
   překlad je průvodce instalací: `tools/i18n.py setup <kód>`; test `test_translate.py` hlídá, že ho každý
-  slovník v balíčku má celý.
+  slovník v balíčku má celý. V balíčku jsou takhle němčina, polština a španělština (`de`, `pl`, `es` – jen průvodce,
+  záchranné údaje a jeho chyby; strojový překlad bez korektury rodilým mluvčím).
 - **Audit** se nepřekládá: záznamy jsou kódy akcí nezávislé na jazyce (`device.adopt`, `site.update`…).
 - **Zatím nepřeloženo**: texty serveru bez diakritiky mimo výjimky a označení `_T`. Návod pro překladatele:
   `docs/TRANSLATING.md`.

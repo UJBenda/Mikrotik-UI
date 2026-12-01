@@ -58,6 +58,8 @@ The directory survives package upgrades.
   `python3 tools/i18n.py setup <code>` (about 230 short texts). The language
   selector shows how much of the interface a language covers.
 - Audit records are language-neutral action codes (`device.adopt`, …).
+- `de`, `pl` and `es` currently cover the setup wizard only and were not reviewed by
+  native speakers – corrections and completions are very welcome.
 
 ## Contribute a translation
 
