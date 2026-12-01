@@ -2241,3 +2241,6 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .fl-card .dz-name { flex: 0 1 46%; }
 .dz-track i.ok { background: var(--ok); }
 .fl-head select { height: 28px; }
+.fl-base { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; padding: 8px 12px; border-radius: 8px; background: var(--hover); font-size: 13px; }
+.fl-base.warn { background: var(--warn-weak); } .fl-base.warn b { color: var(--warn); }
+.pill.warn { background: var(--warn-weak); color: var(--warn); margin-left: 6px; padding: 1px 7px; border-radius: 9px; font-size: 11.5px; font-weight: 600; }

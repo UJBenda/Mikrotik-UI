@@ -162,6 +162,40 @@ def poll_traffic(db: Database, box: SecretBox, limit: int = 200) -> int:
         return sum(pool.map(one, due))
 
 
+def poll_dns_names(db: Database, box: SecretBox, limit: int = 50) -> int:
+    """Jména cílů provozu: DNS paměť bran se zapnutým sběrem provozu (flow.names_from_cache) → tabulka dns_seen."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .. import flow
+
+    due = _due(db, box, flow.DNS_DUE, limit)
+
+    def one(item) -> bool:
+        d, api = item
+        names: dict[str, str] = {}
+        ok = True
+        try:
+            names = flow.names_from_cache(api.request("GET", "/ip/dns/cache/all", params={".proplist": "name,type,data"}))
+        except Exception as e:
+            ok = False
+            log.info("čtení DNS paměti %s selhalo: %s", d["serial"], e)
+        try:
+            site = None
+            with operator_scope(db) as tx:
+                r = tx.fetchone("SELECT site_id FROM device WHERE id = %(d)s", {"d": str(d["id"])})
+                site = r["site_id"] if r else None
+            flow.store_names(db, d["tenant_id"], site, d["id"], names)   # i po chybě: další pokus až za interval
+        except Exception:
+            log.exception("zápis jmen z DNS paměti selhal")
+            return False
+        return ok
+
+    if not due:
+        return 0
+    with ThreadPoolExecutor(max_workers=POOL_SIZE) as pool:
+        return sum(pool.map(one, due))
+
+
 def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool = False, settings=None) -> int:
     """urgent = jen zařízení, kterým se právě změnila konfigurace (inventory_at NULL po ack)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -304,6 +338,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                            ("verify", lambda: verify_provisioning(db, box)),
                            ("inventory", lambda: poll_inventory(db, box, settings=settings)),
                            ("traffic", lambda: poll_traffic(db, box)),
+                           ("dns-names", lambda: poll_dns_names(db, box)),
                            ("backup", lambda: run_backups(db, box, keep_default=settings.backup.keep)),
                            ("updates", lambda: check_updates(db, box)),
                            ("autoupdate", lambda: autoupdate.run(db)),

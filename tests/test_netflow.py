@@ -240,3 +240,74 @@ def test_collector_memory_cap(monkeypatch):
     assert len(col.agg5) == 4 and sum(v[0] for v in col.agg5.values()) == 4000    # totéž pro pětiminutovky
     rows = flow._five_rows({("d", 1, f"10.0.0.{i}"): [i, 0, 1] for i in range(1, 6)}, limit=2)
     assert rows == {("d", 1, "10.0.0.5"): [5, 0, 1], ("d", 1, "10.0.0.4"): [4, 0, 1], ("d", 1, "0.0.0.0"): [6, 0, 3]}
+
+
+def test_names_from_dns_cache():
+    rows = [{"name": "www.firma.cz.", "type": "CNAME", "data": "firma.cdn.example.net."},
+            {"name": "firma.cdn.example.net", "type": "CNAME", "data": "e1234.akamaiedge.net"},
+            {"name": "e1234.akamaiedge.net", "type": "A", "data": "23.1.2.3"},
+            {"name": "Seznam.cz", "type": "A", "data": "77.75.77.222"},
+            {"name": "ipv6.example.org", "type": "AAAA", "data": "2001:DB8::1"},
+            {"name": "divne", "type": "A", "data": "neni-adresa"}, {"name": "txt.example", "type": "TXT", "data": "x"},
+            {"name": "a.loop", "type": "CNAME", "data": "b.loop"}, {"name": "b.loop", "type": "CNAME", "data": "a.loop"},
+            {"name": "a.loop", "type": "A", "data": "10.0.0.1"}, "smetí", {"type": "A"}]
+    got = flow.names_from_cache(rows)
+    assert got["23.1.2.3"] == "www.firma.cz" and got["77.75.77.222"] == "seznam.cz" and got["2001:db8::1"] == "ipv6.example.org"
+    assert got["10.0.0.1"] in ("a.loop", "b.loop") and len(got) == 4
+    assert flow.names_from_cache(None) == {} and flow.names_from_cache({"x": 1}) == {}
+    assert flow.registrable("a.b.googlevideo.com") == "googlevideo.com" and flow.registrable("www.bbc.co.uk") == "bbc.co.uk"
+    assert flow.registrable("seznam.cz") == "seznam.cz" and flow.registrable("localhost") == "localhost"
+
+
+def test_client_conversations_names_and_baseline():
+    from helpers import drop_db
+    from test_flow import _login
+    from test_modules import _adopted, _env
+
+    from mtcontroller.db import operator_scope, tenant_scope
+    from mtcontroller.worker import __main__ as worker
+
+    db, name, settings, box, app, tid, sid = _env()
+    try:
+        gw = _adopted(db, box, tid, sid, "GW1", "10.200.1.1", "gw")
+        with tenant_scope(db, tid) as tx:
+            tx.execute("UPDATE device SET role = 'gateway', flow_enabled = true WHERE id = %(d)s", {"d": gw})
+            tx.execute("""INSERT INTO client (tenant_id, site_id, mac, hostname, ip, device_id, device, port)
+                          VALUES (%(t)s, %(s)s, '50:00:00:00:00:02', 'nvr-01', '192.168.30.2', %(g)s, 'gw', 'ether2')""",
+                       {"t": tid, "s": sid, "g": gw})
+            ins = lambda ago, peer, port, up, down: tx.execute(
+                """INSERT INTO flow_hourly (tenant_id, site_id, device_id, hour, client, peer, proto, port, bytes_up, bytes_down, flows)
+                   VALUES (%(t)s, %(s)s, %(d)s, date_trunc('hour', now()) - make_interval(hours => %(a)s::int), '192.168.30.17',
+                           %(p)s::inet, 6, %(port)s, %(u)s, %(dn)s, 1)""",
+                {"t": tid, "s": sid, "d": gw, "a": ago, "p": peer, "port": port, "u": up, "dn": down})
+            ins(1, "47.91.72.14", 443, 4_000_000, 10_000)          # dnes: nový cíl, hodně odesláno
+            ins(2, "192.168.30.2", 554, 200_000, 2_000)
+            for day in (2, 3, 4):                                  # obvyklé dny: jen NVR
+                ins(24 * day, "192.168.30.2", 554, 300_000, 3_000)
+
+        class Api:
+            def request(self, method, path, body=None, params=None):
+                assert (method, path) == ("GET", "/ip/dns/cache/all")
+                return [{"name": "upload.example-cloud.cn", "type": "A", "data": "47.91.72.14"}]
+
+        import mtcontroller.services as services
+        orig = services.device_api
+        services.device_api = lambda tx, box, d: Api()
+        try:
+            assert worker.poll_dns_names(db, box) == 1 and worker.poll_dns_names(db, box) == 0      # podruhé až za interval
+        finally:
+            services.device_api = orig
+        c = _login(app)
+        r = c.get(f"/api/admin/tenants/{tid}/sites/{sid}/traffic?hours=24&client=192.168.30.17").json()
+        conv = r["conversations"]
+        assert [(x["ip"], x["service"], x["up"], x["fresh"]) for x in conv] == [("47.91.72.14", "HTTPS", 4_000_000, True),
+                                                                                  ("192.168.30.2", "RTSP", 200_000, False)]
+        assert (conv[0]["name"], conv[0]["domain"], conv[1]["local"]) == ("upload.example-cloud.cn", "example-cloud.cn", "nvr-01")
+        assert r["names"] is True and r["peers"][0]["domain"] == "example-cloud.cn"
+        b = r["baseline"]
+        assert (b["days"], b["day_up"], b["last24_up"], b["new_peers"]) == (3, 300_000, 4_200_000, 1)
+        assert c.get(f"/api/admin/tenants/{tid}/sites/{sid}/traffic?hours=24").json()["conversations"] == []
+        with operator_scope(db) as tx:
+            assert flow.site_traffic(tx, sid, 24, "192.168.30.17", names=False)["conversations"][0]["name"] is None   # bez oprávnění bez jmen
+    finally:
+        drop_db(name)

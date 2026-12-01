@@ -2198,3 +2198,17 @@ Návrh celku je v maketách 20–22 (přehled, klient a konverzace, zjištění 
 
 Další kroky: jména cílů (DNS paměť brány), země a sítě (DB-IP), provoz klienta s konverzacemi, zjištění z provozu
 a pravidla skupin, nastavení uchování a soukromí.
+
+## NetFlow – krok 2a: jména cílů a provoz jednoho klienta
+
+- **Jména cílů** (`dns_seen`, migrace 0054): worker každých 5 minut čte DNS paměť bran se zapnutým sběrem
+  (`/ip/dns/cache/all`, `worker.poll_dns_names`) a `flow.names_from_cache` z ní skládá adresa → jméno, na které se
+  klient ptal (řetěz CNAME se dohledá zpět k prvnímu jménu). Drží se 30 dní od posledního výskytu. Funguje jen pro
+  klienty, kteří se ptají přes bránu. V přehledu se ukazuje zkrácené jméno (`flow.registrable`), celé v nápovědě.
+  Jména jsou citlivější než adresy: API je vrací jen roli se správou (`names`), ostatní vidí adresy jako dosud.
+  Protistrana z téže lokality se popíše jménem klienta.
+- **Provoz klienta**: `conversations` (protistrana × služba, objemy, kdy, `fresh` = cíl, se kterým klient v předchozím
+  týdnu nemluvil) a `baseline` (průměr za dny předchozího týdne proti posledním 24 hodinám, počet nových cílů).
+  UI zvýrazní, když klient odeslal víc než trojnásobek obvyklého dne a aspoň o 100 MB víc.
+
+Zbývá: země a sítě cílů (DB-IP), zjištění z provozu a pravidla skupin, nastavení uchování a soukromí.

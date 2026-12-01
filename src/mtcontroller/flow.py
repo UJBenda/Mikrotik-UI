@@ -47,7 +47,9 @@ SERVICES = {(6, 443): "HTTPS", (17, 443): "QUIC", (6, 80): "HTTP", (17, 53): "DN
             (6, 21): "FTP", (17, 500): "IPsec", (17, 4500): "IPsec", (17, 51820): "WireGuard", (17, 1194): "OpenVPN",
             (6, 1194): "OpenVPN", (6, 8291): "WinBox", (17, 5060): "SIP", (6, 5060): "SIP", (6, 1883): "MQTT",
             (6, 8883): "MQTT", (17, 3478): "STUN", (6, 5223): "Apple Push", (6, 5228): "Google Push",
-            (6, 23): "Telnet", (6, 8080): "HTTP", (6, 8443): "HTTPS"}
+            (6, 23): "Telnet", (6, 8080): "HTTP", (6, 8443): "HTTPS", (6, 554): "RTSP", (17, 554): "RTSP",
+            (6, 873): "rsync", (6, 502): "Modbus", (17, 161): "SNMP", (6, 3306): "MySQL", (6, 5432): "PostgreSQL",
+            (6, 1433): "MS SQL", (6, 5900): "VNC", (6, 9100): "tisk", (6, 631): "tisk"}
 PROTOS = {1: "ICMP", 6: "TCP", 17: "UDP", 47: "GRE", 50: "ESP", 58: "ICMPv6"}
 
 
@@ -486,6 +488,72 @@ def retention(db: Database, days: int) -> int:
     return int(r["n"])
 
 
+# --- jména cílů z DNS paměti brány -----------------------------------------------------------------------------
+
+DNS_EVERY_MIN = 5           # záznamy v paměti žijí krátce (TTL), proto se čte často
+DNS_MAX_ROWS = 20000        # strop zpracovaných záznamů na jedno čtení
+DNS_KEEP_DAYS = 30
+DNS_DUE = f"flow_enabled AND (dns_at IS NULL OR dns_at < now() - interval '{DNS_EVERY_MIN} minutes')"
+
+
+def names_from_cache(rows: Any) -> dict[str, str]:
+    """`/ip/dns/cache/all` → {adresa: jméno, na které se klient ptal}.
+
+    Záznam A/AAAA často nese až kanonické jméno z konce řetězu CNAME (e1234.akamaiedge.net); zpětně se proto
+    dohledá jméno, kterým řetěz začal (www.firma.cz). Jména končící tečkou se čistí, adresy se ověřují."""
+    alias: dict[str, str] = {}
+    addr: list[tuple[str, str]] = []
+    for r in (rows if isinstance(rows, list) else [])[:DNS_MAX_ROWS]:
+        if not isinstance(r, dict):
+            continue
+        name = str(r.get("name") or "").strip().rstrip(".").lower()
+        data = str(r.get("data") or r.get("address") or "").strip().rstrip(".")
+        kind = str(r.get("type") or "A").upper()
+        if not name or not data or len(name) > 253:
+            continue
+        if kind == "CNAME":
+            alias.setdefault(data.lower(), name)
+        elif kind in ("A", "AAAA"):
+            addr.append((data, name))
+    out: dict[str, str] = {}
+    for ip, name in addr:
+        try:
+            ip = str(ipaddress.ip_address(ip))
+        except ValueError:
+            continue
+        for _ in range(8):                               # proti zacyklenému řetězu
+            if name not in alias:
+                break
+            name = alias[name]
+        out.setdefault(ip, name)
+    return out
+
+
+def store_names(db: Database, tenant_id: Any, site_id: Any, device_id: Any, names: dict[str, str]) -> int:
+    with tenant_scope(db, tenant_id) as tx:
+        tx.execute("UPDATE device SET dns_at = now() WHERE id = %(d)s", {"d": str(device_id)})
+        if not names or not site_id:
+            return 0
+        tx.execute(
+            """INSERT INTO dns_seen (tenant_id, site_id, ip, name)
+               SELECT %(t)s::uuid, %(s)s::uuid, x.ip::inet, x.name
+               FROM jsonb_to_recordset(%(rows)s::jsonb) AS x(ip text, name text)
+               ON CONFLICT (site_id, ip) DO UPDATE SET name = EXCLUDED.name, seen_at = now()""",
+            {"t": str(tenant_id), "s": str(site_id), "rows": [{"ip": k, "name": v} for k, v in names.items()]})
+        tx.execute("DELETE FROM dns_seen WHERE site_id = %(s)s AND seen_at < now() - make_interval(days => %(k)s::int)",
+                   {"s": str(site_id), "k": DNS_KEEP_DAYS})
+        return len(names)
+
+
+def registrable(name: str) -> str:
+    """Zkrácení jména pro přehled: poslední dvě části (tři u dvoudílných koncovek typu co.uk)."""
+    parts = name.split(".")
+    if len(parts) <= 2:
+        return name
+    n = 3 if len(parts[-1]) == 2 and parts[-2] in ("co", "com", "org", "net", "gov", "ac", "edu") else 2
+    return ".".join(parts[-n:])
+
+
 # --- čtení pro UI ----------------------------------------------------------------------------------
 
 def _when(v: Any) -> datetime | None:
@@ -499,13 +567,16 @@ def _when(v: Any) -> datetime | None:
 
 
 def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = None, top: int = 15,
-                 start: Any = None, end: Any = None, group: Any = None) -> dict:
+                 start: Any = None, end: Any = None, group: Any = None, names: bool = False) -> dict:
     """Provoz lokality za posledních `hours` hodin: brány a stav sběru, součty, časová řada, nejaktivnější klienti,
     protistrany a služby. S `client` (IP) jen pro jednoho klienta, s `group` (id skupiny) jen pro její klienty.
 
     Řada je po 5 minutách, dokud okno sahá jen do doby, kdy se pětiminutové součty drží (`FIVE_KEEP_HOURS`), jinak po
     hodinách. `start`/`end` vybírají úsek: klienti se pak počítají přesně z pětiminutovek, protistrany a služby
-    z hodin, do kterých úsek zasahuje (jemněji se neukládají)."""
+    z hodin, do kterých úsek zasahuje (jemněji se neukládají).
+
+    `names`: doplnit protistranám jména z DNS paměti brány (`dns_seen`) – jen pro role, které je smějí vidět.
+    S `client` navíc `conversations` (s kým a jakou službou mluvil, nové cíle) a `baseline` (obvyklý den)."""
     if client:
         try:
             client = str(ipaddress.ip_address(client))
@@ -583,6 +654,47 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
     def num(r: dict, *keys: str) -> dict:
         return {**r, **{k: int(r[k] or 0) for k in keys}}
 
+    conv: list[dict] = []
+    baseline = None
+    if client:
+        conv = tx.fetchall(
+            f"""SELECT host(peer) AS ip, proto, port, sum(bytes_up) AS up, sum(bytes_down) AS down, sum(flows) AS flows,
+                       min(hour) AS first, max(hour) AS last,
+                       NOT EXISTS (SELECT 1 FROM flow_hourly o WHERE o.site_id = f.site_id AND o.client = f.client
+                                   AND o.peer = f.peer AND o.hour <= now() - make_interval(hours => %(h)s::int)
+                                   AND o.hour > now() - make_interval(hours => %(h)s::int) - interval '7 days') AS fresh
+                FROM flow_hourly f WHERE {where} AND NOT (peer = '0.0.0.0'::inet AND proto = 0 AND port = 0)
+                GROUP BY f.site_id, f.client, peer, proto, port
+                ORDER BY sum(bytes_up) + sum(bytes_down) DESC LIMIT 50""", p)
+        # obvyklý den: průměr za dny, kdy klient v předchozím týdnu vůbec něco přenesl
+        b = tx.fetchone(
+            """SELECT coalesce(sum(bytes_up), 0) AS up, coalesce(sum(bytes_down), 0) AS down,
+                      count(DISTINCT date_trunc('day', hour)) AS days
+               FROM flow_hourly f WHERE f.site_id = %(s)s AND f.client = %(c)s::inet
+                 AND f.hour <= now() - interval '24 hours' AND f.hour > now() - interval '8 days'""", p)
+        today = tx.fetchone(
+            """SELECT coalesce(sum(bytes_up), 0) AS up, coalesce(sum(bytes_down), 0) AS down
+               FROM flow_hourly f WHERE f.site_id = %(s)s AND f.client = %(c)s::inet AND f.hour > now() - interval '24 hours'""", p)
+        days = int(b["days"] or 0)
+        baseline = {"days": days, "day_up": int(b["up"]) // days if days else None, "day_down": int(b["down"]) // days if days else None,
+                    "last24_up": int(today["up"]), "last24_down": int(today["down"]),
+                    "new_peers": sum(1 for r in conv if r["fresh"]) if days else None}
+    found: dict[str, str] = {}
+    if names:
+        ips = sorted({r["ip"] for r in peers} | {r["ip"] for r in conv})
+        if ips:
+            found = {r["ip"]: r["name"] for r in tx.fetchall(
+                "SELECT host(ip) AS ip, name FROM dns_seen WHERE site_id = %(s)s AND host(ip) = ANY(string_to_array(%(l)s::text, ','))",
+                {"s": str(site_id), "l": ",".join(ips)})}
+    local = {r["ip"]: (r["hostname"] or r["mac"]) for r in tx.fetchall(
+        """SELECT DISTINCT ON (c.ip) c.ip, c.hostname, c.mac FROM client c
+           WHERE c.site_id = %(s)s AND c.ip IS NOT NULL ORDER BY c.ip, c.last_seen DESC""", {"s": str(site_id)})} if (peers or conv) else {}
+
+    def who(ip: str) -> dict:
+        """Popis protistrany: jméno z DNS, nebo klient téže lokality (provoz mezi sítěmi)."""
+        n = found.get(ip)
+        return {"name": n, "domain": registrable(n) if n else None, "local": local.get(ip)}
+
     return {
         "hours": int(hours), "client": client, "group": str(group) if group else None,
         "start": start, "end": end, "step": 300 if fine else 3600, "five_keep_hours": FIVE_KEEP_HOURS,
@@ -592,8 +704,12 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
         "total": num(tot, "up", "down", "flows", "clients"),
         "series": [num(r, "up", "down") for r in series],
         "clients": [num(r, "up", "down", "flows") for r in clients],
-        "peers": [dict(num(r, "up", "down", "clients"), service=service_name(int(r["proto"]), int(r["port"])))
+        "peers": [dict(num(r, "up", "down", "clients"), service=service_name(int(r["proto"]), int(r["port"])), **who(r["ip"]))
                   for r in peers],
+        "names": bool(names),
+        "conversations": [dict(num(r, "up", "down", "flows"), service=service_name(int(r["proto"]), int(r["port"])),
+                               fresh=bool(r["fresh"]) and bool(baseline and baseline["days"]), **who(r["ip"])) for r in conv],
+        "baseline": baseline,
         "services": [dict(num(r, "up", "down", "clients"), name=service_name(int(r["proto"]), int(r["port"])))
                      for r in services],
     }

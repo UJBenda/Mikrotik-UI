@@ -1374,7 +1374,8 @@ async def site_traffic(request: Request, p: Principal, tid: str) -> Response:
                 raise NotFound("lokalita neexistuje")
             qp = request.query_params
             out = flow.site_traffic(tx, sid, hours, client, start=qp.get("from") or None, end=qp.get("to") or None,
-                                    group=_uuid(qp["group"]) if qp.get("group") else None)
+                                    group=_uuid(qp["group"]) if qp.get("group") else None,
+                                    names=p.can(tid, MANAGE))        # jména cílů jsou citlivější než adresy: jen správce
         out["retention_days"] = st.settings.flow.retention_days
         return out
 
