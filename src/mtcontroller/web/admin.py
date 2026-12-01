@@ -595,6 +595,63 @@ async def site_flow_watch(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_flow_conf(request: Request, p: Principal, tid: str) -> Response:
+    """Sběr provozu lokality: uchování, audit nahlížení, sítě se zvláštním režimem. PUT {klíč: hodnota}."""
+    from .. import flow
+    from ..services import audit
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    new = None
+    if request.method == "PUT":
+        if not p.can(tid, MANAGE):
+            return _err(403, "nedostatečná oprávnění")
+        new = flow.clean_conf(await _json(request))
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            old = tx.fetchone("SELECT flow_conf FROM site WHERE id = %(s)s FOR UPDATE", {"s": sid})
+            if not old:
+                raise NotFound("lokalita neexistuje")
+            cur = old["flow_conf"]
+            if new is not None:
+                tx.execute("UPDATE site SET flow_conf = %(v)s WHERE id = %(s)s", {"v": new, "s": sid})
+                audit(tx, "site.flow_conf", tenant_id=tid, user_id=p.user_id, target=f"site:{sid}",
+                      before=cur, after=new, ip=client_ip(request))
+                cur = new
+            return {"settings": flow.conf(cur, st.settings.flow.retention_days),
+                    "limits": {k: list(v) for k, v in flow.CONF_LIMITS.items()}, "modes": list(flow.NET_MODES)}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
+async def site_data(request: Request, p: Principal, tid: str) -> Response:
+    """Kolik provozních dat lokalita v databázi má (počty, nejstarší záznam)."""
+    from .. import datacare
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return {"types": datacare.overview(tx, sid), "max_days": datacare.MAX_DAYS}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_data_purge(request: Request, p: Principal, tid: str) -> Response:
+    """POST {type, older_than_days}: smaže záznamy daného druhu starší než zadaný počet dní."""
+    from .. import datacare
+
+    st = get_state(request)
+    d = await _json(request)
+    return json_response(await run_in_threadpool(datacare.purge, st.db, tid, _uuid(request.path_params["site_id"]),
+                                                 d.get("type"), d.get("older_than_days"), p.user_id, client_ip(request)))
+
+
+@endpoint(READ)
 async def site_polling(request: Request, p: Principal, tid: str) -> Response:
     """Intervaly čtení lokality a zátěž zařízení čtením. PUT {"traffic_s", "inventory_min"}."""
     from .. import polling
@@ -905,6 +962,9 @@ def routes() -> list[Route]:
         Route(t + "/sites/{site_id}/auto-adopt", site_auto_adopt, methods=["PUT"]),
         Route(t + "/sites/{site_id}/polling", site_polling, methods=["GET", "PUT"]),
         Route(t + "/sites/{site_id}/flow-watch", site_flow_watch, methods=["GET", "PUT"]),
+        Route(t + "/sites/{site_id}/flow-conf", site_flow_conf, methods=["GET", "PUT"]),
+        Route(t + "/sites/{site_id}/data", site_data, methods=["GET"]),
+        Route(t + "/sites/{site_id}/data/purge", site_data_purge, methods=["POST"]),
         Route(t + "/groups", groups_view, methods=["GET", "POST"]),
         Route(t + "/groups/{group_id}", group_item, methods=["PUT", "DELETE"]),
         Route(t + "/groups/{group_id}/members", group_members, methods=["PUT"]),

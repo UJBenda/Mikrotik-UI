@@ -310,13 +310,15 @@ class Collector:
         if not force and time.monotonic() - self.loaded < 60:
             return
         with operator_scope(self.db) as tx:
-            rows = tx.fetchall("""SELECT d.id, d.tenant_id, d.site_id, host(d.tunnel_ip) AS ip, s.flow_watch
+            rows = tx.fetchall("""SELECT d.id, d.tenant_id, d.site_id, host(d.tunnel_ip) AS ip, s.flow_watch, s.flow_conf
                                   FROM device d JOIN site s ON s.id = d.site_id
                                   WHERE d.tunnel_ip IS NOT NULL AND d.flow_enabled AND d.state <> 'removed'""")
         from . import flowwatch
 
         self.devices = {r["ip"]: {"id": str(r["id"]), "tenant": str(r["tenant_id"]), "site": str(r["site_id"]),
-                                  "watch": flowwatch.settings(r["flow_watch"])} for r in rows}
+                                  "watch": flowwatch.settings(r["flow_watch"]),
+                                  "nets": [(ipaddress.ip_network(n["cidr"]), n["mode"]) for n in conf(r["flow_conf"])["nets"]]}
+                        for r in rows}
         self.loaded = time.monotonic()
 
     def receive(self, data: bytes, addr: str, now: float | None = None) -> int:
@@ -341,6 +343,11 @@ class Collector:
             if not c:
                 continue
             client, peer, proto, port, up, down = c
+            mode = net_mode(d.get("nets") or [], client)
+            if mode == "off":
+                continue                                 # síť, která se nesleduje vůbec (např. Wi-Fi pro hosty)
+            if mode == "no_peers":
+                peer = "0.0.0.0"                         # jen objem a služba, ne kam
             key = (d["id"], hour, client, peer, proto, port)
             a = self.agg.get(key)
             if a is None:
@@ -500,12 +507,97 @@ def compact(db: Database, keep: int) -> int:
 
 
 def retention(db: Database, days: int) -> int:
+    """Úklid podle nastavení lokality (site.flow_conf); bez něj `days` dní hodinových a 48 hodin pětiminutových součtů."""
     with operator_scope(db) as tx:
-        r = tx.fetchone("""WITH d AS (DELETE FROM flow_hourly WHERE hour < now() - make_interval(days => %(n)s::int)
-                           RETURNING 1) SELECT count(*) AS n FROM d""", {"n": int(days)})
-        tx.execute("DELETE FROM flow_5min WHERE at < now() - make_interval(hours => %(h)s::int)", {"h": FIVE_KEEP_HOURS})
+        r = tx.fetchone(
+            """WITH d AS (DELETE FROM flow_hourly f USING site s WHERE s.id = f.site_id
+                            AND f.hour < now() - make_interval(days => coalesce((s.flow_conf->>'keep_days')::int, %(n)s::int))
+                          RETURNING 1) SELECT count(*) AS n FROM d""", {"n": int(days)})
+        tx.execute("""DELETE FROM flow_5min f USING site s WHERE s.id = f.site_id
+                        AND f.at < now() - make_interval(hours => coalesce((s.flow_conf->>'keep_5min_hours')::int, %(h)s::int))""",
+                   {"h": FIVE_KEEP_HOURS})
         tx.execute("DELETE FROM flow_finding WHERE last_at < now() - interval '30 days'")
     return int(r["n"])
+
+
+# --- nastavení sběru lokality (site.flow_conf) -----------------------------------------------------------------
+
+NET_MODES = ("no_peers", "off")     # síť se zvláštním režimem: neukládat cíle | nesledovat vůbec
+CONF_LIMITS = {"keep_5min_hours": (6, 168), "keep_days": (1, 400)}
+MAX_NETS = 20
+
+
+def conf(raw: Any, default_days: int = 30) -> dict:
+    """Uložené nastavení sběru doplněné o výchozí hodnoty: {keep_5min_hours, keep_days, audit_views, nets}."""
+    raw = raw if isinstance(raw, dict) else {}
+    out: dict[str, Any] = {"keep_5min_hours": FIVE_KEEP_HOURS, "keep_days": int(default_days), "audit_views": True, "nets": []}
+    for k, (lo, hi) in CONF_LIMITS.items():
+        v = raw.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi:
+            out[k] = v
+    if isinstance(raw.get("audit_views"), bool):
+        out["audit_views"] = raw["audit_views"]
+    for n in raw.get("nets") if isinstance(raw.get("nets"), list) else []:
+        try:
+            net = ipaddress.ip_network(str(n.get("cidr")), strict=False)
+        except (ValueError, AttributeError):
+            continue
+        if n.get("mode") in NET_MODES:
+            out["nets"].append({"cidr": str(net), "mode": n["mode"]})
+    return out
+
+
+def clean_conf(data: Any) -> dict:
+    """Ověří nastavení sběru z formuláře."""
+    if not isinstance(data, dict):
+        raise ServiceError("čekám objekt s nastavením")
+    out: dict[str, Any] = {}
+    for k, v in data.items():
+        if k in CONF_LIMITS:
+            lo, hi = CONF_LIMITS[k]
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                raise ServiceError(f"{k}: celé číslo {lo}–{hi}")
+            out[k] = v
+        elif k == "audit_views":
+            if not isinstance(v, bool):
+                raise ServiceError("audit_views: ano nebo ne")
+            out[k] = v
+        elif k == "nets":
+            if not isinstance(v, list) or len(v) > MAX_NETS:
+                raise ServiceError(f"sítí se zvláštním režimem může být nejvýš {MAX_NETS}")
+            nets, seen = [], set()
+            for n in v:
+                try:
+                    net = ipaddress.ip_network(str((n or {}).get("cidr") or "").strip(), strict=False)
+                except (ValueError, AttributeError):
+                    raise ServiceError("síť zapiš jako adresu s maskou, např. 192.168.40.0/24") from None
+                if (n or {}).get("mode") not in NET_MODES:
+                    raise ServiceError("režim sítě je „neukládat cíle“ nebo „nesledovat“")
+                if str(net) in seen:
+                    raise ServiceError(f"síť {net} je v seznamu dvakrát")
+                seen.add(str(net))
+                nets.append({"cidr": str(net), "mode": n["mode"]})
+            out[k] = nets
+        else:
+            raise ServiceError(f"neznámé nastavení {k}")
+    return out
+
+
+def net_mode(nets: list[tuple[Any, str]], client: str) -> str | None:
+    """Režim sítě, do které klient patří (None = běžné sledování). Při překryvu vyhrává přísnější („nesledovat“)."""
+    if not nets:
+        return None
+    try:
+        ip = ipaddress.ip_address(client)
+    except ValueError:
+        return None
+    found = None
+    for net, mode in nets:
+        if ip.version == net.version and ip in net:
+            if mode == "off":
+                return "off"
+            found = mode
+    return found
 
 
 # --- jména cílů z DNS paměti brány -----------------------------------------------------------------------------
@@ -632,7 +724,8 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
     five = scope + """ AND f.at > now() - make_interval(hours => %(h)s::int)
                AND (%(a)s::timestamptz IS NULL OR f.at >= %(a)s::timestamptz)
                AND (%(b)s::timestamptz IS NULL OR f.at < %(b)s::timestamptz)"""
-    fine = int(hours) <= FIVE_KEEP_HOURS and bool(tx.fetchone(f"SELECT 1 FROM flow_5min f WHERE {five} LIMIT 1", p))
+    site_conf = conf((tx.fetchone("SELECT flow_conf FROM site WHERE id = %(s)s", {"s": str(site_id)}) or {}).get("flow_conf"))
+    fine = int(hours) <= site_conf["keep_5min_hours"] and bool(tx.fetchone(f"SELECT 1 FROM flow_5min f WHERE {five} LIMIT 1", p))
     exact = fine and bool(start or end)                  # úsek: klienti a součet přesně z pětiminutovek
     if exact:
         tot = tx.fetchone(f"""SELECT coalesce(sum(bytes_up), 0) AS up, coalesce(sum(bytes_down), 0) AS down,
@@ -664,7 +757,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
         f"""SELECT host(peer) AS ip, sum(bytes_up) AS up, sum(bytes_down) AS down, count(DISTINCT client) AS clients,
                    (array_agg(port ORDER BY bytes_up + bytes_down DESC))[1] AS port,
                    (array_agg(proto ORDER BY bytes_up + bytes_down DESC))[1] AS proto
-            FROM flow_hourly f WHERE {where} AND NOT (peer = '0.0.0.0'::inet AND proto = 0 AND port = 0)
+            FROM flow_hourly f WHERE {where} AND peer <> '0.0.0.0'::inet
             GROUP BY peer ORDER BY sum(bytes_up) + sum(bytes_down) DESC LIMIT %(n)s""", p)
     services = tx.fetchall(
         f"""SELECT proto, port, sum(bytes_up) AS up, sum(bytes_down) AS down, count(DISTINCT client) AS clients
@@ -683,7 +776,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
                        NOT EXISTS (SELECT 1 FROM flow_hourly o WHERE o.site_id = f.site_id AND o.client = f.client
                                    AND o.peer = f.peer AND o.hour <= now() - make_interval(hours => %(h)s::int)
                                    AND o.hour > now() - make_interval(hours => %(h)s::int) - interval '7 days') AS fresh
-                FROM flow_hourly f WHERE {where} AND NOT (peer = '0.0.0.0'::inet AND proto = 0 AND port = 0)
+                FROM flow_hourly f WHERE {where} AND peer <> '0.0.0.0'::inet
                 GROUP BY f.site_id, f.client, peer, proto, port
                 ORDER BY sum(bytes_up) + sum(bytes_down) DESC LIMIT 50""", p)
         # obvyklý den: průměr za dny, kdy klient v předchozím týdnu vůbec něco přenesl
@@ -721,7 +814,8 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
 
     return {
         "hours": int(hours), "client": client, "group": str(group) if group else None,
-        "start": start, "end": end, "step": 300 if fine else 3600, "five_keep_hours": FIVE_KEEP_HOURS,
+        "start": start, "end": end, "step": 300 if fine else 3600, "five_keep_hours": site_conf["keep_5min_hours"],
+        "audit_views": site_conf["audit_views"], "hidden_nets": len(site_conf["nets"]),
         "gateways": [{"id": str(g["id"]), "name": g["name"], "state": g["state"], "enabled": g["flow_enabled"],
                       "tunnel": bool(g["tunnel"]), "last_hour": g["last_hour"],
                       "flows_per_s": round(int(g["flows_5m"] or 0) / 300, 1)} for g in gws],

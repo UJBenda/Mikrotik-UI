@@ -2630,7 +2630,7 @@ const SUBTABS = {
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
   ports: [["ports", null, null, () => loadPortMap()]],
-  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["fw", "setfw-btn", "setfw-wrap", () => loadSetFirewall()], ["sec", "setsec-btn", "setsec-wrap", () => loadSetSecurity()], ["poll", "poll-btn", "poll-wrap", () => loadPolling()],
+  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["fw", "setfw-btn", "setfw-wrap", () => loadSetFirewall()], ["sec", "setsec-btn", "setsec-wrap", () => loadSetSecurity()], ["poll", "poll-btn", "poll-wrap", () => loadPolling()], ["data", "data-btn", "data-wrap", () => loadDataCare()],
              ["net", "net-btn", "net-wrap", () => loadNetworks()], ["wifi", "wifi-btn", "wifiset-wrap", () => { loadIntent(); loadWifi(); }],
              ["prof", "prof-btn", "prof-wrap", () => loadProfiles()],
              ["devbk", "devbk-btn", "devbk-wrap", () => loadDevBackups()],
@@ -2868,7 +2868,7 @@ const SET_ICON = {
   "setov-btn": "M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z",
   "wifi-btn": NAV_ICON.links, "net-btn": "M6 2h4v3H6zM8 5v3M3 13v-3h10v3M8 8v2", "prof-btn": NAV_ICON.ports,
   "inet-btn": "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12",
-  "devbk-btn": NAV_ICON.backups, "poll-btn": "M8 2.2a5.8 5.8 0 1 0 5.8 5.8M8 4.6V8l2.3 1.5M11.6 2.2h2.2v2.2", "sys-btn": NAV_ICON.system,
+  "devbk-btn": NAV_ICON.backups, "poll-btn": "M8 2.2a5.8 5.8 0 1 0 5.8 5.8M8 4.6V8l2.3 1.5M11.6 2.2h2.2v2.2", "data-btn": "M3 4.2c0-1 2.2-1.8 5-1.8s5 .8 5 1.8-2.2 1.8-5 1.8-5-.8-5-1.8zM3 4.2v7.6c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4.2M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8", "sys-btn": NAV_ICON.system,
   "setfw-btn": "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
   "setsec-btn": "M8 1.8 13 3.6v4c0 3-2.1 5.3-5 6.6-2.9-1.3-5-3.6-5-6.6v-4zM5.8 8l1.6 1.6 2.9-3.2",
 };
@@ -8405,6 +8405,88 @@ function renderGroups() {
 $("grp-close").addEventListener("click", () => { $("grp-dlg").hidden = true; });
 $("dev-groups").addEventListener("click", openGroups);
 $("cl-groups-btn").addEventListener("click", openGroups);
+
+// --- Nastavení → Data a soukromí: uchování a soukromí sběru provozu, čištění dat --------
+const DATA_TYPES = { flow: __("Provoz (NetFlow): součty, zjištění, jména cílů"), port_samples: __("Provoz portů: vzorky a hodinové průměry"),
+  device_log: __("Logy zařízení"), port_events: __("Události portů"), config_change: __("Historie změn mimo controller"),
+  alerts: __("Vyřešené alerty"), ext_samples: __("Historie cizích zařízení (spoje)") };
+const NET_MODES = { no_peers: __("neukládat cíle (jen objem a služba)"), off: __("nesledovat vůbec") };
+async function loadDataCare() {
+  if (!tenantId || !siteId()) return;
+  const site = siteId(), box = $("data-body");
+  let conf, data;
+  try { [conf, data] = await Promise.all([api("GET", `/tenants/${tenantId}/sites/${site}/flow-conf`), api("GET", `/tenants/${tenantId}/sites/${site}/data`)]); }
+  catch (e) { box.textContent = ""; box.appendChild(el("p", e.message, "muted wl-note")); return; }
+  if (site !== siteId()) return;
+  box.textContent = "";
+  const edit = canManage(), v = JSON.parse(JSON.stringify(conf.settings));
+  // sběr provozu: uchování a soukromí
+  const fc = el("section", null, "so-block");
+  fc.appendChild(el("div", __("Sběr provozu: uchování a soukromí"), "so-h"));
+  const num = (key, label, hint) => {
+    const row = el("label", null, "poll-row"), i = el("input"); i.type = "number"; i.min = conf.limits[key][0]; i.max = conf.limits[key][1]; i.value = v[key]; i.disabled = !edit;
+    i.addEventListener("input", () => { v[key] = Number(i.value); });
+    const t = el("span", null, "poll-lab"); t.append(el("b", label), el("small", hint + " " + __`Rozsah ${conf.limits[key][0]}–${conf.limits[key][1]}.`, "muted")); row.append(t, i); fc.appendChild(row);
+  };
+  num("keep_5min_hours", __("Provoz po 5 minutách držet (hodin)"), __("Jemný graf a výběr úseku. Zabírá nejvíc místa."));
+  num("keep_days", __("Provoz po hodinách držet (dní)"), __("Kdo, kam a jakou službou. Starší záznamy se mažou samy."));
+  { const row = el("label", null, "poll-row"), c = el("input"); c.type = "checkbox"; c.checked = v.audit_views; c.disabled = !edit;
+    c.addEventListener("change", () => { v.audit_views = c.checked; });
+    const t = el("span", null, "poll-lab"); t.append(el("b", __("Zapisovat nahlížení do auditu")), el("small", __("kdo si zobrazil provoz kterého klienta"), "muted")); row.append(t, c); fc.appendChild(row); }
+  fc.appendChild(el("div", __("Sítě se zvláštním režimem"), "so-sub"));
+  fc.appendChild(el("p", __("Třeba Wi-Fi pro hosty: buď se u ní neukládá, kam klienti chodí, nebo se nesleduje vůbec. Platí pro nový provoz, už uložená data to nemění – ta smažeš níž."), "muted"));
+  const nets = el("div", null, "dc-nets"); fc.appendChild(nets);
+  const drawNets = () => {
+    nets.textContent = "";
+    v.nets.forEach((n, ix) => {
+      const row = el("div", null, "dc-net"), i = el("input"), sel = el("select");
+      i.type = "text"; i.value = n.cidr; i.placeholder = "192.168.40.0/24"; i.disabled = !edit; i.setAttribute("aria-label", __("Síť (adresa/maska)"));
+      i.addEventListener("input", () => { n.cidr = i.value.trim(); });
+      for (const [k, lab] of Object.entries(NET_MODES)) { const o = el("option", lab); o.value = k; o.selected = k === n.mode; sel.appendChild(o); }
+      sel.disabled = !edit; sel.addEventListener("change", () => { n.mode = sel.value; });
+      row.append(i, sel);
+      if (edit) row.appendChild(actBtn(__("Odebrat"), () => { v.nets.splice(ix, 1); drawNets(); }, "small secondary"));
+      nets.appendChild(row);
+    });
+    if (!v.nets.length) nets.appendChild(el("p", __("Žádná – sleduje se provoz všech sítí."), "muted"));
+  };
+  drawNets();
+  if (edit) {
+    const acts = el("div", null, "poll-acts");
+    acts.append(actBtn(__("Přidat síť"), () => { v.nets.push({ cidr: "", mode: "no_peers" }); drawNets(); }, "secondary"),
+      actBtn(__("Uložit"), async () => {
+        try { await api("PUT", `/tenants/${tenantId}/sites/${site}/flow-conf`, v); msg(__("Nastavení sběru uloženo")); loadDataCare(); } catch (e) { msg(e.message, true); }
+      }, "primary"), el("span", __("Sběr si nové nastavení načte do minuty."), "muted small"));
+    fc.appendChild(acts);
+  }
+  box.appendChild(fc);
+  // čištění dat
+  const dc = el("section", null, "so-block");
+  dc.appendChild(el("div", __("Čištění dat"), "so-h"));
+  dc.appendChild(el("p", __("Provozní záznamy téhle lokality, které controller sbírá sám. Smazání nejde vrátit. Konfigurace, zálohy ani audit se tu mazat nedají; každé smazání se do auditu zapíše."), "muted"));
+  const t = el("table", null, "so-t"), hd = el("tr");
+  for (const h of [__("Druh dat"), __("Záznamů"), __("Nejstarší"), ""]) hd.appendChild(el("th", h));
+  t.appendChild(hd);
+  for (const x of data.types) {
+    const r = el("tr"), act = el("td", null, "dc-act");
+    if (edit && x.rows) {
+      const sel = el("select"); sel.setAttribute("aria-label", __("Jak staré smazat"));
+      for (const [d, lab] of [[365, __("starší než rok")], [90, __("starší než 90 dní")], [30, __("starší než 30 dní")], [7, __("starší než 7 dní")], [0, __("všechny")]]) { const o = el("option", lab); o.value = String(d); sel.appendChild(o); }
+      sel.value = "90";
+      act.append(sel, actBtn(__("Smazat"), async () => {
+        const days = Number(sel.value), what = DATA_TYPES[x.type] || x.type;
+        if (!(await ask(days ? __`Smazat „${what}“ starší než ${days} dní? Nejde to vrátit.` : __`Smazat všechna data „${what}“ téhle lokality? Nejde to vrátit.`, __("Smazat")))) return;
+        try { const res = await api("POST", `/tenants/${tenantId}/sites/${site}/data/purge`, { type: x.type, older_than_days: days }); msg(__`Smazáno ${res.deleted.toLocaleString(LOCALE)} záznamů`); loadDataCare(); }
+        catch (e) { msg(e.message, true); }
+      }, "small danger"));
+    }
+    r.append(el("td", DATA_TYPES[x.type] || x.type), el("td", x.rows.toLocaleString(LOCALE)),
+             el("td", x.oldest ? new Date(x.oldest).toLocaleDateString(LOCALE) : "–", "muted"), act);
+    t.appendChild(r);
+  }
+  dc.appendChild(t);
+  box.appendChild(dc);
+}
 
 // --- Nastavení → Čtení dat: intervaly čtení provozu a inventury, zátěž zařízení ---------
 let pollData = null;

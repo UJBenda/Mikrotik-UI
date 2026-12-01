@@ -1376,7 +1376,12 @@ async def site_traffic(request: Request, p: Principal, tid: str) -> Response:
             out = flow.site_traffic(tx, sid, hours, client, start=qp.get("from") or None, end=qp.get("to") or None,
                                     group=_uuid(qp["group"]) if qp.get("group") else None,
                                     names=p.can(tid, MANAGE))        # jména cílů jsou citlivější než adresy: jen správce
-        out["retention_days"] = st.settings.flow.retention_days
+            row = tx.fetchone("SELECT flow_conf FROM site WHERE id = %(s)s", {"s": sid})
+            out["retention_days"] = flow.conf(row["flow_conf"], st.settings.flow.retention_days)["keep_days"]
+            if client and out["audit_views"]:
+                # kdo si zobrazil provoz kterého klienta – chrání správce i zákazníka
+                audit(tx, "flow.view_client", tenant_id=tid, user_id=p.user_id, target=f"site:{sid}",
+                      after={"client": out["client"], "hours": hours}, ip=client_ip(request))
         return out
 
     return json_response(await run_in_threadpool(q))

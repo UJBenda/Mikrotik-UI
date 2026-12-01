@@ -2242,3 +2242,17 @@ Prahy a vypínače zjištění jsou nastavení lokality (`site.flow_watch`, Nast
 API `/sites/{id}/flow-watch`): `scan`, `scan_ports`, `sweep_peers`, `brute`, `brute_flows`, `volume`, `volume_times`,
 `volume_extra_mb`; ukládají se jen hodnoty odlišné od výchozích (`flowwatch.DEFAULTS`, meze `LIMITS`). Kolektor si
 nastavení načítá s bránami jednou za minutu.
+
+## NetFlow – krok 4: uchování, soukromí a čištění dat
+
+Nastavení → **Data a soukromí** (po lokalitách):
+
+- **Sběr provozu** (`site.flow_conf`, API `/sites/{id}/flow-conf`, `flow.conf` / `clean_conf`): `keep_5min_hours`
+  (6–168, výchozí 48), `keep_days` (1–400, výchozí `flow.retention_days` z konfigurace), `audit_views` (výchozí ano –
+  zobrazení provozu jednoho klienta zapíše audit `flow.view_client`), `nets` – sítě se zvláštním režimem:
+  `no_peers` (kolektor u klientů té sítě nahradí protistranu 0.0.0.0, zůstane objem a služba) nebo `off` (tok se
+  zahodí). Kolektor nastavení bere s bránami jednou za minutu; `flow.retention` maže podle nastavení lokality.
+- **Čištění dat** (`datacare.py`, API `/sites/{id}/data`, `/data/purge`): přehled počtu a stáří provozních záznamů
+  lokality (provoz, vzorky portů, logy zařízení, události portů, změny mimo controller, vyřešené alerty, historie
+  cizích zařízení) a smazání starších než zvolený počet dní (0 = vše). Konfigurace, zálohy a audit mazat nejdou;
+  každé smazání zapíše audit `site.data_purge`.

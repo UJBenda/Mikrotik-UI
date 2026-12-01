@@ -197,6 +197,21 @@ def test_collector_and_api():
             n = tx.fetchone("""SELECT count(*) AS n, sum(bytes_up) AS b FROM flow_hourly
                                WHERE hour = date_trunc('hour', now()) - interval '1 hour'""")
         assert n["n"] == 6 and n["b"] == sum(100 + i for i in range(30))   # nic se neztratilo
+        # sítě se zvláštním režimem: „nesledovat“ tok zahodí, „neukládat cíle“ nechá jen objem a službu
+        col.flush()
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE site SET flow_conf = %(c)s", {"c": {"nets": [{"cidr": "192.168.88.0/24", "mode": "off"}]}})
+        col.refresh(force=True)
+        assert col.receive(v9([UP]), "10.200.1.1", now - 120) == 0 and col.agg == {}
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE site SET flow_conf = %(c)s", {"c": {"nets": [{"cidr": "192.168.88.0/24", "mode": "no_peers"}]}})
+        col.refresh(force=True)
+        assert col.receive(v9([UP]), "10.200.1.1", now - 120) == 1
+        assert [(k[3], k[5]) for k in col.agg] == [("0.0.0.0", 443)]
+        col.agg, col.agg5 = {}, {}
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE site SET flow_conf = '{}'")
+        col.refresh(force=True)
         # pojistka proti zahlcení a vypnutí
         settings.flow.max_packets_per_minute = 2
         assert [col.receive(v9([UP]), "10.200.1.1", now) for _ in range(3)] == [1, 1, 0] and col.dropped == 1

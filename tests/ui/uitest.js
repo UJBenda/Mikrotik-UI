@@ -831,6 +831,11 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     }
     {
       // nastavení → zabezpečení: skóre lokality, oblasti, nálezy zařízení, filtr závažnosti a oprava jedním klikem
+      await byId["data-btn"].fire("click"); await tlTick(); await tlTick();
+      { const db = byId["data-body"].textContent, nets = [];
+        (function walk(n) { if (n.tagName === "INPUT" && n.value === "192.168.40.0/24") nets.push(n); for (const x of n.children || []) if (x instanceof El) walk(x); })(byId["data-body"]);
+        if (!db.includes("Sběr provozu: uchování a soukromí") || !db.includes("Čištění dat") || !db.includes("184") || !db.includes("nesledovat vůbec") || nets.length !== 1 || !db.includes("Smazat"))
+          errors.push("data a soukromí: " + db.slice(0, 300)); }
       await byId["poll-btn"].fire("click"); await tlTick(); await tlTick();
       const pb = byId["poll-body"].textContent;
       if (!pb.includes("KR-TELE-SW") || !pb.includes("zpomaleno: procesor zařízení je na 97 %") || !pb.includes("216 čtení za hodinu") || !pb.includes("140 ms"))
