@@ -379,6 +379,22 @@ class Collector:
                                flows = flow_5min.flows + EXCLUDED.flows""",
                         {"t": tenant, "s": dev[did]["site"], "d": did, "a": at, "c": client, "u": up, "dn": down, "f": flows})
 
+    def _watch(self, agg: dict[tuple, list[int]], dev: dict[str, dict]) -> None:
+        """Skenování a hádání hesel z nezkrácené dávky (flowwatch.detect) – chyba tady nesmí zastavit zápis součtů."""
+        from . import flowwatch
+
+        try:
+            by_tenant: dict[str, list] = defaultdict(list)
+            for f in flowwatch.detect(agg):
+                if f["device"] in dev:
+                    by_tenant[dev[f["device"]]["tenant"]].append(f)
+            for tenant, items in by_tenant.items():
+                with tenant_scope(self.db, tenant) as tx:
+                    for f in items:
+                        flowwatch.store(tx, tenant, dev[f["device"]]["site"], [f])
+        except Exception:
+            log.exception("zjištění z provozu se nepodařilo zapsat")
+
     def due(self) -> bool:
         return time.monotonic() - self.last_flush >= FLUSH_SECONDS
 
@@ -392,6 +408,7 @@ class Collector:
             return 0
         dev = {d["id"]: d for d in self.devices.values()}
         self._flush5(agg5, dev)
+        self._watch(agg, dev)
         groups: dict[tuple, list] = defaultdict(list)
         for key, val in agg.items():
             groups[key[:2]].append((key, val))
@@ -485,6 +502,7 @@ def retention(db: Database, days: int) -> int:
         r = tx.fetchone("""WITH d AS (DELETE FROM flow_hourly WHERE hour < now() - make_interval(days => %(n)s::int)
                            RETURNING 1) SELECT count(*) AS n FROM d""", {"n": int(days)})
         tx.execute("DELETE FROM flow_5min WHERE at < now() - make_interval(hours => %(h)s::int)", {"h": FIVE_KEEP_HOURS})
+        tx.execute("DELETE FROM flow_finding WHERE last_at < now() - interval '30 days'")
     return int(r["n"])
 
 
@@ -690,7 +708,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
         """SELECT DISTINCT ON (c.ip) c.ip, c.hostname, c.mac FROM client c
            WHERE c.site_id = %(s)s AND c.ip IS NOT NULL ORDER BY c.ip, c.last_seen DESC""", {"s": str(site_id)})} if (peers or conv) else {}
 
-    from . import geoip
+    from . import flowwatch, geoip
 
     geo = geoip.lookup(tx, {r["ip"] for r in peers} | {r["ip"] for r in conv}) if (peers or conv) else {}
 
@@ -711,6 +729,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
         "peers": [dict(num(r, "up", "down", "clients"), service=service_name(int(r["proto"]), int(r["port"])), **who(r["ip"]))
                   for r in peers],
         "names": bool(names), "geo": geoip.status(tx)["attribution"],
+        "findings": flowwatch.site_findings(tx, site_id),
         "conversations": [dict(num(r, "up", "down", "flows"), service=service_name(int(r["proto"]), int(r["port"])),
                                fresh=bool(r["fresh"]) and bool(baseline and baseline["days"]), **who(r["ip"])) for r in conv],
         "baseline": baseline,

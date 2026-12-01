@@ -216,11 +216,11 @@ Přehled provozu umí u cílů ukázat zemi a síť (ASN). Potřebuje k tomu vol
 
 ```
 # ručně: stáhni „IP to Country Lite“ a „IP to ASN Lite“ (CSV) a nahraj
-sudo -u mtc mtcontroller geoip-import country dbip-country-lite-2026-12.csv.gz
-sudo -u mtc mtcontroller geoip-import asn dbip-asn-lite-2026-12.csv.gz
+sudo mtc-admin geoip-import country dbip-country-lite-2026-12.csv.gz
+sudo mtc-admin geoip-import asn dbip-asn-lite-2026-12.csv.gz
 
 # nebo jedním příkazem (controller se při něm připojí na download.db-ip.com)
-sudo -u mtc mtcontroller geoip-download
+sudo mtc-admin geoip-download
 ```
 
 Databáze vychází jednou měsíčně; starší verze funguje dál, jen je méně přesná.

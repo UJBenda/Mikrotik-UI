@@ -2244,3 +2244,7 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .fl-base { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; padding: 8px 12px; border-radius: 8px; background: var(--hover); font-size: 13px; }
 .fl-base.warn { background: var(--warn-weak); } .fl-base.warn b { color: var(--warn); }
 .pill.warn { background: var(--warn-weak); color: var(--warn); margin-left: 6px; padding: 1px 7px; border-radius: 9px; font-size: 11.5px; font-weight: 600; }
+.fl-find { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 13px; }
+.fl-finding { display: flex; align-items: baseline; gap: 8px; border: 0; background: none; color: var(--text); text-align: left; padding: 3px 0; font-size: 13px; cursor: pointer; min-height: 0; }
+.fl-finding:hover { background: var(--hover); }
+.fl-finding.critical span { color: var(--bad); }

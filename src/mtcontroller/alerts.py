@@ -143,6 +143,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in groups.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # zjištění z provozu: skenování, hádání hesel, pravidla skupin, nezvyklý objem
+    from . import flowwatch
+
+    for r in flowwatch.alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
     # nově přibylé nespravované switche (něco, co větví síť bez vědomí správce)
     from . import unmanaged
 

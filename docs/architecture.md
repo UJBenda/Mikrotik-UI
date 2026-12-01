@@ -2217,8 +2217,23 @@ Zbývá: země a sítě cílů (DB-IP), zjištění z provozu a pravidla skupin,
 
 Rozsahy adres z DB-IP Lite (CC BY 4.0, v UI uveden zdroj „IP Geolocation by DB-IP“) v tabulkách `geo_range`
 (`country` → kód země, `asn` → „AS číslo název“) a `geo_meta`; společné pro všechny zákazníky, zapisuje jen
-provozovatel (RLS). Controller si nic nestahuje sám: `mtcontroller geoip-import country|asn soubor.csv[.gz]`
-nahraje stažený soubor, `mtcontroller geoip-download [--month RRRR-MM]` stáhne oba z db-ip.com a nahraje – jen na
+provozovatel (RLS). Controller si nic nestahuje sám: `mtc-admin geoip-import country|asn soubor.csv[.gz]`
+nahraje stažený soubor, `mtc-admin geoip-download [--month RRRR-MM]` stáhne oba z db-ip.com a nahraje – jen na
 výslovný příkaz (kdo chce pravidelnost, pustí ho z vlastního časovače). Import nahradí celou sadu v jedné transakci;
 nečitelný soubor stará data nesmaže. `geoip.lookup` hledá jen veřejné adresy (největší začátek rozsahu ≤ adresa
 a kontrola konce). `flow.site_traffic` doplní protistranám `cc` a `asn`.
+
+## NetFlow – krok 3: zjištění z provozu (`flowwatch.py`)
+
+- **Skenování a hádání hesel** pozná kolektor z nezkrácené dávky (`flowwatch.detect`, volá `Collector._watch` při
+  zápisu): `scan` = klient s ≥ 100 různými porty a drobnými pokusy, `sweep` = jeden port na ≥ 200 adresách (mimo DNS,
+  čas, web), `brute` = ≥ 100 spojení jedné protistrany na port vzdálené správy (SSH, Telnet, RDP, WinBox, FTP, VNC,
+  SMB) za dávku. Hodinové součty by tyhle drobné toky slily do řádku „ostatní“. Tabulka `flow_finding` (RLS), řádek
+  na zdroj, aktivní 30 minut od posledního výskytu, úklid po 30 dnech.
+- **Pravidlo skupiny** (`grp.rule`: `none` | `no_internet`): klient skupiny, který za 2 hodiny přenesl do internetu
+  aspoň 1 MB (čas a DNS se nepočítají). Nic neblokuje.
+- **Nezvyklý objem**: odesláno za 24 h víc než trojnásobek obvyklého dne (aspoň 3 dny dat) a aspoň o 1 GB víc;
+  pro alerty se přepočítává jednou za 10 minut.
+
+Alerty `flow_scan` (kritický), `flow_brute`, `flow_group`, `flow_volume` u brány; `site_traffic` vrací `findings`
+pro kartu v přehledu provozu (klik přepne na provoz klienta).

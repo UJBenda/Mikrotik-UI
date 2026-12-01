@@ -748,7 +748,7 @@ COMMIT;
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN
-  IF (SELECT count(*) FROM pg_class WHERE relname IN ('grp', 'grp_member', 'flow_5min', 'dns_seen') AND relrowsecurity AND relforcerowsecurity) <> 4 THEN
+  IF (SELECT count(*) FROM pg_class WHERE relname IN ('grp', 'grp_member', 'flow_5min', 'dns_seen', 'flow_finding') AND relrowsecurity AND relforcerowsecurity) <> 5 THEN
     RAISE EXCEPTION 'FAIL: grp / grp_member / flow_5min bez FORCE RLS'; END IF;
   IF (SELECT count(*) FROM pg_policies WHERE tablename IN ('grp', 'grp_member')
         AND qual LIKE '%mtc_current_tenant()%' AND qual LIKE '%mtc_is_operator()%') <> 2 THEN

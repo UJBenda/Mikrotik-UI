@@ -815,6 +815,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const txt = () => byId["flow-body"].textContent;
       if (byId["flow-wrap"].hidden || !txt().includes("Nejaktivnější klienti") || !txt().includes("pc-martina") || !txt().includes("QUIC") || !txt().includes("gw-hala · sbírá")) errors.push("provoz: přehled " + txt().slice(0, 200));
       if (all(byId["flow-body"], (n) => (n.attrs.class || "").startsWith("fl-line")).length !== 2 || !txt().includes("Kam provoz směřuje") || !txt().includes("uchovávají se 30 dní") || !txt().includes("po hodinách")) errors.push("provoz: graf / protistrany");
+      if (!txt().includes("Zjištění z provozu") || !txt().includes("Pc-sklad (192.168.10.57) zkouší 412 různých portů")) errors.push("provoz: zjištění");
       if (all(byId["flow-body"], (n) => n.className === "dz-card fl-card").length !== 3 || !txt().includes("Všechny skupiny")) errors.push("provoz: karty kdo / kam / co a výběr skupiny");
       await all(byId["flow-body"], (n) => n.tagName === "BUTTON" && n.className === "dz-bar" && n.textContent.startsWith("pc-martina"))[0].fire("click"); await tlTick(); await tlTick();
       if (!txt().includes("Klient 192.168.10.21") || txt().includes("Nejaktivnější klienti") || txt().includes("SSH")) errors.push("provoz: filtr klienta " + txt().slice(0, 200));

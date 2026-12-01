@@ -19,6 +19,7 @@ from .db import Database, Tx, tenant_scope
 from .services import NotFound, ServiceError, audit
 
 COLORS = ("blue", "orange", "green", "purple", "red", "gray")
+RULES = ("none", "no_internet")   # pravidlo provozu: co je u klientů skupiny normální (flowwatch); nic neblokuje
 KINDS = ("device", "client")
 MAX_GROUPS = 200
 MAX_BATCH = 500
@@ -50,9 +51,9 @@ def _ref(kind: Any, ref: Any) -> tuple[str, str]:
 
 def listing(tx: Tx) -> list[dict]:
     """Všechny skupiny zákazníka i s členy: [{id, name, color, site_id, watch, devices: [id], clients: [mac]}]."""
-    out = {str(r["id"]): {"id": str(r["id"]), "name": r["name"], "color": r["color"], "watch": bool(r["watch"]),
+    out = {str(r["id"]): {"id": str(r["id"]), "name": r["name"], "color": r["color"], "watch": bool(r["watch"]), "rule": r["rule"],
                           "site_id": str(r["site_id"]) if r["site_id"] else None, "devices": [], "clients": []}
-           for r in tx.fetchall("SELECT id, name, color, site_id, watch FROM grp ORDER BY lower(name)")}
+           for r in tx.fetchall("SELECT id, name, color, site_id, watch, rule FROM grp ORDER BY lower(name)")}
     for m in tx.fetchall("SELECT grp_id, kind, ref FROM grp_member ORDER BY ref"):
         g = out.get(str(m["grp_id"]))
         if g:
@@ -95,7 +96,7 @@ def create(db: Database, tenant_id: Any, name: Any, site_id: Any = None, color: 
 
 def update(db: Database, tenant_id: Any, gid: Any, data: dict, user_id: Any = None, ip: str | None = None) -> dict:
     with tenant_scope(db, tenant_id) as tx:
-        old = tx.fetchone("SELECT name, color, watch, site_id FROM grp WHERE id = %(g)s FOR UPDATE", {"g": str(gid)})
+        old = tx.fetchone("SELECT name, color, watch, rule, site_id FROM grp WHERE id = %(g)s FOR UPDATE", {"g": str(gid)})
         if not old:
             raise NotFound("skupina neexistuje")
         name = _name(data["name"]) if "name" in data else old["name"]
@@ -103,15 +104,18 @@ def update(db: Database, tenant_id: Any, gid: Any, data: dict, user_id: Any = No
         if color not in COLORS:
             raise ServiceError("neznámá barva skupiny")
         watch = data["watch"] is True if "watch" in data else old["watch"]
+        rule = data.get("rule", old["rule"])
+        if rule not in RULES:
+            raise ServiceError("neznámé pravidlo provozu skupiny")
         if tx.fetchone("""SELECT 1 FROM grp WHERE lower(name) = lower(%(n)s) AND id <> %(g)s
                           AND (site_id IS NULL OR %(s)s::uuid IS NULL OR site_id = %(s)s::uuid)""",
                        {"n": name, "g": str(gid), "s": str(old["site_id"]) if old["site_id"] else None}):
             raise ServiceError(f"skupina „{name}“ už existuje")
-        tx.execute("UPDATE grp SET name = %(n)s, color = %(c)s, watch = %(w)s WHERE id = %(g)s",
-                   {"n": name, "c": color, "w": watch, "g": str(gid)})
+        tx.execute("UPDATE grp SET name = %(n)s, color = %(c)s, watch = %(w)s, rule = %(r)s WHERE id = %(g)s",
+                   {"n": name, "c": color, "w": watch, "r": rule, "g": str(gid)})
         audit(tx, "group.update", tenant_id=tenant_id, user_id=user_id, target=f"group:{gid}",
-              before={"name": old["name"], "color": old["color"], "watch": old["watch"]},
-              after={"name": name, "color": color, "watch": watch}, ip=ip)
+              before={"name": old["name"], "color": old["color"], "watch": old["watch"], "rule": old["rule"]},
+              after={"name": name, "color": color, "watch": watch, "rule": rule}, ip=ip)
         return _one(tx, gid)
 
 

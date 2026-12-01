@@ -2,7 +2,7 @@
 
 Data: https://db-ip.com/db/lite.php – „IP to Country Lite“ a „IP to ASN Lite“ ve formátu CSV, licence CC BY 4.0
 (v rozhraní je proto u zemí uveden zdroj „IP Geolocation by DB-IP“). Controller si nic nestahuje sám: soubor
-nahraje provozovatel příkazem `mtcontroller geoip-import`, případně si stažení pustí sám (`geoip-download`) –
+nahraje provozovatel příkazem `mtc-admin geoip-import`, případně si stažení pustí sám (`geoip-download`) –
 controller u zákazníka se tak bez jeho vědomí nikam ven nepřipojuje.
 
 Formát řádků: země `první_adresa,poslední_adresa,CC`; sítě `první_adresa,poslední_adresa,číslo_AS,název`.

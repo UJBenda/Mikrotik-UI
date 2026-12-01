@@ -1,0 +1,174 @@
+"""Zjištění z provozu: co je na tocích podezřelé nebo neobvyklé. Vidí jen kdo s kým a kolik, ne obsah.
+
+- **skenování portů / sítě, hádání hesel** – pozná kolektor z nezkrácených toků jedné dávky (`detect`), protože
+  hodinové součty drobné pokusy slévají do řádku „ostatní“. Ukládá se do `flow_finding`.
+- **pravidlo skupiny** – skupina s pravidlem „nemá mluvit do internetu“ (kamery, stroje): klient skupiny, který
+  za poslední dvě hodiny přenesl do internetu víc než `RULE_MIN_BYTES` (čas a DNS se nepočítají).
+- **nezvyklý objem** – klient odeslal za 24 hodin víc než trojnásobek svého obvyklého dne a aspoň o 1 GB víc.
+
+Vše se hlásí jako alerty u brány (`alerts`) a ukazuje v přehledu provozu (`site_findings`).
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from .db import Tx
+
+SCAN_PORTS = 100            # různých portů od jednoho klienta za jednu dávku kolektoru (5 minut)
+SWEEP_PEERS = 200           # různých adres na témže portu
+SCAN_AVG_BYTES = 5000       # průměr na pokus – skenování jsou drobné pokusy, ne běžný provoz
+SWEEP_SKIP = {(17, 53), (6, 53), (17, 123), (6, 443), (17, 443), (6, 80)}     # běžné služby s mnoha cíli
+BRUTE_FLOWS = 100           # spojení jedné protistrany na jeden port správy za dávku
+BRUTE_PORTS = {(6, 22): "SSH", (6, 23): "Telnet", (6, 3389): "RDP", (6, 8291): "WinBox", (6, 21): "FTP",
+               (6, 5900): "VNC", (6, 445): "SMB"}
+ACTIVE_MIN = 30             # jak dlouho po posledním výskytu se zjištění z kolektoru drží aktivní
+KEEP_DAYS = 30
+RULE_MIN_BYTES = 1_000_000
+VOLUME_TIMES = 3
+VOLUME_MIN_EXTRA = 1_000_000_000
+VOLUME_MIN_DAYS = 3
+VOLUME_CACHE_S = 600
+_PRIVATE = """(peer <<= '10.0.0.0/8' OR peer <<= '172.16.0.0/12' OR peer <<= '192.168.0.0/16' OR peer <<= '100.64.0.0/10'
+              OR peer <<= '169.254.0.0/16' OR peer <<= '127.0.0.0/8' OR peer <<= '224.0.0.0/3' OR peer <<= 'fc00::/7'
+              OR peer <<= 'fe80::/10' OR peer <<= 'ff00::/8' OR peer = '0.0.0.0'::inet)"""
+_volume: tuple[float, list[dict]] = (0.0, [])
+
+
+def detect(agg: dict[tuple, list[int]]) -> list[dict]:
+    """Z dávky kolektoru {(zařízení, hodina, klient, peer, proto, port): [ven, dovnitř, pakety, toky]} vybere
+    skenování portů (`scan`), procházení sítě na jednom portu (`sweep`) a hádání hesel (`brute`). Čistá funkce."""
+    per: dict[tuple, dict] = {}
+    out: list[dict] = []
+    for (did, _hour, client, peer, proto, port), (up, down, _pk, flows) in agg.items():
+        if peer == "0.0.0.0" and not port:
+            continue
+        c = per.setdefault((did, client), {"ports": set(), "byport": {}, "bytes": 0, "n": 0})
+        c["ports"].add((proto, port))
+        c["byport"].setdefault((proto, port), set()).add(peer)
+        c["bytes"] += up + down
+        c["n"] += 1
+        if (proto, port) in BRUTE_PORTS and flows >= BRUTE_FLOWS:
+            out.append({"device": did, "kind": "brute", "client": client, "peer": peer, "port": port,
+                        "detail": {"flows": flows, "service": BRUTE_PORTS[(proto, port)]}})
+    for (did, client), c in per.items():
+        small = c["bytes"] / max(1, c["n"]) <= SCAN_AVG_BYTES
+        if len(c["ports"]) >= SCAN_PORTS and small:
+            out.append({"device": did, "kind": "scan", "client": client, "peer": "0.0.0.0", "port": 0,
+                        "detail": {"ports": len(c["ports"]), "peers": len({p for s in c["byport"].values() for p in s})}})
+            continue
+        for (proto, port), peers in c["byport"].items():
+            if len(peers) >= SWEEP_PEERS and (proto, port) not in SWEEP_SKIP and small:
+                out.append({"device": did, "kind": "sweep", "client": client, "peer": "0.0.0.0", "port": port,
+                            "detail": {"peers": len(peers), "proto": proto}})
+    return out
+
+
+def store(tx: Tx, tenant_id: Any, site_id: Any, items: list[dict]) -> None:
+    for f in items:
+        tx.execute(
+            """INSERT INTO flow_finding (tenant_id, site_id, device_id, kind, client, peer, port, detail)
+               VALUES (%(t)s, %(s)s, %(d)s, %(k)s, %(c)s::inet, %(p)s::inet, %(port)s, %(det)s)
+               ON CONFLICT (device_id, kind, client, peer, port) DO UPDATE SET
+                   last_at = now(), hits = flow_finding.hits + 1, detail = EXCLUDED.detail,
+                   first_at = CASE WHEN flow_finding.last_at < now() - make_interval(mins => %(a)s::int) THEN now()
+                                   ELSE flow_finding.first_at END""",
+            {"t": str(tenant_id), "s": str(site_id), "d": f["device"], "k": f["kind"], "c": f["client"], "p": f["peer"],
+             "port": int(f["port"]), "det": f["detail"], "a": ACTIVE_MIN})
+
+
+def _name(tx: Tx, site_id: Any, ip: str) -> str:
+    r = tx.fetchone("""SELECT coalesce(nullif(n.label, ''), nullif(c.hostname, '')) AS name FROM client c
+                       LEFT JOIN client_note n ON n.tenant_id = c.tenant_id AND n.mac = c.mac
+                       WHERE c.site_id = %(s)s AND c.ip = %(ip)s ORDER BY c.last_seen DESC LIMIT 1""",
+                    {"s": str(site_id), "ip": ip})
+    return f"{r['name']} ({ip})" if r and r["name"] else ip
+
+
+def _gb(n: int) -> str:
+    return f"{n / 1e9:.1f} GB".replace(".", ",") if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def _collector(tx: Tx, site_id: Any) -> list[dict]:
+    rows = tx.fetchall(
+        f"""SELECT tenant_id, site_id, device_id, kind, host(client) AS client, host(peer) AS peer, port, detail, first_at, last_at
+            FROM flow_finding WHERE last_at > now() - interval '{ACTIVE_MIN} minutes'
+              AND (%(s)s::uuid IS NULL OR site_id = %(s)s::uuid) ORDER BY last_at DESC LIMIT 200""",
+        {"s": str(site_id) if site_id else None})
+    out = []
+    for r in rows:
+        d, who = r["detail"] if isinstance(r["detail"], dict) else {}, _name(tx, r["site_id"], r["client"])
+        if r["kind"] == "scan":
+            kind, sev, subj = "flow_scan", "critical", r["client"]
+            text = f"{who} zkouší {d.get('ports', '?')} různých portů na {d.get('peers', '?')} adresách – vypadá to na skenování portů"
+        elif r["kind"] == "sweep":
+            kind, sev, subj = "flow_scan", "critical", f"{r['client']} :{r['port']}"
+            text = f"{who} zkouší port {r['port']} na {d.get('peers', '?')} adresách – vypadá to na procházení sítě"
+        else:
+            kind, sev, subj = "flow_brute", "warning", f"{r['client']} {r['peer']} :{r['port']}"
+            text = (f"{r['peer']} se opakovaně připojuje na {d.get('service', r['port'])} klienta {who} "
+                    f"({d.get('flows', '?')} spojení za 5 minut) – vypadá to na hádání hesla")
+        out.append({"tenant_id": r["tenant_id"], "site_id": r["site_id"], "device_id": r["device_id"], "kind": kind,
+                    "severity": sev, "subject": subj, "client": r["client"], "text": text, "at": r["last_at"]})
+    return out
+
+
+def _group_rule(tx: Tx, site_id: Any) -> list[dict]:
+    rows = tx.fetchall(
+        f"""SELECT f.tenant_id, f.site_id, min(f.device_id::text) AS device_id, host(f.client) AS client, g.name AS grp,
+                   sum(f.bytes_up + f.bytes_down) AS bytes, max(f.hour) AS at,
+                   (array_agg(host(f.peer) ORDER BY f.bytes_up + f.bytes_down DESC))[1] AS top
+            FROM grp g JOIN grp_member m ON m.grp_id = g.id AND m.kind = 'client'
+                 JOIN client c ON c.tenant_id = g.tenant_id AND c.mac = m.ref AND c.ip IS NOT NULL
+                      AND (g.site_id IS NULL OR g.site_id = c.site_id)
+                 JOIN flow_hourly f ON f.site_id = c.site_id AND host(f.client) = c.ip
+            WHERE g.rule = 'no_internet' AND f.hour > now() - interval '2 hours' AND NOT {_PRIVATE}
+              AND NOT (f.port IN (53, 123, 853))
+              AND (%(s)s::uuid IS NULL OR f.site_id = %(s)s::uuid)
+            GROUP BY f.tenant_id, f.site_id, f.client, g.name
+            HAVING sum(f.bytes_up + f.bytes_down) >= %(min)s ORDER BY 6 DESC LIMIT 200""",
+        {"s": str(site_id) if site_id else None, "min": RULE_MIN_BYTES})
+    return [{"tenant_id": r["tenant_id"], "site_id": r["site_id"], "device_id": r["device_id"], "kind": "flow_group",
+             "severity": "warning", "subject": f"{r['client']} {r['grp']}"[:200], "client": r["client"], "at": r["at"],
+             "text": f"{_name(tx, r['site_id'], r['client'])} ze skupiny {r['grp']} mluví do internetu "
+                     f"({_gb(int(r['bytes']))} za poslední 2 hodiny, nejvíc na {r['top']}) – skupina to mít nemá"} for r in rows]
+
+
+def _volume_rows(tx: Tx, site_id: Any) -> list[dict]:
+    rows = tx.fetchall(
+        """WITH d AS (
+               SELECT tenant_id, site_id, client, min(device_id::text) AS device_id,
+                      sum(bytes_up) FILTER (WHERE hour > now() - interval '24 hours') AS today,
+                      sum(bytes_up) FILTER (WHERE hour <= now() - interval '24 hours') AS before,
+                      count(DISTINCT date_trunc('day', hour)) FILTER (WHERE hour <= now() - interval '24 hours') AS days
+               FROM flow_hourly WHERE hour > now() - interval '8 days' AND client <> '0.0.0.0'::inet
+                 AND (%(s)s::uuid IS NULL OR site_id = %(s)s::uuid)
+               GROUP BY tenant_id, site_id, client)
+           SELECT tenant_id, site_id, device_id, host(client) AS client, today, (before / days)::bigint AS usual
+           FROM d WHERE days >= %(days)s AND today > %(x)s * (before / days) AND today - (before / days) >= %(extra)s
+           ORDER BY today DESC LIMIT 100""",
+        {"s": str(site_id) if site_id else None, "days": VOLUME_MIN_DAYS, "x": VOLUME_TIMES, "extra": VOLUME_MIN_EXTRA})
+    return [{"tenant_id": r["tenant_id"], "site_id": r["site_id"], "device_id": r["device_id"], "kind": "flow_volume",
+             "severity": "warning", "subject": r["client"], "client": r["client"], "at": None,
+             "text": f"{_name(tx, r['site_id'], r['client'])} odeslal za 24 hodin {_gb(int(r['today']))}, "
+                     f"obvykle {_gb(int(r['usual']))} za den"} for r in rows]
+
+
+def site_findings(tx: Tx, site_id: Any) -> list[dict]:
+    """Aktuální zjištění lokality pro přehled provozu: [{kind, severity, client, text, at}]."""
+    items = _collector(tx, site_id) + _group_rule(tx, site_id) + _volume_rows(tx, site_id)
+    order = {"critical": 0, "warning": 1, "info": 2}
+    items.sort(key=lambda f: order.get(f["severity"], 3))
+    return [{"kind": f["kind"], "severity": f["severity"], "client": f["client"], "text": f["text"], "at": f["at"]} for f in items]
+
+
+def alerts(tx: Tx) -> list[dict]:
+    """Zjištění všech lokalit jako alerty u brány: [{tenant_id, device_id, kind, subject, severity, message}].
+    Nezvyklý objem se přepočítává jednou za 10 minut (prochází týden součtů)."""
+    global _volume
+    if time.monotonic() - _volume[0] > VOLUME_CACHE_S or not _volume[0]:
+        _volume = (time.monotonic(), _volume_rows(tx, None))
+    return [{"tenant_id": f["tenant_id"], "device_id": f["device_id"], "kind": f["kind"], "subject": f["subject"],
+             "severity": f["severity"], "message": f["text"][0].upper() + f["text"][1:]}
+            for f in _collector(tx, None) + _group_rule(tx, None) + _volume[1]]
