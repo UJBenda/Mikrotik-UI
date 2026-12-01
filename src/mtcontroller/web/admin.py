@@ -564,6 +564,37 @@ async def group_members(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_flow_watch(request: Request, p: Principal, tid: str) -> Response:
+    """Hlídání provozu lokality: vypínače a prahy zjištění. PUT {klíč: hodnota}."""
+    from .. import flowwatch
+    from ..services import audit
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    new = None
+    if request.method == "PUT":
+        if not p.can(tid, MANAGE):
+            return _err(403, "nedostatečná oprávnění")
+        new = flowwatch.clean(await _json(request))
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            old = tx.fetchone("SELECT flow_watch FROM site WHERE id = %(s)s FOR UPDATE", {"s": sid})
+            if not old:
+                raise NotFound("lokalita neexistuje")
+            cur = old["flow_watch"]
+            if new is not None:
+                tx.execute("UPDATE site SET flow_watch = %(v)s WHERE id = %(s)s", {"v": new, "s": sid})
+                audit(tx, "site.flow_watch", tenant_id=tid, user_id=p.user_id, target=f"site:{sid}",
+                      before=cur, after=new, ip=client_ip(request))
+                cur = new
+            return {"settings": flowwatch.settings(cur), "defaults": flowwatch.DEFAULTS,
+                    "limits": {k: list(v) for k, v in flowwatch.LIMITS.items()}}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def site_polling(request: Request, p: Principal, tid: str) -> Response:
     """Intervaly čtení lokality a zátěž zařízení čtením. PUT {"traffic_s", "inventory_min"}."""
     from .. import polling
@@ -873,6 +904,7 @@ def routes() -> list[Route]:
         Route(t + "/sites", sites, methods=["GET", "POST"]),
         Route(t + "/sites/{site_id}/auto-adopt", site_auto_adopt, methods=["PUT"]),
         Route(t + "/sites/{site_id}/polling", site_polling, methods=["GET", "PUT"]),
+        Route(t + "/sites/{site_id}/flow-watch", site_flow_watch, methods=["GET", "PUT"]),
         Route(t + "/groups", groups_view, methods=["GET", "POST"]),
         Route(t + "/groups/{group_id}", group_item, methods=["PUT", "DELETE"]),
         Route(t + "/groups/{group_id}/members", group_members, methods=["PUT"]),

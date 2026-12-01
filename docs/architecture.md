@@ -2237,3 +2237,8 @@ a kontrola konce). `flow.site_traffic` doplní protistranám `cc` a `asn`.
 
 Alerty `flow_scan` (kritický), `flow_brute`, `flow_group`, `flow_volume` u brány; `site_traffic` vrací `findings`
 pro kartu v přehledu provozu (klik přepne na provoz klienta).
+
+Prahy a vypínače zjištění jsou nastavení lokality (`site.flow_watch`, Nastavení → Zabezpečení → Hlídání provozu,
+API `/sites/{id}/flow-watch`): `scan`, `scan_ports`, `sweep_peers`, `brute`, `brute_flows`, `volume`, `volume_times`,
+`volume_extra_mb`; ukládají se jen hodnoty odlišné od výchozích (`flowwatch.DEFAULTS`, meze `LIMITS`). Kolektor si
+nastavení načítá s bránami jednou za minutu.

@@ -2248,3 +2248,4 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .fl-finding { display: flex; align-items: baseline; gap: 8px; border: 0; background: none; color: var(--text); text-align: left; padding: 3px 0; font-size: 13px; cursor: pointer; min-height: 0; }
 .fl-finding:hover { background: var(--hover); }
 .fl-finding.critical span { color: var(--bad); }
+.poll-row input[type=number] { width: 110px; }

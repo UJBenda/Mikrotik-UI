@@ -310,11 +310,13 @@ class Collector:
         if not force and time.monotonic() - self.loaded < 60:
             return
         with operator_scope(self.db) as tx:
-            rows = tx.fetchall("""SELECT id, tenant_id, site_id, host(tunnel_ip) AS ip FROM device
-                                  WHERE tunnel_ip IS NOT NULL AND flow_enabled AND site_id IS NOT NULL
-                                    AND state <> 'removed'""")
-        self.devices = {r["ip"]: {"id": str(r["id"]), "tenant": str(r["tenant_id"]), "site": str(r["site_id"])}
-                        for r in rows}
+            rows = tx.fetchall("""SELECT d.id, d.tenant_id, d.site_id, host(d.tunnel_ip) AS ip, s.flow_watch
+                                  FROM device d JOIN site s ON s.id = d.site_id
+                                  WHERE d.tunnel_ip IS NOT NULL AND d.flow_enabled AND d.state <> 'removed'""")
+        from . import flowwatch
+
+        self.devices = {r["ip"]: {"id": str(r["id"]), "tenant": str(r["tenant_id"]), "site": str(r["site_id"]),
+                                  "watch": flowwatch.settings(r["flow_watch"])} for r in rows}
         self.loaded = time.monotonic()
 
     def receive(self, data: bytes, addr: str, now: float | None = None) -> int:
@@ -385,7 +387,7 @@ class Collector:
 
         try:
             by_tenant: dict[str, list] = defaultdict(list)
-            for f in flowwatch.detect(agg):
+            for f in flowwatch.detect(agg, {did: d.get("watch") for did, d in dev.items()}):
                 if f["device"] in dev:
                     by_tenant[dev[f["device"]]["tenant"]].append(f)
             for tenant, items in by_tenant.items():

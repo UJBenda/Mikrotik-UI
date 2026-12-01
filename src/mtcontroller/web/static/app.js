@@ -3876,6 +3876,44 @@ function secLine(f, d) {
   const hint = f.users ? f.users.join(", ") : f.fix ? __("Oprava: ") + f.fix : "";
   return drillLine(f.severity, f.text.charAt(0).toUpperCase() + f.text.slice(1), hint, acts);
 }
+// Hlídání provozu (NetFlow): vypínače a prahy zjištění pro lokalitu
+async function loadFlowWatch(box) {
+  const site = siteId();
+  let d;
+  try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/flow-watch`); } catch (e) { box.appendChild(el("p", e.message, "muted")); return; }
+  if (site !== siteId()) return;
+  box.textContent = "";
+  box.appendChild(el("div", __("Hlídání provozu"), "so-h"));
+  box.appendChild(el("p", __("Zjištění z toků brány (Aktivita → Provoz). Vidí jen kdo s kým a kolik, ne obsah. Nic neblokuje – jen hlásí."), "muted"));
+  const v = Object.assign({}, d.settings), edit = canManage();
+  const sw = (key, label, hint) => {
+    const row = el("label", null, "poll-row"), c = el("input"); c.type = "checkbox"; c.checked = v[key]; c.disabled = !edit;
+    c.addEventListener("change", () => { v[key] = c.checked; });
+    const t = el("span", null, "poll-lab"); t.append(el("b", label), el("small", hint, "muted")); row.append(t, c); box.appendChild(row);
+  };
+  const num = (key, label, hint) => {
+    const row = el("label", null, "poll-row"), i = el("input"); i.type = "number"; i.min = d.limits[key][0]; i.max = d.limits[key][1]; i.value = v[key]; i.disabled = !edit;
+    i.addEventListener("input", () => { v[key] = Number(i.value); });
+    const t = el("span", null, "poll-lab"); t.append(el("span", label), el("small", hint + " " + __`Výchozí ${d.defaults[key]}, rozsah ${d.limits[key][0]}–${d.limits[key][1]}.`, "muted")); row.append(t, i); box.appendChild(row);
+  };
+  sw("scan", __("Skenování sítě"), __("klient zkouší mnoho portů nebo adres"));
+  num("scan_ports", __("Různých portů od jednoho klienta za 5 minut"), __("Nižší číslo = citlivější, víc planých poplachů."));
+  num("sweep_peers", __("Různých adres na jednom portu za 5 minut"), __("Běžné služby (web, DNS, čas) se nepočítají."));
+  sw("brute", __("Hádání hesla"), __("mnoho spojení z jedné adresy na vzdálenou správu (SSH, RDP, WinBox…)"));
+  num("brute_flows", __("Spojení z jedné adresy na jeden port za 5 minut"), __("Zvyš, když ti to hlásí vlastní dohledový nebo zálohovací server."));
+  sw("volume", __("Nezvyklý objem"), __("klient odeslal mnohem víc než obvykle"));
+  num("volume_times", __("Kolikrát víc než obvyklý den"), "");
+  num("volume_extra_mb", __("A zároveň aspoň o tolik MB víc"), __("Aby se nehlásily malé rozdíly u klientů, kteří skoro nic neposílají."));
+  if (!edit) return;
+  const acts = el("div", null, "poll-acts");
+  acts.append(actBtn(__("Uložit"), async () => {
+    try { await api("PUT", `/tenants/${tenantId}/sites/${site}/flow-watch`, v); msg(__("Hlídání provozu uloženo")); loadFlowWatch(box); } catch (e) { msg(e.message, true); }
+  }, "primary"), actBtn(__("Výchozí hodnoty"), async () => {
+    try { await api("PUT", `/tenants/${tenantId}/sites/${site}/flow-watch`, {}); loadFlowWatch(box); } catch (e) { msg(e.message, true); }
+  }, "secondary"), el("span", __("Nové prahy začnou platit do minuty."), "muted small"));
+  box.appendChild(acts);
+}
+
 function renderSetSecurity() {
   const box = $("setsec-body"), d = setsec.data; box.textContent = "";
   if (!d) return;
@@ -3934,6 +3972,8 @@ function renderSetSecurity() {
   const clean = d.devices.filter((x) => x.checked && !x.findings.length).length;
   if (clean && setsec.sev === "all") box.appendChild(el("p", __`${clean} zařízení bez nálezů ✓`, "muted wl-note"));
   if (!shown && !site.length && setsec.sev !== "all") box.appendChild(el("p", __("Žádné nálezy této závažnosti."), "muted wl-note"));
+  const fw = el("section", null, "so-block"); fw.id = "fw-watch"; box.appendChild(fw);
+  loadFlowWatch(fw);
 }
 
 async function loadSetFirewall() {

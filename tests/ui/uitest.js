@@ -836,6 +836,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!pb.includes("KR-TELE-SW") || !pb.includes("zpomaleno: procesor zařízení je na 97 %") || !pb.includes("216 čtení za hodinu") || !pb.includes("140 ms"))
         errors.push("čtení dat: přehled zátěže " + pb.slice(0, 200));
       await byId["setsec-btn"].fire("click"); await tlTick(); await tlTick();
+      await tlTick();
+      { const fw = byId["setsec-body"].textContent;
+        if (!fw.includes("Hlídání provozu") || !fw.includes("Výchozí 100, rozsah 10–10000") || !fw.includes("Hádání hesla")) errors.push("zabezpečení: hlídání provozu " + fw.slice(-300)); }
       const sb = byId["setsec-body"], all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const txt = () => byId["setsec-body"].textContent;
       const score = all(sb, (n) => (n.className || "").startsWith("sec-score"))[0];

@@ -30,17 +30,62 @@ VOLUME_TIMES = 3
 VOLUME_MIN_EXTRA = 1_000_000_000
 VOLUME_MIN_DAYS = 3
 VOLUME_CACHE_S = 600
+# Nastavení hlídání lokality (site.flow_watch): klíč → (výchozí, nejmenší, největší); True/False = vypínač
+DEFAULTS: dict[str, Any] = {"scan": True, "scan_ports": SCAN_PORTS, "sweep_peers": SWEEP_PEERS,
+                            "brute": True, "brute_flows": BRUTE_FLOWS,
+                            "volume": True, "volume_times": VOLUME_TIMES, "volume_extra_mb": VOLUME_MIN_EXTRA // 1_000_000}
+LIMITS = {"scan_ports": (20, 5000), "sweep_peers": (20, 5000), "brute_flows": (10, 10000), "volume_times": (2, 20),
+          "volume_extra_mb": (100, 100000)}
+
+
+def settings(raw: Any) -> dict:
+    """Uložené nastavení doplněné o výchozí hodnoty; nesmyslné hodnoty se nahradí výchozími."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(DEFAULTS)
+    for k, v in raw.items():
+        if k in LIMITS and isinstance(v, int) and not isinstance(v, bool) and LIMITS[k][0] <= v <= LIMITS[k][1]:
+            out[k] = v
+        elif k in DEFAULTS and k not in LIMITS and isinstance(v, bool):
+            out[k] = v
+    return out
+
+
+def clean(data: Any) -> dict:
+    """Ověří nastavení z formuláře; ukládají se jen hodnoty odlišné od výchozích."""
+    from .services import ServiceError
+
+    if not isinstance(data, dict):
+        raise ServiceError("čekám objekt s nastavením")
+    out = {}
+    for k, v in data.items():
+        if k in LIMITS:
+            lo, hi = LIMITS[k]
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                raise ServiceError(f"{k}: celé číslo {lo}–{hi}")
+        elif k in DEFAULTS:
+            if not isinstance(v, bool):
+                raise ServiceError(f"{k}: ano nebo ne")
+        else:
+            raise ServiceError(f"neznámé nastavení {k}")
+        if v != DEFAULTS[k]:
+            out[k] = v
+    return out
+
+
 _PRIVATE = """(peer <<= '10.0.0.0/8' OR peer <<= '172.16.0.0/12' OR peer <<= '192.168.0.0/16' OR peer <<= '100.64.0.0/10'
               OR peer <<= '169.254.0.0/16' OR peer <<= '127.0.0.0/8' OR peer <<= '224.0.0.0/3' OR peer <<= 'fc00::/7'
               OR peer <<= 'fe80::/10' OR peer <<= 'ff00::/8' OR peer = '0.0.0.0'::inet)"""
 _volume: tuple[float, list[dict]] = (0.0, [])
 
 
-def detect(agg: dict[tuple, list[int]]) -> list[dict]:
+def detect(agg: dict[tuple, list[int]], conf: dict[str, dict] | None = None) -> list[dict]:
     """Z dávky kolektoru {(zařízení, hodina, klient, peer, proto, port): [ven, dovnitř, pakety, toky]} vybere
-    skenování portů (`scan`), procházení sítě na jednom portu (`sweep`) a hádání hesel (`brute`). Čistá funkce."""
+    skenování portů (`scan`), procházení sítě na jednom portu (`sweep`) a hádání hesel (`brute`). Čistá funkce.
+    `conf`: nastavení hlídání podle zařízení (z `settings`); bez něj výchozí."""
     per: dict[tuple, dict] = {}
     out: list[dict] = []
+    conf = conf or {}
+    of = lambda did: conf.get(did) or DEFAULTS
     for (did, _hour, client, peer, proto, port), (up, down, _pk, flows) in agg.items():
         if peer == "0.0.0.0" and not port:
             continue
@@ -49,17 +94,19 @@ def detect(agg: dict[tuple, list[int]]) -> list[dict]:
         c["byport"].setdefault((proto, port), set()).add(peer)
         c["bytes"] += up + down
         c["n"] += 1
-        if (proto, port) in BRUTE_PORTS and flows >= BRUTE_FLOWS:
+        if (proto, port) in BRUTE_PORTS and of(did)["brute"] and flows >= of(did)["brute_flows"]:
             out.append({"device": did, "kind": "brute", "client": client, "peer": peer, "port": port,
                         "detail": {"flows": flows, "service": BRUTE_PORTS[(proto, port)]}})
     for (did, client), c in per.items():
+        if not of(did)["scan"]:
+            continue
         small = c["bytes"] / max(1, c["n"]) <= SCAN_AVG_BYTES
-        if len(c["ports"]) >= SCAN_PORTS and small:
+        if len(c["ports"]) >= of(did)["scan_ports"] and small:
             out.append({"device": did, "kind": "scan", "client": client, "peer": "0.0.0.0", "port": 0,
                         "detail": {"ports": len(c["ports"]), "peers": len({p for s in c["byport"].values() for p in s})}})
             continue
         for (proto, port), peers in c["byport"].items():
-            if len(peers) >= SWEEP_PEERS and (proto, port) not in SWEEP_SKIP and small:
+            if len(peers) >= of(did)["sweep_peers"] and (proto, port) not in SWEEP_SKIP and small:
                 out.append({"device": did, "kind": "sweep", "client": client, "peer": "0.0.0.0", "port": port,
                             "detail": {"peers": len(peers), "proto": proto}})
     return out
@@ -145,10 +192,18 @@ def _volume_rows(tx: Tx, site_id: Any) -> list[dict]:
                FROM flow_hourly WHERE hour > now() - interval '8 days' AND client <> '0.0.0.0'::inet
                  AND (%(s)s::uuid IS NULL OR site_id = %(s)s::uuid)
                GROUP BY tenant_id, site_id, client)
-           SELECT tenant_id, site_id, device_id, host(client) AS client, today, (before / days)::bigint AS usual
-           FROM d WHERE days >= %(days)s AND today > %(x)s * (before / days) AND today - (before / days) >= %(extra)s
-           ORDER BY today DESC LIMIT 100""",
-        {"s": str(site_id) if site_id else None, "days": VOLUME_MIN_DAYS, "x": VOLUME_TIMES, "extra": VOLUME_MIN_EXTRA})
+           SELECT d.tenant_id, d.site_id, d.device_id, host(d.client) AS client, d.today, (d.before / d.days)::bigint AS usual,
+                  s.flow_watch AS conf
+           FROM d JOIN site s ON s.id = d.site_id WHERE d.days >= %(days)s AND d.today > 2 * (d.before / d.days)
+           ORDER BY d.today DESC LIMIT 500""",
+        {"s": str(site_id) if site_id else None, "days": VOLUME_MIN_DAYS})
+    keep = []
+    for r in rows:
+        c = settings(r["conf"])
+        if c["volume"] and int(r["today"]) > c["volume_times"] * int(r["usual"]) \
+                and int(r["today"]) - int(r["usual"]) >= c["volume_extra_mb"] * 1_000_000:
+            keep.append(r)
+    rows = keep[:100]
     return [{"tenant_id": r["tenant_id"], "site_id": r["site_id"], "device_id": r["device_id"], "kind": "flow_volume",
              "severity": "warning", "subject": r["client"], "client": r["client"], "at": None,
              "text": f"{_name(tx, r['site_id'], r['client'])} odeslal za 24 hodin {_gb(int(r['today']))}, "

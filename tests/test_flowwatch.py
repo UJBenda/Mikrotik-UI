@@ -28,6 +28,17 @@ def test_detect_scan_sweep_bruteforce():
     assert got[("sweep", "192.168.10.58")]["port"] == 445 and got[("sweep", "192.168.10.58")]["detail"]["peers"] == 220
     assert got[("brute", "192.168.10.5")]["peer"] == "91.240.118.7" and got[("brute", "192.168.10.5")]["detail"] == {"flows": 180, "service": "SSH"}
     assert flowwatch.detect({}) == []
+    # prahy a vypínače z nastavení lokality
+    strict = {"gw": flowwatch.settings({"scan_ports": 200, "brute": False})}
+    assert {(f["kind"], f["client"]) for f in flowwatch.detect(agg, strict)} == {("sweep", "192.168.10.58")}
+    assert flowwatch.detect(agg, {"gw": flowwatch.settings({"scan": False, "brute_flows": 500})}) == []
+    assert flowwatch.settings({"scan_ports": 5, "brute": "ne", "cizí": 1, "volume_times": 4}) == dict(flowwatch.DEFAULTS, volume_times=4)
+    assert flowwatch.clean({"scan_ports": 100, "brute": False, "volume_extra_mb": 500}) == {"brute": False, "volume_extra_mb": 500}
+    import pytest
+    from mtcontroller.services import ServiceError
+    for bad in ({"scan_ports": 5}, {"brute": 1}, {"cizí": True}, {"volume_times": True}, []):
+        with pytest.raises(ServiceError):
+            flowwatch.clean(bad)
 
 
 def test_findings_group_rule_volume_and_alerts():
@@ -61,6 +72,18 @@ def test_findings_group_rule_volume_and_alerts():
         assert got["flow_scan"]["text"] == "192.168.10.57 zkouší 412 různých portů na 38 adresách – vypadá to na skenování portů"
         assert got["flow_group"]["text"].startswith("kamera-dvur (192.168.30.17) ze skupiny Kamery mluví do internetu (5 MB") and "47.91.72.14" in got["flow_group"]["text"]
         assert got["flow_volume"]["text"] == "nas (192.168.10.8) odeslal za 24 hodin 6,0 GB, obvykle 500 MB za den"
+        # nastavení lokality: přísnější práh objemu zjištění zruší, vypínač také; zápis jde do auditu
+        from test_flow import _login
+        c = _login(app)
+        url = f"/api/admin/tenants/{tid}/sites/{sid}/flow-watch"
+        assert c.get(url).json()["settings"] == flowwatch.DEFAULTS
+        assert c.put(url, json_body={"volume_times": 20}).json()["settings"]["volume_times"] == 20
+        with tenant_scope(db, tid) as tx:
+            assert "flow_volume" not in [f["kind"] for f in flowwatch.site_findings(tx, sid)]
+        assert c.put(url, json_body={"scan_ports": 1}).status_code == 400
+        assert c.put(url, json_body={}).json()["settings"] == flowwatch.DEFAULTS
+        with operator_scope(db) as tx:
+            assert tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'site.flow_watch'")["n"] == 2
         flowwatch._volume = (0.0, [])
         with operator_scope(db) as tx:
             al = flowwatch.alerts(tx)
