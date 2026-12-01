@@ -1643,7 +1643,7 @@ async def alert_list(request: Request, p: Principal, tid: str) -> Response:
             return tx.fetchall(
                 f"""SELECT a.id, a.device_id, d.identity, d.serial, s.name AS site, a.kind, a.subject,
                            a.severity::text AS severity, a.message, a.opened_at, a.last_seen_at, a.resolved_at,
-                           a.acknowledged_at, u.email AS acknowledged_by,
+                           a.acknowledged_at, u.email AS acknowledged_by, a.incident_id, a.incident_role,
                            {alertmute.MUTED_UNTIL} AS muted_until, {alertmute.MUTE_ID} AS mute_id
                     FROM alert a JOIN device d ON d.id = a.device_id LEFT JOIN site s ON s.id = d.site_id
                     LEFT JOIN app_user u ON u.id = a.acknowledged_by
@@ -1651,6 +1651,37 @@ async def alert_list(request: Request, p: Principal, tid: str) -> Response:
                     ORDER BY a.resolved_at IS NULL DESC,
                              CASE a.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, a.opened_at DESC
                     LIMIT 300""")
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
+async def incident_list(request: Request, p: Principal, tid: str) -> Response:
+    """Incidenty: výpadky sloučené podle topologie (příčina + následky). ?all=1 i uzavřené za 7 dní."""
+    from .. import incidents
+    st = get_state(request)
+    all_ = request.query_params.get("all") == "1"
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return incidents.listing(tx, all_)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(OPERATE)
+async def incident_ack(request: Request, p: Principal, tid: str) -> Response:
+    from .. import incidents
+    from ..services import audit
+    st = get_state(request)
+    iid = _int(request.path_params["incident_id"], 0, 0, 2**62)
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            r = incidents.acknowledge(tx, iid, p.user_id)
+            audit(tx, "incident.ack", tenant_id=tid, user_id=p.user_id, target=f"incident:{iid}",
+                  after={"title": r["title"]}, ip=client_ip(request))
+        return {"ok": True}
 
     return json_response(await run_in_threadpool(q))
 
@@ -2581,6 +2612,8 @@ def routes() -> list[Route]:
         Route(T + "/clients", client_search, methods=["GET"]),
         Route(T + "/alerts", alert_list, methods=["GET"]),
         Route(T + "/alerts/{alert_id}/ack", alert_ack, methods=["POST"]),
+        Route(T + "/incidents", incident_list, methods=["GET"]),
+        Route(T + "/incidents/{incident_id}/ack", incident_ack, methods=["POST"]),
         Route(T + "/alerts/{alert_id}/mute", alert_mute, methods=["POST"]),
         Route(T + "/alert-mutes/{mute_id}", alert_unmute, methods=["DELETE"]),
         Route(T + "/plans/{plan_id}/approve", plan_approve, methods=["POST"]),

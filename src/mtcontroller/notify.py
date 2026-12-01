@@ -35,6 +35,11 @@ from .translate import _T, translator
 
 log = logging.getLogger("mtc.notify")
 
+# čekání na souvislosti (incidents.DEFAULTS["wait_s"]) a připomenutí trvajícího incidentu z nastavení lokality
+_WAIT = """(CASE WHEN COALESCE((s.incident_conf->>'merge')::boolean, true)
+                 THEN COALESCE((s.incident_conf->>'wait_s')::int, 90) ELSE 0 END)"""
+_REMIND = "COALESCE((s.incident_conf->>'remind_h')::int, 0)"
+
 _SEV = {"info": 0, "warning": 1, "critical": 2}
 MAX_ATTEMPTS = 5
 _ICON = {"info": "ℹ️", "warning": "⚠️", "critical": "🔴"}
@@ -140,11 +145,30 @@ def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send) -> in
         pending = tx.fetchall(
             f"""SELECT a.id, a.tenant_id, a.device_id, a.kind, a.subject, a.severity::text AS severity,
                        a.message, a.opened_at, a.resolved_at, a.notified_open, a.notified_close, d.site_id
-                FROM alert a LEFT JOIN device d ON d.id = a.device_id
+                FROM alert a LEFT JOIN device d ON d.id = a.device_id LEFT JOIN site s ON s.id = d.site_id
                 WHERE a.notify_attempts < {MAX_ATTEMPTS}
-                  AND ((NOT a.notified_open AND a.resolved_at IS NULL AND NOT {alertmute.IS_MUTED})
+                  AND ((NOT a.notified_open AND a.resolved_at IS NULL AND NOT {alertmute.IS_MUTED}
+                        AND (a.kind <> 'offline' OR a.opened_at <= now() - make_interval(secs => {_WAIT})))
                        OR (a.notified_open AND NOT a.notified_close AND a.resolved_at IS NOT NULL))
                 ORDER BY a.id LIMIT 50""")
+        # incidenty: jedna zpráva na začátku (po čekání na souvislosti) a jedna na konci; krátký výpadek,
+        # který skončil dřív, než se stihl ohlásit, se neposílá vůbec
+        tx.execute("""UPDATE incident SET notified_open = true, notified_close = true
+                      WHERE NOT notified_open AND resolved_at IS NOT NULL""")
+        inc = tx.fetchall(
+            f"""SELECT i.id, i.tenant_id, i.site_id, i.root_device_id AS device_id, i.severity::text AS severity, i.title,
+                       i.message, i.resolution, i.opened_at, i.resolved_at, s.name AS site,
+                       (i.notified_open AND i.resolved_at IS NULL) AS remind
+                FROM incident i JOIN site s ON s.id = i.site_id
+                WHERE i.notify_attempts < {MAX_ATTEMPTS}
+                  AND ((NOT i.notified_open AND i.resolved_at IS NULL
+                        AND i.opened_at <= now() - make_interval(secs => {_WAIT})
+                        AND NOT EXISTS (SELECT 1 FROM alert a WHERE a.incident_id = i.id AND a.incident_role = 'root'
+                                        AND {alertmute.IS_MUTED}))
+                       OR (i.notified_open AND NOT i.notified_close AND i.resolved_at IS NOT NULL)
+                       OR (i.notified_open AND i.resolved_at IS NULL AND {_REMIND} > 0
+                           AND COALESCE(i.reminded_at, i.opened_at) <= now() - make_interval(hours => {_REMIND})))
+                ORDER BY i.id LIMIT 20""")
     sent = 0
     for a in pending:
         resolved = a["resolved_at"] is not None
@@ -166,6 +190,35 @@ def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send) -> in
                 sent += 1 if targets else 0
             else:
                 tx.execute("UPDATE alert SET notify_attempts = notify_attempts + 1 WHERE id = %(i)s", {"i": a["id"]})
+    for i in inc:
+        resolved = i["resolved_at"] is not None
+        if not resolved and str(i["site_id"]) in quiet:
+            continue
+        if resolved:
+            text = "\n".join([f"{i['site']}: {i['title']} – vyřešeno", i["resolution"]])
+        elif i["remind"]:
+            text = "\n".join([f"{i['site']}: stále trvá – {i['title']}", i["message"]])
+        else:
+            text = "\n".join([f"{i['site']}: {i['title']}", i["message"]])
+        a = {"id": f"incident-{i['id']}", "tenant_id": i["tenant_id"], "device_id": i["device_id"], "kind": "incident",
+             "severity": i["severity"], "message": text, "opened_at": i["opened_at"], "resolved_at": i["resolved_at"]}
+        targets = _targets_for(settings, a)
+        ok = True
+        for t in targets:
+            try:
+                send(t, a, resolved, post, smtp, _lang(settings, t))
+            except Exception as e:  # síť, 4xx/5xx
+                ok = False
+                log.warning("notifikace incidentu %s přes %s selhala: %s", i["id"], t.name, e)
+        with operator_scope(db) as tx:
+            if not ok:
+                tx.execute("UPDATE incident SET notify_attempts = notify_attempts + 1 WHERE id = %(i)s", {"i": i["id"]})
+            elif i["remind"]:
+                tx.execute("UPDATE incident SET reminded_at = now() WHERE id = %(i)s", {"i": i["id"]})
+            else:
+                col = "notified_close" if resolved else "notified_open"
+                tx.execute(f"UPDATE incident SET {col} = true WHERE id = %(i)s", {"i": i["id"]})
+            sent += 1 if targets and ok else 0
     return sent
 
 

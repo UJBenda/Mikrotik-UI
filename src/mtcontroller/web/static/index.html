@@ -672,6 +672,13 @@
         <button id="maint-btn" type="button" class="small secondary"
                 title="Během servisního okna se upozornění z lokality neposílají (e-mail, webhook). V rozhraní jsou vidět dál.">Servisní okno…</button></h3>
       <div id="maint-bar" class="maint-bar" role="status" hidden></div>
+      <div id="inc-bar" class="inc-bar" hidden>
+        <div id="inc-mode" class="seg" role="group" aria-label="Zobrazení upozornění"></div>
+        <span id="inc-sum" class="muted"></span>
+        <button id="inc-conf-btn" type="button" class="small secondary">Nastavení slučování…</button>
+      </div>
+      <div id="inc-conf" class="so-block" hidden></div>
+      <div id="incidents" class="inc-list"></div>
       <table><thead><tr><th>Závažnost</th><th>Zařízení</th><th>Lokalita</th><th>Zpráva</th><th>Od</th><th></th></tr></thead>
       <tbody id="alerts"></tbody></table>
           </div>

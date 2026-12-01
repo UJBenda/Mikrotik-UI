@@ -20,6 +20,7 @@ def _kinds(db):
 
 def test_alert_lifecycle_and_api():
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         a = _adopted(db, box, tid, sid, "A1", "10.200.1.1", "gw")
         b = _adopted(db, box, tid, sid, "B1", "10.200.1.2", "sw")
@@ -105,6 +106,7 @@ def test_json_webhook_signature():
 
 def test_deliver_retries_and_filters():
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         a = _adopted(db, box, tid, sid, "A1", "10.200.1.1", "gw")
         with operator_scope(db) as tx:
@@ -135,6 +137,7 @@ def test_deliver_retries_and_filters():
 
 def test_half_duplex_alert():
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         sw = _adopted(db, box, tid, sid, "SW1", "10.200.1.2", "sw")
         inv = {"ethernet_monitor": [{"name": "ether5", "status": "link-ok", "rate": "100Mbps", "full-duplex": "false"},
@@ -153,6 +156,7 @@ def test_stp_flapping_alert_from_inventory_counters():
     from mtcontroller import stp
 
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         sw = _adopted(db, box, tid, sid, "S1", "10.200.1.9", "sw")
         inv = lambda n: {"bridges": [{"name": "bridge", "protocol-mode": "rstp"}],
@@ -176,6 +180,7 @@ def test_vlan_conflict_alert_also_for_observed_device():
     from fixtures import modern
 
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         sw = _adopted(db, box, tid, sid, "S2", "10.200.1.8", "sw")
         inv = modern()
@@ -263,6 +268,7 @@ def test_email_starttls_before_login(monkeypatch=None):
 
 def test_email_deliver_uses_smtp_hook():
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         a = _adopted(db, box, tid, sid, "A1", "10.200.1.1", "gw")
         with operator_scope(db) as tx:
@@ -282,6 +288,7 @@ def test_mute():
     from mtcontroller import dash
 
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         a = _adopted(db, box, tid, sid, "A1", "10.200.1.1", "gw")
         b = _adopted(db, box, tid, sid, "B1", "10.200.1.2", "sw")

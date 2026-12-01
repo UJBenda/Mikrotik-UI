@@ -595,6 +595,37 @@ async def site_flow_watch(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_incident_conf(request: Request, p: Principal, tid: str) -> Response:
+    """Slučování výpadků do incidentů: zapnutí, čekání na souvislosti, následky zvlášť, připomenutí. PUT {klíč: hodnota}."""
+    from .. import incidents
+    from ..services import audit
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    new = None
+    if request.method == "PUT":
+        if not p.can(tid, MANAGE):
+            return _err(403, "nedostatečná oprávnění")
+        new = incidents.clean(await _json(request))
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            old = tx.fetchone("SELECT incident_conf FROM site WHERE id = %(s)s FOR UPDATE", {"s": sid})
+            if not old:
+                raise NotFound("lokalita neexistuje")
+            cur = old["incident_conf"]
+            if new is not None:
+                tx.execute("UPDATE site SET incident_conf = %(v)s WHERE id = %(s)s", {"v": new, "s": sid})
+                audit(tx, "site.incident_conf", tenant_id=tid, user_id=p.user_id, target=f"site:{sid}",
+                      before=cur, after=new, ip=client_ip(request))
+                cur = new
+            return {"settings": incidents.settings(cur), "defaults": incidents.DEFAULTS,
+                    "limits": {k: list(v) for k, v in incidents.LIMITS.items()}}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def site_flow_conf(request: Request, p: Principal, tid: str) -> Response:
     """Sběr provozu lokality: uchování, audit nahlížení, sítě se zvláštním režimem. PUT {klíč: hodnota}."""
     from .. import flow
@@ -940,6 +971,7 @@ def routes() -> list[Route]:
         Route(t + "/sites/{site_id}/auto-adopt", site_auto_adopt, methods=["PUT"]),
         Route(t + "/sites/{site_id}/polling", site_polling, methods=["GET", "PUT"]),
         Route(t + "/sites/{site_id}/flow-watch", site_flow_watch, methods=["GET", "PUT"]),
+        Route(t + "/sites/{site_id}/incident-conf", site_incident_conf, methods=["GET", "PUT"]),
         Route(t + "/sites/{site_id}/flow-conf", site_flow_conf, methods=["GET", "PUT"]),
         Route(t + "/sites/{site_id}/data", site_data, methods=["GET"]),
         Route(t + "/sites/{site_id}/data/purge", site_data_purge, methods=["POST"]),

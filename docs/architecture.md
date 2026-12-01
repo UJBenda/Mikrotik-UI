@@ -1207,6 +1207,33 @@ restart, nová inventura) → `takeover` → `takeover_wait` → `wifi` → `don
   volitelně jen vybraná zařízení; termín opožděný o víc než 6 h propadá. API `PUT …/sites/{id}/autoupdate`,
   stav v `GET …/upgrade` (`auto`), audit `site.autoupdate`, `site.autoupdate_run`.
 
+## Incidenty – výpadky sloučené podle topologie
+
+Když spadne switch, přestane se hlásit i vše za ním. Místo upozornění za každé zařízení vznikne jeden incident
+(`incidents.py`, tabulka `incident`, migrace 0059):
+
+- **Vstup**: otevřená upozornění `offline` jedné lokality a strom mapy (`infra.site_infra` s pamětí zapojení –
+  nedostupné zařízení drží poslední známé místo).
+- **Příčina** = nedostupné zařízení nejblíž k bráně (rodič je dostupný nebo žádný není); **následky** = nedostupná
+  zařízení pod ním (`plan`). Incident vzniká od dvou zařízení, osamocený výpadek zůstává upozorněním.
+- **Proč** (`cause_of`): kořen mapy → `gateway` (internet, napájení, brána); jinak port rodiče směrem k příčině
+  z jeho inventury čtené **po** začátku výpadku: bez linky → `link_down` (kabel, modul, napájení), s linkou →
+  `no_response` (zamrznutí, konfigurace, síť správy); bez čerstvých dat nebo za nespravovaným prvkem → `unknown`
+  a upřesní se při dalším běhu.
+- **Běh**: krok workeru `incidents` hned po `alerts`, před `notify`. Upozornění dostanou `incident_id` a
+  `incident_role` (`root` / `effect`); `incident_quiet` značí, že jejich vlastní notifikaci nahradil incident.
+  Když příčina pomine nebo zbude jediné zařízení, incident se uzavře (`resolution`: jak dlouho trval a co se
+  nevrátilo) a zbylá otevřená upozornění se uvolní – ohlásí se zvlášť nebo vstoupí do nového incidentu.
+- **Notifikace** (`notify.deliver`): jedna zpráva na začátku, jedna na konci, volitelně připomenutí. Aby v první
+  zprávě už byla příčina i následky, čeká se s výpadky `wait_s` sekund (i s osamoceným); výpadek, který skončí
+  dřív, se neposílá. Ztlumení upozornění příčiny a servisní okno lokality platí i pro incident.
+- **Nastavení lokality** `site.incident_conf` (`merge`, `wait_s` 0–600, `effects` = následky i zvlášť,
+  `remind_h` 0–48), API `GET/PUT …/sites/{id}/incident-conf`; `GET …/incidents[?all=1]`,
+  `POST …/incidents/{id}/ack` (potvrdí i členy, audit `incident.ack`).
+- **Rozhraní**: Aktivita → Alerty – karta incidentu (příčina, strom zasažených, časová osa), přepínač
+  Incidenty / Jednotlivě, vyřešené za 7 dní, nastavení slučování. Zvonek počítá incident jako jednu věc.
+- **Zatím ne**: jiné druhy příčin (smyčka, STP, WAN bez výpadku brány), zvýraznění na mapě, „kdo to řeší“.
+
 ## Překlady rozhraní (etapa 9)
 
 - **Zdrojový jazyk je čeština** a český text je zároveň klíč (jako gettext). V JS jdou texty přes `__("…")`

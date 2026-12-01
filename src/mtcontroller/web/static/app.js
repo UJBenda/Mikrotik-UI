@@ -99,7 +99,7 @@ function trServer(text, depth = 0) {
 // pole odpovědí API, která nesou text složený serverem (ne data zadaná uživatelem)
 const TR_KEYS = new Set(["detail", "message", "text", "summary", "title", "hint", "why", "error", "reason", "status_text", "problem",
   "advice", "fix", "origin", "step", "steps", "note_auto", "warning", "warnings", "errors", "info", "state_text", "progress", "check", "result",
-  "reasons", "notes", "how", "changes", "tx_reason", "vendor"]);
+  "reasons", "notes", "how", "changes", "tx_reason", "vendor", "resolution"]);
 function trDeep(v, key) {
   if (typeof v === "string") return key && TR_KEYS.has(key) ? trServer(v) : v;
   if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = trDeep(v[i], key); return v; }
@@ -1344,8 +1344,118 @@ const MUTE_LEN = [[1, __("1 hodinu")], [24, __("1 den")], [168, __("1 týden")],
 const alertsUi = { open: new Set(), muted: false };
 const alertMuted = (a) => !!a.muted_until && new Date(a.muted_until).getTime() > Date.now();
 
+// --- incidenty: výpadky sloučené podle topologie (příčina + následky) -------------------------
+let incidentsCache = [];
+const incUi = { single: false, done: false, conf: false };
+const INC_CAUSE = { link_down: __("spoj je dole"), no_response: __("zařízení neodpovídá"), gateway: __("brána nebo internet"), unknown: __("příčina se upřesňuje") };
+const incOpen = () => incidentsCache.filter((i) => !i.resolved_at);
+// upozornění, která jsou vidět v otevřeném incidentu, se v tabulce pod ním neopakují
+const incHides = (a) => !incUi.single && !!a.incident_id && incOpen().some((i) => i.id === a.incident_id);
+function incDur(i) {
+  const m = Math.max(1, Math.round((new Date(i.resolved_at || Date.now()) - new Date(i.opened_at)) / 60000));
+  return m < 120 ? __`${m} min` : __`${Math.floor(m / 60)} h ${m % 60} min`;
+}
+// strom zasažených zařízení: nad příčinou její rodič s portem, pod ní následky odsazené podle zapojení
+function incTree(i) {
+  const box = el("div", null, "inc-tree"), d = i.detail || {}, mem = d.members || [], ids = new Set(mem.map((m) => m.id));
+  const back = new Set(i.members.filter((m) => m.resolved_at).map((m) => m.device_id));
+  const depth = (m) => { let n = 0, cur = m; const seen = new Set(); while (cur && ids.has(cur.parent) && !seen.has(cur.id)) { seen.add(cur.id); cur = mem.find((x) => x.id === cur.parent); n++; } return n; };
+  const line = (label, tag, cls, level) => {
+    const r = el("div", null, "inc-node " + cls); r.style.paddingLeft = (level * 22) + "px";
+    r.append(el("span", null, "inc-dot"), el("b", label)); if (tag) r.appendChild(el("span", tag, "inc-tag")); box.appendChild(r);
+  };
+  if (d.parent) line(d.parent.label || "?", d.parent.port ? __`dostupné · port ${d.parent.port}` : __("dostupné"), "ok", 0);
+  // pořadí podle stromu: každé zařízení hned pod svým rodičem
+  const walk = (parent, level) => { for (const m of mem.filter((x) => x.parent === parent && x.role !== "root")) { line(m.label || "?", back.has(m.id) ? __("už běží") : __("následek"), back.has(m.id) ? "ok" : "effect", level); walk(m.id, level + 1); } };
+  const root = mem.find((m) => m.role === "root");
+  if (root) { line(root.label || "?", back.has(root.id) ? __("už běží") : __("příčina"), back.has(root.id) ? "ok" : "root", d.parent ? 1 : 0); walk(root.id, d.parent ? 2 : 1); }
+  for (const m of mem.filter((x) => x.role !== "root" && !ids.has(x.parent))) line(m.label || "?", __("následek"), "effect", depth(m) + 1);
+  return box;
+}
+function incCard(i) {
+  const done = !!i.resolved_at, card = el("section", null, "inc-card" + (done ? " done" : "") + (i.acknowledged_at ? " ack" : ""));
+  const head = el("div", null, "inc-head");
+  head.append(el("b", `${i.site}: ${i.title}`, "inc-title"), el("span", done ? __("vyřešeno") : SEV_LABEL[i.severity] || i.severity, "inc-pill " + (done ? "ok" : "bad")),
+              el("span", done ? __`trvalo ${incDur(i)}` : __`trvá ${incDur(i)}`, "inc-pill"), el("span", INC_CAUSE[i.cause] || i.cause, "inc-pill"));
+  const acts = el("span", null, "inc-acts");
+  if (!done) {
+    acts.appendChild(actBtn(__("Ukázat na mapě"), () => { const s = $("site-sel"); if (s.value !== i.site_id) { s.value = i.site_id; s.dispatchEvent(new Event("change")); } showView("topology"); }, "small secondary"));
+    if (i.acknowledged_at) acts.appendChild(el("span", __`potvrdil ${i.acknowledged_by || ""}`, "muted"));
+    else if (canOperate()) acts.appendChild(actBtn(__("Potvrdit"), () => alertDo("POST", `/incidents/${i.id}/ack`), "small"));
+  }
+  head.appendChild(acts);
+  card.append(head, el("p", done ? i.resolution : i.message, "inc-msg"));
+  if (!done && !i.notified_open) card.appendChild(el("p", __("Notifikace se pošle po čekání na souvislosti."), "muted small"));
+  const body = el("div", null, "inc-body"), tl = el("div", null, "inc-tl");
+  // jak to šlo za sebou: kdy se které zařízení přestalo hlásit a kdy se vrátilo
+  const ev = [];
+  for (const m of i.members) { ev.push([m.opened_at, m.role === "root" ? "root" : "effect", __`${m.label} se přestal hlásit` + (m.role === "root" ? __` (příčina)` : "")]); if (m.resolved_at) ev.push([m.resolved_at, "ok", __`${m.label} se vrátil`]); }
+  ev.sort((a, b) => new Date(a[0]) - new Date(b[0]));
+  for (const [at, cls, text] of ev) { const r = el("div", null, "inc-ev " + cls); r.append(el("span", new Date(at).toLocaleTimeString(LOCALE), "muted"), el("span", null, "inc-dot"), el("span", text)); tl.appendChild(r); }
+  body.append(incTree(i), tl); card.appendChild(body);
+  return card;
+}
+function renderIncidents() {
+  const box = $("incidents"), open = incOpen(), done = incidentsCache.filter((i) => i.resolved_at);
+  box.textContent = "";
+  $("inc-bar").hidden = !incidentsCache.length && !canManage();
+  const mode = $("inc-mode"); mode.textContent = "";
+  for (const [single, label] of [[false, __("Incidenty")], [true, __("Jednotlivě")]]) {
+    const b = el("button", label, incUi.single === single ? "active" : ""); b.type = "button"; b.setAttribute("aria-pressed", String(incUi.single === single));
+    b.addEventListener("click", () => { incUi.single = single; renderIncidents(); renderAlerts(); }); mode.appendChild(b);
+  }
+  mode.hidden = !open.length;
+  const inside = open.reduce((n, i) => n + i.members.filter((m) => !m.resolved_at).length, 0);
+  $("inc-sum").textContent = open.length ? __`Incidenty: ${open.length} · sloučená upozornění: ${inside}` : "";
+  $("inc-conf-btn").hidden = !siteId();
+  if (!incUi.single) for (const i of open) box.appendChild(incCard(i));
+  if (done.length) {
+    const b = el("button", (incUi.done ? "▾ " : "▸ ") + __`Vyřešené incidenty za 7 dní (${done.length})`, "al-toggle"); b.type = "button"; b.setAttribute("aria-expanded", String(incUi.done));
+    b.addEventListener("click", () => { incUi.done = !incUi.done; renderIncidents(); }); box.appendChild(b);
+    if (incUi.done) for (const i of done) box.appendChild(incCard(i));
+  }
+}
+// nastavení slučování pro vybranou lokalitu
+async function loadIncidentConf() {
+  const box = $("inc-conf"), site = siteId();
+  box.hidden = !incUi.conf || !site; box.textContent = "";
+  if (box.hidden) return;
+  let d;
+  try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/incident-conf`); } catch (e) { box.appendChild(el("p", e.message, "muted")); return; }
+  if (site !== siteId()) return;
+  box.appendChild(el("div", __("Slučování výpadků do incidentů"), "so-h"));
+  box.appendChild(el("p", __("Když spadne zařízení a s ním vše za ním, přijde jedna zpráva s příčinou místo upozornění za každé zařízení. Platí pro vybranou lokalitu."), "muted"));
+  const v = Object.assign({}, d.settings), edit = canManage();
+  const sw = (key, label, hint) => {
+    const row = el("label", null, "poll-row"), c = el("input"); c.type = "checkbox"; c.checked = v[key]; c.disabled = !edit;
+    c.addEventListener("change", () => { v[key] = c.checked; });
+    const t = el("span", null, "poll-lab"); t.append(el("b", label), el("small", hint, "muted")); row.append(t, c); box.appendChild(row);
+  };
+  const num = (key, label, hint) => {
+    const row = el("label", null, "poll-row"), i = el("input"); i.type = "number"; i.min = d.limits[key][0]; i.max = d.limits[key][1]; i.value = v[key]; i.disabled = !edit;
+    i.addEventListener("input", () => { v[key] = Number(i.value); });
+    const t = el("span", null, "poll-lab"); t.append(el("span", label), el("small", hint + " " + __`Výchozí ${d.defaults[key]}, rozsah ${d.limits[key][0]}–${d.limits[key][1]}.`, "muted")); row.append(t, i); box.appendChild(row);
+  };
+  sw("merge", __("Slučovat do incidentů"), __("vypnuto = každé zařízení se hlásí zvlášť jako dřív"));
+  num("wait_s", __("Počkat na souvislosti (sekundy)"), __("O tolik se zdrží první zpráva o výpadku, aby v ní už byla příčina i následky. 0 = nečekat."));
+  sw("effects", __("Následky hlásit i zvlášť"), __("kromě zprávy o incidentu přijde i upozornění za každé zařízení za příčinou"));
+  num("remind_h", __("Připomenout, když incident trvá (hodiny)"), __("0 = nepřipomínat."));
+  if (!edit) return;
+  const acts = el("div", null, "poll-acts");
+  acts.append(actBtn(__("Uložit"), async () => {
+    try { await api("PUT", `/tenants/${tenantId}/sites/${site}/incident-conf`, v); msg(__("Nastavení slučování uloženo")); loadIncidentConf(); } catch (e) { msg(e.message, true); }
+  }, "primary"), actBtn(__("Výchozí hodnoty"), async () => {
+    try { await api("PUT", `/tenants/${tenantId}/sites/${site}/incident-conf`, {}); loadIncidentConf(); } catch (e) { msg(e.message, true); }
+  }, "secondary"));
+  box.appendChild(acts);
+}
+$("inc-conf-btn").addEventListener("click", () => { incUi.conf = !incUi.conf; loadIncidentConf(); });
+
 async function loadAlerts() {
-  alertsCache = await api("GET", `/tenants/${tenantId}/alerts`);
+  [alertsCache, incidentsCache] = await Promise.all([api("GET", `/tenants/${tenantId}/alerts`),
+    api("GET", `/tenants/${tenantId}/incidents?all=1`).catch(() => [])]);
+  renderIncidents();
+  if (incUi.conf) loadIncidentConf();
   renderAlerts();
   loadMaint();
   if (ovDrill) renderOverview();
@@ -1380,11 +1490,13 @@ function alertRow(a, cls) {
 }
 function renderAlerts() {
   const tb = $("alerts"); tb.textContent = "";
-  const live = alertsCache.filter((a) => !alertMuted(a)), muted = alertsCache.filter(alertMuted);
-  // zvonek počítá jen to, co čeká na člověka: neztlumené a nepotvrzené
-  const todo = live.filter((a) => !a.acknowledged_at), crit = todo.filter((a) => a.severity === "critical").length;
+  const shown = alertsCache.filter((a) => !incHides(a)), inc = incUi.single ? [] : incOpen();
+  const live = shown.filter((a) => !alertMuted(a)), muted = shown.filter(alertMuted);
+  // zvonek počítá jen to, co čeká na člověka: neztlumené a nepotvrzené; incident se počítá jako jedna věc
+  const incTodo = inc.filter((i) => !i.acknowledged_at);
+  const todo = [...live.filter((a) => !a.acknowledged_at), ...incTodo], crit = todo.filter((a) => a.severity === "critical").length;
   $("alerts-count").textContent = [todo.length ? __`${todo.length} k řešení` + (crit ? __` (${crit} kritických)` : "") : __("nic k řešení"),
-    live.length - todo.length ? __`${live.length - todo.length} potvrzených` : "", muted.length ? __`${muted.length} ztlumených` : ""].filter(Boolean).join(" · ");
+    live.length + inc.length - todo.length ? __`${live.length + inc.length - todo.length} potvrzených` : "", muted.length ? __`${muted.length} ztlumených` : ""].filter(Boolean).join(" · ");
   alertsOpen = [todo.length, crit]; activityBadge();
   const head = (key, title, n, acts) => {
     const tr = el("tr", null, "al-group" + (key === "muted" ? " al-muted-h" : "")), td = el("td"), open = key === "muted" ? alertsUi.muted : alertsUi.open.has(key);

@@ -213,3 +213,11 @@ def _no_kick() -> None:
 
 
 _no_kick()
+
+
+def no_wait(db) -> None:
+    """Notifikace výpadků bez čekání na souvislosti (incidenty) – pro testy, které hlídají samotné odeslání."""
+    from mtcontroller.db import operator_scope
+
+    with operator_scope(db) as tx:
+        tx.execute("UPDATE site SET incident_conf = %(c)s", {"c": {"wait_s": 0}})

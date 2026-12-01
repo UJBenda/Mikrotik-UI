@@ -324,6 +324,29 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!byId["ov-drill"].hidden) errors.push("přehled: druhý klik má proklik zavřít");
     }
     const alertRows = byId["alerts"].children.length;
+    // incidenty: výpadky sloučené podle topologie – příčina, následky, přepnutí na jednotlivá upozornění, nastavení
+    {
+      const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+      const box = byId["incidents"], find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
+      const btn = (root, t) => find(root, (n) => n.tagName === "BUTTON" && n.textContent.includes(t));
+      const t0 = box.textContent;
+      if (!t0.includes("Stul: sw-kravin je nedostupný a s ním 2 zařízení") || !t0.includes("spoj je dole") || !t0.includes("port sfp1")) errors.push("incidenty: karta " + t0.slice(0, 200));
+      if (!t0.includes("příčina") || !t0.includes("následek") || !t0.includes("už běží") || !t0.includes("sw-sklad se vrátil")) errors.push("incidenty: strom a časová osa");
+      if (!t0.includes("potvrdil admin@example.cz") || t0.includes("Lokalita je nedostupná")) errors.push("incidenty: potvrzení / vyřešené mají být sbalené");
+      if (!byId["inc-sum"].textContent.includes("Incidenty: 1 · sloučená upozornění: 2")) errors.push("incidenty: souhrn " + byId["inc-sum"].textContent);
+      await btn(box, "Vyřešené incidenty za 7 dní (1)").fire("click");
+      if (!box.textContent.includes("Lokalita je nedostupná") || !box.textContent.includes("Trvalo 23 min")) errors.push("incidenty: vyřešené");
+      await btn(byId["inc-mode"], "Jednotlivě").fire("click");
+      if (byId["incidents"].textContent.includes("sw-kravin je nedostupný")) errors.push("incidenty: režim Jednotlivě má karty skrýt");
+      await btn(byId["inc-mode"], "Incidenty").fire("click");
+      await byId["inc-conf-btn"].fire("click"); await tick();
+      const cf = byId["inc-conf"];
+      if (cf.hidden || !cf.textContent.includes("Počkat na souvislosti") || !cf.textContent.includes("Výchozí 90, rozsah 0–600")) errors.push("incidenty: nastavení " + cf.textContent.slice(0, 120));
+      const n0 = requests.length;
+      await btn(cf, "Uložit").fire("click"); await tick();
+      if (!requests.slice(n0).some((r) => r.startsWith("PUT ") && r.endsWith("/incident-conf"))) errors.push("incidenty: uložení nastavení");
+      await byId["inc-conf-btn"].fire("click"); await tick();
+    }
     // upozornění: skupina stejného druhu, ztlumené zvlášť, počítadlo jen toho, co čeká na člověka
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };

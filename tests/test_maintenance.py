@@ -18,6 +18,7 @@ from mtcontroller.db import operator_scope, tenant_scope
 
 def test_window_holds_notifications():
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         a = _adopted(db, box, tid, sid, "A1", "10.200.1.1", "gw")
         b = _adopted(db, box, tid, sid, "B1", "10.200.1.2", "sw")
@@ -70,6 +71,7 @@ def test_window_holds_notifications():
 
 def test_api():
     db, name, settings, box, app, tid, sid = _env()
+    __import__("helpers").no_wait(db)
     try:
         c = _login(app)
         base = f"/api/admin/tenants/{tid}/sites/{sid}/maintenance"
