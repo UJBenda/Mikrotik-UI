@@ -178,18 +178,43 @@ def _lang(settings: Settings, target: NotifyTarget):
     return translator(target.language or settings.language, settings.paths.data_dir)
 
 
-def _targets_for(settings: Settings, alert: dict) -> list[NotifyTarget]:
-    return [t for t in settings.notify
+def all_targets(db: Database, settings: Settings, box=None) -> list[NotifyTarget]:
+    """Cíle z config.toml a zapnuté cíle z administrace (ty jen s klíčem `box` k rozšifrování tajemství)."""
+    from . import notifytargets
+
+    return [*settings.notify, *notifytargets.stored(db, box)]
+
+
+def _targets_for(targets: list[NotifyTarget], alert: dict) -> list[NotifyTarget]:
+    return [t for t in targets
             if _SEV[alert["severity"]] >= _SEV[t.min_severity]
             and (not t.tenants or str(alert["tenant_id"]) in t.tenants)]
 
 
-def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send) -> int:
+def _send_all(db: Database, settings: Settings, targets: list[NotifyTarget], a: dict, resolved: bool, post, smtp, what: str) -> tuple[bool, int]:
+    """Pošle na všechny cíle, kterých se upozornění týká. Vrací (vše v pořádku, počet cílů)."""
+    from . import notifytargets
+
+    mine = _targets_for(targets, a)
+    ok = True
+    for t in mine:
+        try:
+            send(t, a, resolved, post, smtp, _lang(settings, t))
+            notifytargets.mark(db, t, None)
+        except Exception as e:  # síť, 4xx/5xx
+            ok = False
+            notifytargets.mark(db, t, str(e) if isinstance(e, RuntimeError) else type(e).__name__)
+            log.warning("notifikace %s přes %s selhala: %s", what, t.name, e)
+    return ok, len(mine)
+
+
+def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send, box=None) -> int:
     """Pošle čekající notifikace (otevření i uzavření). Vrací počet odeslaných.
 
     Ztlumené upozornění (alertmute) se neposílá a nezabírá místo ve frontě; když po skončení ztlumení
     ještě trvá, odešle se."""
-    if not settings.notify:
+    every = all_targets(db, settings, box)
+    if not every:
         return 0
     from . import alertmute, maintenance
 
@@ -228,14 +253,7 @@ def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send) -> in
         if not resolved and a["site_id"] is not None and str(a["site_id"]) in quiet:
             # servisní okno lokality: nový alert se zatím neposílá (po skončení okna ano, pokud trvá)
             continue
-        targets = _targets_for(settings, a)
-        ok = True
-        for t in targets:
-            try:
-                send(t, a, resolved, post, smtp, _lang(settings, t))
-            except Exception as e:  # síť, 4xx/5xx
-                ok = False
-                log.warning("notifikace %s přes %s selhala: %s", a["id"], t.name, e)
+        ok, targets = _send_all(db, settings, every, a, resolved, post, smtp, str(a["id"]))
         with operator_scope(db) as tx:
             if ok:
                 col = "notified_close" if resolved else "notified_open"
@@ -255,14 +273,7 @@ def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send) -> in
             text = "\n".join([f"{i['site']}: {i['title']}", i["message"]])
         a = {"id": f"incident-{i['id']}", "tenant_id": i["tenant_id"], "device_id": i["device_id"], "kind": "incident",
              "severity": i["severity"], "message": text, "opened_at": i["opened_at"], "resolved_at": i["resolved_at"]}
-        targets = _targets_for(settings, a)
-        ok = True
-        for t in targets:
-            try:
-                send(t, a, resolved, post, smtp, _lang(settings, t))
-            except Exception as e:  # síť, 4xx/5xx
-                ok = False
-                log.warning("notifikace incidentu %s přes %s selhala: %s", i["id"], t.name, e)
+        ok, targets = _send_all(db, settings, every, a, resolved, post, smtp, f"incidentu {i['id']}")
         with operator_scope(db) as tx:
             if not ok:
                 tx.execute("UPDATE incident SET notify_attempts = notify_attempts + 1 WHERE id = %(i)s", {"i": i["id"]})

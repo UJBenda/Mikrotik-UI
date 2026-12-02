@@ -1035,5 +1035,32 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 29) cíle notifikací: jen provozovatel
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO notify_target (kind, name) VALUES ('telegram', 'tg');
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM notify_target) <> 0 THEN
+    RAISE EXCEPTION 'FAIL: tenant vidí cíle notifikací provozovatele'; END IF;
+  UPDATE notify_target SET enabled = false;
+  BEGIN
+    INSERT INTO notify_target (kind, name) VALUES ('slack', 'cizi');
+    RAISE EXCEPTION 'FAIL: tenant založil cíl notifikací';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  RAISE NOTICE 'OK 29 cíle notifikací jen pro provozovatele';
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM notify_target WHERE enabled) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: tenant změnil cíl notifikací'; END IF;
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

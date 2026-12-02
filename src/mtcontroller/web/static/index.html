@@ -670,7 +670,8 @@
       <h3>Alerty <span id="alerts-count" class="badge"></span>
         <button id="alerts-refresh" type="button" class="small secondary">Obnovit</button>
         <button id="maint-btn" type="button" class="small secondary"
-                title="Během servisního okna se upozornění z lokality neposílají (e-mail, webhook). V rozhraní jsou vidět dál.">Servisní okno…</button></h3>
+                title="Během servisního okna se upozornění z lokality neposílají (e-mail, webhook). V rozhraní jsou vidět dál.">Servisní okno…</button>
+        <button id="alerts-notify" type="button" class="small secondary" hidden>Kam se posílají…</button></h3>
       <div id="maint-bar" class="maint-bar" role="status" hidden></div>
       <div id="inc-bar" class="inc-bar" hidden>
         <div id="inc-mode" class="seg" role="group" aria-label="Zobrazení upozornění"></div>
@@ -791,6 +792,12 @@
       <h2>Systém <button id="system-refresh" type="button" class="small secondary">Obnovit</button></h2>
       <p id="system-summary"></p>
       <table><thead><tr><th>Krok workeru</th><th>Trvání</th><th>Výsledek</th></tr></thead><tbody id="system-steps"></tbody></table>
+    </div>
+    <div class="card" id="notify-card" hidden>
+      <h2>Notifikace <button id="nt-add" type="button" class="small">Přidat cíl</button></h2>
+      <p class="muted">Kam controller posílá upozornění a incidenty: Telegram, Slack, Nextcloud Talk, e-mail nebo vlastní webhook. Tokeny a hesla se ukládají šifrovaně a zpátky se nezobrazují.</p>
+      <table><thead><tr><th>Název</th><th>Kam</th><th>Posílá od</th><th>Stav</th><th></th></tr></thead><tbody id="nt-list"></tbody></table>
+      <p id="nt-empty" class="muted" hidden>Zatím žádný cíl – upozornění jsou vidět jen v administraci.</p>
     </div>
     <div class="card" id="ns-card" hidden>
       <h2>Čas a DNS pro řízená zařízení</h2>
@@ -1256,6 +1263,35 @@
       <div class="modal-acts">
         <button id="bt-cancel" type="button" class="secondary">Zrušit</button>
         <button id="bt-save" type="button">Uložit</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="nt-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="nt-title">
+      <div class="sd-head"><h3 id="nt-title">Cíl notifikací</h3><button id="nt-close" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <div class="sd-grid">
+        <label class="pe-field"><span>Kam posílat</span><select id="nt-kind">
+          <option value="telegram">Telegram</option><option value="slack">Slack / Mattermost</option><option value="nextcloud_talk">Nextcloud Talk</option>
+          <option value="email">E-mail</option><option value="json">Vlastní webhook (JSON)</option></select></label>
+        <label class="pe-field"><span>Název</span><input id="nt-name" maxlength="60" placeholder="Dohled"></label>
+        <label class="pe-field" id="nt-f-chat"><span>ID konverzace (chat_id)</span><input id="nt-chat" placeholder="-1001234567890" autocomplete="off"></label>
+        <label class="pe-field" id="nt-f-thread"><span>Téma ve skupině (nepovinné)</span><input id="nt-thread" type="number" min="1"></label>
+        <label class="pe-field" id="nt-f-url"><span id="nt-url-l">Adresa</span><input id="nt-url" autocomplete="off"></label>
+        <label class="pe-field" id="nt-f-from"><span>Odesílatel</span><input id="nt-from" type="email" placeholder="mtc@firma.cz"></label>
+        <label class="pe-field" id="nt-f-to"><span>Příjemci (oddělení čárkou)</span><input id="nt-to" placeholder="it@firma.cz"></label>
+        <label class="pe-field"><span id="nt-secret-l">Tajemství</span><input id="nt-secret" type="password" autocomplete="new-password"></label>
+        <label class="pe-field"><span>Posílat od závažnosti</span><select id="nt-sev">
+          <option value="info">info – vše</option><option value="warning">varování a kritické</option><option value="critical">jen kritické</option></select></label>
+        <label class="pe-field"><span>Jazyk zpráv</span><select id="nt-lang"></select></label>
+      </div>
+      <fieldset id="nt-tenants-box" class="nt-tenants"><legend>Jen pro zákazníky (nic nezaškrtnuto = všichni)</legend><div id="nt-tenants"></div></fieldset>
+      <label class="check"><input type="checkbox" id="nt-enabled" checked> Cíl je zapnutý</label>
+      <p id="nt-help" class="muted small"></p>
+      <p class="muted small" id="nt-keepsecret" hidden>Prázdné pole s tajemstvím = ponechat uložené.</p>
+      <div class="modal-acts">
+        <button id="nt-cancel" type="button" class="secondary">Zrušit</button>
+        <button id="nt-save" type="button">Uložit</button>
       </div>
     </div>
   </div>

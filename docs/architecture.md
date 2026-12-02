@@ -2312,7 +2312,16 @@ Nastavení → **Data a soukromí** (po lokalitách):
 
 ## Cíle notifikací
 
-`[[notify]]` v `config.toml`, odesílá `notify.send`. Každý cíl má `min_severity`, volitelně `tenants` a `language`.
+Spravují se v administraci: **Systém → Notifikace** (jen provozovatel; odkaz „Kam se posílají…“ je i v Aktivita →
+Alerty a ve vyhledávání). Tabulka `notify_target` (migrace 0060, politika `operator_only`), modul
+`notifytargets.py`: přidání, úprava, vypnutí, smazání, zkušební zpráva; každá změna jde do auditu
+(`notify_target.*`). Tajemství je šifrované přes `SecretBox` s kontextem `notify_target:<id>`, z API se nevrací
+(jen `has_secret`) a při úpravě se prázdné pole nemění. U cíle je vidět stav posledního odeslání (`status`).
+API: `GET/POST /api/admin/system/notify-targets`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`.
+
+Cíle z `config.toml` (`[[notify]]`) platí dál a v rozhraní jsou jen ke čtení; `notify.all_targets` je spojí
+s cíli z databáze (worker k tomu dostává klíč). Odesílá `notify.send`. Každý cíl má `min_severity`, volitelně
+`tenants` a `language`.
 
 | kind | co je v `secret_file` | další pole | poznámka |
 |---|---|---|---|
@@ -2330,9 +2339,9 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.
 
-1. **Správa cílů notifikací v rozhraní** – dnes jsou jen v `config.toml` (`[[notify]]`) se zkouškou přes
-   `mtc-admin notify-test`; do rozhraní patří přidání cíle, zkušební zpráva a cíle pro jednotlivé zákazníky
-   (tajemství přes `SecretBox`).
+1. **Délka klíče vlastní CA a certifikátů** – dnes RSA 2048 (kvůli `fetch` a SSTP na RouterOS, který jiné než
+   RSA šifry nenabízí); doplnit volbu 3072/4096 bitů. **Nejdřív ověřit na skutečném MikroTiku**, že delší klíč
+   zvládne `fetch` i SSTP. Data v databázi se to netýká (AES-256-GCM, `SecretBox`).
 2. **Hromadné převzetí ze seznamu** – CSV nebo rozsah adres s přihlašovacími údaji; controller zařízení najde
    a nahraje jim skript pro check-in. Import přímo z databáze The Dude jen jako pozdější nadstavba.
 3. **Náhled změny před použitím** (maketa 17) – porovnání, co se změní, ruční úprava příkazu jen pro vybrané

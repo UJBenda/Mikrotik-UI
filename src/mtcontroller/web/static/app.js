@@ -118,6 +118,7 @@ let sites = [];
   const cur = (typeof window !== "undefined" && window.MTC_LANG) || "cs";
   let langs = [{ code: "cs", language: "Čeština" }];
   try { const r = await fetch("/i18n/index.json"); if (r.ok) langs = (await r.json()).languages || langs; } catch (e) { /* jen čeština */ }
+  window.MTC_LANGS = langs;                 // i pro výběr jazyka zpráv u cíle notifikací
   sel.textContent = "";
   for (const l of langs) {
     const o = document.createElement("option"); o.value = l.code;
@@ -458,7 +459,8 @@ async function startApp() {
   $("tenant-card").hidden = !me.superadmin;
   buildNav();
   showView(prefs.view || "dash");
-  if (me.superadmin) { loadSystem(); loadBackups(); loadTls(); loadNetsvc(); loadSnmpTpl(); }
+  if (me.superadmin) { loadSystem(); loadNotifyTargets(); loadBackups(); loadTls(); loadNetsvc(); loadSnmpTpl(); }
+  $("alerts-notify").hidden = !me.superadmin;
   await loadTenants();
 }
 
@@ -2292,6 +2294,104 @@ function renderChannelPlan(p) {
 }
 
 // --- stav systému (superadmin) -------------------------------------------------------------
+
+// --- cíle notifikací (Systém → Notifikace) ----------------------------------------------------
+let ntData = { targets: [], tenants: [], language: "cs" }, ntEdit = null, ntTenantBoxes = [];
+// která pole formuláře patří ke kterému druhu cíle
+const NT_FIELDS = { "nt-f-chat": ["telegram"], "nt-f-thread": ["telegram"], "nt-f-url": ["nextcloud_talk", "json", "email"], "nt-f-from": ["email"], "nt-f-to": ["email"] };
+const NT_KIND = { telegram: "Telegram", slack: "Slack", nextcloud_talk: "Nextcloud Talk", email: __("E-mail"), json: __("Webhook") };
+const NT_SECRET = { telegram: __("Token bota"), slack: __("Adresa webhooku"), nextcloud_talk: __("Tajemství bota"), email: __("Heslo k SMTP (nepovinné)"), json: __("Tajemství podpisu") };
+const NT_HELP = {
+  telegram: __("Bota založ v Telegramu u @BotFather a token vlož sem. Bota přidej do skupiny (nebo mu napiš) a ID konverzace zjistíš třeba přes @userinfobot; u skupin je záporné."),
+  slack: __("Ve Slacku vytvoř příchozí webhook (Incoming Webhook) pro kanál a jeho celou adresu vlož do pole Adresa webhooku. Stejně funguje Mattermost a Rocket.Chat."),
+  nextcloud_talk: __("Bota nainstaluj na serveru: occ talk:bot:install \"MikroTik\" \"<tajemství>\" \"https://adresa-controlleru\", povol ho v konverzaci a jako adresu zadej …/ocs/v2.php/apps/spreed/api/v1/bot/<token konverzace>/message."),
+  email: __("Adresa serveru: smtps://uživatel@server:465 nebo smtp://uživatel@server:587 (šifrování je povinné)."),
+  json: __("Na adresu se pošle JSON s upozorněním; hlavička X-MTC-Signature nese podpis HMAC-SHA256 těla tímto tajemstvím."),
+};
+const ntWhere = (t) => { const c = t.config || {}; return t.kind === "telegram" ? `Telegram · ${c.chat_id || ""}` : t.kind === "slack" ? "Slack" : t.kind === "email" ? (c.mail_to || []).join(", ") : `${NT_KIND[t.kind]} · ${(c.url || "").replace(/^https:\/\//, "").split("/")[0]}`; };
+function ntState(t) {
+  const s = t.status || {};
+  if (!t.enabled) return [__("vypnuto"), "muted"];
+  if (s.last_error) return [__`chyba: ${trServer(s.last_error)}`, "sev-error"];
+  if (s.last_ok_at) return [__`v pořádku · naposledy ${new Date(s.last_ok_at).toLocaleString(LOCALE)}`, "sev-ok"];
+  return [t.source === "file" ? "" : __("zatím nic neposláno – pošli zkoušku"), "muted"];
+}
+async function loadNotifyTargets() {
+  try { ntData = await api("GET", "/system/notify-targets"); } catch (e) { return; }
+  $("notify-card").hidden = false;
+  const tb = $("nt-list"); tb.textContent = "";
+  $("nt-empty").hidden = ntData.targets.length > 0;
+  const sev = { info: __("info"), warning: __("varování"), critical: __("kritické") };
+  for (const t of ntData.targets) {
+    const tr = el("tr"), [label, cls] = ntState(t), c = t.config || {};
+    const who = (c.tenants || []).length ? " · " + (c.tenants || []).map((id) => (ntData.tenants.find((x) => x.id === id) || {}).name || "?").join(", ") : "";
+    tr.append(el("td", t.name), el("td", ntWhere(t) + who), el("td", sev[c.min_severity || "warning"]), el("td", label, cls));
+    const act = el("td", null, "row-actions");
+    if (t.source === "file") act.appendChild(el("span", __("z config.toml – jen ke čtení"), "muted small"));
+    else {
+      act.append(actBtn(__("Poslat zkoušku"), async () => {
+        try { await api("POST", `/system/notify-targets/${t.id}/test`, {}); msg(__`${t.name}: zkušební zpráva odeslána`); } catch (e) { msg(e.message, true); }
+        loadNotifyTargets();
+      }, "small"), actBtn(__("Upravit"), () => ntOpen(t), "small secondary"), actBtn(__("Smazat"), async () => {
+        if (!confirm(__`Smazat cíl ${t.name}?`)) return;
+        try { await api("DELETE", `/system/notify-targets/${t.id}`); msg(__("Cíl smazán")); } catch (e) { msg(e.message, true); }
+        loadNotifyTargets();
+      }, "small danger"));
+    }
+    tr.appendChild(act); tb.appendChild(tr);
+  }
+}
+function ntKindUi() {
+  const k = $("nt-kind").value;
+  for (const [id, kinds] of Object.entries(NT_FIELDS)) $(id).hidden = !kinds.includes(k);
+  $("nt-secret-l").textContent = NT_SECRET[k]; $("nt-help").textContent = NT_HELP[k];
+  $("nt-url-l").textContent = k === "email" ? __("Adresa SMTP serveru") : __("Adresa (https://…)");
+}
+function ntOpen(t) {
+  ntEdit = t || null;
+  const c = (t && t.config) || {};
+  $("nt-title").textContent = t ? __`Upravit: ${t.name}` : __("Nový cíl notifikací");
+  $("nt-kind").value = t ? t.kind : "telegram"; $("nt-kind").disabled = !!t;
+  $("nt-name").value = t ? t.name : ""; $("nt-chat").value = c.chat_id || ""; $("nt-thread").value = c.thread_id || "";
+  $("nt-url").value = c.url || ""; $("nt-from").value = c.mail_from || ""; $("nt-to").value = (c.mail_to || []).join(", ");
+  $("nt-secret").value = ""; $("nt-sev").value = c.min_severity || "warning"; $("nt-enabled").checked = t ? t.enabled : true;
+  const lang = $("nt-lang"); lang.textContent = "";
+  const add = (v, text) => { const o = el("option", text); o.value = v; lang.appendChild(o); };
+  add("", __`jako controller (${ntData.language})`);
+  for (const l of (window.MTC_LANGS || [])) add(l.code, l.language);
+  if (c.language && !(window.MTC_LANGS || []).some((l) => l.code === c.language)) add(c.language, c.language);
+  lang.value = c.language || "";
+  const box = $("nt-tenants"); box.textContent = ""; ntTenantBoxes = [];
+  for (const x of ntData.tenants) {
+    const l = el("label", null, "check"), i = el("input"); i.type = "checkbox"; i.value = x.id; i.checked = (c.tenants || []).includes(x.id);
+    l.append(i, el("span", " " + x.name)); box.appendChild(l); ntTenantBoxes.push(i);
+  }
+  $("nt-tenants-box").hidden = ntData.tenants.length < 2;
+  $("nt-keepsecret").hidden = !(t && t.has_secret);
+  ntKindUi();
+  $("nt-dlg").hidden = false;
+}
+function ntClose() { $("nt-dlg").hidden = true; ntEdit = null; }
+$("nt-kind").addEventListener("change", ntKindUi);
+$("nt-add").addEventListener("click", () => ntOpen(null));
+$("nt-close").addEventListener("click", ntClose);
+$("nt-cancel").addEventListener("click", ntClose);
+$("nt-save").addEventListener("click", async () => {
+  const k = $("nt-kind").value;
+  const body = { name: $("nt-name").value.trim(), min_severity: $("nt-sev").value, language: $("nt-lang").value, enabled: $("nt-enabled").checked,
+                 tenants: ntTenantBoxes.filter((i) => i.checked).map((i) => i.value) };
+  if (k === "telegram") Object.assign(body, { chat_id: $("nt-chat").value.trim(), thread_id: $("nt-thread").value ? Number($("nt-thread").value) : null });
+  if (k !== "telegram" && k !== "slack") body.url = $("nt-url").value.trim();
+  if (k === "email") Object.assign(body, { mail_from: $("nt-from").value.trim(), mail_to: $("nt-to").value });
+  if ($("nt-secret").value) body.secret = $("nt-secret").value;
+  try {
+    if (ntEdit) await api("PATCH", `/system/notify-targets/${ntEdit.id}`, body);
+    else await api("POST", "/system/notify-targets", { kind: k, ...body });
+    ntClose(); msg(__("Cíl uložen – pošli zkušební zprávu"));
+  } catch (e) { msg(e.message, true); return; }
+  loadNotifyTargets();
+});
+$("alerts-notify").addEventListener("click", () => { showView("system", true); const c = $("notify-card"); if (c.scrollIntoView) c.scrollIntoView(); });
 
 async function loadSystem() {
   let s;
@@ -4291,6 +4391,7 @@ const GS_PLACES = [
   [__("Všechny lokality"), __("Lokality"), "lokality sites tenant", "tenant", null],
   [__("Uživatelé a přístupy"), __("Uživatelé"), "uzivatele hesla mfa role users", "users", null],
   [__("Systém (certifikáty, čas a DNS)"), __("Systém"), "system certifikat dns ntp smtp", "system", null],
+  [__("Notifikace: Telegram, Slack, e-mail, Nextcloud Talk, webhook"), __("Systém"), "notifikace upozorneni telegram slack email mail talk webhook kam posilat cile notify", "system", null],
   [__("Zálohy controlleru: plán, retence, Nextcloud, Google Drive, Dropbox"), __("Zálohy"), "zaloha zalohy backup retence rotace plan cloud nextcloud dropbox google drive onedrive obnova", "backups", null],
 ];
 const gsNorm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");

@@ -335,6 +335,49 @@ async def system_backup_target(request: Request, p: Principal, _t) -> Response:
 
 
 @endpoint(None)
+async def system_notify_targets(request: Request, p: Principal, _t) -> Response:
+    """Cíle notifikací (Telegram, Slack, Talk, e-mail, webhook): seznam / přidání. Jen provozovatel."""
+    from .. import notifytargets
+
+    if not p.superadmin:
+        return _err(404, "nenalezeno")
+    st = get_state(request)
+    if request.method == "POST":
+        data = await _json(request)
+        tid = await run_in_threadpool(notifytargets.create, st.db, st.box, st.settings, data, p.user_id, client_ip(request))
+        return json_response({"id": tid})
+
+    def q():
+        with operator_scope(st.db) as tx:
+            tenants = tx.fetchall("SELECT id, name FROM tenant ORDER BY name")
+        return {"targets": notifytargets.listing(st.db, st.settings), "tenants": tenants,
+                "kinds": list(notifytargets.KINDS), "language": st.settings.language}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(None)
+async def system_notify_target(request: Request, p: Principal, _t) -> Response:
+    """Jeden cíl notifikací: úprava, smazání, zkušební zpráva (POST …/test)."""
+    from .. import notifytargets
+
+    if not p.superadmin:
+        return _err(404, "nenalezeno")
+    st = get_state(request)
+    tid = str(_uuid(request.path_params["target_id"]))
+    ip = client_ip(request)
+    if request.path_params.get("action") == "test":
+        await run_in_threadpool(notifytargets.test, st.db, st.box, st.settings, tid, p.user_id, ip)
+    elif request.path_params.get("action"):
+        return _err(404, "nenalezeno")
+    elif request.method == "DELETE":
+        await run_in_threadpool(notifytargets.delete, st.db, tid, p.user_id, ip)
+    else:
+        await run_in_threadpool(notifytargets.update, st.db, st.box, st.settings, tid, await _json(request), p.user_id, ip)
+    return json_response({"ok": True})
+
+
+@endpoint(None)
 async def system_backup_download(request: Request, p: Principal, _t) -> Response:
     from starlette.responses import FileResponse
 
@@ -955,6 +998,9 @@ def routes() -> list[Route]:
         Route("/api/admin/snmp-templates/{template_id}", snmp_template, methods=["PUT", "DELETE"]),
         Route("/api/admin/system/backups", system_backups, methods=["GET", "POST"]),
         Route("/api/admin/system/backup-plan", system_backup_plan, methods=["PUT"]),
+        Route("/api/admin/system/notify-targets", system_notify_targets, methods=["GET", "POST"]),
+        Route("/api/admin/system/notify-targets/{target_id}", system_notify_target, methods=["PATCH", "DELETE"]),
+        Route("/api/admin/system/notify-targets/{target_id}/{action:str}", system_notify_target, methods=["POST"]),
         Route("/api/admin/system/backup-targets", system_backup_targets, methods=["GET", "POST"]),
         Route("/api/admin/system/backup-targets/{target_id}", system_backup_target, methods=["PATCH", "DELETE"]),
         Route("/api/admin/system/backup-targets/{target_id}/{action:str}", system_backup_target, methods=["POST"]),

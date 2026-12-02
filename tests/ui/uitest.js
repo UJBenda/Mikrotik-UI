@@ -324,6 +324,30 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!byId["ov-drill"].hidden) errors.push("přehled: druhý klik má proklik zavřít");
     }
     const alertRows = byId["alerts"].children.length;
+    // cíle notifikací v administraci: seznam, stav, cíl ze souboru jen ke čtení, formulář podle druhu, uložení bez tajemství
+    {
+      const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+      const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
+      const btn = (root, t) => find(root, (n) => n.tagName === "BUTTON" && n.textContent.includes(t));
+      const rows = byId["nt-list"].children;
+      if (byId["notify-card"].hidden || rows.length !== 3) errors.push("notifikace: seznam " + rows.length);
+      if (!rows[0].textContent.includes("Telegram · -1001234567890") || !rows[0].textContent.includes("v pořádku")) errors.push("notifikace: telegram " + rows[0].textContent);
+      if (!rows[1].textContent.includes("chyba: slack: HTTP 404") || !rows[1].textContent.includes("Lab") || !rows[1].textContent.includes("kritické")) errors.push("notifikace: slack " + rows[1].textContent);
+      if (!rows[2].textContent.includes("jen ke čtení") || btn(rows[2], "Upravit")) errors.push("notifikace: cíl ze souboru má být jen ke čtení");
+      await byId["nt-add"].fire("click");
+      if (byId["nt-dlg"].hidden || !byId["nt-secret-l"].textContent.includes("Token bota") || !byId["nt-help"].textContent.includes("BotFather")) errors.push("notifikace: nový cíl – telegram");
+      byId["nt-kind"].value = "slack"; await byId["nt-kind"].fire("change");
+      if (!byId["nt-secret-l"].textContent.includes("Adresa webhooku")) errors.push("notifikace: přepnutí druhu");
+      await byId["nt-cancel"].fire("click");
+      await btn(rows[0], "Upravit").fire("click");
+      if (byId["nt-name"].value !== "Dohled" || byId["nt-chat"].value !== "-1001234567890" || byId["nt-secret"].value !== "" || byId["nt-keepsecret"].hidden || !byId["nt-kind"].disabled) errors.push("notifikace: úprava");
+      const n0 = requests.length;
+      await byId["nt-save"].fire("click"); await tick();
+      if (!requests.slice(n0).some((r) => r.startsWith("PATCH ") && r.endsWith("/system/notify-targets/11111111-1111-4111-8111-111111111111"))) errors.push("notifikace: uložení");
+      const n1 = requests.length;
+      await btn(byId["nt-list"].children[0], "Poslat zkoušku").fire("click"); await tick();
+      if (!requests.slice(n1).some((r) => r.startsWith("POST ") && r.endsWith("/test"))) errors.push("notifikace: zkouška");
+    }
     // incidenty: výpadky sloučené podle topologie – příčina, následky, přepnutí na jednotlivá upozornění, nastavení
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };

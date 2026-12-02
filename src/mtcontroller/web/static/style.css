@@ -2268,3 +2268,6 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .dc-nets { padding: 0 10px; } .dc-net { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
 .dc-net input { width: 190px; } .dc-act { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
 .so-sub { font-weight: 600; font-size: 13px; padding: 10px 10px 0; }
+
+.nt-tenants { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; } .nt-tenants legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
+.nt-tenants > div { display: flex; flex-wrap: wrap; gap: 4px 16px; }

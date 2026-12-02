@@ -76,12 +76,12 @@ def _save(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def _send(settings, key: str, a: dict, resolved: bool, post, smtp) -> bool:
+def _send(settings, key: str, a: dict, resolved: bool, post, smtp, targets=None) -> bool:
     alert = {"id": int(hashlib.sha256(key.encode()).hexdigest()[:8], 16), "tenant_id": "", "device_id": "",
              "kind": key.split("_")[0] + "_system", "severity": a["severity"], "message": a["message"],
              "opened_at": a.get("opened_at"), "resolved_at": a.get("resolved_at")}
     ok = True
-    for t in settings.notify:
+    for t in (settings.notify if targets is None else targets):
         if t.tenants or notify._SEV[a["severity"]] < notify._SEV[t.min_severity]:
             continue
         try:
@@ -93,26 +93,27 @@ def _send(settings, key: str, a: dict, resolved: bool, post, smtp) -> bool:
 
 
 def reconcile(db: Database, settings, now: dt.datetime | None = None, post=notify._post,
-              smtp=notify._smtp_send) -> dict[str, Any]:
+              smtp=notify._smtp_send, box=None) -> dict[str, Any]:
     """Krok workeru: otevře/uzavře alerty provozovatele a pošle notifikace. Vrací aktivní."""
     now = now or dt.datetime.now(dt.timezone.utc)
     path = settings.paths.data_dir / FILE
     state = _load(path)
     active = conditions(db, settings, now)
+    targets = notify.all_targets(db, settings, box)        # i cíle nastavené v administraci
     for key, a in active.items():
         cur = state.get(key)
         if cur and not cur.get("resolved_at"):
             cur.update(message=a["message"], severity=a["severity"])
         else:
             state[key] = cur = {**a, "opened_at": now.isoformat(), "notified": False}
-        if not cur["notified"] and _send(settings, key, cur, False, post, smtp):
+        if not cur["notified"] and _send(settings, key, cur, False, post, smtp, targets):
             cur["notified"] = True
     for key, cur in list(state.items()):
         if key in active or cur.get("resolved_at"):
             continue
         cur["resolved_at"] = now.isoformat()
         if cur.get("notified"):
-            _send(settings, key, cur, True, post, smtp)
+            _send(settings, key, cur, True, post, smtp, targets)
     # vyřešené držet den (UI), pak zahodit
     state = {k: v for k, v in state.items()
              if not v.get("resolved_at") or now - dt.datetime.fromisoformat(v["resolved_at"]) < dt.timedelta(days=1)}

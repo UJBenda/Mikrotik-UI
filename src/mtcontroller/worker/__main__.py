@@ -354,9 +354,9 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                            ("rogue", lambda: rogue.nightly(db, box)),
                            ("alerts", lambda: alerts.reconcile(db)),
                            ("incidents", lambda: incidents.reconcile(db)),
-                           ("notify", lambda: notify.deliver(db, settings)),
+                           ("notify", lambda: notify.deliver(db, settings, box=box)),
                            ("cloudbackup", lambda: cloudbackup.sync(db, box, settings.backup.dir)),
-                           ("sysalerts", lambda: len(sysalerts.reconcile(db, settings))),
+                           ("sysalerts", lambda: len(sysalerts.reconcile(db, settings, box=box))),
                            ("routes", lambda: settings.tunnel.manage_routes and routes.sync(settings, providers))):
             t0 = time.monotonic()
             try:
