@@ -53,6 +53,7 @@ const document = {
 function route(method, url, body) {
   requests.push(method + " " + url);
   const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at");   // čas v dotazu se mění
+  if (method !== "GET" && api.responses[method + " " + p]) return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(api.responses[method + " " + p])) };
   if (method !== "GET" && !(/\/ext\/probe$/.test(p) && api.responses[p])) return { ok: true, status: 200, json: async () => ({ ok: true, detail: "ok", command_id: 1 }) };
   const r = api.responses[p];
   if (r === undefined) { errors.push("chybí zachycená odpověď pro " + p); return { ok: false, status: 404, json: async () => ({ detail: "x" }) }; }
@@ -846,6 +847,26 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await all(byId["setfw-body"], (n) => n.tagName === "BUTTON" && n.className.startsWith("fwz-c"))[1].fire("click");
         if (!byId["setfw-body"].textContent.includes("Zobrazit všechna pravidla") || byId["setfw-body"].textContent.includes("Všechna pravidla (")) errors.push("nastavení: firewall – pravidla buňky");
       }
+    }
+    {
+      // Firewall → Přehled a kontrola: souhrn, nálezy s odkazem na pravidlo, co je vidět z internetu, zkouška průchodu
+      const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+      const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
+      await byId["fwc-btn"].fire("click"); await tick();
+      if (byId["fwc-wrap"].hidden || !byId["setfw-wrap"].hidden) errors.push("firewall: záložka kontroly");
+      const sum = byId["fwc-sum"].textContent, find = byId["fwc-find"].textContent;
+      if (!sum.includes("Zapnutých pravidel13") || !sum.includes("2 přesměrování") || !sum.includes("17 dní")) errors.push("firewall kontrola: souhrn " + sum);
+      if (!find.includes("Vzdálená plocha (RDP): otevřeno celému internetu") || !find.includes("Pravidla, která se nikdy nepoužijí: 1") || !find.includes("pravidlo 12")) errors.push("firewall kontrola: nálezy " + find.slice(0, 300));
+      if (!byId["fwc-exp"].textContent.includes("192.168.88.31") || !byId["fwc-exp"].textContent.includes("kdokoli")) errors.push("firewall kontrola: z internetu");
+      byId["fwt-src"].value = "1.2.3.4"; byId["fwt-dst"].value = "192.168.88.10"; byId["fwt-port"].value = "443";
+      const n0 = requests.length;
+      await byId["fwt-form"].fire("submit", { preventDefault() {} }); await tick();
+      const out = byId["fwt-out"].textContent;
+      if (!requests.slice(n0).some((r) => r.startsWith("POST ") && r.endsWith("/fwcheck"))) errors.push("firewall zkouška: požadavek");
+      if (!out.includes("Neprošlo by.") || !out.includes("Rozhodne pravidlo 10") || !out.includes("zóny WAN → LAN") || !out.includes("IPsec")) errors.push("firewall zkouška: výsledek " + out);
+      // odkaz z nálezu přepne na seznam pravidel a pravidlo zvýrazní
+      await all(byId["fwc-find"], (n) => n.tagName === "BUTTON" && n.textContent === "pravidlo 12")[0].fire("click"); await tick();
+      if (byId["setfw-wrap"].hidden || all(byId["setfw-body"], (n) => n.tagName === "TR" && n.className.includes("fw-mark")).length !== 1) errors.push("firewall kontrola: zvýraznění pravidla");
     }
     {
       // přehled → nejvytíženější klient: otevře kartu klienta na záložce Provoz s grafem portu

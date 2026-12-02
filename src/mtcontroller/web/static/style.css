@@ -2298,3 +2298,21 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .set-menu button { flex: none; width: 100%; text-align: left; }
 .set-body > .pane > .card { border: 0; padding: 0 0 18px; margin: 0 0 18px; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; }
 .set-body > .pane > .card:last-child { border-bottom: 0; }
+
+/* Firewall → Přehled a kontrola */
+.fwc-sum { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; margin: 12px 0; }
+.fwc-tile { display: flex; flex-direction: column; gap: 2px; min-width: 150px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.fwc-tile b { font-size: 18px; } .fwc-note { align-self: center; }
+.fwc-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(320px, 1fr); gap: 20px; align-items: start; }
+.fwc-grid h3 { margin: 14px 0 8px; font-size: 14px; }
+.fwc-find { display: flex; flex-direction: column; gap: 8px; }
+.fwc-f { padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 10px; }
+.fwc-f.critical { border-left-color: var(--bad); } .fwc-f.warning { border-left-color: var(--warn); }
+.fwc-f p { margin: 3px 0 0; line-height: 1.45; } .fwc-refs { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 12.5px; }
+.fwt-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 10px 0; }
+.fwt-form .pe-field { width: 150px; } .fwt-form #fwt-port-f, .fwt-form label:nth-of-type(3) { width: 110px; } .fwt-form button { width: auto; height: 32px; }
+.fwt-res { padding: 10px 12px; border-radius: 8px; line-height: 1.5; } .fwt-res.ok { background: var(--ok-weak); } .fwt-res.bad { background: var(--bad-weak); }
+.fwt-res.ok b { color: var(--ok); } .fwt-res.bad b { color: var(--bad); }
+.fwt-maybe { margin: 8px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--warn-weak); font-size: 12.5px; line-height: 1.45; }
+tr.fw-mark td { background: var(--accent-weak); }
+@media (max-width: 1000px) { .fwc-grid { grid-template-columns: 1fr; } }

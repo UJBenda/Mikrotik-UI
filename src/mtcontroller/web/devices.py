@@ -2072,6 +2072,32 @@ async def device_hardening_fix(request: Request, p: Principal, tid: str) -> Resp
 
 
 @endpoint(READ)
+async def device_fwcheck(request: Request, p: Principal, tid: str) -> Response:
+    """Firewall – přehled a kontrola: nálezy, co je vidět z internetu, souhrn. POST = zkouška „prošlo by to?“
+    {src, dst, protocol, port}. Jen čte z inventury, na zařízení nic neposílá."""
+    from .. import fwcheck
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    body = await _json(request) if request.method == "POST" else None
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            d = tx.fetchone("SELECT id, managed_at FROM device WHERE id = %(d)s", {"d": did})
+            if not d:
+                raise NotFound("zařízení neexistuje")
+            inv = inventory.load(tx, did, fwcheck.SECTIONS)
+        if body is not None:
+            try:
+                return fwcheck.trace(inv, body.get("src"), body.get("dst"), body.get("protocol"), body.get("port"))
+            except fwcheck.TraceError as e:
+                raise ServiceError(str(e)) from None
+        return fwcheck.check(inv, managed=d["managed_at"] is not None) or {"findings": [], "exposed": [], "summary": None, "uptime_days": None}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def device_changes(request: Request, p: Principal, tid: str) -> Response:
     """Historie změn konfigurace zařízení: controller, mimo controller, automatika."""
     from .. import changelog
@@ -2507,6 +2533,7 @@ def routes() -> list[Route]:
         Route(d + "/activity", device_activity, methods=["GET"]),
         Route(d + "/logs", device_logs, methods=["GET"]),
         Route(d + "/changes", device_changes, methods=["GET"]),
+        Route(d + "/fwcheck", device_fwcheck, methods=["GET", "POST"]),
         Route(d + "/syslog", device_syslog, methods=["POST"]),
         Route(d + "/flow", device_flow, methods=["POST"]),
         Route(s + "/syslog", site_syslog, methods=["POST"]),

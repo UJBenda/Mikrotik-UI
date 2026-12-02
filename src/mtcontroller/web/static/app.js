@@ -2938,7 +2938,7 @@ const SUBTABS = {
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
   ports: [["ports", null, null, () => loadPortMap()]],
-  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["fw", "setfw-btn", "setfw-wrap", () => loadSetFirewall()], ["sec", "setsec-btn", "setsec-wrap", () => loadSetSecurity()], ["poll", "poll-btn", "poll-wrap", () => loadPolling()], ["data", "data-btn", "data-wrap", () => loadDataCare()],
+  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["sec", "setsec-btn", "setsec-wrap", () => loadSetSecurity()], ["poll", "poll-btn", "poll-wrap", () => loadPolling()], ["data", "data-btn", "data-wrap", () => loadDataCare()],
              ["net", "net-btn", "net-wrap", () => loadNetworks()], ["wifi", "wifi-btn", "wifiset-wrap", () => { loadIntent(); loadWifi(); }],
              ["prof", "prof-btn", "prof-wrap", () => loadProfiles()],
              ["devbk", "devbk-btn", "devbk-wrap", () => loadDevBackups()],
@@ -2952,8 +2952,8 @@ const SUBTABS = {
   const pick = (keys) => keys.map((k) => act.find((t) => t[0] === k));
   SUBTABS.traffic = pick(["flow", "avail"]);
   SUBTABS.alerts = pick(["alerts", "tl", "plans", "audit"]);
-  SUBTABS.firewall = [["fw", null, null, () => loadSetFirewall()]];
-  SUBTABS.settings = SUBTABS.settings.filter((t) => t[0] !== "fw").concat([
+  SUBTABS.firewall = [["fw", "fwz-btn", "setfw-wrap", () => loadSetFirewall()], ["check", "fwc-btn", "fwc-wrap", () => loadFwCheck()]];
+  SUBTABS.settings = SUBTABS.settings.concat([
     ["setnt", "setnt-btn", "setnt-wrap", () => { loadNotifyTargets(); loadIncidentConf(); }],
     ["users", "setusers-btn", "view-users", () => loadUsers()],
     ["sites", "setsites-btn", "view-tenant", () => {}],
@@ -3325,7 +3325,7 @@ async function loadSetInternet() {
 }
 
 // Nastavení → Firewall: zóny, matice a pravidla brány lokality (maketa 11). Jen čtení – úpravy zatím nejsou.
-const setfw = { fw: null, gw: null, sel: null, state: "all" };
+const setfw = { fw: null, gw: null, sel: null, state: "all", mark: null };
 const FW_STATES = [["all", __("Vše")], ["on", __("Zapnutá")], ["off", __("Vypnutá")]];
 const fwStateOk = (r) => setfw.state === "all" || (setfw.state === "off") === !!r.disabled;
 const fwZones = (z) => (z == null ? __("kdekoli") : z.length ? z.join(", ") : "–");
@@ -3333,6 +3333,7 @@ const fwZones = (z) => (z == null ? __("kdekoli") : z.length ? z.join(", ") : "�
 function fwRow(r, cols) {
   const row = cols(r);
   if (r.disabled) { row.cls = "fw-off"; const s = el("span"); s.append(document.createTextNode(String(r.index) + " "), el("i", __("vypnuté"), "fw-offtag")); row[0] = s; }
+  if (setfw.mark === r.index && r.kind !== undefined) row.cls = (row.cls ? row.cls + " " : "") + "fw-mark";   // pravidlo, na které odkázala kontrola
   return row;
 }
 // --- Zařízení → Příprava (prep.py): průvodce konfigurací kusu, který ještě není ve správě ---------------
@@ -4347,6 +4348,94 @@ async function loadSetFirewall() {
   renderSetFirewall();
 }
 const FW_HITS = (n) => (n == null ? "–" : n.toLocaleString(LOCALE));
+// --- Firewall → Přehled a kontrola: souhrn, nálezy, co je vidět z internetu, zkouška „prošlo by to?“ -----------
+const fwc = { gw: null, data: null };
+async function loadFwCheck() {
+  if (!tenantId || !siteId()) return;
+  const site = siteId();
+  await setovFetch();
+  const g = setov.dash && setov.dash.gateway;
+  let d = null;
+  if (g) try { d = await api("GET", `/tenants/${tenantId}/devices/${g.id}/fwcheck`); } catch (e) { msg(e.message, true); }
+  if (site !== siteId()) return;
+  fwc.gw = g || null; fwc.data = d;
+  renderFwCheck();
+}
+function fwcJump(index) {
+  // ukáže pravidlo v seznamu na záložce Pravidla mezi zónami
+  setfw.mark = index; setfw.state = "all"; setfw.sel = null;
+  openSub("firewall", "fw");
+  if (setfw.fw) renderSetFirewall();
+}
+function renderFwCheck() {
+  const sum = $("fwc-sum"), find = $("fwc-find"), exp = $("fwc-exp"), g = fwc.gw, d = fwc.data;
+  sum.textContent = ""; find.textContent = ""; exp.textContent = ""; $("fwt-out").textContent = "";
+  $("fwt-form").hidden = !g;
+  if (!g) { find.appendChild(el("p", __("Bez spravované brány (zařízení s rolí Brána) není odkud firewall načíst."), "muted wl-note")); return; }
+  if (!d || !d.summary) { find.appendChild(el("p", __`Brána ${g.name} zatím nemá firewall v inventuře – zkus to za pár minut.`, "muted wl-note")); return; }
+  const s = d.summary, crit = d.findings.filter((f) => f.level === "critical").length;
+  const tile = (k, v, cls) => { const t = el("div", null, "fwc-tile"); t.append(el("span", k, "muted"), el("b", v, cls || "")); sum.appendChild(t); };
+  tile(__("Zapnutých pravidel"), String(s.rules));
+  tile(__("Zahozeno od startu"), s.counters ? s.dropped_packets.toLocaleString(LOCALE) : "–");
+  tile(__("Otevřeno z internetu"), __`${s.exposed} přesměrování`, s.exposed ? "dz-warn" : "");
+  tile(__("Nálezy"), String(d.findings.length), crit ? "dz-bad" : d.findings.length ? "dz-warn" : "dz-ok");
+  if (d.uptime_days != null) sum.appendChild(el("span", __`Počítadla pravidel běží od startu brány (${Math.floor(d.uptime_days)} dní).`, "muted small fwc-note"));
+  if (!d.findings.length) find.appendChild(el("p", "✓ " + __("Kontrola nenašla nic k řešení."), "dz-ok"));
+  for (const f of d.findings) {
+    const c = el("div", null, "fwc-f " + f.level), body = el("div");
+    body.append(el("b", f.title), el("p", f.text));
+    const refs = el("div", null, "fwc-refs");
+    for (const i of f.rules.slice(0, 12)) { const b = el("button", __`pravidlo ${i}`, "ux-link"); b.type = "button"; b.addEventListener("click", () => fwcJump(i)); refs.appendChild(b); }
+    for (const i of f.nat) refs.appendChild(el("span", __`NAT ${i}`, "muted"));
+    if (refs.children.length) body.appendChild(refs);
+    c.appendChild(body); find.appendChild(c);
+  }
+  if (!d.exposed.length) exp.appendChild(el("p", __("Z internetu není dovnitř přesměrováno nic."), "muted"));
+  else {
+    const t = el("table", null, "so-t"), hr = el("tr");
+    for (const h of [__("Z internetu"), __("Kam dovnitř"), __("Kdo smí"), __("Komentář")]) hr.appendChild(el("th", h));
+    const th = el("thead"); th.appendChild(hr); t.appendChild(th);
+    const tb = el("tbody");
+    for (const p of d.exposed) {
+      const tr = el("tr");
+      tr.append(el("td", `${p.protocol || __("vše")} ${p.ports || ""}`.trim()), el("td", p.target), el("td", p.open ? __("kdokoli") : __("jen vyjmenované adresy"), p.open ? "dz-warn" : "dz-ok"), el("td", p.comment || "–"));
+      tb.appendChild(tr);
+    }
+    t.appendChild(tb); exp.appendChild(t);
+  }
+}
+const FWT_UNKNOWN = { "ipsec-policy": "IPsec", time: __("čas"), "connection-mark": __("značka spojení"), "packet-mark": __("značka paketu"), "src-address-list": __("neznámý seznam adres"),
+  "dst-address-list": __("neznámý seznam adres"), "layer7-protocol": __("obsah"), content: __("obsah"), limit: __("omezení počtu"), "connection-limit": __("omezení počtu"), "src-port": __("zdrojový port") };
+function renderFwTrace(t) {
+  const out = $("fwt-out"); out.textContent = "";
+  const ok = t.verdict === "allow", box = el("div", null, "fwt-res " + (ok ? "ok" : "bad"));
+  const where = t.rule == null ? __("Žádné pravidlo ho nezastaví – platí výchozí povolení RouterOS.")
+    : __`Rozhodne pravidlo ${t.rule}: ${trServer(t.rule_summary || "")}` + (t.rule_comment ? ` (${t.rule_comment})` : "");
+  box.append(el("b", ok ? __("Prošlo by.") : __("Neprošlo by.")), el("span", " " + where));
+  out.appendChild(box);
+  const path = el("p", null, "muted small");
+  path.textContent = (t.chain === "input" ? __`Provoz na samotný router, přichází přes ${t.in_interface || "?"}` : __`Průchod bránou: ${t.in_interface || "?"} → ${t.out_interface || "?"}`)
+    + (t.src_zone || t.dst_zone ? ` · ${__("zóny")} ${t.src_zone || "?"} → ${t.chain === "input" ? __("router") : t.dst_zone || "?"}` : "");
+  out.appendChild(path);
+  for (const s of t.steps || []) out.appendChild(el("p", trServer(s), "muted small"));
+  if (t.rule != null) { const b = el("button", __("Ukázat pravidlo v seznamu"), "ux-link"); b.type = "button"; b.addEventListener("click", () => fwcJump(t.rule)); out.appendChild(b); }
+  if ((t.maybe || []).length) {
+    const p = el("p", null, "fwt-maybe");
+    p.textContent = __("Dřív by mohla zasáhnout pravidla s podmínkou, kterou z inventury nejde ověřit: ")
+      + t.maybe.map((m) => `${m.rule} (${m.why.map((w) => FWT_UNKNOWN[w] || w).join(", ")})`).join(", ") + ".";
+    out.appendChild(p);
+  }
+}
+$("fwt-proto").addEventListener("change", () => { $("fwt-port-f").hidden = $("fwt-proto").value === "icmp"; });
+$("fwt-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!fwc.gw) return;
+  const proto = $("fwt-proto").value;
+  try {
+    renderFwTrace(await api("POST", `/tenants/${tenantId}/devices/${fwc.gw.id}/fwcheck`,
+      { src: $("fwt-src").value.trim(), dst: $("fwt-dst").value.trim(), protocol: proto, port: proto === "icmp" ? null : Number($("fwt-port").value) }));
+  } catch (err) { $("fwt-out").textContent = ""; $("fwt-out").appendChild(el("p", err.message, "dz-bad")); }
+});
 function renderSetFirewall() {
   const box = $("setfw-body"), fw = setfw.fw, g = setfw.gw; box.textContent = "";
   if (!g) { box.appendChild(el("p", __("Bez spravované brány (zařízení s rolí Brána) není odkud firewall načíst."), "muted wl-note")); return; }

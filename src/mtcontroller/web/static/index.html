@@ -338,8 +338,31 @@
 
       <div id="view-firewall" class="view" hidden>
         <div class="card">
-          <div class="site-head"><h2>Firewall</h2></div>
+          <div class="site-head"><h2>Firewall</h2>
+            <div id="fw-tabs" class="seg">
+              <button id="fwz-btn" type="button">Pravidla mezi zónami</button>
+              <button id="fwc-btn" type="button">Přehled a kontrola</button>
+            </div>
+          </div>
           <div id="setfw-wrap" class="pane"><div id="setfw-body" class="so-body"></div></div>
+          <div id="fwc-wrap" class="pane" hidden>
+            <div id="fwc-sum" class="fwc-sum"></div>
+            <div class="fwc-grid">
+              <section><h3>Co zkontrolovat</h3><div id="fwc-find" class="fwc-find"></div>
+                <h3>Co je vidět z internetu</h3><div id="fwc-exp"></div></section>
+              <section class="so-block"><div class="so-h"><b>Zkouška: prošlo by to?</b></div>
+                <p class="muted">Zadej, odkud a kam má jít nové spojení. Controller projde pravidla brány ve stejném pořadí jako router a řekne, které rozhodne. Na bránu se nic neposílá.</p>
+                <form id="fwt-form" class="fwt-form">
+                  <label class="pe-field"><span>Odkud (IP)</span><input id="fwt-src" placeholder="192.168.40.25" autocomplete="off"></label>
+                  <label class="pe-field"><span>Kam (IP)</span><input id="fwt-dst" placeholder="192.168.10.5" autocomplete="off"></label>
+                  <label class="pe-field"><span>Služba</span><select id="fwt-proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ping (ICMP)</option></select></label>
+                  <label class="pe-field" id="fwt-port-f"><span>Port</span><input id="fwt-port" type="number" min="1" max="65535" placeholder="443"></label>
+                  <button id="fwt-go" type="submit" class="small">Vyzkoušet</button>
+                </form>
+                <div id="fwt-out"></div>
+              </section>
+            </div>
+          </div>
         </div>
       </div>
 

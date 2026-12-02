@@ -2342,8 +2342,9 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
 - **Provoz** a **Upozornění** vznikly rozdělením Aktivity. Sdílejí jeden blok stránky (`view-activity`), každá
   sekce ukazuje své záložky: Provoz = Provoz + Dostupnost, Upozornění = Alerty + Časová osa + Změny + Audit
   (`VIEW_DOM`, `SUBTABS.traffic` / `SUBTABS.alerts`).
-- **Firewall** je vlastní sekce (`view-firewall`); zatím zóny, matice a pravidla ke čtení. Úpravy (výjimky mezi
-  zónami, přesměrování portů, blokování, kontrola) jsou v plánu níže.
+- **Firewall** je vlastní sekce (`view-firewall`) se záložkami „Pravidla mezi zónami“ (zóny, matice a pravidla
+  ke čtení) a „Přehled a kontrola“ (viz níže). Úpravy (výjimky mezi zónami, přesměrování portů, blokování) jsou
+  v plánu níže.
 - **Nastavení na jednom místě**: boční menu se skupinami Lokalita / Dohled / Údržba / Controller a hledáním.
   Dřívější sekce Lokality, Uživatelé, Zálohy a karty Systému jsou panely nastavení; položky provozovatele vidí
   jen superadmin (`SET_SUPER`). „Upozornění a notifikace“ spojuje cíle notifikací, slučování incidentů
@@ -2352,6 +2353,26 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
   a uložené volby se převedou na nové místo (`VIEW_OLD`, `ACT_OLD`).
 - Zatím ne: sloučení Portů a Spojů pod Zařízení a jeden seznam ostatních zařízení (maketa 24) – čeká na rozhodnutí.
 
+## Firewall: přehled a kontrola (`fwcheck.py`)
+
+Jen čte z inventury brány (`fwcheck.SECTIONS`); na zařízení nic neposílá a nic nemění, proto nezapisuje audit.
+API `GET /tenants/{t}/devices/{id}/fwcheck` (nálezy) a `POST` tamtéž (zkouška spojení).
+
+- **Nálezy** (`check`): služba brány otevřená z internetu, přesměrování portu otevřené celému internetu,
+  rizikové porty (`RISKY`), povolený průchod nebo vstup z WAN bez omezení, chybí povolení navázaných spojení,
+  chybí zahazování neplatných, chybí zóny, pravidlo zastíněné dřívějším, pravidlo bez provozu, pravidla mimo
+  správu controlleru. Každý nález nese číslo pravidla; rozhraní na něj skočí a zvýrazní ho.
+- **Co je vidět z internetu** (`_exposed`): přesměrování portů a služby brány dosažitelné z WAN, s cílem
+  a omezením zdroje.
+- **Zkouška „prošlo by to?“** (`trace`): projde pravidla v pořadí, jak je čte RouterOS (dst-nat, pak `forward`
+  nebo `input`, skoky do vlastních řetězců), a vrátí výsledek, rozhodující pravidlo a kroky. Podmínku, kterou
+  z inventury vyhodnotit nejde (stav spojení, address list plněný za běhu, layer7…), označí jako „možná“
+  a výsledek pak není jistý – říká to výslovně, nehádá.
+- **Meze:** počitadla pravidel jsou od posledního startu brány, takže „bez provozu“ se hlásí až po 7 dnech
+  běhu (`uptime_days`). Firewall je pomalá sekce inventury – ruční změna ve WinBoxu se projeví až po dalším
+  čtení. Zkouška je model, ne měření: neposílá žádný paket.
+- Proti maketě 28 zatím chybí: zásahy za 24 hodin, „Převzít“ ruční pravidla a surový výpis pravidla z RouterOS.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.
@@ -2359,8 +2380,7 @@ Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ov
 1. **Délka klíče vlastní CA a certifikátů** – dnes RSA 2048 (kvůli `fetch` a SSTP na RouterOS, který jiné než
    RSA šifry nenabízí); doplnit volbu 3072/4096 bitů. **Nejdřív ověřit na skutečném MikroTiku**, že delší klíč
    zvládne `fetch` i SSTP. Data v databázi se to netýká (AES-256-GCM, `SecretBox`).
-2. **Firewall** (makety 26–28), postupně: přehled a kontrola (nálezy, pravidla bez provozu, zkouška „prošlo by
-   to?“) → úprava pravidel mezi zónami s výjimkami → přesměrování portů s kontrolou rizika → blokování
+2. **Firewall** (makety 26–28), postupně: ~~přehled a kontrola~~ (hotovo, viz výše) → úprava pravidel mezi zónami s výjimkami → přesměrování portů s kontrolou rizika → blokování
    a dočasné výjimky. Úpravy jen na bráně řízené controllerem, vždy s náhledem příkazů a samočinným návratem;
    **zkoušet jen na testovacím MikroTiku**. Hromadné převzetí zařízení a import z The Dude se nedělá.
 3. **Náhled změny před použitím** (maketa 17) – porovnání, co se změní, ruční úprava příkazu jen pro vybrané
