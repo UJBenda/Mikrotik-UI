@@ -1572,6 +1572,7 @@
 "funguje": "working",
 "nefunguje": "not working",
 "neznámý": "unknown",
+"žádnou (vnitřní cíl)": "none (internal target)",
 "tu, která je aktivní": "whichever is active",
 "jen zapíše nebo oznámí": "only logs or notifies",
 "Směrování, značky a sondy brána ještě neposlala – načtou se při příští plné inventuře (nejdéle do hodiny).": "The gateway has not sent routing, marks and probes yet – they will load with the next full inventory (within an hour).",

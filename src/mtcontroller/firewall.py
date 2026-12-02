@@ -309,6 +309,10 @@ def _cell(chains: dict[str, list[dict]], sides: dict[int, tuple], start: str, sr
                         return res
                 else:
                     inner = collect(tgt, stack + (tgt,))
+                    if not scoped:
+                        # skok bez určení místa je obecné pravidlo; k dvojici se vážou jen pravidla uvnitř,
+                        # která sama místo určují (jinak by se počítala do každé buňky matice)
+                        inner = [x for x in inner if sides[x][1] or sides[x][3]]
                     if scoped or inner:
                         exceptions.extend([r["index"]] + [x for x in inner if x not in exceptions])
                 continue

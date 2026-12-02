@@ -1452,7 +1452,8 @@ async def site_wan(request: Request, p: Principal, tid: str) -> Response:
             if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
                 raise NotFound("lokalita neexistuje")
             gw = tx.fetchone(
-                """SELECT id, name, ros_version, inventory_at, inventory_full_at FROM device
+                """SELECT id, coalesce(nullif(identity, ''), serial) AS name, ros_version, inventory_at, inventory_full_at
+                   FROM device
                    WHERE site_id = %(s)s AND role = 'gateway' AND state IN ('adopted', 'offline')
                    ORDER BY created_at LIMIT 1""", {"s": sid})
             if not gw:

@@ -96,6 +96,9 @@ def test_gateway_check_recursive_and_netwatch():
     # cíl v připojené síti (brána poskytovatele) jde vždy svou linkou
     gwp = wanconf.analyze(two(netwatch=[{"host": "10.7.0.1", "scripts": {"down": ["log"]}}]))["probes"][0]
     assert (gwp["wan"], gwp["pinned"]) == ("ether2", "connected")
+    # sonda na vnitřní server se skriptem není hlídání linky – nehlásí se jako „měří aktivní linku“
+    srv = wanconf.analyze(two(netwatch=[{"host": "192.168.88.10", "scripts": {"down": ["route"]}}]))
+    assert srv["probes"][0]["internal"] and "probe_unpinned" not in _codes(srv) and "no_watch" in _codes(srv)
     # sonda jen s logováním nic nepřepíná
     log = two(netwatch=[{"host": "9.9.9.9", "scripts": {"down": ["log"]}}])
     assert "no_watch" in _codes(wanconf.analyze(log))
@@ -191,3 +194,51 @@ def test_netwatch_script_source_is_not_stored():
                      "scripts": {"down": ["route", "flush", "notify"], "up": ["log"]}}]
     assert "TAJNE" not in repr(rows)
     assert all(s.name == "netwatch" or "netwatch" not in s.path for s in inventory.SECTIONS)
+
+
+def test_no_false_alarms_routed_link_and_destination_lists():
+    routed = copy.deepcopy(ONE)
+    routed["fw_nat"] = []
+    routed["addresses"][0] = {"address": "10.255.0.2/30", "interface": "ether1", "network": "10.255.0.0"}
+    routed["dhcp_client"][0]["address"] = "10.255.0.2/30"
+    assert _codes(wanconf.analyze(routed))["no_nat"]["severity"] == "warning"
+    public = copy.deepcopy(ONE)
+    public["fw_nat"] = []
+    assert _codes(wanconf.analyze(public))["no_nat"]["severity"] == "critical"
+    # značka jen pro vyjmenované cíle se vnitřních sítí netýká
+    inv = two(routing_tables=[{"name": "t2", "fib": "true"}], fw_mangle=[
+        {"chain": "prerouting", "action": "mark-routing", "dst-address-list": "streaming", "in-interface-list": "LAN",
+         "new-routing-mark": "t2"}])
+    inv["routes_default"].append({"dst-address": "0.0.0.0/0", "gateway": "10.7.0.1", "routing-table": "t2", "distance": "1"})
+    assert "local_in_table" not in _codes(wanconf.analyze(inv))
+
+
+def test_api_site_wan():
+    from helpers import drop_db
+    from mtcontroller.db import operator_scope
+    from test_flow import _login
+    from test_modules import _adopted, _env
+
+    db, name, settings, box, app, tid, sid = _env()
+    try:
+        c = _login(app)
+        U = f"/api/admin/tenants/{tid}/sites/{sid}/wan"
+        assert c.get(U).json() == {"gateway": None, "analysis": None}
+        gw = _adopted(db, box, tid, sid, "GW1", "10.200.1.2", "gw")
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE device SET role = 'gateway' WHERE id = %(d)s", {"d": str(gw)})
+        r = c.get(U).json()
+        assert r["gateway"]["id"] == str(gw) and r["analysis"] is None
+        inv = two()
+        with operator_scope(db) as tx:
+            for sec in wanconf.SECTIONS:
+                if sec in inv:
+                    tx.execute("""INSERT INTO device_inventory (tenant_id, device_id, section, data) VALUES (%(t)s, %(d)s, %(s)s, %(v)s)
+                                  ON CONFLICT (device_id, section) DO UPDATE SET data = EXCLUDED.data""",
+                               {"t": str(tid), "d": str(gw), "s": sec, "v": inv[sec]})
+        a = c.get(U).json()["analysis"]
+        assert a["mode"] == "failover" and a["order"] == ["ether1", "ether2"] and a["partial"] == []
+        assert {f["code"] for f in a["findings"]} == {"no_watch", "peer_dns", "reply_path"}
+        assert c.get(f"/api/admin/tenants/{tid}/sites/00000000-0000-4000-8000-000000000000/wan").status_code == 404
+    finally:
+        drop_db(name)

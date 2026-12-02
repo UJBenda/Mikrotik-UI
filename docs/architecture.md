@@ -1655,6 +1655,8 @@ funguje beze změny): Přehled · Wi-Fi · Sítě · Internet · Profily portů 
     vážou také (drop bez podmínek v řetězci „guest“ rozhodne jen pro hosty). Podmíněný skok je výjimka i s pravidly
     uvnitř, která se dvojice týkají. Odpovědi, invalid a obecná pravidla se hledají i v řetězcích, kam vede skok pro
     všechno. Smyčky skoků a hloubka nad 8 se zastaví. Pravidla vlastního řetězce mají `base` (forward / input).
+  - Podmíněný skok **bez určení místa** (běžné `jump icmp protocol=icmp`) je obecné pravidlo; do buňky se z jeho
+    řetězce počítají jen pravidla, která sama místo určují – jinak by přibyla výjimka do každé buňky matice.
   - **connection-nat-state=dstnat** je podmínka (týká se jen přesměrovaných portů) – „povol dstnat z WAN“ je výjimka,
     ne otevření celé zóny. Negace `!dstnat` u zahození zůstává rozhodující s poznámkou.
   - **Stavy spojení**: pravidlo bez `new` (např. `established,invalid`) se nových spojení netýká; negace
@@ -2421,6 +2423,9 @@ Krok 1 záložní linky: jen čtení z inventury brány, na zařízení se nic n
   z tabulky do vnitřních sítí odchází do internetu, FastTrack obchází značky z mangle, přesměrované porty na
   neaktivní lince bez značky spojení (odpovědi odejdou aktivní linkou), DNS jen od jednoho poskytovatele, cíl sondy
   je DNS router, linka mimo provoz.
+- **Aby nebyly plané nálezy**: sonda na cíl ve vnitřní síti (server, tiskárna) se nebere jako hlídání linky;
+  značka jen pro vyjmenované cíle (`dst-address-list`) se vnitřních sítí netýká; jediná linka s neveřejnou adresou
+  bez maškarády je jen varování (může být směrovaná, NAT dělá router poskytovatele).
 - **Meze**: dynamické trasy kromě výchozích se nečtou; rozhraní za VLAN/bondem se ukazuje jménem rozhraní; IPv6
   zatím ne. Ověřeno jen testy nad vzorovými konfiguracemi, **ne na skutečné bráně se dvěma linkami**.
 

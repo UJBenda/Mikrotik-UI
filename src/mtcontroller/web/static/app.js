@@ -3394,7 +3394,7 @@ function renderWanConf(box, w) {
     const ACT = { route: __("přepne trasy"), interface: __("vypne/zapne rozhraní"), firewall: __("změní firewall"), script: __("spustí skript") };
     s.appendChild(t([__("Sonda"), __("Typ"), __("Stav"), __("Měří linku"), __("Při změně")], a.probes.map((p) => [
       p.name === p.host ? p.host : `${p.name} (${p.host})`, p.type, p.disabled ? __("vypnutá") : soName(p.status === "up", { up: __("funguje"), down: __("nefunguje"), unknown: __("neznámý") }[p.status] || p.status || "?"),
-      p.wan ? p.wan : el("span", __("tu, která je aktivní"), p.acts.length ? "dz-warn" : "muted"),
+      p.wan ? p.wan : p.internal ? __("žádnou (vnitřní cíl)") : el("span", __("tu, která je aktivní"), p.acts.length ? "dz-warn" : "muted"),
       p.acts.length ? p.acts.map((x) => ACT[x] || x).join(", ") : Object.keys(p.scripts).length ? __("jen zapíše nebo oznámí") : "–"])));
   }
   const note = a.partial.length ? __("Směrování, značky a sondy brána ještě neposlala – načtou se při příští plné inventuře (nejdéle do hodiny).")

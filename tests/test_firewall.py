@@ -200,3 +200,19 @@ def test_states_list_composition_and_pppoe_wan():
     # exclude ubere členy
     ex = _zones3(if_lists=DEFCONF["if_lists"] + [{"name": "GUEST"}, {"name": "INTERNAL", "include": "LAN,GUEST", "exclude": "GUEST"}])
     assert firewall.analyze(ex)["members"]["INTERNAL"] == ["bridge"]
+
+
+def test_unscoped_conditional_jump_is_general_not_exception_everywhere():
+    # běžný vzor „jump icmp protocol=icmp“: nesmí přidat výjimky do každé buňky matice
+    fw = DEFCONF["fw_filter"][:10] + [
+        {"chain": "forward", "action": "jump", "jump-target": "icmp", "protocol": "icmp"},
+        {"chain": "forward", "action": "drop", "in-interface-list": "WAN", "connection-nat-state": "!dstnat"},
+        {"chain": "icmp", "action": "accept", "protocol": "icmp", "icmp-options": "8:0"},
+        {"chain": "icmp", "action": "drop", "out-interface-list": "GUEST"},
+        {"chain": "icmp", "action": "drop"}]
+    a = firewall.analyze(_zones3(fw_filter=fw))
+    m = a["matrix"]
+    assert 10 in a["general"]["forward"]
+    assert m["LAN"]["WAN"]["exceptions"] == [] and m["GUEST"]["LAN"]["exceptions"] == []
+    assert m["LAN"]["GUEST"]["exceptions"] == [10, 13]      # jen pravidlo uvnitř, které samo určuje místo
+    assert m["WAN"]["LAN"]["rule"] == 11

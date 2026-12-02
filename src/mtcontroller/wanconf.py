@@ -165,8 +165,8 @@ def _is_local_dst(r: dict, local: list) -> bool:
     d = str(r.get("dst-address") or "")
     if d.startswith("!"):
         return True
-    if str(r.get("dst-address-list") or "").startswith("!"):
-        return True
+    if r.get("dst-address-list"):
+        return True                 # jen vyjmenované cíle (nebo vše kromě seznamu vnitřních sítí)
     n = _net(d)
     return n is not None and n.prefixlen > 0 and not any(n.overlaps(x) for x in local)
 
@@ -294,7 +294,9 @@ def analyze(inv: dict) -> dict | None:
         probes.append({"index": i, "name": n.get("name") or n.get("comment") or host, "host": host,
                        "type": n.get("type") or "simple", "status": n.get("status"), "since": n.get("since"),
                        "loss": n.get("loss-percent"), "rtt": n.get("rtt-avg"), "disabled": _true(n.get("disabled")),
-                       "wan": wan if wan in wan_names else None, "pinned": pinned, "acts": acts,
+                       "wan": wan if wan in wan_names else None, "pinned": pinned,
+                       # cíl ve vnitřní síti (server, tiskárna) neměří žádnou linku k internetu
+                       "internal": pinned == "connected" and wan not in wan_names, "acts": acts,
                        "scripts": {k: list(x) for k, x in scripts.items()}})
     live_probes = [p for p in probes if not p["disabled"]]
 
@@ -318,7 +320,7 @@ def analyze(inv: dict) -> dict | None:
     if mode == "failover":
         prim = main_wans[0]
         pw = next(w for w in wans if w["name"] == prim)
-        unpinned = [p for p in live_probes if p["acts"] and p["wan"] is None]
+        unpinned = [p for p in live_probes if p["acts"] and p["wan"] is None and not p["internal"]]
         if pw["watch"] == "link" and unpinned:
             p = unpinned[0]
             add("probe_unpinned", "warning",
@@ -347,7 +349,9 @@ def analyze(inv: dict) -> dict | None:
         hits = [i for i, r in nat if _covers(r, w["name"], v, "out")]
         w["nat"] = hits
         if not hits and w["kind"] != "tunnel" and (len(wans) > 1 or w["role"] == "active"):
-            add("no_nat", "critical" if w["role"] in ("active", "backup") else "warning",
+            # jediná linka s neveřejnou adresou může být směrovaná (NAT dělá router poskytovatele) – jen varování
+            routed = len(wans) == 1 and (_ip(w["address"]) is None or not _ip(w["address"]).is_global)
+            add("no_nat", "critical" if w["role"] in ("active", "backup") and not routed else "warning",
                 f"Na lince {w['name']} chybí překlad adres (maškaráda). Provoz z vnitřní sítě, který tudy odejde, "
                 f"nedostane odpověď.", wan=w["name"])
 
