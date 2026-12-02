@@ -22,6 +22,7 @@ from typing import Any
 
 from .config import Settings
 from .db import Database, Tx, operator_scope, tenant_scope
+from .flowwatch import EPHEMERAL
 from .routeros import q
 from .services import NotFound, ServiceError, _s, audit, enqueue
 
@@ -217,11 +218,19 @@ def _local(ip: str | None) -> bool:
     return not a.is_global and not a.is_unspecified and not a.is_multicast
 
 
+def _reply(sport: int, dport: int) -> bool:
+    """Tok mezi dvěma vnitřními adresami je odpověď služby (ne nový pokus), když jde z nižšího portu služby
+    na vyšší port klienta. Dva vysoké porty (hovory, P2P) rozlišit nejde – berou se jako odchozí."""
+    return 0 < sport < dport and sport < EPHEMERAL and (sport < 1024 or dport >= EPHEMERAL)
+
+
 def classify(rec: dict) -> tuple[str, str, int, int, int, int] | None:
     """Tok → (klient, protistrana, protokol, port služby, bajty ven, bajty dovnitř).
 
     Klient = strana ve vnitřní síti. Odchozí tok má místní zdroj; u příchozího je cílem veřejná adresa brány
-    a místní klient je v poli adresy po překladu (NAT). Když místní není žádná strana, bere se zdroj jako klient."""
+    a místní klient je v poli adresy po překladu (NAT). Když místní není žádná strana, bere se zdroj jako klient.
+    Mezi dvěma vnitřními adresami je klientem ten, kdo se ptá: odpověď serveru se přičte k jeho toku jako
+    stažená data, ne serveru jako pokus o nový port."""
     src, dst = rec.get("src"), rec.get("dst")
     if not src or not dst:
         return None
@@ -232,6 +241,8 @@ def classify(rec: dict) -> tuple[str, str, int, int, int, int] | None:
     dport = int(rec.get("dport") or 0) & 0xFFFF if ports else 0
     nat_dst = rec.get("nat_dst")
     if _local(src):
+        if _local(dst) and _reply(sport, dport):
+            return dst, src, proto, sport, 0, nbytes
         return src, dst, proto, dport, nbytes, 0
     if _local(nat_dst) and nat_dst != dst:
         return str(nat_dst), src, proto, sport, 0, nbytes

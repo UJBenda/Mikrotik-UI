@@ -16,6 +16,7 @@ from typing import Any
 
 from .db import Tx
 
+EPHEMERAL = 32768           # od tohoto portu výš jsou dočasné porty klientů (Linux 32768+, Windows 49152+)
 SCAN_PORTS = 100            # různých portů od jednoho klienta za jednu dávku kolektoru (5 minut)
 SWEEP_PEERS = 200           # různých adres na témže portu
 SCAN_AVG_BYTES = 5000       # průměr na pokus – skenování jsou drobné pokusy, ne běžný provoz
@@ -90,7 +91,8 @@ def detect(agg: dict[tuple, list[int]], conf: dict[str, dict] | None = None) -> 
         if peer == "0.0.0.0" and not port:
             continue
         c = per.setdefault((did, client), {"ports": set(), "byport": {}, "bytes": 0, "n": 0})
-        c["ports"].add((proto, port))
+        if port < EPHEMERAL:          # dočasné porty klientů jsou odpovědi a běžná spojení, ne zkoušení služeb
+            c["ports"].add((proto, port))
         c["byport"].setdefault((proto, port), set()).add(peer)
         c["bytes"] += up + down
         c["n"] += 1

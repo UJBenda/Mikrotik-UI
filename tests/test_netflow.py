@@ -79,6 +79,15 @@ def test_classify_and_names():
               "bytes": 9}) == ("10.0.0.5", "1.1.1.1", 17, 53, 0, 9)
     assert c({"src": "1.1.1.1", "dst": "8.8.8.8", "proto": 1, "sport": 7, "dport": 8, "bytes": 4}) == \
         ("1.1.1.1", "8.8.8.8", 1, 0, 4, 0)                                # ICMP nemá porty
+    # mezi vnitřními adresami: odpověď serveru patří klientovi, který se ptal (ne serveru jako nový port)
+    assert c({"src": "192.168.1.231", "dst": "172.20.2.26", "sport": 445, "dport": 56798, "proto": 6, "bytes": 700}) == \
+        ("172.20.2.26", "192.168.1.231", 6, 445, 0, 700)
+    assert c({"src": "192.168.1.231", "dst": "172.20.2.26", "sport": 2222, "dport": 40000, "proto": 6, "bytes": 7}) == \
+        ("172.20.2.26", "192.168.1.231", 6, 2222, 0, 7)
+    assert c({"src": "172.20.2.26", "dst": "192.168.1.231", "sport": 56798, "dport": 445, "proto": 6, "bytes": 50}) == \
+        ("172.20.2.26", "192.168.1.231", 6, 445, 50, 0)
+    assert c({"src": "10.0.0.1", "dst": "10.0.0.2", "sport": 123, "dport": 123, "proto": 17, "bytes": 5})[3:] == (123, 5, 0)
+    assert c({"src": "10.0.0.1", "dst": "10.0.0.2", "sport": 50000, "dport": 60000, "proto": 17, "bytes": 5})[0] == "10.0.0.1"
     assert c({"src": "1.1.1.1"}) is None
     assert flow.service_name(6, 443) == "HTTPS" and flow.service_name(17, 40000) == "UDP/40000"
     assert flow.service_name(1, 0) == "ICMP" and flow.service_name(0, 0) == "ostatní"

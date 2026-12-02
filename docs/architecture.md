@@ -1726,6 +1726,10 @@ controller z toků skládá hodinové součty. Obsah provozu se nevidí – jen 
   active-flow-timeout=1m`. Cizí cíle zůstávají; při vypnutí se traffic-flow vypne, jen když jiný cíl není.
 - **Klient a směr** (`classify`): klient = strana s neveřejnou adresou. U příchozího toku je cílem veřejná adresa
   brány a klient se bere z adresy po překladu (pole 226). IPv6 klienti mají veřejné adresy – tam je klientem zdroj.
+  Mezi dvěma vnitřními adresami (provoz mezi VLAN přes bránu) je klientem ten, kdo se ptá: odpověď služby
+  (z nižšího portu na dočasný port ≥ 32768, nebo z portu < 1024) se přičte k jeho toku jako stažená data
+  (`_reply`). Dřív se odpovědi serveru počítaly jako jeho pokusy o nové porty a hlásily se jako skenování.
+  Skenování portů (`flowwatch.detect`) navíc počítá jen porty pod 32768.
 - **Uložení** `flow_hourly` (migrace 0038): brána × hodina × klient × protistrana × protokol × port služby →
   bajty ven / dovnitř, pakety, toky. Zápis po 5 minutách; na bránu a hodinu nejvýš `flow.max_rows_per_hour` (500)
   řádků, zbytek se sečte po klientech do řádku „ostatní“ (peer 0.0.0.0, proto 0, port 0); uzavřené hodiny se

@@ -21,6 +21,8 @@ def test_detect_scan_sweep_bruteforce():
         agg[("gw", H, "192.168.10.2", f"9.9.{i // 250}.{i % 250}", 17, 53)] = [80, 120, 2, 1]
     for port in range(2000, 2200):                                   # torrent: mnoho portů, ale velká data
         agg[("gw", H, "192.168.10.9", f"5.5.5.{port % 250}", 6, port)] = [500_000, 2_000_000, 900, 3]
+    for port in range(49152, 49152 + 900):                           # server s mnoha klienty na dočasných portech není sken
+        agg[("gw", H, "192.168.10.3", f"172.20.2.{port % 20 + 1}", 17, port)] = [90, 0, 1, 1]
     agg[("gw", H, "192.168.10.9", "0.0.0.0", 0, 0)] = [1, 1, 1, 1]
     got = {(f["kind"], f["client"]): f for f in flowwatch.detect(agg)}
     assert set(got) == {("scan", "192.168.10.57"), ("sweep", "192.168.10.58"), ("brute", "192.168.10.5")}
