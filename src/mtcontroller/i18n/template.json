@@ -1891,7 +1891,7 @@
 "řádek = odkud, sloupec = kam · klik na buňku ukáže její pravidla": "",
 "Povolit": "",
 "Blokovat": "",
-"Číslo v závorce = výjimky, které se k té dvojici zón vážou místem: seznamem rozhraní, rozhraním, adresou nebo seznamem adres. Pravidlo s adresou se přiřadí zóně, do jejíž podsítě adresa patří; zóna bez adresy se pozná jen podle rozhraní.": "",
+"Číslo v závorce = výjimky, které se k té dvojici zón vážou místem: seznamem rozhraní, rozhraním, adresou nebo seznamem adres. Pravidlo s adresou se přiřadí zóně, do jejíž podsítě adresa patří; zóna bez adresy se pozná jen podle rozhraní. Skoky do vlastních řetězců se procházejí.": "",
 "Obecná pravidla ({0})": "",
 "nemají určení místa, platí pro všechny dvojice zón a do počtů v matici se nepočítají.": "",
 "Odpovědi na navázaná spojení: {0}. Neplatné pakety: {1}.": "",

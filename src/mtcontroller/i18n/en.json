@@ -1891,7 +1891,7 @@
 "řádek = odkud, sloupec = kam · klik na buňku ukáže její pravidla": "row = from, column = to · click a cell to see its rules",
 "Povolit": "Allow",
 "Blokovat": "Block",
-"Číslo v závorce = výjimky, které se k té dvojici zón vážou místem: seznamem rozhraní, rozhraním, adresou nebo seznamem adres. Pravidlo s adresou se přiřadí zóně, do jejíž podsítě adresa patří; zóna bez adresy se pozná jen podle rozhraní.": "The number in brackets = exceptions tied to that pair of zones by location: interface list, interface, address or address list. A rule with an address is assigned to the zone whose subnet contains it; a zone without an address is recognised by interface only.",
+"Číslo v závorce = výjimky, které se k té dvojici zón vážou místem: seznamem rozhraní, rozhraním, adresou nebo seznamem adres. Pravidlo s adresou se přiřadí zóně, do jejíž podsítě adresa patří; zóna bez adresy se pozná jen podle rozhraní. Skoky do vlastních řetězců se procházejí.": "The number in brackets = exceptions tied to that pair of zones by location: interface list, interface, address or address list. A rule with an address is assigned to the zone whose subnet contains it; a zone without an address is recognised by interface only. Jumps into custom chains are followed.",
 "Obecná pravidla ({0})": "General rules ({0})",
 "nemají určení místa, platí pro všechny dvojice zón a do počtů v matici se nepočítají.": "have no location, apply to all zone pairs and are not counted in the matrix.",
 "Odpovědi na navázaná spojení: {0}. Neplatné pakety: {1}.": "Replies to established connections: {0}. Invalid packets: {1}.",

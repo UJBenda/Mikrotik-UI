@@ -1649,6 +1649,20 @@ funguje beze změny): Přehled · Wi-Fi · Sítě · Internet · Profily portů 
   částečná (→ výjimka). Výjimky se počítají jen u dvojic, ke kterým se pravidlo váže místem; pravidla s podmínkou
   bez určení místa jsou „obecná“ (`general`) a ukazují se zvlášť. Vypnutá pravidla jsou podbarvená a jdou filtrovat.
 
+  Vyhodnocení (`_kind`, `_cell`), opravy z prosince 2026:
+  - **Skoky do vlastních řetězců** se procházejí. Nepodmíněný skok pro celou dvojici zón = pokračuje se v cílovém
+    řetězci a po `return` nebo jeho konci za skokem; pravidla v řetězci, kam vede skok vázaný na zónu, se k ní
+    vážou také (drop bez podmínek v řetězci „guest“ rozhodne jen pro hosty). Podmíněný skok je výjimka i s pravidly
+    uvnitř, která se dvojice týkají. Odpovědi, invalid a obecná pravidla se hledají i v řetězcích, kam vede skok pro
+    všechno. Smyčky skoků a hloubka nad 8 se zastaví. Pravidla vlastního řetězce mají `base` (forward / input).
+  - **connection-nat-state=dstnat** je podmínka (týká se jen přesměrovaných portů) – „povol dstnat z WAN“ je výjimka,
+    ne otevření celé zóny. Negace `!dstnat` u zahození zůstává rozhodující s poznámkou.
+  - **Stavy spojení**: pravidlo bez `new` (např. `established,invalid`) se nových spojení netýká; negace
+    (`!established,related`) se rozvine na ostatní stavy.
+  - **Seznamy rozhraní s include/exclude** se rozvinou na členy.
+  - **Zóna s linkou k internetu** se pozná i podle brány zadané jménem rozhraní (PPPoE, LTE, WireGuard); když
+    nejde poznat vůbec, bere se seznam pojmenovaný WAN.
+
 Další kroky podle maket 10 a 11 (zatím neuděláno): oznámení po událostech, úpravy firewallu (s plánem a automatickým
 vrácením, generátor je v `fwmatrix.py`), VPN server.
 

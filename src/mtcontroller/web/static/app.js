@@ -4550,7 +4550,7 @@ function renderSetFirewall() {
     }
     t.appendChild(tb); s.appendChild(t);
     const rt = fw.return_traffic || {};
-    s.appendChild(el("p", __("Číslo v závorce = výjimky, které se k té dvojici zón vážou místem: seznamem rozhraní, rozhraním, adresou nebo seznamem adres. Pravidlo s adresou se přiřadí zóně, do jejíž podsítě adresa patří; zóna bez adresy se pozná jen podle rozhraní."), "muted"));
+    s.appendChild(el("p", __("Číslo v závorce = výjimky, které se k té dvojici zón vážou místem: seznamem rozhraní, rozhraním, adresou nebo seznamem adres. Pravidlo s adresou se přiřadí zóně, do jejíž podsítě adresa patří; zóna bez adresy se pozná jen podle rozhraní. Skoky do vlastních řetězců se procházejí."), "muted"));
     const gen = [...((fw.general || {}).forward || []), ...((fw.general || {}).input || [])];
     if (gen.length) {
       const p = el("p", null, "muted"), b = el("button", __`Obecná pravidla (${gen.length})`, "ux-link fw-inl"); b.type = "button";
@@ -4578,7 +4578,7 @@ function renderSetFirewall() {
   }
   const act = (r) => el("span", r.action, ["accept", "fasttrack-connection"].includes(r.action) ? "dz-ok-t" : ["drop", "reject", "tarpit"].includes(r.action) ? "dz-bad-t" : "");
   setBlock(box, title, "rules", ["#", __("Řetězec"), __("Akce"), __("Ze zóny"), __("Do zóny"), __("Podmínky"), __("Komentář"), __("Zásahů")],
-    list.filter(fwStateOk).map((r) => fwRow(r, (x) => [x.index, x.chain, act(x), fwZones(x.src_zones), x.chain === "input" ? __("Brána") : fwZones(x.dst_zones), x.summary, x.comment || "–", FW_HITS(x.packets)])),
+    list.filter(fwStateOk).map((r) => fwRow(r, (x) => [x.index, x.chain, act(x), fwZones(x.src_zones), x.chain === "input" || x.base === "input" ? __("Brána") : fwZones(x.dst_zones), x.summary, x.comment || "–", FW_HITS(x.packets)])),
     setfw.sel ? [[__("Zobrazit všechna pravidla"), () => { setfw.sel = null; renderSetFirewall(); }]] : [],
     setfw.state !== "all" ? __("Žádné pravidlo neodpovídá filtru.") : __("Pro tuhle dvojici zón není žádné vlastní pravidlo – platí obecná pravidla a výchozí povolení."));
   if (fw.nat && fw.nat.length) setBlock(box, __`Překlad adres (NAT, ${fw.nat.length})`, "route", ["#", __("Řetězec"), __("Akce"), __("Podmínky"), __("Komentář"), __("Zásahů")],

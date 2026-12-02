@@ -111,3 +111,92 @@ def test_zone_by_address_list_and_interface():
     # bez inventury seznamů adres se pravidlo se seznamem bere jako možná výjimka všude (nic se neschová)
     b = firewall.analyze({k: v for k, v in inv.items() if k != "fw_addrlists"})
     assert 3 in b["matrix"]["LAN"]["WAN"]["exceptions"] and b["matrix"]["LAN"]["MNG"]["rule"] is None
+
+
+def _zones3(**over):
+    """Výchozí konfigurace + zóna GUEST (vlan30) + adresy podsítí."""
+    inv = dict(DEFCONF, if_lists=DEFCONF["if_lists"] + [{"name": "GUEST"}],
+               if_list_members=DEFCONF["if_list_members"] + [{"list": "GUEST", "interface": "vlan30"}],
+               addresses=[{"address": "192.168.88.1/24", "interface": "bridge"}, {"address": "192.168.30.1/24", "interface": "vlan30"},
+                          {"address": "81.2.3.4/29", "interface": "ether1"}],
+               routes_default=[{"gateway": "81.2.3.5", "immediate-gw": "81.2.3.5%ether1"}])
+    inv.update(over)
+    return inv
+
+
+def test_port_forward_accept_is_exception_not_open_zone():
+    # „povol přesměrované porty“ (connection-nat-state=dstnat) neotevírá celou zónu WAN → LAN
+    fw = DEFCONF["fw_filter"][:10] + [
+        {"chain": "forward", "action": "accept", "connection-nat-state": "dstnat", "in-interface-list": "WAN"},
+        {"chain": "forward", "action": "drop", "in-interface-list": "WAN"}]
+    a = firewall.analyze(dict(DEFCONF, fw_filter=fw))
+    c = a["matrix"]["WAN"]["LAN"]
+    assert c["decision"] == "block" and c["rule"] == 11 and c["exceptions"] == [10]
+    assert {r["index"]: r["kind"] for r in a["rules"]}[10] == "cond"
+
+
+def test_custom_chains_are_followed():
+    fw = DEFCONF["fw_filter"][:10] + [
+        {"chain": "forward", "action": "jump", "jump-target": "guest", "in-interface-list": "GUEST"},
+        {"chain": "forward", "action": "drop", "in-interface-list": "WAN", "connection-nat-state": "!dstnat"},
+        {"chain": "guest", "action": "accept", "out-interface-list": "WAN"},
+        {"chain": "guest", "action": "accept", "protocol": "udp", "dst-port": "53"},
+        {"chain": "guest", "action": "drop"}]
+    a = firewall.analyze(_zones3(fw_filter=fw))
+    m = a["matrix"]
+    assert m["GUEST"]["WAN"]["decision"] == "allow" and m["GUEST"]["WAN"]["rule"] == 12
+    # drop bez určení místa v řetězci guest platí jen pro hosty (skok je vázaný na GUEST)
+    assert m["GUEST"]["LAN"]["decision"] == "block" and m["GUEST"]["LAN"]["rule"] == 14 and m["GUEST"]["LAN"]["exceptions"] == [13]
+    assert m["LAN"]["GUEST"]["decision"] == "allow" and m["LAN"]["GUEST"]["rule"] is None
+    assert m["WAN"]["LAN"]["decision"] == "block" and m["WAN"]["LAN"]["rule"] == 11
+    assert 13 not in a["general"]["forward"]
+    r = {x["index"]: x for x in a["rules"]}
+    assert r[14]["src_zones"] is None and r[12]["dst_zones"] == ["WAN"] and r[10]["kind"] == "jump"
+
+
+def test_unconditional_jump_return_and_conditional_jump():
+    # celý forward ve vlastním řetězci: odpovědi, invalid i obecná pravidla se počítají odtud
+    fw = [{"chain": "forward", "action": "jump", "jump-target": "fw"},
+          {"chain": "forward", "action": "drop", "in-interface-list": "WAN"},
+          {"chain": "fw", "action": "accept", "connection-state": "established,related"},
+          {"chain": "fw", "action": "drop", "connection-state": "invalid"},
+          {"chain": "fw", "action": "accept", "protocol": "icmp"},
+          {"chain": "fw", "action": "return", "in-interface-list": "WAN"},
+          {"chain": "fw", "action": "jump", "jump-target": "smb", "protocol": "tcp", "dst-port": "445"},
+          {"chain": "fw", "action": "accept", "in-interface-list": "LAN"},
+          {"chain": "smb", "action": "drop", "out-interface-list": "WAN"}]
+    a = firewall.analyze(dict(DEFCONF, fw_filter=fw))
+    assert a["return_traffic"]["forward"] and a["drop_invalid"]["forward"] and a["general"]["forward"] == [4, 6]
+    m = a["matrix"]
+    # WAN: return z řetězce fw → zpět do forward, kde rozhodne drop 1
+    assert m["WAN"]["LAN"]["decision"] == "block" and m["WAN"]["LAN"]["rule"] == 1
+    # LAN → WAN: podmíněný skok do smb je výjimka i s pravidlem uvnitř; rozhodne accept 7
+    assert m["LAN"]["WAN"] == {"decision": "allow", "rule": 7, "exceptions": [6, 8], "note": None}
+    assert m["LAN"]["LAN"]["exceptions"] == [] and m["LAN"]["LAN"]["rule"] == 7
+    assert "Ve forward chybí" not in " ".join(a["notes"])
+    # smyčka skoků nezasekne rozbor
+    loop = [{"chain": "forward", "action": "jump", "jump-target": "a"}, {"chain": "a", "action": "jump", "jump-target": "b"},
+            {"chain": "b", "action": "jump", "jump-target": "a"}, {"chain": "forward", "action": "drop", "in-interface-list": "WAN"}]
+    assert firewall.analyze(dict(DEFCONF, fw_filter=loop))["matrix"]["WAN"]["LAN"]["rule"] == 3
+
+
+def test_states_list_composition_and_pppoe_wan():
+    fw = [{"chain": "forward", "action": "accept", "connection-state": "established,invalid"},     # nová spojení ne
+          {"chain": "forward", "action": "drop", "connection-state": "!established,related", "in-interface-list": "WAN"},
+          {"chain": "forward", "action": "drop", "in-interface-list": "INTERNAL", "out-interface-list": "INTERNAL"},
+          {"chain": "forward", "action": "accept", "src-address": "8.8.8.8"}]
+    inv = _zones3(fw_filter=fw, if_lists=DEFCONF["if_lists"] + [{"name": "GUEST"}, {"name": "INTERNAL", "include": "LAN,GUEST"}])
+    a = firewall.analyze(inv)
+    m = a["matrix"]
+    assert m["WAN"]["LAN"]["decision"] == "block" and m["WAN"]["LAN"]["rule"] == 1
+    assert m["GUEST"]["LAN"]["rule"] == 2 and m["LAN"]["GUEST"]["rule"] == 2 and m["LAN"]["WAN"]["rule"] is None
+    assert a["members"]["INTERNAL"] == ["bridge", "vlan30"]
+    assert {r["index"]: r["kind"] for r in a["rules"]}[0] == "skip"
+    # brána jako jméno rozhraní (PPPoE): adresa z internetu patří zóně WAN
+    pp = _zones3(fw_filter=[fw[3]], if_list_members=[{"list": "LAN", "interface": "bridge"}, {"list": "WAN", "interface": "pppoe-out1"},
+                                                     {"list": "GUEST", "interface": "vlan30"}],
+                 routes_default=[{"gateway": "pppoe-out1"}])
+    assert {x["index"]: x for x in firewall.analyze(pp)["rules"]}[0]["src_zones"] == ["WAN"]
+    # exclude ubere členy
+    ex = _zones3(if_lists=DEFCONF["if_lists"] + [{"name": "GUEST"}, {"name": "INTERNAL", "include": "LAN,GUEST", "exclude": "GUEST"}])
+    assert firewall.analyze(ex)["members"]["INTERNAL"] == ["bridge"]
