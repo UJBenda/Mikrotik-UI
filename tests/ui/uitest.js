@@ -168,23 +168,34 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (/setAttribute\(\s*["']style["']/.test(src) || /[{,]\s*style:\s*[`"']/.test(src) || /style\s*=\s*["'`][^"'`]*:/.test(src.replace(/\.style\.[a-zA-Z]+ = /g, ""))) errors.push("app.js nastavuje atribut style – v produkci ho zablokuje CSP");
       if (/\sstyle="/.test(require("fs").readFileSync(process.argv[3], "utf8"))) errors.push("index.html obsahuje atribut style – zablokuje ho CSP");
     }
-    // levá navigace: 8 sekcí lokality + celý tenant (lokality, uživatelé, systém), odznaky, přepínání
+    // levá navigace: 10 sekcí s popisky (Provoz, Firewall a Upozornění jsou vlastní sekce), odznaky, přepínání
     const navBtns = byId["nav-items"].children.filter((b) => b.tagName === "BUTTON");
-    if (navBtns.length !== 8 || navBtns[0].textContent !== "Přehled" || navBtns[0].title !== "Přehled lokality" || navBtns[1].textContent !== "Mapa") errors.push("navigace: sekce " + navBtns.map((b) => b.textContent));
-    // správa zákazníka je v nabídce v záhlaví (lokality, uživatelé, systém), zvonek nese počet k řešení, uživatel má vlastní nabídku
+    if (navBtns.map((b) => b.id).join(",") !== "nav-dash,nav-map,nav-devices,nav-ports,nav-links,nav-clients,nav-traffic,nav-firewall,nav-alerts,nav-settings") errors.push("navigace: pořadí " + navBtns.map((b) => b.id));
+    if (navBtns.length !== 10 || navBtns[0].textContent !== "Přehled" || navBtns[0].title !== "Přehled lokality" || navBtns[1].textContent !== "Mapa") errors.push("navigace: sekce " + navBtns.map((b) => b.textContent));
+    // správa zákazníka a controlleru je v Nastavení (boční menu se skupinami a hledáním); zvonek nese počet k řešení
     {
-      const items = byId["tmenu-list"].children.filter((b) => b.tagName === "BUTTON");
-      if (items.length !== 4 || !items[2].textContent.includes("Zálohy") || !items[0].textContent.includes("Lokality") || !items[0].textContent.includes("všechny lokality zákazníka")) errors.push("záhlaví: nabídka správy " + items.map((b) => b.textContent));
-      byId["tmenu-list"].hidden = true; byId["umenu-list"].hidden = true;  // falešný DOM nečte atribut hidden z HTML
-      await byId["tmenu-btn"].fire("click", { stopPropagation() {} });
-      if (byId["tmenu-list"].hidden) errors.push("záhlaví: nabídka se neotevřela");
+      byId["umenu-list"].hidden = true;  // falešný DOM nečte atribut hidden z HTML
       await byId["umenu-btn"].fire("click", { stopPropagation() {} });
-      if (!byId["tmenu-list"].hidden || byId["umenu-list"].hidden) errors.push("záhlaví: otevřená má být jen jedna nabídka");
+      if (byId["umenu-list"].hidden) errors.push("záhlaví: nabídka uživatele se neotevřela");
       if (byId["umenu"].hidden || !byId["umenu-btn"].textContent.includes("@") || !byId["who"].textContent.includes("Odhlásit") || !byId["who"].textContent.includes("Změnit heslo")) errors.push("záhlaví: nabídka uživatele " + byId["who"].textContent);
-      await byId["nav-users"].fire("click");
-      if (!byId["umenu-list"].hidden || byId["view-users"].hidden) errors.push("záhlaví: položka nabídky neotevřela sekci");
-      // Zálohy: vlastní sekce ve správě – plán, stupňovaná retence, cíl Dropbox s vložením kódu
-      await byId["nav-backups"].fire("click");
+      if (byId["tmenu-btn"] || byId["nav-users"] || byId["nav-system"]) errors.push("záhlaví: nabídka Správa už nemá existovat");
+      const SETIDS = ["set-h-site", "setov-btn", "net-btn", "wifi-btn", "inet-btn", "prof-btn", "set-h-watch", "setnt-btn", "setsec-btn", "poll-btn", "data-btn", "set-h-maint", "devbk-btn", "sys-btn",
+        "set-h-ctl", "setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "settime-btn", "setsnmp-btn", "setsys-btn"];
+      if (SETIDS.some((id) => !byId[id])) errors.push("nastavení: v bočním menu chybí " + SETIDS.filter((id) => !byId[id]));
+      // falešný DOM nezná texty z HTML – popisky pro zkoušku hledání doplníme ručně
+      const LABELS = { "setusers-btn": "Uživatelé a heslo", "devbk-btn": "Zálohy zařízení", "setcbk-btn": "Zálohy controlleru", "net-btn": "Sítě a DHCP" };
+      for (const [id, t] of Object.entries(LABELS)) byId[id].textContent = t;
+      await byId["setusers-btn"].fire("click");
+      if (byId["view-settings"].hidden || byId["view-users"].hidden || !byId["net-wrap"].hidden || byId["nav-settings"].className !== "navbtn active" || byId["setusers-btn"].className !== "active") errors.push("nastavení: uživatelé jako panel nastavení");
+      if (byId["setcbk-btn"].hidden || byId["setsys-btn"].hidden) errors.push("nastavení: položky provozovatele má superadmin vidět");
+      // hledání v menu: zůstanou jen odpovídající položky a nadpisy jejich skupin
+      byId["set-search"].value = "záloh"; await byId["set-search"].fire("input");
+      const vis = SETIDS.filter((id) => !byId[id].hidden).join("|");
+      if (vis !== "set-h-maint|devbk-btn|set-h-ctl|setcbk-btn") errors.push("nastavení: hledání v menu " + vis);
+      byId["set-search"].value = ""; await byId["set-search"].fire("input");
+      if (byId["setusers-btn"].hidden || byId["net-btn"].hidden) errors.push("nastavení: zrušení hledání");
+      // Zálohy controlleru: panel nastavení – plán, stupňovaná retence, cíl Dropbox s vložením kódu
+      await byId["setcbk-btn"].fire("click");
       for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
       if (byId["view-backups"].hidden || !byId["view-system"].hidden) errors.push("zálohy: sekce");
       if (byId["bk-keep"].value != 14 || byId["bk-monthly"].value != 12 || !byId["bk-ret-sum"].textContent.includes("nejvýš 26 záloh (14 posledních + 12 měsíčních)")) errors.push("zálohy: retence " + byId["bk-ret-sum"].textContent);
@@ -208,15 +219,22 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["nav-dash"].fire("click");
       if (byId["hdr-bell"].hidden) errors.push("záhlaví: zvonek");
     }
+    await byId["nav-dash"].fire("click");
     if (byId["view-dash"].hidden || !byId["view-activity"].hidden) errors.push("navigace: výchozí pohled");
-    await byId["nav-activity"].fire("click");
-    if (byId["view-activity"].hidden || !byId["view-dash"].hidden || byId["nav-activity"].className !== "navbtn active") errors.push("navigace: přepnutí na aktivitu");
+    // Provoz a Upozornění sdílejí blok stránky: každá sekce ukáže jen své záložky a svůj nadpis
+    await byId["nav-traffic"].fire("click");
+    if (byId["view-activity"].hidden || byId["act-title"].textContent !== "Provoz" || byId["flow-btn"].hidden || byId["avail-btn"].hidden || !byId["alerts-btn"].hidden || !byId["audit-btn"].hidden || byId["flow-wrap"].hidden || !byId["alerts-wrap"].hidden) errors.push("navigace: Provoz");
+    await byId["nav-alerts"].fire("click");
+    if (byId["act-title"].textContent !== "Upozornění" || !byId["flow-btn"].hidden || byId["alerts-btn"].hidden || byId["tl-btn"].hidden || !byId["flow-wrap"].hidden || byId["alerts-wrap"].hidden) errors.push("navigace: Upozornění");
+    if (byId["view-activity"].hidden || !byId["view-dash"].hidden || byId["nav-alerts"].className !== "navbtn active" || byId["nav-traffic"].className !== "navbtn") errors.push("navigace: přepnutí na upozornění");
     // 2 plány + 7 upozornění k řešení (ztlumené se nepočítá)
-    if (byId["nav-activity"].children[1].textContent !== "9") errors.push("navigace: odznak aktivity " + byId["nav-activity"].children[1].textContent);
-    // výchozí podzáložka aktivity je časová osa: graf, dny, řádky; hledání a přechod na alerty
+    if (byId["nav-alerts"].children[1].textContent !== "9") errors.push("navigace: odznak upozornění " + byId["nav-alerts"].children[1].textContent);
+    // výchozí záložka Upozornění jsou alerty; časová osa (historie): graf, dny, řádky; hledání a přechod na alerty
     const tlTick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
     await tlTick();
-    if (byId["tl-wrap"].hidden || !byId["alerts-wrap"].hidden) errors.push("aktivita: výchozí podzáložka");
+    if (byId["alerts-wrap"].hidden || !byId["tl-wrap"].hidden) errors.push("upozornění: výchozí záložka");
+    await byId["tl-btn"].fire("click"); await tlTick();
+    if (byId["tl-wrap"].hidden || !byId["alerts-wrap"].hidden) errors.push("upozornění: přepnutí na časovou osu");
     if (byId["tl-chart"].children.length !== 48) errors.push("časová osa: graf " + byId["tl-chart"].children.length);
     {
       const rows = byId["tl-list"].children.filter((x) => x.className.startsWith("tl-row"));
@@ -293,8 +311,8 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (byId["plans-wrap"].hidden || !byId["alerts-wrap"].hidden) errors.push("aktivita: přepnutí na změny");
     await byId["alerts-btn"].fire("click");
     if (byId["nav-site"].hidden) errors.push("navigace: výběr lokality u sekce lokality");
-    await byId["nav-tenant"].fire("click");
-    if (!byId["nav-site"].hidden || byId["view-tenant"].hidden) errors.push("navigace: celý tenant bez výběru lokality");
+    await byId["setsites-btn"].fire("click");
+    if (byId["view-settings"].hidden || byId["view-tenant"].hidden || byId["setsites-btn"].className !== "active") errors.push("navigace: lokality zákazníka jsou panel nastavení");
     await byId["nav-dash"].fire("click");
     if (byId["system-card"].hidden || byId["system-steps"].children.length !== 3) errors.push("stav systému");
     if (byId["users-card"].hidden || byId["users"].children.length !== 2) errors.push("uživatelé: čekány 2 řádky");
@@ -812,7 +830,8 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     }
     {
       // nastavení → firewall: zóny, matice a pravidla brány; klik na buňku vyfiltruje pravidla
-      await byId["setfw-btn"].fire("click"); await tlTick(); await tlTick(); await tlTick();
+      await byId["nav-firewall"].fire("click"); await tlTick(); await tlTick(); await tlTick();
+      if (byId["view-firewall"].hidden || !byId["view-settings"].hidden || byId["setfw-btn"]) errors.push("firewall: má být vlastní sekce mimo nastavení");
       const fb = byId["setfw-body"], all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const cells = all(fb, (n) => n.tagName === "BUTTON" && n.className.startsWith("fwz-c"));
       if (byId["setfw-wrap"].hidden || !fb.textContent.includes("Matice zón") || !fb.textContent.includes("Všechna pravidla (") || cells.length < 4) errors.push("nastavení: firewall " + cells.length + " " + fb.textContent.slice(0, 200));

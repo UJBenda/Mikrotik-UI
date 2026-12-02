@@ -1348,7 +1348,7 @@ const alertMuted = (a) => !!a.muted_until && new Date(a.muted_until).getTime() >
 
 // --- incidenty: výpadky sloučené podle topologie (příčina + následky) -------------------------
 let incidentsCache = [];
-const incUi = { single: false, done: false, conf: false };
+const incUi = { single: false, done: false };
 const INC_CAUSE = { link_down: __("spoj je dole"), no_response: __("zařízení neodpovídá"), gateway: __("brána nebo internet"), unknown: __("příčina se upřesňuje") };
 const incOpen = () => incidentsCache.filter((i) => !i.resolved_at);
 // upozornění, která jsou vidět v otevřeném incidentu, se v tabulce pod ním neopakují
@@ -1420,8 +1420,8 @@ function renderIncidents() {
 // nastavení slučování pro vybranou lokalitu
 async function loadIncidentConf() {
   const box = $("inc-conf"), site = siteId();
-  box.hidden = !incUi.conf || !site; box.textContent = "";
-  if (box.hidden) return;
+  $("incset-card").hidden = !site; $("maintset-card").hidden = !site || !canOperate(); box.textContent = "";
+  if (!site) return;
   let d;
   try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/incident-conf`); } catch (e) { box.appendChild(el("p", e.message, "muted")); return; }
   if (site !== siteId()) return;
@@ -1451,13 +1451,13 @@ async function loadIncidentConf() {
   }, "secondary"));
   box.appendChild(acts);
 }
-$("inc-conf-btn").addEventListener("click", () => { incUi.conf = !incUi.conf; loadIncidentConf(); });
+$("inc-conf-btn").addEventListener("click", () => openSub("settings", "setnt"));
+$("setnt-maint").addEventListener("click", () => { $("maint-dlg").hidden = false; renderMaintList(); });
 
 async function loadAlerts() {
   [alertsCache, incidentsCache] = await Promise.all([api("GET", `/tenants/${tenantId}/alerts`),
     api("GET", `/tenants/${tenantId}/incidents?all=1`).catch(() => [])]);
   renderIncidents();
-  if (incUi.conf) loadIncidentConf();
   renderAlerts();
   loadMaint();
   if (ovDrill) renderOverview();
@@ -2391,7 +2391,7 @@ $("nt-save").addEventListener("click", async () => {
   } catch (e) { msg(e.message, true); return; }
   loadNotifyTargets();
 });
-$("alerts-notify").addEventListener("click", () => { showView("system", true); const c = $("notify-card"); if (c.scrollIntoView) c.scrollIntoView(); });
+$("alerts-notify").addEventListener("click", () => openSub("settings", "setnt"));
 
 async function loadSystem() {
   let s;
@@ -2865,9 +2865,15 @@ function savePrefs() { try { localStorage.setItem("mtc-view", JSON.stringify(pre
 // lokalita: pět sekcí jako v UniFi; dole celý tenant (lokality, uživatelé, systém)
 // [klíč, popisek v ikonové liště, celý název (tooltip)]
 const VIEWS = [["dash", __("Přehled"), __("Přehled lokality")], ["map", __("Mapa"), __("Mapa lokality")], ["devices", __("Zařízení")], ["ports", __("Porty")], ["links", __("Spoje"), __("Bezdrátové spoje")], ["clients", __("Klienti")],
-  ["settings", __("Nastavení"), __("Nastavení lokality")], ["activity", __("Aktivita"), __("Aktivita a audit")],
-  ["tenant", __("Lokality"), __("Všechny lokality")], ["users", __("Uživatelé")], ["backups", __("Zálohy")], ["system", __("Systém")]];
-const SITE_VIEWS = ["dash", "map", "devices", "ports", "links", "clients", "settings", "activity"];
+  ["traffic", __("Provoz"), __("Provoz a dostupnost")], ["firewall", __("Firewall")],
+  ["alerts", __("Upozornění"), __("Upozornění, změny a audit")], ["settings", __("Nastavení")]];
+const SITE_VIEWS = ["dash", "map", "devices", "ports", "links", "clients", "traffic", "firewall", "alerts", "settings"];
+// Provoz a Upozornění sdílejí jeden blok stránky (dřívější Aktivita), každá sekce z něj ukazuje své záložky
+const VIEW_DOM = { traffic: "activity", alerts: "activity" };
+const VIEW_TITLE = { traffic: __("Provoz"), alerts: __("Upozornění") };
+// dřívější sekce (uložené volby, odkazy v kódu): kam dnes vedou – [sekce, záložka]
+const VIEW_OLD = { tenant: ["settings", "sites"], users: ["settings", "users"], backups: ["settings", "cbk"], system: ["settings", "sysst"] };
+const ACT_OLD = { flow: "traffic", avail: "traffic" };       // záložky bývalé Aktivity, ostatní patří do Upozornění
 const navBadges = {};
 
 // ikony navigace (16 px, obrys)
@@ -2875,7 +2881,9 @@ const NAV_ICON = {
   dash: "M2 9l6-6 6 6M4 8v5h8V8", map: "M8 2.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM3.3 10.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM12.7 10.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM8 5.4v2.8M8 8.2 3.9 10.8M8 8.2l4.1 2.6", devices: "M2 4h12v5H2zM2 11h12M5 6.5h.01M8 6.5h.01", clients: "M3 3h10v7H3zM1.5 13h13",
   ports: "M2 4h12v8H2zM5 7v3M8 7v3M11 7v3",
   links: "M1.8 6.6a9 9 0 0 1 12.4 0M4.2 9.1a5.6 5.6 0 0 1 7.6 0M6.5 11.5a2.3 2.3 0 0 1 3 0M8 13.6h.01",
-  settings: "M3 4h10M3 8h10M3 12h10M6 2.5v3M10 6.5v3M5 10.5v3", activity: "M1.5 8h3l2-5 3 10 2-5h3",
+  settings: "M3 4h10M3 8h10M3 12h10M6 2.5v3M10 6.5v3M5 10.5v3", activity: "M1.5 8h3l2-5 3 10 2-5h3", traffic: "M1.5 8h3l2-5 3 10 2-5h3",
+  firewall: "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
+  alerts: "M4 11V7.5a4 4 0 0 1 8 0V11l1.2 1.6H2.8zM6.6 14h2.8",
   tenant: "M2 14V4l5-2v12M7 6l7 2v6M1 14h14", users: "M8 8a3 3 0 100-6 3 3 0 000 6zM2.5 14c.6-3 2.7-4.5 5.5-4.5s4.9 1.5 5.5 4.5",
   system: "M3 3h10v4H3zM3 9h10v4H3zM5.5 5h.01M5.5 11h.01",
   backups: "M4.5 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.7-.6 3.2 3.2 0 0 1-.3 6.6zM8 11V7.5M6.3 9 8 7.3 9.7 9",
@@ -2888,29 +2896,27 @@ function navIcon(key) {
   return svg;
 }
 
-// položky správy zákazníka (lokality, uživatelé, systém) nejsou v levém pruhu, ale v nabídce „Správa“ v záhlaví
-const TENANT_MENU = { tenant: __("všechny lokality zákazníka"), users: __("účty, role, dvoufázové přihlášení"),
-  backups: __("plán, retence, kopie do cloudu"), system: __("certifikáty, čas a DNS") };
 function buildNav() {
   const nav = $("nav-items"); nav.textContent = "";
-  const menu = $("tmenu-list"); while (menu.children.length > 1) menu.removeChild(menu.children[menu.children.length - 1]);
   for (const [key, label, full] of VIEWS) {
-    if ((key === "system" || key === "backups") && !(me && me.superadmin)) continue;
-    const inMenu = key in TENANT_MENU;
-    const b = el("button", null, "navbtn"); b.type = "button"; b.id = "nav-" + key; b.title = inMenu ? "" : full || label;
+    if (key === "alerts") nav.appendChild(el("div", null, "nav-sep"));
+    const b = el("button", null, "navbtn"); b.type = "button"; b.id = "nav-" + key; b.title = full || label;
     const lab = el("span", null, "nlabel");
     lab.append(navIcon(key), document.createTextNode(label));
     b.appendChild(lab);
-    if (inMenu) b.appendChild(el("small", TENANT_MENU[key]));
     const badge = el("span", "", "nbadge"); badge.hidden = true;
     b.appendChild(badge); navBadges[key] = badge;
     b.addEventListener("click", () => { hmenuClose(); if ($("app").hidden) { show("app"); loadDevices(); } showView(key, true); });
-    (inMenu ? menu : nav).appendChild(b);
+    nav.appendChild(b);
   }
+  setMenuRoles();
 }
+// položky nastavení jen pro provozovatele (zálohy controlleru, certifikát, čas, šablony, stav systému)
+const SET_SUPER = ["setcbk-btn", "settls-btn", "settime-btn", "setsnmp-btn", "setsys-btn"];
+function setMenuRoles() { for (const id of SET_SUPER) $(id).hidden = !(me && me.superadmin); }
 
 // rozbalovací nabídky v záhlaví (správa zákazníka, uživatel): jedna otevřená, zavře klik mimo nebo Esc
-const HMENUS = [["tmenu-btn", "tmenu-list"], ["umenu-btn", "umenu-list"]];
+const HMENUS = [["umenu-btn", "umenu-list"]];
 function hmenuClose() { for (const [b, l] of HMENUS) { $(l).hidden = true; $(b).setAttribute("aria-expanded", "false"); } }
 for (const [b, l] of HMENUS) $(b).addEventListener("click", (e) => {
   e.stopPropagation(); const open = $(l).hidden; hmenuClose();
@@ -2940,39 +2946,86 @@ const SUBTABS = {
   activity: [["tl", "tl-btn", "tl-wrap", () => loadTimeline()], ["avail", "avail-btn", "avail-wrap", () => loadAvail()], ["flow", "flow-btn", "flow-wrap", () => loadFlow()], ["alerts", "alerts-btn", "alerts-wrap", () => loadAlerts()], ["plans", "plans-btn", "plans-wrap", () => loadPlans()],
              ["audit", "audit-btn", "audit-wrap", () => loadAudit()]],
 };
+// přeskupení: Aktivita se dělí na Provoz a Upozornění, Firewall je vlastní sekce, správa controlleru je v Nastavení
+{
+  const act = SUBTABS.activity; delete SUBTABS.activity;
+  const pick = (keys) => keys.map((k) => act.find((t) => t[0] === k));
+  SUBTABS.traffic = pick(["flow", "avail"]);
+  SUBTABS.alerts = pick(["alerts", "tl", "plans", "audit"]);
+  SUBTABS.firewall = [["fw", null, null, () => loadSetFirewall()]];
+  SUBTABS.settings = SUBTABS.settings.filter((t) => t[0] !== "fw").concat([
+    ["setnt", "setnt-btn", "setnt-wrap", () => { loadNotifyTargets(); loadIncidentConf(); }],
+    ["users", "setusers-btn", "view-users", () => loadUsers()],
+    ["sites", "setsites-btn", "view-tenant", () => {}],
+    ["cbk", "setcbk-btn", "view-backups", () => loadBackups()],
+    ["tls", "settls-btn", "tlsset-wrap", () => loadTls()],
+    ["timedns", "settime-btn", "timedns-wrap", () => loadNetsvc()],
+    ["snmpt", "setsnmp-btn", "snmpt-wrap", () => loadSnmpTpl()],
+    ["sysst", "setsys-btn", "view-system", () => loadSystem()]]);
+}
+// záložky nastavení, které nepotřebují vybranou lokalitu (správa controlleru a zákazníka)
+const SUB_GLOBAL = new Set(["setnt", "users", "sites", "cbk", "tls", "timedns", "snmpt", "sysst"]);
+const subAllowed = (t) => !SET_SUPER.includes(t[1]) || !!(me && me.superadmin);
 function subOf(view) {
   const tabs = SUBTABS[view]; if (!tabs) return null;
   const want = (prefs.sub || {})[view];
-  return tabs.find((t) => t[0] === want) || tabs[0];
+  return tabs.find((t) => t[0] === want && subAllowed(t)) || tabs[0];
 }
 function activateSub(view, key) {
   prefs.sub = { ...(prefs.sub || {}), [view]: key }; savePrefs();
+  // sekce nad společným blokem: záložky a panely druhé sekce schovat
+  for (const [other, tabs] of Object.entries(SUBTABS)) {
+    if (other === view || !VIEW_DOM[view] || VIEW_DOM[other] !== VIEW_DOM[view]) continue;
+    for (const [, btn, pane] of tabs) { if (pane) $(pane).hidden = true; if (btn) $(btn).hidden = true; }
+  }
   for (const [k, btn, pane] of SUBTABS[view]) {
     if (pane) $(pane).hidden = k !== key;
-    if (btn) $(btn).className = k === key ? "active" : "";
+    if (btn) { $(btn).className = k === key ? "active" : ""; if (VIEW_DOM[view]) $(btn).hidden = false; }
   }
 }
+function subLoad(view, t) { if (t && tenantId && (siteId() || !SITE_VIEWS.includes(view) || SUB_GLOBAL.has(t[0]))) t[3](); }
 function openSub(view, key) {
+  if (view === "activity") view = ACT_OLD[key] || "alerts";
+  if (VIEW_OLD[view]) [view, key] = VIEW_OLD[view];
+  if (view === "settings" && key === "fw") { showView("firewall", true); return; }
   if (prefs.view !== view) showView(view);
-  activateSub(view, key);
-  const t = SUBTABS[view].find((x) => x[0] === key);
-  if (t && tenantId && (siteId() || !SITE_VIEWS.includes(view))) t[3]();
+  const t = SUBTABS[view].find((x) => x[0] === key && subAllowed(x)) || SUBTABS[view][0];
+  activateSub(view, t[0]);
+  subLoad(view, t);
 }
 for (const [view, tabs] of Object.entries(SUBTABS)) for (const [k, btn] of tabs) if (btn) $(btn).addEventListener("click", () => openSub(view, k));
 
 function showView(key, load) {
-  if (!VIEWS.some(([k]) => k === key) || ((key === "system" || key === "backups") && !(me && me.superadmin))) key = "dash";
+  if (key === "activity") key = "alerts";
+  if (VIEW_OLD[key]) { openSub(VIEW_OLD[key][0], VIEW_OLD[key][1]); return; }
+  if (!VIEWS.some(([k]) => k === key)) key = "dash";
   prefs.view = key; savePrefs();
+  const dom = "view-" + (VIEW_DOM[key] || key), seen = new Set();
   for (const [k] of VIEWS) {
-    const v = $("view-" + k); if (v) v.hidden = k !== key;
+    const id = "view-" + (VIEW_DOM[k] || k);
+    if (!seen.has(id)) { seen.add(id); const v = $(id); if (v) v.hidden = id !== dom; }
     const b = $("nav-" + k); if (b) b.className = "navbtn" + (k === key ? " active" : "");
   }
+  if (VIEW_TITLE[key]) $("act-title").textContent = VIEW_TITLE[key];
   $("nav-site").hidden = !SITE_VIEWS.includes(key);
   const t = subOf(key);
-  if (t) { activateSub(key, t[0]); if (load && tenantId && siteId()) t[3](); }
+  if (t) { activateSub(key, t[0]); if (load) subLoad(key, t); }
   if (key === "dash") renderOverview();
-  if (key === "backups" && load) loadBackups();
 }
+// hledání v bočním menu nastavení: nechá jen položky, které dotaz obsahují, a nadpisy skupin, které mají co ukázat
+const SET_GROUPS = [["set-h-site", ["setov-btn", "net-btn", "wifi-btn", "inet-btn", "prof-btn"]], ["set-h-watch", ["setnt-btn", "setsec-btn", "poll-btn", "data-btn"]],
+  ["set-h-maint", ["devbk-btn", "sys-btn"]], ["set-h-ctl", ["setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "settime-btn", "setsnmp-btn", "setsys-btn"]]];
+$("set-search").addEventListener("input", () => {
+  const q = gsNorm($("set-search").value.trim());
+  for (const [head, ids] of SET_GROUPS) {
+    let any = false;
+    for (const id of ids) {
+      const n = $(id), ok = (!q || gsNorm(n.textContent).includes(q)) && !(SET_SUPER.includes(id) && !(me && me.superadmin));
+      n.hidden = !ok; any = any || ok;
+    }
+    $(head).hidden = !any;
+  }
+});
 
 // --- Přehled lokality: souhrn brány a linky, provoz s odezvou a ztrátovostí, nej AP a klienti, co je pod dohledem ---
 const dash = { hours: 24, data: null, traffic: null, wan: null, layers: { traffic: true, rtt: true, loss: true } };
@@ -3174,9 +3227,13 @@ const SET_ICON = {
   "setfw-btn": "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
   "setsec-btn": "M8 1.8 13 3.6v4c0 3-2.1 5.3-5 6.6-2.9-1.3-5-3.6-5-6.6v-4zM5.8 8l1.6 1.6 2.9-3.2",
 };
+Object.assign(SET_ICON, { "setnt-btn": NAV_ICON.alerts, "sys-btn": "M8 2.5v7M5.2 6.8 8 9.6l2.8-2.8M3 12.5h10", "setusers-btn": NAV_ICON.users, "setsites-btn": NAV_ICON.tenant,
+  "setcbk-btn": NAV_ICON.backups, "settls-btn": "M4 7.5V5.5a4 4 0 0 1 8 0v2M3 7.5h10v6H3z", "settime-btn": "M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 0 0 8 2.2zM8 4.8V8l2.2 1.4",
+  "setsnmp-btn": NAV_ICON.ports, "setsys-btn": NAV_ICON.system });
 for (const [id, d] of Object.entries(SET_ICON)) {
-  const b = $(id), label = b.textContent, NS = "http://www.w3.org/2000/svg";
-  if (typeof document.createElementNS !== "function") continue;
+  const b = $(id), NS = "http://www.w3.org/2000/svg";
+  if (!b || typeof document.createElementNS !== "function") continue;
+  const label = b.textContent;
   const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("aria-hidden", "true");
   const p = document.createElementNS(NS, "path"); p.setAttribute("d", d); svg.appendChild(p);
   b.textContent = ""; b.append(svg, document.createTextNode(label));
@@ -4367,7 +4424,7 @@ const GS_PLACES = [
   [__("Topologie"), __("Mapa"), "topologie strom spoje topology links", "map", "topo"],
   ["STP", __("Mapa"), "stp rstp root smycka loop", "map", "stp"],
   [__("Přehled nastavení: Wi-Fi, sítě a internet na jedné stránce"), __("Nastavení"), "nastaveni prehled wifi site dhcp internet settings overview", "settings", "ov"],
-  [__("Firewall: zóny, matice a pravidla brány"), __("Nastavení"), "firewall zony matice pravidla nat filter zone policy", "settings", "fw"],
+  [__("Firewall: zóny, matice a pravidla brány"), __("Firewall"), "firewall zony matice pravidla nat filter zone policy", "firewall", null],
   [__("Internet: linky, dostupnost, porty brány"), __("Nastavení"), "internet wan linka zaloha poskytovatel isp brana porty", "settings", "inet"],
   [__("Přehled: internet, odezva, nejvytíženější AP a klienti"), __("Přehled"), "prehled internet wan odezva ztratovost dostupnost linka dashboard", "dash", null],
   [__("Seznam zařízení"), __("Zařízení"), "zarizeni adopce pridat switch ap devices adopt", "devices", "list"],
@@ -4383,15 +4440,18 @@ const GS_PLACES = [
   [__("Profily portů"), __("Nastavení"), "profily portu trunk access port profiles", "settings", "prof"],
   [__("Aktualizace RouterOS a firmware"), __("Nastavení"), "aktualizace upgrade update routerboot firmware automaticke", "settings", "sys"],
   [__("Přidat zařízení, výchozí konfigurace, NTP"), __("Nastavení"), "adopce pridat netinstall vychozi konfigurace ntp cas adopt defaults time", "settings", "sys"],
-  [__("Časová osa"), __("Aktivita"), "casova osa timeline udalosti historie co se stalo vypadek events", "activity", "tl"],
-  [__("Dostupnost zařízení"), __("Aktivita"), "dostupnost uptime vypadky sla availability outages", "activity", "avail"],
-  [__("Alerty"), __("Aktivita"), "alerty upozorneni problemy alerts servisni okno maintenance", "activity", "alerts"],
-  [__("Změny (plány ke schválení)"), __("Aktivita"), "zmeny plany schvaleni prevzeti changes plans approve", "activity", "plans"],
-  [__("Audit"), __("Aktivita"), "audit log kdo co historie", "activity", "audit"],
+  [__("Časová osa"), __("Upozornění"), "casova osa timeline udalosti historie co se stalo vypadek events", "activity", "tl"],
+  [__("Dostupnost zařízení"), __("Provoz"), "dostupnost uptime vypadky sla availability outages", "activity", "avail"],
+  [__("Alerty"), __("Upozornění"), "alerty upozorneni problemy alerts servisni okno maintenance", "activity", "alerts"],
+  [__("Změny (plány ke schválení)"), __("Upozornění"), "zmeny plany schvaleni prevzeti changes plans approve", "activity", "plans"],
+  [__("Audit"), __("Upozornění"), "audit log kdo co historie", "activity", "audit"],
   [__("Všechny lokality"), __("Lokality"), "lokality sites tenant", "tenant", null],
   [__("Uživatelé a přístupy"), __("Uživatelé"), "uzivatele hesla mfa role users", "users", null],
-  [__("Systém (certifikáty, čas a DNS)"), __("Systém"), "system certifikat dns ntp smtp", "system", null],
-  [__("Notifikace: Telegram, Slack, e-mail, Nextcloud Talk, webhook"), __("Systém"), "notifikace upozorneni telegram slack email mail talk webhook kam posilat cile notify", "system", null],
+  [__("Certifikát HTTPS"), __("Nastavení"), "system certifikat https tls lets encrypt ca", "settings", "tls"],
+  [__("Čas a DNS pro řízená zařízení"), __("Nastavení"), "system cas dns ntp", "settings", "timedns"],
+  [__("Stav systému a workeru"), __("Nastavení"), "system stav worker verze databaze", "settings", "sysst"],
+  [__("Šablony SNMP"), __("Nastavení"), "snmp sablony oid cizi zarizeni", "settings", "snmpt"],
+  [__("Notifikace: Telegram, Slack, e-mail, Nextcloud Talk, webhook"), __("Nastavení"), "notifikace upozorneni telegram slack email mail talk webhook kam posilat cile notify slucovani incidenty servisni okno", "settings", "setnt"],
   [__("Zálohy controlleru: plán, retence, Nextcloud, Google Drive, Dropbox"), __("Zálohy"), "zaloha zalohy backup retence rotace plan cloud nextcloud dropbox google drive onedrive obnova", "backups", null],
 ];
 const gsNorm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -4412,7 +4472,7 @@ function gsSearch(qs) {
     out.push({ label: __("Brána: internet (WAN), DHCP, firewall"), where: (gw.identity || gw.serial) + " → " + __("Řízení"),
                go: async () => { await openDetail(gw.id); openDetailTab("manage"); } });
   for (const [label, where, kw, view, sub] of GS_PLACES) {
-    if (view === "system" && !(me && me.superadmin)) continue;
+    if (["tls", "timedns", "sysst", "snmpt", "cbk"].includes(sub) && !(me && me.superadmin)) continue;
     if (hit(gsNorm(label + " " + where) + " " + kw))
       out.push({ label, where, go: () => { if ($("app").hidden) show("app"); if (sub) openSub(view, sub); else showView(view, true); } });
   }
@@ -4630,10 +4690,10 @@ async function loadAvail() {
 }
 
 let plansOpen = 0, alertsOpen = [0, 0];
-function activityBadge() { setBadge("activity", plansOpen + alertsOpen[0], alertsOpen[1] ? "bad" : "warn"); }
+function activityBadge() { setBadge("alerts", plansOpen + alertsOpen[0], alertsOpen[1] ? "bad" : "warn"); }
 
 function setBadge(key, n, cls) {
-  if (key === "activity") { const hb = $("hdr-bell-n"); hb.textContent = n ? String(n) : ""; hb.hidden = !n; hb.className = "hbell-n" + (cls ? " nb-" + cls : ""); }
+  if (key === "alerts") { const hb = $("hdr-bell-n"); hb.textContent = n ? String(n) : ""; hb.hidden = !n; hb.className = "hbell-n" + (cls ? " nb-" + cls : ""); }
   const b = navBadges[key]; if (!b) return;
   b.textContent = n ? String(n) : ""; b.hidden = !n; b.className = "nbadge" + (cls ? " nb-" + cls : "");
 }

@@ -2271,3 +2271,30 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 
 .nt-tenants { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; } .nt-tenants legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
 .nt-tenants > div { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+
+/* levý pruh s popisky (maketa 24): ikona + název; na úzké obrazovce zpět jen ikony */
+:root { --rail: 184px; }
+.nav { padding: 10px 8px; }
+.navbtn { width: 100%; height: 36px; padding: 0 10px; margin: 0; flex-direction: row; justify-content: flex-start; gap: 8px; }
+.navbtn .nlabel { flex-direction: row; justify-content: flex-start; gap: 10px; font-size: 13.5px; font-weight: 500; text-align: left; }
+.navbtn.active .nlabel { font-weight: 600; }
+.navbtn .nlabel svg { width: 18px; height: 18px; }
+.navbtn .nbadge { position: static; margin-left: auto; }
+.nav-items { display: flex; flex-direction: column; gap: 2px; }
+.nav-sep { margin: 6px 4px; border-top: 1px solid var(--line); }
+@media (max-width: 1100px) {
+  :root { --rail: 52px; }
+  .navbtn { width: 36px; padding: 0; margin: 0 auto; justify-content: center; }
+  .navbtn .nlabel { font-size: 0; gap: 0; }
+  .navbtn .nlabel svg { width: 20px; height: 20px; }
+  .navbtn .nbadge { position: absolute; top: -3px; right: -5px; margin: 0; }
+}
+/* nastavení na jednom místě: hledání a skupiny v bočním menu, panely správy bez vlastního rámu */
+.card.set { grid-template-columns: 262px minmax(0, 1fr); }
+.set-menu { box-sizing: border-box; max-height: calc(100vh - 49px); overflow-y: auto; }
+@media (max-width: 900px) { .card.set { grid-template-columns: 1fr; } .set-menu { max-height: none; } .set-menu .set-h { width: 100%; } .set-menu button { width: auto; } }
+.set-menu input[type="search"] { height: 30px; margin-bottom: 6px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font: inherit; font-size: 13px; }
+.set-menu .set-h { margin-top: 10px; text-transform: uppercase; letter-spacing: .04em; }
+.set-menu button { flex: none; width: 100%; text-align: left; }
+.set-body > .pane > .card { border: 0; padding: 0 0 18px; margin: 0 0 18px; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; }
+.set-body > .pane > .card:last-child { border-bottom: 0; }

@@ -2335,6 +2335,23 @@ U Telegramu a Slacku je tajemství součástí adresy: chyba odeslání se proto
 služby (`_secret_post`), adresa se do logu nedostane. Controller se na tyto služby připojuje jen tehdy, když
 provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
 
+## Uspořádání rozhraní (makety 24–28)
+
+- **Levý pruh s popisky** (ikona + název, pod 1100 px jen ikony): Přehled, Mapa, Zařízení, Porty, Spoje, Klienti,
+  Provoz, Firewall | Upozornění, Nastavení. Nabídka „Správa“ v záhlaví zanikla.
+- **Provoz** a **Upozornění** vznikly rozdělením Aktivity. Sdílejí jeden blok stránky (`view-activity`), každá
+  sekce ukazuje své záložky: Provoz = Provoz + Dostupnost, Upozornění = Alerty + Časová osa + Změny + Audit
+  (`VIEW_DOM`, `SUBTABS.traffic` / `SUBTABS.alerts`).
+- **Firewall** je vlastní sekce (`view-firewall`); zatím zóny, matice a pravidla ke čtení. Úpravy (výjimky mezi
+  zónami, přesměrování portů, blokování, kontrola) jsou v plánu níže.
+- **Nastavení na jednom místě**: boční menu se skupinami Lokalita / Dohled / Údržba / Controller a hledáním.
+  Dřívější sekce Lokality, Uživatelé, Zálohy a karty Systému jsou panely nastavení; položky provozovatele vidí
+  jen superadmin (`SET_SUPER`). „Upozornění a notifikace“ spojuje cíle notifikací, slučování incidentů
+  a servisní okna. Panely bez vazby na lokalitu se načtou i bez vybrané lokality (`SUB_GLOBAL`).
+- **Staré odkazy fungují dál**: `showView("users")`, `openSub("activity", "flow")`, `openSub("settings", "fw")`
+  a uložené volby se převedou na nové místo (`VIEW_OLD`, `ACT_OLD`).
+- Zatím ne: sloučení Portů a Spojů pod Zařízení a jeden seznam ostatních zařízení (maketa 24) – čeká na rozhodnutí.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.
@@ -2342,8 +2359,10 @@ Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ov
 1. **Délka klíče vlastní CA a certifikátů** – dnes RSA 2048 (kvůli `fetch` a SSTP na RouterOS, který jiné než
    RSA šifry nenabízí); doplnit volbu 3072/4096 bitů. **Nejdřív ověřit na skutečném MikroTiku**, že delší klíč
    zvládne `fetch` i SSTP. Data v databázi se to netýká (AES-256-GCM, `SecretBox`).
-2. **Hromadné převzetí ze seznamu** – CSV nebo rozsah adres s přihlašovacími údaji; controller zařízení najde
-   a nahraje jim skript pro check-in. Import přímo z databáze The Dude jen jako pozdější nadstavba.
+2. **Firewall** (makety 26–28), postupně: přehled a kontrola (nálezy, pravidla bez provozu, zkouška „prošlo by
+   to?“) → úprava pravidel mezi zónami s výjimkami → přesměrování portů s kontrolou rizika → blokování
+   a dočasné výjimky. Úpravy jen na bráně řízené controllerem, vždy s náhledem příkazů a samočinným návratem;
+   **zkoušet jen na testovacím MikroTiku**. Hromadné převzetí zařízení a import z The Dude se nedělá.
 3. **Náhled změny před použitím** (maketa 17) – porovnání, co se změní, ruční úprava příkazu jen pro vybrané
    role, „Vrátit tuto změnu“.
    - **Kontrola příkazů proti slovníku konzole**: ručně upravený příkaz se před odesláním ověří proti seznamu

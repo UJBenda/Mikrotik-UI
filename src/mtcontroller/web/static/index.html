@@ -13,10 +13,6 @@
   <label class="lang-pick" title="Jazyk rozhraní"><span class="sr-only">Jazyk</span><select id="lang-sel" aria-label="Jazyk"></select></label>
   <div id="hdr-tenant" class="hdr-tenant" hidden>
     <label class="hpill"><span>Zákazník</span><select id="tenant"></select></label>
-    <div class="hmenu" id="tmenu">
-      <button id="tmenu-btn" type="button" class="hbtn" aria-haspopup="true" aria-expanded="false" title="Lokality, uživatelé a systém">Správa</button>
-      <div id="tmenu-list" class="hmenu-list" hidden><div class="hmenu-h">Správa zákazníka</div></div>
-    </div>
     <label id="nav-site" class="nav-site hpill"><span>Lokalita</span><select id="site-sel"></select></label>
   </div>
   <div id="gs" class="gs" hidden>
@@ -340,29 +336,44 @@
         </div>
       </div>
 
+      <div id="view-firewall" class="view" hidden>
+        <div class="card">
+          <div class="site-head"><h2>Firewall</h2></div>
+          <div id="setfw-wrap" class="pane"><div id="setfw-body" class="so-body"></div></div>
+        </div>
+      </div>
+
       <div id="view-settings" class="view" hidden>
         <div class="card set">
-          <nav id="set-tabs" class="set-menu" aria-label="Nastavení lokality">
-            <h2 class="sr-only">Nastavení lokality</h2>
+          <nav id="set-tabs" class="set-menu" aria-label="Nastavení">
+            <h2 class="sr-only">Nastavení</h2>
+            <input id="set-search" type="search" placeholder="Hledat v nastavení…" aria-label="Hledat v nastavení">
+            <div class="set-h" id="set-h-site">Lokalita</div>
             <button id="setov-btn" type="button">Přehled</button>
-            <hr>
+            <button id="net-btn" type="button">Sítě a DHCP</button>
             <button id="wifi-btn" type="button">Wi-Fi</button>
-            <button id="net-btn" type="button">Sítě</button>
             <button id="inet-btn" type="button">Internet</button>
             <button id="prof-btn" type="button">Profily portů</button>
-            <button id="setfw-btn" type="button">Firewall</button>
-            <button id="setsec-btn" type="button">Zabezpečení</button>
-            <hr>
-            <div class="set-h">Systém</div>
-            <button id="devbk-btn" type="button">Zálohy zařízení</button>
+            <div class="set-h" id="set-h-watch">Dohled</div>
+            <button id="setnt-btn" type="button">Upozornění a notifikace</button>
+            <button id="setsec-btn" type="button">Zabezpečení a hlídání provozu</button>
             <button id="poll-btn" type="button">Čtení dat</button>
             <button id="data-btn" type="button">Data a soukromí</button>
-            <button id="sys-btn" type="button">Systém a nasazení</button>
+            <div class="set-h" id="set-h-maint">Údržba</div>
+            <button id="devbk-btn" type="button">Zálohy zařízení</button>
+            <button id="sys-btn" type="button">Aktualizace a nasazení</button>
+            <div class="set-h" id="set-h-ctl">Controller</div>
+            <button id="setusers-btn" type="button">Uživatelé a heslo</button>
+            <button id="setsites-btn" type="button">Zákazníci a lokality</button>
+            <button id="setcbk-btn" type="button">Zálohy controlleru</button>
+            <button id="settls-btn" type="button">Certifikát HTTPS</button>
+            <button id="settime-btn" type="button">Čas a DNS</button>
+            <button id="setsnmp-btn" type="button">Šablony SNMP</button>
+            <button id="setsys-btn" type="button">Stav systému</button>
           </nav>
           <div class="set-body">
       <div id="setov-wrap" class="pane" hidden><div id="setov-body" class="so-body"></div></div>
       <div id="inet-wrap" class="pane" hidden><div id="inet-body" class="so-body"></div></div>
-      <div id="setfw-wrap" class="pane" hidden><div id="setfw-body" class="so-body"></div></div>
       <div id="setsec-wrap" class="pane" hidden><div id="setsec-body" class="so-body"></div></div>
       <div id="poll-wrap" class="pane" hidden><div id="poll-body" class="so-body"></div></div>
       <div id="data-wrap" class="pane" hidden><div id="data-body" class="so-body"></div></div>
@@ -627,76 +638,7 @@
         <tbody id="fpw-rows"></tbody></table>
       </details>
       </div>
-          </div>
-        </div>
-      </div>
-
-      <div id="view-activity" class="view" hidden>
-        <div class="card">
-          <div class="site-head">
-            <h2>Aktivita a audit</h2>
-            <div id="act-tabs" class="seg">
-              <button id="tl-btn" type="button">Časová osa</button>
-              <button id="avail-btn" type="button">Dostupnost</button>
-              <button id="flow-btn" type="button">Provoz</button>
-              <button id="alerts-btn" type="button">Alerty</button>
-              <button id="plans-btn" type="button">Změny</button>
-              <button id="audit-btn" type="button">Audit</button>
-            </div>
-          </div>
-          <div id="tl-wrap" class="pane">
-            <div class="tl-bar">
-              <div id="tl-range" class="seg"></div>
-              <select id="tl-device" aria-label="Zařízení"></select>
-              <input id="tl-q" type="search" placeholder="Hledat v událostech…" aria-label="Hledat v událostech">
-              <button id="tl-refresh" type="button" class="small secondary">Obnovit</button>
-              <span id="tl-chips" class="tl-chips"></span>
-            </div>
-            <div id="tl-cats" class="tl-cats"></div>
-            <div id="tl-chart" class="tl-chart" role="img" aria-label="Počet událostí v čase"></div>
-            <div class="tl-axis"><span id="tl-from"></span><span id="tl-info" class="muted"></span><span id="tl-to"></span></div>
-            <div id="tl-list" class="tl-list"></div>
-          </div>
-          <div id="flow-wrap" class="pane" hidden><div id="flow-body" class="so-body"></div></div>
-          <div id="avail-wrap" class="pane" hidden>
-            <div class="tl-bar">
-              <div id="avail-range" class="seg"></div>
-              <span id="avail-sum" class="muted"></span>
-            </div>
-            <p class="muted">Jak dlouho bylo každé zařízení dosažitelné. Sloupeček je jeden den; po najetí ukáže datum a hodnotu, kliknutím na řádek otevřeš časovou osu zařízení.</p>
-            <div class="ptable-wrap"><table class="avail"><thead><tr><th>Zařízení</th><th>Den po dni</th><th class="num">Dostupnost</th><th class="num">Výpadky</th><th class="num">Celkem mimo</th><th class="num">Nejdelší</th><th>Poslední výpadek</th></tr></thead><tbody id="avail-rows"></tbody></table></div>
-          </div>
-          <div id="alerts-wrap" class="pane" hidden>
-      <h3>Alerty <span id="alerts-count" class="badge"></span>
-        <button id="alerts-refresh" type="button" class="small secondary">Obnovit</button>
-        <button id="maint-btn" type="button" class="small secondary"
-                title="Během servisního okna se upozornění z lokality neposílají (e-mail, webhook). V rozhraní jsou vidět dál.">Servisní okno…</button>
-        <button id="alerts-notify" type="button" class="small secondary" hidden>Kam se posílají…</button></h3>
-      <div id="maint-bar" class="maint-bar" role="status" hidden></div>
-      <div id="inc-bar" class="inc-bar" hidden>
-        <div id="inc-mode" class="seg" role="group" aria-label="Zobrazení upozornění"></div>
-        <span id="inc-sum" class="muted"></span>
-        <button id="inc-conf-btn" type="button" class="small secondary">Nastavení slučování…</button>
-      </div>
-      <div id="inc-conf" class="so-block" hidden></div>
-      <div id="incidents" class="inc-list"></div>
-      <table><thead><tr><th>Závažnost</th><th>Zařízení</th><th>Lokalita</th><th>Zpráva</th><th>Od</th><th></th></tr></thead>
-      <tbody id="alerts"></tbody></table>
-          </div>
-          <div id="plans-wrap" class="pane" hidden>
-      <h3>Změny (plány) <button id="plans-refresh" type="button" class="small secondary">Obnovit</button></h3>
-      <div id="plans"></div>
-          </div>
-          <div id="audit-wrap" class="pane" hidden>
-      <table>
-        <thead><tr><th>Čas</th><th>Uživatel</th><th>Akce</th><th>Cíl</th><th>IP</th></tr></thead>
-        <tbody id="audit"></tbody>
-      </table>
-          </div>
-        </div>
-      </div>
-
-      <div id="view-tenant" class="view" hidden>
+      <div id="view-tenant" class="pane" hidden>
         <div class="row">
           <input id="csearch" placeholder="Najít klienta ve všech lokalitách (MAC, IP, jméno)…" size="48">
           <ul id="csearch-out"></ul>
@@ -721,7 +663,7 @@
         </div>
       </div>
 
-      <div id="view-users" class="view" hidden>
+      <div id="view-users" class="pane" hidden>
     <div class="card" id="users-card" hidden>
       <h2>Uživatelé tenanta</h2>
       <table><thead><tr><th>E-mail</th><th>Role</th><th>MFA</th><th>Poslední přihlášení</th><th></th></tr></thead>
@@ -742,7 +684,7 @@
       </form>
     </div>
       </div>
-      <div id="view-backups" class="view" hidden>
+      <div id="view-backups" class="pane" hidden>
     <div class="card" id="backup-card" hidden>
       <h2>Zálohy controlleru <button id="backup-now" type="button" class="small">Zálohovat teď</button></h2>
       <p id="backup-summary" class="muted"></p>
@@ -787,18 +729,30 @@
         Obsahují databázi, konfiguraci a klíče. Obnova: průvodce nové instalace nebo <code>sudo mtc-admin restore SOUBOR</code>.</p>
     </div>
       </div>
-      <div id="view-system" class="view" hidden>
+      <div id="view-system" class="pane" hidden>
     <div class="card" id="system-card" hidden>
       <h2>Systém <button id="system-refresh" type="button" class="small secondary">Obnovit</button></h2>
       <p id="system-summary"></p>
       <table><thead><tr><th>Krok workeru</th><th>Trvání</th><th>Výsledek</th></tr></thead><tbody id="system-steps"></tbody></table>
     </div>
+      </div>
+      <div id="setnt-wrap" class="pane" hidden>
     <div class="card" id="notify-card" hidden>
       <h2>Notifikace <button id="nt-add" type="button" class="small">Přidat cíl</button></h2>
       <p class="muted">Kam controller posílá upozornění a incidenty: Telegram, Slack, Nextcloud Talk, e-mail nebo vlastní webhook. Tokeny a hesla se ukládají šifrovaně a zpátky se nezobrazují.</p>
       <table><thead><tr><th>Název</th><th>Kam</th><th>Posílá od</th><th>Stav</th><th></th></tr></thead><tbody id="nt-list"></tbody></table>
       <p id="nt-empty" class="muted" hidden>Zatím žádný cíl – upozornění jsou vidět jen v administraci.</p>
     </div>
+    <div class="card" id="incset-card">
+      <div id="inc-conf" class="so-block"></div>
+    </div>
+    <div class="card" id="maintset-card">
+      <h2>Servisní okna</h2>
+      <p class="muted">Během servisního okna se upozornění z lokality neposílají (v administraci jsou vidět dál). Hodí se při plánované výměně nebo údržbě.</p>
+      <button id="setnt-maint" type="button" class="small secondary">Naplánovat servisní okno…</button>
+    </div>
+      </div>
+      <div id="timedns-wrap" class="pane" hidden>
     <div class="card" id="ns-card" hidden>
       <h2>Čas a DNS pro řízená zařízení</h2>
       <p class="muted">Řízené switche a AP berou čas <b>vždy z controlleru</b> (<span id="ns-ip" class="mono"></span>) –
@@ -813,6 +767,8 @@
         <div class="pe-acts"><button type="submit" class="small">Uložit</button> <span id="ns-state" class="muted small"></span></div>
       </form>
     </div>
+      </div>
+      <div id="snmpt-wrap" class="pane" hidden>
     <div class="card" id="snmpt-card" hidden>
       <h2>Šablony SNMP <button id="snmpt-new" type="button" class="small secondary">Nová šablona</button></h2>
       <p class="muted">Šablona říká, co se z cizího zařízení daného výrobce a modelu čte přes SNMP: porty a seznam hodnot
@@ -821,6 +777,8 @@
       <div class="ptable-wrap"><table><thead><tr><th>Výrobce</th><th>Model</th><th>Verze</th><th>Čte</th><th>Rozpozná podle</th><th>Používá</th><th></th></tr></thead>
         <tbody id="snmpt-list"></tbody></table></div>
     </div>
+      </div>
+      <div id="tlsset-wrap" class="pane" hidden>
     <div class="card" id="tls-card" hidden>
       <h2>Certifikát HTTPS</h2>
       <p id="tls-summary" class="muted"></p>
@@ -856,6 +814,74 @@
         (<code>/certificate/settings builtin-trust-store</code>). Z příkazové řádky: <code>sudo mtc-admin tls</code>.</p>
     </div>
       </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="view-activity" class="view" hidden>
+        <div class="card">
+          <div class="site-head">
+            <h2 id="act-title">Upozornění</h2>
+            <div id="act-tabs" class="seg">
+              <button id="tl-btn" type="button">Časová osa</button>
+              <button id="avail-btn" type="button">Dostupnost</button>
+              <button id="flow-btn" type="button">Provoz</button>
+              <button id="alerts-btn" type="button">Alerty</button>
+              <button id="plans-btn" type="button">Změny</button>
+              <button id="audit-btn" type="button">Audit</button>
+            </div>
+          </div>
+          <div id="tl-wrap" class="pane">
+            <div class="tl-bar">
+              <div id="tl-range" class="seg"></div>
+              <select id="tl-device" aria-label="Zařízení"></select>
+              <input id="tl-q" type="search" placeholder="Hledat v událostech…" aria-label="Hledat v událostech">
+              <button id="tl-refresh" type="button" class="small secondary">Obnovit</button>
+              <span id="tl-chips" class="tl-chips"></span>
+            </div>
+            <div id="tl-cats" class="tl-cats"></div>
+            <div id="tl-chart" class="tl-chart" role="img" aria-label="Počet událostí v čase"></div>
+            <div class="tl-axis"><span id="tl-from"></span><span id="tl-info" class="muted"></span><span id="tl-to"></span></div>
+            <div id="tl-list" class="tl-list"></div>
+          </div>
+          <div id="flow-wrap" class="pane" hidden><div id="flow-body" class="so-body"></div></div>
+          <div id="avail-wrap" class="pane" hidden>
+            <div class="tl-bar">
+              <div id="avail-range" class="seg"></div>
+              <span id="avail-sum" class="muted"></span>
+            </div>
+            <p class="muted">Jak dlouho bylo každé zařízení dosažitelné. Sloupeček je jeden den; po najetí ukáže datum a hodnotu, kliknutím na řádek otevřeš časovou osu zařízení.</p>
+            <div class="ptable-wrap"><table class="avail"><thead><tr><th>Zařízení</th><th>Den po dni</th><th class="num">Dostupnost</th><th class="num">Výpadky</th><th class="num">Celkem mimo</th><th class="num">Nejdelší</th><th>Poslední výpadek</th></tr></thead><tbody id="avail-rows"></tbody></table></div>
+          </div>
+          <div id="alerts-wrap" class="pane" hidden>
+      <h3>Alerty <span id="alerts-count" class="badge"></span>
+        <button id="alerts-refresh" type="button" class="small secondary">Obnovit</button>
+        <button id="maint-btn" type="button" class="small secondary"
+                title="Během servisního okna se upozornění z lokality neposílají (e-mail, webhook). V rozhraní jsou vidět dál.">Servisní okno…</button>
+        <button id="alerts-notify" type="button" class="small secondary" hidden>Kam se posílají…</button></h3>
+      <div id="maint-bar" class="maint-bar" role="status" hidden></div>
+      <div id="inc-bar" class="inc-bar" hidden>
+        <div id="inc-mode" class="seg" role="group" aria-label="Zobrazení upozornění"></div>
+        <span id="inc-sum" class="muted"></span>
+        <button id="inc-conf-btn" type="button" class="small secondary">Nastavení slučování…</button>
+      </div>
+      <div id="incidents" class="inc-list"></div>
+      <table><thead><tr><th>Závažnost</th><th>Zařízení</th><th>Lokalita</th><th>Zpráva</th><th>Od</th><th></th></tr></thead>
+      <tbody id="alerts"></tbody></table>
+          </div>
+          <div id="plans-wrap" class="pane" hidden>
+      <h3>Změny (plány) <button id="plans-refresh" type="button" class="small secondary">Obnovit</button></h3>
+      <div id="plans"></div>
+          </div>
+          <div id="audit-wrap" class="pane" hidden>
+      <table>
+        <thead><tr><th>Čas</th><th>Uživatel</th><th>Akce</th><th>Cíl</th><th>IP</th></tr></thead>
+        <tbody id="audit"></tbody>
+      </table>
+          </div>
+        </div>
+      </div>
+
     </div>
   </section>
 
