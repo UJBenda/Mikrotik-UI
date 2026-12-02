@@ -2309,3 +2309,22 @@ Nastavení → **Data a soukromí** (po lokalitách):
   lokality (provoz, vzorky portů, logy zařízení, události portů, změny mimo controller, vyřešené alerty, historie
   cizích zařízení) a smazání starších než zvolený počet dní (0 = vše). Konfigurace, zálohy a audit mazat nejdou;
   každé smazání zapíše audit `site.data_purge`.
+
+## Plán (dohodnuto, zatím neuděláno)
+
+Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.
+
+1. **Telegram a Slack jako cíle notifikací** – vedle Nextcloud Talk, e-mailu a JSON webhooku.
+2. **Hromadné převzetí ze seznamu** – CSV nebo rozsah adres s přihlašovacími údaji; controller zařízení najde
+   a nahraje jim skript pro check-in. Import přímo z databáze The Dude jen jako pozdější nadstavba.
+3. **Náhled změny před použitím** (maketa 17) – porovnání, co se změní, ruční úprava příkazu jen pro vybrané
+   role, „Vrátit tuto změnu“.
+   - **Kontrola příkazů proti slovníku konzole**: ručně upravený příkaz se před odesláním ověří proti seznamu
+     cest, příkazů a parametrů pro verzi RouterOS daného zařízení (překlep v cestě nebo parametru, neplatná
+     hodnota, neuzavřené uvozovky). Kontroluje syntaxi, ne záměr. Zdroj slovníku: výpis `/console/inspect`
+     z vlastního zařízení, nebo hotové výpisy projektu restraml (tikoci) – **nejdřív ověřit jejich licenci**
+     a velikost; do balíčku jen to, co licence dovolí, a nic se nestahuje bez pokynu provozovatele.
+4. **Incidenty, druhý krok** – zvýraznění příčiny a následků na mapě, další druhy příčin (smyčka, STP), kdo
+   incident řeší.
+5. **Export pro podporu** se skrytím citlivých údajů – až bude, nesmí projít hesla a klíče, sériová čísla,
+   SNMP community, proměnné kontejnerů ani veřejné adresy v podobě, která jde převést zpět.
