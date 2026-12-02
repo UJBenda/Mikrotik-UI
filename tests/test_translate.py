@@ -108,11 +108,62 @@ def test_recovery_kit_and_config_in_wizard_language():
         Settings.model_validate({"language": "English!"})
 
 
-def _target(kind="json", **kw):
+def _target(kind="json", secret="tajne", **kw):
     tmp = Path(tempfile.mkdtemp())
-    (tmp / "s").write_text("tajne")
-    base = {"json": {"url": "https://hook.test/x"}, "email": {"url": "smtps://mail.test", "mail_from": "a@b.cz", "mail_to": ["c@d.cz"]}}
-    return NotifyTarget(name="t", kind=kind, secret_file=tmp / "s", **base[kind], **kw)
+    (tmp / "s").write_text(secret)
+    base = {"json": {"url": "https://hook.test/x"}, "email": {"url": "smtps://mail.test", "mail_from": "a@b.cz", "mail_to": ["c@d.cz"]},
+            "telegram": {"chat_id": "-100123"}, "slack": {}}
+    return NotifyTarget(name="t", kind=kind, secret_file=tmp / "s", **{**base[kind], **kw})
+
+
+TOKEN = "123456789:AAH_abcdefghijklmnopqrstuvwxyz012345"
+HOOK = "https://hooks.slack.com/services/T000/B000/tajnytoken"
+
+
+def test_telegram_and_slack_targets():
+    import io
+    import urllib.error
+
+    alert = {"id": 5, "tenant_id": "x", "severity": "critical", "kind": "offline", "message": "sw <kravin> & spol: offline"}
+    sent = []
+    post = lambda url, body, headers: sent.append((url, json.loads(body), headers))  # noqa: E731
+    # Telegram: token v adrese, konverzace a téma v těle, prostý text bez formátování
+    tg = _target("telegram", TOKEN, thread_id=12)
+    notify.send(tg, alert, False, post=post)
+    url, body, headers = sent.pop()
+    assert url == f"https://api.telegram.org/bot{TOKEN}/sendMessage" and headers == {}
+    assert body == {"chat_id": "-100123", "text": "🔴 sw <kravin> & spol: offline", "disable_web_page_preview": True, "message_thread_id": 12}
+    notify.send(_target("telegram", TOKEN, url="https://tg.example.cz/", chat_id="@dohled"), alert, True, post=post, t=translate.translator("en"))
+    url, body, _ = sent.pop()
+    assert url.startswith("https://tg.example.cz/bot") and body["chat_id"] == "@dohled" and body["text"].startswith("✅ Resolved: ")
+    long = dict(alert, message="x" * 5000)
+    notify.send(tg, long, False, post=post)
+    assert len(sent.pop()[1]["text"]) == notify.TELEGRAM_MAX
+    # Slack: adresa webhooku je tajemství, znaky & < > jako entity
+    notify.send(_target("slack", HOOK), alert, False, post=post)
+    url, body, _ = sent.pop()
+    assert url == HOOK and body == {"text": "🔴 sw &lt;kravin&gt; &amp; spol: offline"}
+    # chyba služby: v hlášce je stav a popis, nikdy token ani adresa webhooku
+    def fail(url, body, headers):
+        raise urllib.error.HTTPError(url, 400, "Bad Request", {}, io.BytesIO(b'{"ok":false,"description":"Bad Request: chat not found"}'))
+    for target, secret in ((tg, TOKEN), (_target("slack", HOOK), "tajnytoken")):
+        with pytest.raises(RuntimeError) as e:
+            notify.send(target, alert, False, post=fail)
+        assert "HTTP 400" in str(e.value) and secret not in str(e.value) and e.value.__cause__ is None
+    with pytest.raises(RuntimeError) as e:
+        notify.send(tg, alert, False, post=lambda *a: (_ for _ in ()).throw(OSError(f"nelze {TOKEN}")))
+    assert TOKEN not in str(e.value)
+    # špatně vyplněné tajemství se pozná před odesláním
+    with pytest.raises(RuntimeError, match="token bota"):
+        notify.send(_target("telegram", "neco"), alert, False, post=post)
+    with pytest.raises(RuntimeError, match="adresu webhooku"):
+        notify.send(_target("slack", "http://hooks.slack.com/x"), alert, False, post=post)
+    assert sent == []
+    # konfigurace: telegram potřebuje chat_id, slack nesmí mít url, ostatní url potřebují
+    for kind, kw in (("telegram", {"chat_id": ""}), ("telegram", {"chat_id": "abc"}), ("telegram", {"url": "smtp://x"}),
+                     ("slack", {"url": HOOK}), ("json", {"url": ""})):
+        with pytest.raises(ValueError):
+            _target(kind, **kw)
 
 
 def test_notifications_in_configured_language():

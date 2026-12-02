@@ -7,6 +7,9 @@ s hlavičkami X-Nextcloud-Talk-Bot-Random a X-Nextcloud-Talk-Bot-Signature
 registruje příkazem `occ talk:bot:install` a povolí v konverzaci.
 
 JSON webhook: tělo = alert v JSON, hlavička X-MTC-Signature: sha256=<HMAC těla>.
+Telegram: bot přes Bot API (sendMessage, prostý text); token bota je v secret_file, konverzace v chat_id.
+Slack: příchozí webhook {"text": …}; celá adresa webhooku je tajemství v secret_file (stejný formát berou
+i Mattermost a Rocket.Chat). U obou je tajemství součástí adresy, proto se adresa nikdy neloguje.
 
 Jazyk zpráv: `language` cíle, jinak `language` controlleru (config.toml). Texty alertů vznikají česky
 a překládají se až tady (translate.py); ve webhooku je `text` a `alert.message` přeložené, `alert.kind`
@@ -21,9 +24,11 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import smtplib
 import ssl
+import urllib.error
 import urllib.request
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -51,6 +56,35 @@ def _post(url: str, body: bytes, headers: dict[str, str], timeout: float = 10.0)
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:  # noqa: S310 (URL z konfigurace)
         return r.status
+
+
+TELEGRAM_API = "https://api.telegram.org"
+TELEGRAM_MAX = 4000            # Telegram bere nejvýš 4096 znaků na zprávu
+_TG_TOKEN = re.compile(r"\d{3,20}:[A-Za-z0-9_-]{20,80}")
+
+
+def _secret_post(post, url: str, body: bytes, what: str) -> None:
+    """Odeslání na adresu, která sama obsahuje tajemství (token bota, webhook Slacku): chyba se hlásí bez
+    adresy, jen se stavem a krátkým popisem od služby, aby se tajemství nedostalo do logu."""
+    try:
+        post(url, body, {})
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read(300).decode("utf-8", "replace")
+        except Exception:  # tělo odpovědi není k dispozici
+            detail = ""
+        try:
+            detail = str(json.loads(detail).get("description") or detail)
+        except (ValueError, AttributeError):
+            pass
+        raise RuntimeError(f"{what}: HTTP {e.code} {detail[:200]}".strip()) from None
+    except Exception as e:
+        raise RuntimeError(f"{what}: {type(e).__name__}") from None
+
+
+def _slack_escape(text: str) -> str:
+    """Slack v textu vykládá &, < a > (odkazy, zmínky) – musí se zapsat jako entity."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _same(s: str) -> str:
@@ -102,6 +136,25 @@ def email_message(target: NotifyTarget, alert: dict, resolved: bool, t=_same) ->
 def send(target: NotifyTarget, alert: dict, resolved: bool, post=_post, smtp=_smtp_send, t=_same) -> None:
     if target.kind == "email":
         smtp(target, email_message(target, alert, resolved, t))
+        return
+    if target.kind == "telegram":
+        token = target.secret()
+        if not _TG_TOKEN.fullmatch(token):
+            raise RuntimeError("telegram: secret_file neobsahuje token bota (tvar 123456:ABC…)")
+        text = format_text(alert, resolved, t)
+        msg: dict = {"chat_id": target.chat_id, "text": text if len(text) <= TELEGRAM_MAX else text[:TELEGRAM_MAX - 1] + "…",
+                     "disable_web_page_preview": True}
+        if target.thread_id is not None:
+            msg["message_thread_id"] = target.thread_id
+        _secret_post(post, f"{(target.url or TELEGRAM_API).rstrip('/')}/bot{token}/sendMessage",
+                     json.dumps(msg, ensure_ascii=False).encode(), "telegram")
+        return
+    if target.kind == "slack":
+        hook = target.secret()
+        if not hook.startswith("https://") or any(c.isspace() for c in hook):
+            raise RuntimeError("slack: secret_file neobsahuje adresu webhooku (https://hooks.slack.com/services/…)")
+        _secret_post(post, hook, json.dumps({"text": _slack_escape(format_text(alert, resolved, t))},
+                                            ensure_ascii=False).encode(), "slack")
         return
     secret = target.secret().encode()
     if target.kind == "nextcloud_talk":

@@ -2310,11 +2310,29 @@ Nastavení → **Data a soukromí** (po lokalitách):
   cizích zařízení) a smazání starších než zvolený počet dní (0 = vše). Konfigurace, zálohy a audit mazat nejdou;
   každé smazání zapíše audit `site.data_purge`.
 
+## Cíle notifikací
+
+`[[notify]]` v `config.toml`, odesílá `notify.send`. Každý cíl má `min_severity`, volitelně `tenants` a `language`.
+
+| kind | co je v `secret_file` | další pole | poznámka |
+|---|---|---|---|
+| `nextcloud_talk` | tajemství bota | `url` konverzace | podpis HMAC v hlavičce |
+| `json` | tajemství podpisu | `url` | tělo `{alert, resolved, text}`, `X-MTC-Signature` |
+| `email` | heslo SMTP | `url` smtps:// / smtp://, `mail_from`, `mail_to` | STARTTLS povinně |
+| `telegram` | token bota | `chat_id`, volitelně `thread_id`, `url` vlastního Bot API | `sendMessage`, prostý text, nejvýš 4000 znaků |
+| `slack` | celá adresa webhooku | – | `{"text": …}`, znaky `& < >` jako entity; stejný formát berou Mattermost a Rocket.Chat |
+
+U Telegramu a Slacku je tajemství součástí adresy: chyba odeslání se proto hlásí jen se stavem a popisem od
+služby (`_secret_post`), adresa se do logu nedostane. Controller se na tyto služby připojuje jen tehdy, když
+provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.
 
-1. **Telegram a Slack jako cíle notifikací** – vedle Nextcloud Talk, e-mailu a JSON webhooku.
+1. **Správa cílů notifikací v rozhraní** – dnes jsou jen v `config.toml` (`[[notify]]`) se zkouškou přes
+   `mtc-admin notify-test`; do rozhraní patří přidání cíle, zkušební zpráva a cíle pro jednotlivé zákazníky
+   (tajemství přes `SecretBox`).
 2. **Hromadné převzetí ze seznamu** – CSV nebo rozsah adres s přihlašovacími údaji; controller zařízení najde
    a nahraje jim skript pro check-in. Import přímo z databáze The Dude jen jako pozdější nadstavba.
 3. **Náhled změny před použitím** (maketa 17) – porovnání, co se změní, ruční úprava příkazu jen pro vybrané

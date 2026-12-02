@@ -82,6 +82,24 @@ api_fingerprint = "0000000000000000000000000000000000000000000000000000000000000
 # secret_file = "/etc/mtcontroller/webhook.secret"
 # min_severity = "critical"
 #
+# Telegram: bota založ u @BotFather, token ulož do secret_file; bota přidej do skupiny nebo mu napiš.
+# chat_id zjistíš z https://api.telegram.org/bot<token>/getUpdates (u skupin je záporné).
+# [[notify]]
+# name = "telegram"
+# kind = "telegram"
+# chat_id = "-1001234567890"
+# # thread_id = 12                    # téma ve skupině (nepovinné)
+# secret_file = "/etc/mtcontroller/telegram.token"
+# min_severity = "warning"
+#
+# Slack (i Mattermost, Rocket.Chat): příchozí webhook. Celou adresu webhooku ulož do secret_file –
+# kdo ji zná, může do kanálu psát, proto není v url.
+# [[notify]]
+# name = "slack"
+# kind = "slack"
+# secret_file = "/etc/mtcontroller/slack.webhook"
+# min_severity = "warning"
+#
 # [[notify]]
 # name = "mail"
 # kind = "email"

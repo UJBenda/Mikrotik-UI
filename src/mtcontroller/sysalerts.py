@@ -85,7 +85,7 @@ def _send(settings, key: str, a: dict, resolved: bool, post, smtp) -> bool:
         if t.tenants or notify._SEV[a["severity"]] < notify._SEV[t.min_severity]:
             continue
         try:
-            notify.send(t, alert, resolved, post, smtp)
+            notify.send(t, alert, resolved, post, smtp, notify._lang(settings, t))
         except Exception as e:  # noqa: BLE001
             ok = False
             log.warning("notifikace %s přes %s selhala: %s", key, t.name, e)

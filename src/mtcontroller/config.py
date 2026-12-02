@@ -172,12 +172,18 @@ class TunnelConfig(BaseModel):
 
 class NotifyTarget(BaseModel):
     name: str
-    # "nextcloud_talk" (bot Talk), "json" (obecný webhook s HMAC podpisem) nebo "email"
+    # "nextcloud_talk" (bot Talk), "json" (obecný webhook s HMAC podpisem), "email", "telegram" (bot)
+    # nebo "slack" (příchozí webhook; stejný formát berou i Mattermost a Rocket.Chat)
     kind: str = "json"
-    # webhook: https://…; email: smtps://uživatel@server:465 nebo smtp://uživatel@server:587 (STARTTLS povinně)
-    url: str
-    # webhook: tajemství podpisu; email: heslo k SMTP (prázdné = bez přihlášení)
+    # webhook: https://…; email: smtps://uživatel@server:465 nebo smtp://uživatel@server:587 (STARTTLS povinně);
+    # telegram: nepovinné (výchozí https://api.telegram.org, jinak vlastní Bot API server); slack: nevyplňuje se
+    url: str = ""
+    # webhook: tajemství podpisu; email: heslo k SMTP (prázdné = bez přihlášení); telegram: token bota;
+    # slack: celá adresa webhooku (sama je tajemstvím, proto není v url)
     secret_file: Path
+    # jen telegram: id konverzace (číslo, u skupin záporné) nebo @jméno kanálu; thread_id = téma ve skupině
+    chat_id: str = ""
+    thread_id: int | None = None
     min_severity: str = "warning"
     # prázdné = všichni tenanti; jinak seznam UUID tenantů
     tenants: list[str] = Field(default_factory=list)
@@ -197,8 +203,8 @@ class NotifyTarget(BaseModel):
     @field_validator("kind")
     @classmethod
     def _kind(cls, v: str) -> str:
-        if v not in {"nextcloud_talk", "json", "email"}:
-            raise ValueError("notify.kind: nextcloud_talk | json | email")
+        if v not in {"nextcloud_talk", "json", "email", "telegram", "slack"}:
+            raise ValueError("notify.kind: nextcloud_talk | json | email | telegram | slack")
         return v
 
     @model_validator(mode="after")
@@ -221,12 +227,24 @@ class NotifyTarget(BaseModel):
     @field_validator("url")
     @classmethod
     def _url(cls, v: str) -> str:
-        if not v.startswith(("https://", "smtps://", "smtp://")):
+        if v and not v.startswith(("https://", "smtps://", "smtp://")):
             raise ValueError("notify.url musí být https:// (webhook) nebo smtps:// / smtp:// (email)")
         return v
 
     @model_validator(mode="after")
     def _url_kind(self) -> "NotifyTarget":
+        if self.kind == "slack":
+            if self.url:
+                raise ValueError("notify (slack): adresa webhooku patří do secret_file, url nech prázdné")
+            return self
+        if self.kind == "telegram":
+            if not re.fullmatch(r"-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31}", self.chat_id):
+                raise ValueError("notify (telegram): chat_id je číslo konverzace nebo @jméno kanálu")
+            if self.url and not self.url.startswith("https://"):
+                raise ValueError("notify (telegram): url musí být https://")
+            return self
+        if not self.url:
+            raise ValueError("notify: chybí url")
         is_mail = self.url.startswith(("smtps://", "smtp://"))
         if is_mail != (self.kind == "email"):
             raise ValueError("notify: email potřebuje url smtps:// nebo smtp://, webhooky https://")
