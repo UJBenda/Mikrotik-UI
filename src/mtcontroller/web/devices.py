@@ -1439,6 +1439,33 @@ async def site_dash(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_wan(request: Request, p: Principal, tid: str) -> Response:
+    """Linky k internetu a směrování brány lokality (wanconf.py): linky, způsob výběru, kdo jde kudy, sondy,
+    nálezy. Jen čte z inventury brány, na zařízení nic neposílá."""
+    from .. import wanconf
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            gw = tx.fetchone(
+                """SELECT id, name, ros_version, inventory_at, inventory_full_at FROM device
+                   WHERE site_id = %(s)s AND role = 'gateway' AND state IN ('adopted', 'offline')
+                   ORDER BY created_at LIMIT 1""", {"s": sid})
+            if not gw:
+                return {"gateway": None, "analysis": None}
+            inv = inventory.load(tx, gw["id"], wanconf.SECTIONS)
+        return {"gateway": {"id": str(gw["id"]), "name": gw["name"], "version": gw["ros_version"],
+                            "inventory_at": gw["inventory_at"], "config_at": gw["inventory_full_at"]},
+                "analysis": wanconf.analyze(inv)}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def site_infra_at(request: Request, p: Principal, tid: str) -> Response:
     """Stav lokality v minulosti (?at=ISO čas) pro posouvání časové osy u mapy."""
     import datetime as dt
@@ -2599,6 +2626,7 @@ def routes() -> list[Route]:
         Route(s + "/timeline", site_timeline, methods=["GET"]),
         Route(s + "/infra-at", site_infra_at, methods=["GET"]),
         Route(s + "/dash", site_dash, methods=["GET"]),
+        Route(s + "/wan", site_wan, methods=["GET"]),
         Route(s + "/security", site_security, methods=["GET"]),
         Route(s + "/traffic", site_traffic, methods=["GET"]),
         Route(s + "/availability", site_availability, methods=["GET"]),

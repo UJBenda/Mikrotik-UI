@@ -1,0 +1,193 @@
+"""Linky a směrování brány: rozbor z inventury (jen čtení)."""
+from __future__ import annotations
+
+import copy
+
+from mtcontroller import inventory, wanconf
+from test_firewall import DEFCONF
+
+
+def _codes(a: dict) -> dict[str, dict]:
+    return {f["code"]: f for f in a["findings"]}
+
+
+ONE = dict(copy.deepcopy(DEFCONF),
+           interfaces=[{"name": "ether1", "type": "ether", "running": "true"}, {"name": "bridge", "type": "bridge", "running": "true"}],
+           addresses=[{"address": "81.2.3.4/29", "interface": "ether1", "network": "81.2.3.0"},
+                      {"address": "192.168.88.1/24", "interface": "bridge", "network": "192.168.88.0"}],
+           dhcp_client=[{"interface": "ether1", "status": "bound", "gateway": "81.2.3.5", "address": "81.2.3.4/29"}],
+           routes_default=[{"dst-address": "0.0.0.0/0", "gateway": "81.2.3.5", "immediate-gw": "81.2.3.5%ether1",
+                            "distance": "1", "active": "true", "dynamic": "true"}],
+           routes_static=[], routing_rules=[], routing_tables=[{"name": "main", "fib": "true"}], fw_mangle=[], netwatch=[],
+           dns=[{"servers": "", "dynamic-servers": "81.2.3.1"}])
+
+
+def two(**over) -> dict:
+    """Dvě DHCP linky: ether1 hlavní (vzdálenost 1), ether2 záloha (vzdálenost 2), obě v seznamu WAN."""
+    inv = copy.deepcopy(ONE)
+    inv["interfaces"].append({"name": "ether2", "type": "ether", "running": "true"})
+    inv["addresses"].append({"address": "10.7.0.20/24", "interface": "ether2", "network": "10.7.0.0"})
+    inv["if_list_members"].append({"list": "WAN", "interface": "ether2"})
+    inv["dhcp_client"].append({"interface": "ether2", "status": "bound", "gateway": "10.7.0.1", "address": "10.7.0.20/24",
+                               "use-peer-dns": "no"})
+    inv["routes_default"].append({"dst-address": "0.0.0.0/0", "gateway": "10.7.0.1", "immediate-gw": "10.7.0.1%ether2",
+                                  "distance": "2", "active": "false", "dynamic": "true"})
+    inv.update(over)
+    return inv
+
+
+def test_single_wan_defconf():
+    a = wanconf.analyze(ONE)
+    assert a["mode"] == "single" and a["active"] == "ether1" and a["order"] == ["ether1"]
+    w = a["wans"][0]
+    assert (w["name"], w["kind"], w["address"], w["gateway"], w["up"], w["role"], w["watch"]) == \
+        ("ether1", "dhcp", "81.2.3.4", "81.2.3.5", True, "active", "link")
+    assert w["nat"] == [0] and a["findings"] == [] and a["partial"] == []
+    assert wanconf.analyze({}) is None
+    # starší inventura bez nových sekcí: rozbor jde, jen hlásí, co chybí
+    old = {k: v for k, v in ONE.items() if k not in ("routes_static", "routing_rules", "fw_mangle", "netwatch")}
+    assert wanconf.analyze(old)["partial"] == ["routes_static", "routing_rules", "fw_mangle", "netwatch"]
+
+
+def test_failover_without_watch_and_peer_dns():
+    a = wanconf.analyze(two())
+    assert a["mode"] == "failover" and a["order"] == ["ether1", "ether2"] and a["active"] == "ether1"
+    roles = {w["name"]: (w["role"], w["distance"], w["watch"]) for w in a["wans"]}
+    assert roles == {"ether1": ("active", 1, "link"), "ether2": ("backup", 2, "link")}
+    c = _codes(a)
+    assert set(c) == {"no_watch", "peer_dns", "reply_path"}
+    assert "ether2" in c["no_watch"]["text"] and c["no_watch"]["wan"] == "ether1"
+    assert c["peer_dns"]["wan"] == "ether1"
+    # přesměrování portu přijímá spojení ze seznamu WAN, tedy i na záložní ether2
+    assert c["reply_path"]["wan"] == "ether2" and c["reply_path"]["index"] == 1
+    # značka spojení podle příchozí linky odpovědi vrací správně; pevné DNS servery nevadí
+    fixed = two(fw_mangle=[{"chain": "prerouting", "action": "mark-connection", "in-interface": "ether2",
+                            "new-connection-mark": "wan2"}], dns=[{"servers": "9.9.9.9"}])
+    assert set(_codes(wanconf.analyze(fixed))) == {"no_watch"}
+
+
+def test_gateway_check_recursive_and_netwatch():
+    inv = two()
+    inv["routes_default"][0]["check-gateway"] = "ping"
+    assert _codes(wanconf.analyze(inv))["gateway_only"]["wan"] == "ether1"
+    # rekurzivní trasa: výchozí trasa přes 1.1.1.1, ke kterému vede /32 přes bránu poskytovatele
+    rec = two(routes_static=[{"dst-address": "1.1.1.1/32", "gateway": "81.2.3.5", "scope": "10"}])
+    rec["routes_default"][0] = {"dst-address": "0.0.0.0/0", "gateway": "1.1.1.1", "immediate-gw": "81.2.3.5%ether1",
+                                "distance": "1", "active": "true", "check-gateway": "ping", "target-scope": "11"}
+    a = wanconf.analyze(rec)
+    w1 = a["wans"][0]
+    assert (w1["name"], w1["watch"], w1["watch_target"]) == ("ether1", "recursive", "1.1.1.1")
+    assert a["defaults"][0]["recursive"] and "no_watch" not in _codes(a) and "gateway_only" not in _codes(a)
+    # neaktivní rekurzivní trasa nemá immediate-gw – linka se dohledá přes pomocnou trasu
+    rec["routes_default"][0].update({"immediate-gw": "", "active": "false"})
+    assert wanconf.analyze(rec)["defaults"][0]["wan"] == "ether1"
+    # Netwatch se skriptem bez vynucené cesty měří tu linku, která je zrovna aktivní
+    nw = two(netwatch=[{"host": "9.9.9.9", "type": "icmp", "status": "up", "scripts": {"down": ["route", "log"], "up": ["route"]}}])
+    c = _codes(wanconf.analyze(nw))
+    assert "probe_unpinned" in c and "no_watch" not in c and c["probe_unpinned"]["probe"] == 0
+    # cíl držený trasou /32 na ether1 = hlídání internetu na hlavní lince
+    nw["routes_static"] = [{"dst-address": "9.9.9.9/32", "gateway": "81.2.3.5"}]
+    a = wanconf.analyze(nw)
+    assert a["probes"][0]["wan"] == "ether1" and a["probes"][0]["pinned"] == "route" and a["probes"][0]["acts"] == ["route"]
+    assert a["wans"][0]["watch"] == "netwatch" and not {"probe_unpinned", "no_watch"} & set(_codes(a))
+    # cíl sondy je DNS server routeru
+    nw["dns"] = [{"servers": "9.9.9.9"}]
+    assert "probe_is_dns" in _codes(wanconf.analyze(nw))
+    # cíl v připojené síti (brána poskytovatele) jde vždy svou linkou
+    gwp = wanconf.analyze(two(netwatch=[{"host": "10.7.0.1", "scripts": {"down": ["log"]}}]))["probes"][0]
+    assert (gwp["wan"], gwp["pinned"]) == ("ether2", "connected")
+    # sonda jen s logováním nic nepřepíná
+    log = two(netwatch=[{"host": "9.9.9.9", "scripts": {"down": ["log"]}}])
+    assert "no_watch" in _codes(wanconf.analyze(log))
+
+
+def test_nat_missing_on_backup_and_ecmp():
+    inv = two(fw_nat=[{"chain": "srcnat", "action": "masquerade", "out-interface": "ether1"}])
+    c = _codes(wanconf.analyze(inv))
+    assert c["no_nat"]["wan"] == "ether2" and c["no_nat"]["severity"] == "critical"
+    eq = two()
+    eq["routes_default"][1]["distance"] = "1"
+    a = wanconf.analyze(eq)
+    assert a["mode"] == "balance" and "ecmp" in _codes(a)
+    assert {w["name"] for w in a["wans"] if w["nat"] == [0]} == {"ether1", "ether2"}
+
+
+def test_policy_rules_tables():
+    inv = two(routing_tables=[{"name": "main", "fib": "true"}, {"name": "via-wan2", "fib": "true"}, {"name": "dead", "fib": "false"}])
+    inv["addresses"].append({"address": "192.168.30.1/24", "interface": "vlan30", "network": "192.168.30.0"})
+    inv["routes_default"].append({"dst-address": "0.0.0.0/0", "gateway": "10.7.0.1", "immediate-gw": "10.7.0.1%ether2",
+                                  "distance": "1", "active": "true", "dynamic": "true", "routing-table": "via-wan2"})
+    inv["dhcp_client_tables"] = [{"interface": "ether2", "default-route-tables": "main:2,via-wan2:1"}]
+    inv["routing_rules"] = [{"src-address": "192.168.30.0/24", "action": "lookup-only-in-table", "table": "via-wan2"},
+                            {"src-address": "192.168.40.0/24", "action": "lookup", "table": "dead"},
+                            {"src-address": "192.168.50.0/24", "action": "lookup", "table": "nowhere"}]
+    a = wanconf.analyze(inv)
+    p = a["policies"][0]
+    assert (p["kind"], p["who"], p["table"], p["fallback"]) == ("rule", "src-address=192.168.30.0/24", "via-wan2", False)
+    assert p["path"] == [{"wan": "ether2", "distance": 1, "active": True}]
+    assert a["wans"][1]["route_tables"] == "main:2,via-wan2:1"
+    c = {(f["code"], f.get("index")) for f in a["findings"]}
+    assert {("no_backup", 0), ("local_in_table", 0), ("table_no_fib", 1), ("table_missing", 2)} <= c
+    # pravidlo pro vnitřní cíle před ním vrátí provoz mezi VLAN do hlavní tabulky; záloha v tabulce = bez nálezu
+    inv["routing_rules"] = [{"dst-address": "192.168.0.0/16", "action": "lookup-only-in-table", "table": "main"},
+                            inv["routing_rules"][0]]
+    inv["routes_default"].append({"dst-address": "0.0.0.0/0", "gateway": "81.2.3.5", "distance": "2",
+                                  "routing-table": "via-wan2"})
+    a = wanconf.analyze(inv)
+    assert a["policies"][1]["path"] == [{"wan": "ether2", "distance": 1, "active": True}, {"wan": "ether1", "distance": 2, "active": False}]
+    assert not {"no_backup", "local_in_table"} & set(_codes(a))
+    # tabulka bez výchozí trasy: jen v ní = bez internetu, s „lookup“ = jde podle hlavní
+    empty = two(routing_tables=[{"name": "t1", "fib": "true"}],
+                routing_rules=[{"src-address": "192.168.30.0/24", "action": "lookup-only-in-table", "table": "t1"},
+                               {"interface": "vlan40", "action": "lookup", "table": "t1"}])
+    c = {(f["code"], f.get("index")) for f in wanconf.analyze(empty)["findings"]}
+    assert ("table_empty", 0) in c and ("table_unused", 1) in c
+
+
+def test_mangle_marks_fasttrack():
+    inv = two(routing_tables=[{"name": "main", "fib": "true"}, {"name": "to-wan2", "fib": "true"}],
+              fw_mangle=[{"chain": "prerouting", "action": "mark-routing", "src-address": "192.168.88.50",
+                          "new-routing-mark": "to-wan2", "passthrough": "no"}])
+    inv["routes_default"].append({"dst-address": "0.0.0.0/0", "gateway": "10.7.0.1", "routing-table": "to-wan2",
+                                  "distance": "1", "active": "true"})
+    a = wanconf.analyze(inv)
+    p = a["policies"][0]
+    assert (p["kind"], p["table"], p["fallback"], p["path"][0]["wan"]) == ("mangle", "to-wan2", True, "ether2")
+    c = _codes(a)
+    assert c["fasttrack_marks"]["index"] == 7 and "to-wan2" in c["fasttrack_marks"]["text"]
+    assert c["local_in_table"]["section"] == "fw_mangle"
+    # vnitřní cíle vynechané a FastTrack jen pro spojení bez značky = v pořádku
+    inv["fw_mangle"][0]["dst-address-type"] = "!local"
+    inv["fw_filter"][7]["connection-mark"] = "no-mark"
+    assert not {"fasttrack_marks", "local_in_table"} & set(_codes(wanconf.analyze(inv)))
+
+
+def test_pppoe_and_down_link():
+    inv = copy.deepcopy(ONE)
+    inv["interfaces"].append({"name": "pppoe-out1", "type": "pppoe-out", "running": "true"})
+    inv["addresses"].append({"address": "100.65.1.7/32", "interface": "pppoe-out1", "network": "100.65.0.1", "dynamic": "true"})
+    inv["pppoe_client"] = [{"name": "pppoe-out1", "interface": "ether2", "running": "true", "use-peer-dns": "no"}]
+    inv["if_list_members"].append({"list": "WAN", "interface": "pppoe-out1"})
+    inv["routes_default"] = [{"dst-address": "0.0.0.0/0", "gateway": "pppoe-out1", "distance": "1", "active": "true", "dynamic": "true"},
+                             {"dst-address": "0.0.0.0/0", "gateway": "81.2.3.5", "distance": "5", "active": "false"}]
+    inv["dhcp_client"][0]["status"] = "searching..."
+    a = wanconf.analyze(inv)
+    w = {x["name"]: x for x in a["wans"]}
+    assert a["order"] == ["pppoe-out1", "ether1"] and a["active"] == "pppoe-out1"
+    assert (w["pppoe-out1"]["kind"], w["pppoe-out1"]["port"], w["pppoe-out1"]["gateway"], w["pppoe-out1"]["address"]) == \
+        ("pppoe", "ether2", "100.65.0.1", "100.65.1.7")
+    assert w["ether1"]["up"] is False
+    c = _codes(a)
+    assert c["wan_down"]["wan"] == "ether1" and c["wan_down"]["severity"] == "info"
+
+
+def test_netwatch_script_source_is_not_stored():
+    rows = inventory._netwatch_scripts([{"host": "1.1.1.1", "type": "icmp", "loss-percent": "0",
+                                         "down-script": '/ip route disable [find comment="wan1"]\n'
+                                                        '/ip firewall connection remove [find]\n'
+                                                        '/tool fetch url="https://api.telegram.org/botTAJNE/send"',
+                                         "up-script": ":log info up", "test-script": ""}])
+    assert rows == [{"host": "1.1.1.1", "type": "icmp", "loss-percent": "0",
+                     "scripts": {"down": ["route", "flush", "notify"], "up": ["log"]}}]
+    assert "TAJNE" not in repr(rows)
+    assert all(s.name == "netwatch" or "netwatch" not in s.path for s in inventory.SECTIONS)

@@ -3321,7 +3321,86 @@ async function loadSetInternet() {
   });
   setBlock(box, __`Porty brány ${g.name}`, "ports", [__("Port"), __("Použití"), __("Rychlost"), __("Připojeno")], rows,
     [[__("Otevřít v Portech"), () => { pm.dev = g.id; openSub("ports", "ports"); }]], __("Porty brány zatím nejsou v inventuře."));
-  box.appendChild(el("p", __("Zatím jen přehled. Přiřazení portů, přepínání na záložní linku podle odezvy a měření rychlosti se odsud nastavovat nedá – brána se řídí tím, co má v konfiguraci."), "muted wl-note"));
+  let w = null;
+  try { w = await api("GET", `/tenants/${tenantId}/sites/${site}/wan`); } catch (e) { box.appendChild(el("p", e.message, "dz-bad")); }
+  if (site !== siteId() || !w) return;
+  renderWanConf(box, w);
+}
+
+// Nastavení → Internet: jak brána vybírá linku (wanconf.py) – jen čtení z inventury
+const WC_KIND = { dhcp: __("DHCP"), pppoe: "PPPoE", static: __("pevná adresa"), lte: "LTE", tunnel: __("tunel") };
+const WC_SECTION = { routing_rules: __("pravidlo směrování"), fw_mangle: "mangle", fw_filter: __("filtr"), fw_nat: "NAT" };
+function wcWatch(w) {
+  if (w.watch === "recursive") return __`vzdálený cíl ${w.watch_target} (rekurzivní trasa)`;
+  if (w.watch === "netwatch") return __`sonda Netwatch na ${w.watch_target}`;
+  if (w.watch === "gateway") return __`jen brána poskytovatele ${w.watch_target || ""}`.trim();
+  if (w.watch === "link") return __("jen stav linky");
+  return "–";
+}
+function wcRole(w, a) {
+  if (!w.up) return soName(false, __("mimo provoz"));
+  if (w.role === "active") return soName(true, a.mode === "balance" ? __("aktivní (dělí se)") : __("aktivní"));
+  if (w.role === "backup") return soName(true, a.mode === "balance" ? __("aktivní (dělí se)") : __("záloha"));
+  return soName(true, __("jen pro vybraný provoz"));
+}
+function wcPath(path, active) {
+  if (!path.length) return __("žádná výchozí trasa");
+  return path.map((x) => x.wan + (x.wan === active && path.length > 1 ? " ●" : "")).join(" → ");
+}
+function renderWanConf(box, w) {
+  const a = w.analysis, g = w.gateway;
+  if (!g) return;
+  if (!a) { box.appendChild(el("p", __`Brána ${g.name} zatím nemá trasy v inventuře – zkus to za pár minut.`, "muted wl-note")); return; }
+  const s = el("section", null, "so-block wc"), h = el("div", null, "so-h");
+  h.append(navIcon("globe"), el("b", __("Jak brána vybírá linku"))); s.appendChild(h);
+  const order = a.order.join(" → ");
+  const mode = { none: __("Brána nemá výchozí trasu do internetu."), single: __`Jedna linka: ${a.order[0]}. Záloha není nastavená.`,
+    failover: __`Záloha podle pořadí: ${order}. Teď jde provoz přes ${a.active || "–"}.`,
+    balance: a.pcc.length ? __`Provoz se dělí mezi linky ${a.order.join(", ")} podle pravidel PCC v mangle.` : __`Provoz se dělí mezi linky ${a.order.join(", ")} (stejná vzdálenost tras).` }[a.mode];
+  s.appendChild(el("p", mode, "wc-mode"));
+  const find = el("div", null, "fwc-find");
+  if (!a.findings.length) find.appendChild(el("p", "✓ " + __("V nastavení linek a směrování kontrola nenašla nic k řešení."), "dz-ok"));
+  for (const f of a.findings) {
+    const c = el("div", null, "fwc-f " + f.severity); c.appendChild(el("p", f.text));
+    if (f.section) {
+      const refs = el("div", null, "fwc-refs"), label = `${WC_SECTION[f.section] || f.section} ${f.index}`;
+      if (f.section === "fw_filter") { const b = el("button", label, "ux-link"); b.type = "button"; b.addEventListener("click", () => fwcJump(f.index)); refs.appendChild(b); }
+      else refs.appendChild(el("span", label, "muted"));
+      c.appendChild(refs);
+    }
+    find.appendChild(c);
+  }
+  s.appendChild(find);
+  const t = (cols, rows) => {
+    const tb = el("table", null, "so-t"), hr = el("tr");
+    for (const c of cols) hr.appendChild(el("th", c));
+    const th = el("thead"); th.appendChild(hr); tb.appendChild(th);
+    const body = el("tbody");
+    for (const r of rows) { const x = el("tr"); for (const c of r) { const td = el("td"); if (c && typeof c === "object") td.appendChild(c); else td.textContent = c == null || c === "" ? "–" : String(c); x.appendChild(td); } body.appendChild(x); }
+    tb.appendChild(body); return tb;
+  };
+  s.appendChild(el("h4", __("Linky"), "wc-h"));
+  s.appendChild(t([__("Linka"), __("Druh"), __("Stav"), __("Vzdálenost"), __("Hlídání"), __("Překlad adres")],
+    a.wans.map((x) => [x.name + (x.port && x.port !== x.name ? ` (${x.port})` : ""), WC_KIND[x.kind] || x.kind, wcRole(x, a), x.distance == null ? "–" : String(x.distance), wcWatch(x),
+      el("span", x.nat.length ? __("maškaráda") : x.kind === "tunnel" ? "–" : __("chybí"), x.nat.length ? "dz-ok" : x.kind === "tunnel" ? "muted" : "dz-bad")])));
+  s.appendChild(el("h4", __("Kdo jde kudy"), "wc-h"));
+  const rows = a.policies.map((p) => [el("code", p.who), `${WC_SECTION[p.kind === "rule" ? "routing_rules" : "fw_mangle"]} ${p.index}`, p.table || "–",
+    p.table === "main" ? __("jako ostatní provoz") : wcPath(p.path, a.active),
+    p.action === "drop" || p.action === "unreachable" ? __("zahodit") : p.table === "main" ? "–" : p.fallback ? __("hlavní tabulka") : p.path.length > 1 ? __("záloha v tabulce") : __("bez internetu")]);
+  rows.push([__("ostatní provoz"), __("hlavní tabulka"), "main", wcPath(a.order.map((x) => ({ wan: x })), a.active), a.order.length > 1 ? __("další linka v pořadí") : __("bez internetu")]);
+  s.appendChild(t([__("Provoz"), __("Podle"), __("Tabulka"), __("Kudy"), __("Když linka vypadne")], rows));
+  if (a.probes.length) {
+    s.appendChild(el("h4", __("Sondy Netwatch"), "wc-h"));
+    const ACT = { route: __("přepne trasy"), interface: __("vypne/zapne rozhraní"), firewall: __("změní firewall"), script: __("spustí skript") };
+    s.appendChild(t([__("Sonda"), __("Typ"), __("Stav"), __("Měří linku"), __("Při změně")], a.probes.map((p) => [
+      p.name === p.host ? p.host : `${p.name} (${p.host})`, p.type, p.disabled ? __("vypnutá") : soName(p.status === "up", { up: __("funguje"), down: __("nefunguje"), unknown: __("neznámý") }[p.status] || p.status || "?"),
+      p.wan ? p.wan : el("span", __("tu, která je aktivní"), p.acts.length ? "dz-warn" : "muted"),
+      p.acts.length ? p.acts.map((x) => ACT[x] || x).join(", ") : Object.keys(p.scripts).length ? __("jen zapíše nebo oznámí") : "–"])));
+  }
+  const note = a.partial.length ? __("Směrování, značky a sondy brána ještě neposlala – načtou se při příští plné inventuře (nejdéle do hodiny).")
+    : g.config_at ? __`Nastavení směrování se čte jednou za hodinu (poslední čtení: ${fmtTime(g.config_at)}). Jen přehled – záložní linka a směrování sítí se odsud zatím nastavit nedají.` : __("Jen přehled – záložní linka a směrování sítí se odsud zatím nastavit nedají.");
+  s.appendChild(el("p", note, "muted small wc-note"));
+  box.appendChild(s);
 }
 
 // Nastavení → Firewall: zóny, matice a pravidla brány lokality (maketa 11). Jen čtení – úpravy zatím nejsou.

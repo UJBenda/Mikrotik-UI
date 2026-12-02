@@ -828,6 +828,11 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["inet-btn"].fire("click"); await tlTick(); await tlTick(); await tlTick();
       const it = byId["inet-body"].textContent;
       if (byId["inet-wrap"].hidden || !byId["setov-wrap"].hidden || !it.includes("193.165.120.1") || !it.includes("118.0 GB") || !it.includes("záloha / neaktivní") || !it.includes("Porty brány gw-hala")) errors.push("nastavení: internet " + it.slice(0, 300));
+      // jak brána vybírá linku: pořadí, nález, kdo jde kudy, sondy (jen čtení z inventury)
+      for (const want of ["Jak brána vybírá linku", "Záloha podle pořadí: ether1 → lte1. Teď jde provoz přes ether1.", "Přesměrování portů přijímá spojení i na lince lte1",
+        "sonda Netwatch na 9.9.9.9", "jen stav linky", "maškaráda", "src-address=192.168.30.0/24", "pres-lte", "hlavní tabulka", "ostatní provoz", "ether1 ● → lte1", "jako ostatní provoz", "funguje",
+        "o2-internet (9.9.9.9)", "přepne trasy", "jen zapíše nebo oznámí", "poslední čtení"])
+        if (!it.includes(want)) errors.push("nastavení: internet – chybí " + want);
     }
     {
       // nastavení → firewall: zóny, matice a pravidla brány; klik na buňku vyfiltruje pravidla

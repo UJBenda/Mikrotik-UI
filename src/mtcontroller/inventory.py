@@ -42,7 +42,8 @@ SLOW = frozenset({
     "dhcp_options", "dhcp_networks", "ip_pools", "dhcp_relays", "dhcp_alerts", "ip_services", "users", "mac_server",
     "mac_winbox", "neighbor_discovery", "dns", "snmp", "socks", "proxy", "bw_server", "romon", "upnp", "smb", "ssh",
     "fw_filter", "fw_nat", "fw_admin", "fw_addrlists", "if_lists", "if_list_members", "scripts", "wifi_prov",
-    "wifi_capsman", "wifi_cap", "bridge_cost"})
+    "wifi_capsman", "wifi_cap", "bridge_cost", "routes_static", "routing_tables", "routing_rules", "fw_mangle",
+    "dhcp_client_tables", "pppoe_client_tables"})
 
 SECTIONS: list[Section] = [
     Section("identity", "/system/identity"),
@@ -121,7 +122,7 @@ SECTIONS: list[Section] = [
     Section("mac_server", "/tool/mac-server", "allowed-interface-list"),
     Section("mac_winbox", "/tool/mac-server/mac-winbox", "allowed-interface-list"),
     Section("neighbor_discovery", "/ip/neighbor/discovery-settings", "discover-interface-list,protocol"),
-    Section("dns", "/ip/dns", "allow-remote-requests,servers"),
+    Section("dns", "/ip/dns", "allow-remote-requests,servers,dynamic-servers"),
     Section("snmp", "/snmp", "enabled"),
     Section("socks", "/ip/socks", "enabled"),
     Section("proxy", "/ip/proxy", "enabled"),
@@ -147,10 +148,32 @@ SECTIONS: list[Section] = [
     Section("if_lists", "/interface/list", "name,builtin,include,exclude,comment"),
     Section("if_list_members", "/interface/list/member", "list,interface,disabled,dynamic"),
     # WAN: výchozí routy (jen 0.0.0.0/0) a DHCP klient – pro pohled Infrastruktura
-    Section("routes_default", "/ip/route", "dst-address,gateway,immediate-gw,distance,active,disabled,comment,routing-table",
-            (("dst-address", "0.0.0.0/0"),)),
+    Section("routes_default", "/ip/route", "dst-address,gateway,immediate-gw,distance,active,disabled,comment,routing-table,"
+            "check-gateway,scope,target-scope,dynamic", (("dst-address", "0.0.0.0/0"),)),
     Section("dhcp_client", "/ip/dhcp-client",
             "interface,address,gateway,dhcp-server,status,disabled,add-default-route,use-peer-dns,comment"),
+    # Linky a směrování (wanconf.py) – jen čtení. Statické trasy (rekurzivní hlídání linek, trasy v tabulkách),
+    # tabulky a pravidla (směrování sítí přes jinou linku), mangle (značky pro směrování a rozkládání zátěže).
+    # Dynamické trasy (připojené sítě, BGP, OSPF) se nečtou – můžou jich být tisíce.
+    Section("routes_static", "/ip/route", "dst-address,gateway,immediate-gw,distance,active,disabled,comment,"
+            "routing-table,check-gateway,scope,target-scope", (("dynamic", "false"),)),
+    Section("routing_tables", "/routing/table", "name,fib,disabled,dynamic,comment"),
+    Section("routing_rules", "/routing/rule", "src-address,dst-address,routing-mark,interface,action,table,disabled,"
+            "comment,min-prefix"),
+    Section("fw_mangle", "/ip/firewall/mangle",
+            "chain,action,disabled,dynamic,in-interface,in-interface-list,out-interface,out-interface-list,"
+            "src-address,src-address-list,dst-address,dst-address-list,dst-address-type,connection-mark,"
+            "routing-mark,connection-state,new-connection-mark,new-routing-mark,new-packet-mark,passthrough,"
+            "per-connection-classifier,protocol,dst-port,comment,bytes,packets,invalid"),
+    # do kterých tabulek DHCP / PPPoE klient přidá výchozí trasu – zvlášť, starší v7 pole nezná a jinak by
+    # přišly o celou sekci
+    Section("dhcp_client_tables", "/ip/dhcp-client", "interface,default-route-tables,default-route-distance,check-gateway"),
+    Section("pppoe_client", "/interface/pppoe-client",
+            "name,interface,add-default-route,default-route-distance,use-peer-dns,disabled,running,comment"),
+    Section("pppoe_client_tables", "/interface/pppoe-client", "name,default-route-tables"),
+    # Netwatch bez .proplist (pole se liší podle typu sondy a verze); zdroj skriptů se neukládá – může v něm
+    # být token nebo heslo. Zůstane jen, čeho se skript týká (`_netwatch_scripts`).
+    Section("netwatch", "/tool/netwatch"),
     Section("capsman_caps", "/interface/wifi/capsman/remote-cap"),
     # řízený režim (F5b): rádia, stav CAPsMANu / CAP a provisioning (bez hesel)
     Section("wifi_radios", "/interface/wifi/radio", "interface,radio-mac,bands,cap"),
@@ -219,6 +242,37 @@ MONITOR_PROPS = "name,status,rate,full-duplex,auto-negotiation,sfp-module-presen
 POE_PROPS = "name,poe-out-status,poe-out-voltage,poe-out-current,poe-out-power"
 
 
+# Čeho se týká skript Netwatch (podle příkazů v něm). Zdroj skriptu do databáze nejde.
+_SCRIPT_TOUCHES = (
+    ("route", re.compile(r"/(ip[ /]route|routing)\b", re.I)),
+    ("flush", re.compile(r"firewall[ /]connection.*\bremove\b|\bremove\b.*firewall[ /]connection", re.I | re.S)),
+    ("interface", re.compile(r"/interface\b.*\b(disable|enable)\b", re.I | re.S)),
+    ("firewall", re.compile(r"/ip[ /]firewall[ /](mangle|nat|filter)\b", re.I)),
+    ("notify", re.compile(r"/tool[ /](fetch|e-mail)\b", re.I)),
+    ("log", re.compile(r":log\b", re.I)),
+    ("script", re.compile(r"/system[ /]script[ /]run\b|\[/system[ /]script\b", re.I)),
+)
+
+
+def _netwatch_scripts(rows: Any) -> Any:
+    """Skripty Netwatch nahradí seznamem toho, čeho se týkají ({"up": ["route", "log"], …})."""
+    if not isinstance(rows, list):
+        return rows
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        r = dict(r)
+        touch = {}
+        for key in [k for k in r if k.endswith("-script")]:
+            src = str(r.pop(key) or "")
+            if src.strip():
+                touch[key[:-7]] = [n for n, rx in _SCRIPT_TOUCHES if rx.search(src)] or ["other"]
+        r["scripts"] = touch
+        out.append(r)
+    return out
+
+
 def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bool = True) -> None:
     for s in SECTIONS:
         if not full and s.name in SLOW:
@@ -227,6 +281,8 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
         if s.proplist:
             params[".proplist"] = s.proplist
         _fetch(api, data, errors, s.name, "GET", s.path, params=params or None)
+        if s.name == "netwatch" and s.name in data:
+            data[s.name] = _netwatch_scripts(data[s.name])
     eth = [e for e in data.get("ethernet") or [] if isinstance(e, dict) and e.get("name")]
     names = [str(e["name"]) for e in eth]
     if names:

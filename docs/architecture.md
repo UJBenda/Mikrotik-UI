@@ -2110,7 +2110,7 @@ a bez portu – rozhraní VLAN se jako port nikdy nekreslí.
 Inventura je 66 dotazů REST na zařízení. Na běžném hardwaru se ztratí, na slabém jádře (CRS112-8P-4S, 400 MHz)
 je každý dotaz vidět a pět minut mezi inventurami nestačí, aby se procesor vrátil do klidu.
 
-- Sekce v `inventory.SLOW` (nastavení služeb, uživatelé, firewall, balíčky, skripty, DHCP volby… – 37 z 66) se mění
+- Sekce v `inventory.SLOW` (nastavení služeb, uživatelé, firewall, balíčky, skripty, DHCP volby, směrování… – 44 z 75) se mění
   jen zásahem správce. Čtou se při **plné** inventuře: jednou za `SLOW_EVERY_MIN` (60 min), při první inventuře
   a hned po změně konfigurace přes controller (`inventory_at` NULL). Mezi tím jde jen 29 rychle se měnících sekcí
   (stav, porty, sousedé, tabulka MAC adres, klienti, DHCP leases). Čas poslední plné je `device.inventory_full_at`
@@ -2377,6 +2377,39 @@ API `GET /tenants/{t}/devices/{id}/fwcheck` (nálezy) a `POST` tamtéž (zkoušk
   čtení. Zkouška je model, ne měření: neposílá žádný paket.
 - Proti maketě 28 zatím chybí: zásahy za 24 hodin, „Převzít“ ruční pravidla a surový výpis pravidla z RouterOS.
 
+## Linky a směrování brány (`wanconf.py`)
+
+Krok 1 záložní linky: jen čtení z inventury brány, na zařízení se nic neposílá. API
+`GET /tenants/{t}/sites/{s}/wan`, zobrazení v Nastavení → Internet („Jak brána vybírá linku“).
+
+- **Nové sekce inventury**: `routes_static` (statické trasy – `?dynamic=false`, připojené sítě a BGP se nečtou),
+  `routing_tables`, `routing_rules`, `fw_mangle`, `pppoe_client`, `dhcp_client_tables` / `pppoe_client_tables`
+  (`default-route-tables` zvlášť – starší v7 pole nezná), `netwatch`; `routes_default` navíc `check-gateway`,
+  `scope`, `target-scope`, `dns` navíc `dynamic-servers`. Směrování a mangle jsou pomalé sekce (`SLOW`, jednou za
+  hodinu), Netwatch a stav linek se čtou při každé inventuře.
+- **Skripty Netwatch se neukládají** – může v nich být token nebo heslo. `inventory._netwatch_scripts` je při čtení
+  nahradí seznamem, čeho se týkají (`route`, `flush`, `interface`, `firewall`, `notify`, `log`, `script`).
+- **Linky**: rozhraní výchozí trasy (v jakékoli tabulce), DHCP klient s výchozí trasou, PPPoE klient, člen seznamu
+  rozhraní WAN. Rozhraní trasy z `immediate-gw`, jména rozhraní v `gateway`, připojené sítě nebo rekurzivně přes
+  statickou trasu k bráně (rekurzivní hlídání přes vzdálený cíl).
+- **Způsob výběru** (`mode`): `single`, `failover` (různé vzdálenosti), `balance` (stejná vzdálenost nebo PCC),
+  `none`. **Hlídání** linky: `recursive` (vzdálený cíl s check-gateway), `netwatch` (sonda držená na lince, jejíž
+  skript přepíná), `gateway` (check-gateway jen na bránu poskytovatele), `link` (jen stav rozhraní).
+- **Sonda je držená na lince**, když má `src-address` z linky, cíl v připojené síti, trasu /32 přes linku nebo
+  routovací pravidlo podle cíle. Jinak měří tou linkou, která je zrovna aktivní – po přepnutí by se hlavní linka
+  „uzdravila“ sama.
+- **Kdo jde kudy** (`policies`): routovací pravidla a značky `mark-routing` → tabulka → pořadí linek v ní
+  a co se stane při výpadku (`lookup` = hlavní tabulka, `lookup-only-in-table` = jen záloha v tabulce). Značka
+  z mangle má ve v7 přednost před pravidly a připojenými sítěmi; bez pravidla `lookup-only-in-table` podle značky
+  spadne provoz do hlavní tabulky.
+- **Nálezy**: záloha bez hlídání internetu, hlídání jen brány poskytovatele, sonda přepíná, ale není držená na
+  lince, linka bez maškarády, dělení zátěže, tabulka chybí / bez fib / bez výchozí trasy / bez zálohy, provoz
+  z tabulky do vnitřních sítí odchází do internetu, FastTrack obchází značky z mangle, přesměrované porty na
+  neaktivní lince bez značky spojení (odpovědi odejdou aktivní linkou), DNS jen od jednoho poskytovatele, cíl sondy
+  je DNS router, linka mimo provoz.
+- **Meze**: dynamické trasy kromě výchozích se nečtou; rozhraní za VLAN/bondem se ukazuje jménem rozhraní; IPv6
+  zatím ne. Ověřeno jen testy nad vzorovými konfiguracemi, **ne na skutečné bráně se dvěma linkami**.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.
@@ -2394,6 +2427,14 @@ Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ov
      hodnota, neuzavřené uvozovky). Kontroluje syntaxi, ne záměr. Zdroj slovníku: výpis `/console/inspect`
      z vlastního zařízení, nebo hotové výpisy projektu restraml (tikoci) – **nejdřív ověřit jejich licenci**
      a velikost; do balíčku jen to, co licence dovolí, a nic se nestahuje bez pokynu provozovatele.
+3a. **Záložní linka a směrování sítí přes jinou linku** (zadání „Dual-WAN Failover, SLA Monitoring a PBR“),
+   postupně: ~~čtení a rozbor dnešního nastavení~~ (hotovo, viz výše) → přepínání linek (Netwatch se sondami
+   drženými na lince přes pravidla podle cíle, víc cílů, prodleva před návratem, mazání spojení přeložených na
+   mrtvou linku, jednotný zápis do logu → alert a incident) → směrování sítí přes jinou linku se zálohou (tabulky
+   plněné přes `default-route-tables`, pravidla pro vnitřní cíle napřed) → NAT a příchozí spojení (maškaráda na
+   každé lince, značka spojení podle příchozí linky, FastTrack jen pro spojení bez značky). O přepnutí rozhoduje
+   router sám, controller jen nastavuje a ukazuje. Jen RouterOS 7.25+, jen REST API. **Zkoušet jen na testovacím
+   MikroTiku se dvěma linkami.**
 4. **Incidenty, druhý krok** – zvýraznění příčiny a následků na mapě, další druhy příčin (smyčka, STP), kdo
    incident řeší.
 5. **Export pro podporu** se skrytím citlivých údajů – až bude, nesmí projít hesla a klíče, sériová čísla,

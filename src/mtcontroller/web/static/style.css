@@ -2316,3 +2316,10 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .fwt-maybe { margin: 8px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--warn-weak); font-size: 12.5px; line-height: 1.45; }
 tr.fw-mark td { background: var(--accent-weak); }
 @media (max-width: 1000px) { .fwc-grid { grid-template-columns: 1fr; } }
+
+/* Nastavení → Internet: jak brána vybírá linku */
+.wc .wc-mode { margin: 4px 0 10px; font-weight: 600; }
+.wc .wc-h { margin: 16px 0 6px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.wc code { font-size: 12.5px; background: var(--bg); padding: 1px 5px; border-radius: 5px; word-break: break-all; }
+.wc .wc-note { margin-top: 12px; }
+.fwc-f.info { border-left-color: var(--accent); }
