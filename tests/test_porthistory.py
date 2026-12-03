@@ -90,3 +90,28 @@ def test_ports_at():
         assert c.get(url + "nesmysl").status_code == 400
     finally:
         drop_db(name)
+
+
+def test_bond_and_trunk_neighbors():
+    a, b = _inv(), _inv()
+    # ether2 přejde do bondu: v bridge je bond1, VLAN a STP role se berou z bondu → jen změna „bond“
+    for x in (a, b):
+        x["bonds"] = [{"name": "bond1", "slaves": "ether4"}]
+        x["stp_ports"] = [{"interface": "ether2", "role": "root-port"}, {"interface": "bond1", "role": "root-port"}]
+    bp2 = next(p for p in a["bridge_ports"] if p["interface"] == "ether2")
+    b["bonds"][0]["slaves"] = "ether2,ether4"
+    b["bridge_ports"] = [p for p in b["bridge_ports"] if p["interface"] != "ether2"] + [{**bp2, "interface": "bond1"}]
+    for v in b["bridge_vlans"]:
+        v["tagged"] = ",".join("bond1" if m == "ether2" else m for m in str(v.get("tagged") or "").split(",") if m)
+    b["stp_ports"] = [{"interface": "bond1", "role": "root-port"}]
+    ev = [e for e in porthistory.diff(a, b) if e["port"] == "ether2"]
+    assert [e["field"] for e in ev] == ["bond"] and porthistory.describe(ev[0]) == "port přidán do bondu bond1"
+    # uplink vidí celou L2 doménu: změny dlouhého seznamu sousedů se nezapisují
+    many = [{"interface": "ether1", "identity": f"sw{i}"} for i in range(6)]
+    c, d = _inv(), _inv()
+    c["neighbors"], d["neighbors"] = many, many[:5] + [{"interface": "ether1", "identity": "ap9"}]
+    assert not [e for e in porthistory.diff(c, d) if e["field"] == "neighbor"]
+    # popis změny sousedů: jen co přibylo a zmizelo, dlouhé seznamy zkráceně
+    e = {"field": "neighbor", "old": "a, b", "new": "b, c, d, e, f"}
+    assert porthistory.describe(e) == "přibyli sousedé c, d, e +1, zmizeli a"
+    assert porthistory.describe({"field": "neighbor", "old": "", "new": "a, b, c, d, e"}) == "port vidí 5 sousedů (a, b, c +2)"

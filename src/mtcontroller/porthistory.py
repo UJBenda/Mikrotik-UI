@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .translate import _T
+
 PHYS_RE = re.compile(r"^(ether|sfp|combo|qsfp)")
 
 # vlastnost → sekce inventury, ze které pochází
@@ -20,13 +22,15 @@ SOURCES = {
     "rate": ("ethernet_monitor",), "duplex": ("ethernet_monitor",),
     "poe": ("ethernet",), "poe_status": ("poe_monitor",), "loop": ("ethernet",),
     "pvid": ("bridge_ports",), "tagged": ("bridge_vlans",), "stp_role": ("stp_ports",),
-    "neighbor": ("neighbors",),
+    "neighbor": ("neighbors",), "bond": ("bonds",),
 }
 LABELS = {
     "link": "linka", "disabled": "vypnutý", "comment": "popis", "flaps": "výpadky linky",
     "rate": "rychlost", "duplex": "duplex", "poe": "PoE režim", "poe_status": "PoE stav", "loop": "smyčka",
-    "pvid": "native VLAN", "tagged": "tagované VLAN", "stp_role": "STP role", "neighbor": "soused",
+    "pvid": "native VLAN", "tagged": "tagované VLAN", "stp_role": "STP role", "neighbor": "soused", "bond": "bond",
 }
+# víc sousedů na portu = uplink/trunk: vidí celou L2 doménu (MNDP/LLDP), změny seznamu jsou šum, ne přepojení
+TRUNK_NEIGHBORS = 4
 KEEP_SECTIONS = sorted({s for v in SOURCES.values() for s in v})
 
 
@@ -94,6 +98,28 @@ def snapshot(inv: dict) -> dict[str, dict[str, Any]]:
             p = out.get(str(s.get("interface")))
             if p is not None:
                 p["stp_role"] = str(s.get("role") or "")
+    if "bonds" in inv:
+        # člen bondu: v bridge je bond, ne port – VLAN a STP role patří bondu; port je přebírá, ať změna členství
+        # nevypadá jako „native VLAN 1 → –, tagované → –, STP role → –“
+        for p in out.values():
+            p["bond"] = ""
+        bridge_of = {str(bp.get("interface")): bp for bp in _rows(inv, "bridge_ports")}
+        for b in _rows(inv, "bonds"):
+            bname = str(b.get("name") or "")
+            for m in _members(b.get("slaves")):
+                p = out.get(m)
+                if p is None:
+                    continue
+                p["bond"] = bname
+                if "pvid" in p and bname in bridge_of:
+                    p["pvid"] = str(bridge_of[bname].get("pvid") or "1")
+                if "tagged" in p and "bridge_vlans" in inv:
+                    p["tagged"] = ",".join(sorted((str(v.get("vlan-ids")) for v in _rows(inv, "bridge_vlans")
+                                                   if not _true(v.get("disabled")) and bname in _members(v.get("tagged"))),
+                                                  key=lambda x: (len(x), x)))
+                if "stp_role" in p:
+                    p["stp_role"] = next((str(x.get("role") or "") for x in _rows(inv, "stp_ports")
+                                          if str(x.get("interface")) == bname), p["stp_role"])
     if "neighbors" in inv:
         neigh: dict[str, set[str]] = {n: set() for n in out}
         for n in _rows(inv, "neighbors"):
@@ -125,6 +151,8 @@ def diff(old_inv: dict, new_inv: dict) -> list[dict]:
             va, vb = pa.get(field), pb.get(field)
             if va is None or vb is None or va == vb:
                 continue
+            if field == "neighbor" and min(len(_nlist(va)), len(_nlist(vb))) >= TRUNK_NEIGHBORS:
+                continue
             out.append({"port": port, "field": field, "old": str(va)[:300], "new": str(vb)[:300]})
     return out
 
@@ -139,11 +167,33 @@ def describe(e: dict) -> str:
         return "port vypnut" if new == "ano" else "port zapnut"
     if f == "loop":
         return "smyčka – loop protect port vypnul" if new == "ano" else "smyčka pominula, port znovu zapnut"
-    if f == "neighbor":
+    if f == "bond":
         if not new:
-            return f"soused odpojen ({old})"
-        return f"připojen soused {new}" + (f" (dříve {old})" if old else "")
+            return _T(f"port vyjmut z bondu {old}")
+        return f"port přesunut z bondu {old} do bondu {new}" if old else f"port přidán do bondu {new}"
+    if f == "neighbor":
+        a, b = _nlist(old), _nlist(new)
+        if not b:
+            return _T(f"soused odpojen ({_short(a)})") if len(a) == 1 else f"sousedé odpojeni ({_short(a)})"
+        if not a:
+            return f"připojen soused {b[0]}" if len(b) == 1 else f"port vidí {len(b)} sousedů ({_short(b)})"
+        plus, minus = [x for x in b if x not in a], [x for x in a if x not in b]
+        if len(a) == 1 and len(b) == 1:
+            return f"připojen soused {b[0]} (dříve {a[0]})"
+        if plus and minus:
+            return f"přibyli sousedé {_short(plus)}, zmizeli {_short(minus)}"
+        if plus:
+            return f"přibyli sousedé {_short(plus)}"
+        return f"zmizeli sousedé {_short(minus)}" if minus else "sousedé beze změny"
     return f"{LABELS.get(f, f)}: {old or '–'} → {new or '–'}"
+
+
+def _nlist(v: Any) -> list[str]:
+    return [x for x in str(v or "").split(", ") if x]
+
+
+def _short(names: list[str], n: int = 3) -> str:
+    return ", ".join(names[:n]) + (f" +{len(names) - n}" if len(names) > n else "")
 
 
 def record(tx, tenant_id: Any, device_id: Any, old_inv: dict, new_inv: dict) -> int:
