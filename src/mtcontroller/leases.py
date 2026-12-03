@@ -541,3 +541,24 @@ def server_for_client(invs: dict[str, dict], mac: str, ip: str | None) -> tuple[
                 if addr and cip in addr.network and not _true(srv.get("disabled")):
                     return did, str(srv.get("name"))
     return None
+
+
+def client_lease(inv: dict, server: str, mac: str) -> dict:
+    """Stav leasu klienta na serveru: rezervace (fix), adresa a address-listy; plus známá jména listů
+    (z firewallu a leasů zařízení) jako nabídka do formuláře."""
+    m = norm_mac(mac)
+    st = dyn = None
+    for l in _rows(inv, "dhcp_leases"):
+        if str(l.get("server")) != server or norm_mac(l.get("active-mac-address") or l.get("mac-address")) != m:
+            continue
+        if _true(l.get("dynamic")):
+            dyn = dyn or l
+        elif norm_mac(l.get("mac-address")) == m:
+            st = l
+    cur = st or dyn or {}
+    names = {str(e.get("list")) for e in _rows(inv, "fw_addrlists") if e.get("list")}
+    for l in _rows(inv, "dhcp_leases"):
+        names.update(x for x in str(l.get("address-lists") or "").split(",") if x)
+    return {"static": st is not None, "address": (st or {}).get("address") or cur.get("active-address") or cur.get("address"),
+            "address_lists": str((st or {}).get("address-lists") or ""),
+            "lists": sorted(n for n in names if LIST_RE.match(n))[:200]}

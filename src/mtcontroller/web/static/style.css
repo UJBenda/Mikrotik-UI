@@ -843,12 +843,11 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .dq-head .dot.pending, .dq-head .dot.provisioning { background: var(--warn); }
 .dq-acts { display: flex; gap: 8px; margin: 12px 0; align-items: center; }
 .dq-acts > button:first-child { flex: 1; }
-.dq-ports { display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--bg); border: 1px solid var(--line);
+.dq-ports { container-type: inline-size; display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--bg); border: 1px solid var(--line);
             border-radius: 8px; overflow-x: auto; }
-.dq-prow { display: flex; gap: 5px; flex-wrap: wrap; }
-.dq-ports .port { width: 34px; height: 30px; }
-.dq-ports .port .num { font-size: 10px; left: 4px; bottom: 1px; }
-.dq-ports .port .pb.mid { display: none; }
+.dq-ports .pm-face { --pm-t: clamp(22px, calc((100cqw - 14px * (var(--pm-grps, 1) - 1)) / var(--pm-cols, 12) - 4px), 34px); gap: 14px; flex-wrap: nowrap; }
+.dq-ports .pm-grp { gap: 4px; } .dq-ports .pm-col { gap: 4px; }
+.dq-ports .pm-tile .pm-n { left: 3px; bottom: 1px; font-size: 9.5px; } .dq-ports .pm-tile .pm-m { right: 2px; top: 1px; font-size: 10px; }
 .dq-info { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 14px 0; font-size: 14px; }
 .dq-info dt { color: var(--muted); } .dq-info dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .side-drawer h4 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
@@ -1323,14 +1322,17 @@ table.kv tr:hover > td, .fw-matrix tr:hover > td { background: transparent; }
 .pm-diagram { display: flex; flex-direction: column; gap: 14px; padding: 12px 4px 6px; }
 .pm-dev-h { margin-bottom: 6px; font-size: 13px; font-weight: 600; }
 .pm-dev h4 { margin: 14px 0 6px; font-size: 13px; }
-.pm-face { display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-start; }
+/* dlaždice rostou se šířkou (38–58 px); --pm-cols / --pm-grps nastavuje pmGrid */
+.pm-dev { container-type: inline-size; }
+.pm-face { --pm-t: clamp(38px, calc((100cqw - 22px * (var(--pm-grps, 1) - 1)) / var(--pm-cols, 12) - 10px), 58px);
+  display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-start; }
 .pm-grp { display: flex; gap: 6px; }
-.pm-col { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 40px; }
+.pm-col { display: flex; flex-direction: column; align-items: center; gap: 6px; width: calc(var(--pm-t, 38px) + 4px); }
 .pm-lab { height: 14px; max-width: 46px; font-size: 10px; line-height: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pm-gap { width: 38px; height: 38px; }
-.pm-tile { position: relative; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 4px; background: #cfd3da; color: #fff; cursor: pointer;
+.pm-gap { width: var(--pm-t, 38px); height: var(--pm-t, 38px); }
+.pm-tile { position: relative; width: var(--pm-t, 38px); height: var(--pm-t, 38px); padding: 0; border: 0; border-radius: 4px; background: #cfd3da; color: #fff; cursor: pointer;
   display: inline-block; flex: none; }
-.pm-tile .pm-n { position: absolute; left: 4px; bottom: 2px; font-size: 10px; font-weight: 600; }
+.pm-tile .pm-n { position: absolute; left: 4px; bottom: 2px; font-size: clamp(10px, calc(var(--pm-t, 38px) / 3.6), 13px); font-weight: 600; }
 .pm-tile .pm-m { position: absolute; right: 4px; top: 2px; font-size: 12px; line-height: 1; }
 .pm-tile.s-10 { background: #e0603a; } .pm-tile.s-100 { background: #b5cf1d; } .pm-tile.s-1g, .pm-tile.s-up { background: #2fbf5b; }
 .pm-tile.s-2g5 { background: #59a8f7; } .pm-tile.s-10g { background: #1f6fe0; }
@@ -1755,10 +1757,10 @@ button.dz-bar, .dz-watch { cursor: pointer; } button.dz-bar:hover .dz-name, .dz-
 .ux-link.fw-inl { display: inline; width: auto; padding: 0; }
 
 /* schéma portů: popisek s ikonkou a proklikem na zařízení / klienta */
-.pm-lab.top, .pm-lab.bot { height: 38px; max-width: 46px; width: 46px; }
+.pm-lab.top, .pm-lab.bot { height: 38px; max-width: calc(var(--pm-t, 38px) + 8px); width: calc(var(--pm-t, 38px) + 8px); }
 .pm-who { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; padding: 0; border: 0; background: none; font: inherit; cursor: pointer; overflow: visible; }
 .pm-who.bot { justify-content: flex-start; }
-.pm-who .pm-name { display: block; width: 46px; font-size: 10px; line-height: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+.pm-who .pm-name { display: block; width: calc(var(--pm-t, 38px) + 8px); font-size: 10px; line-height: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
 .pm-who:hover .pm-name { color: var(--accent); } .pm-who:hover .cav, .pm-who:hover .pm-ico { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pm-who .cav.sm { width: 20px; height: 20px; font-size: 9px; } .pm-who .cav.sm.ico { font-size: 12px; }
 .pm-ico { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 5px; background: var(--accent-weak); color: var(--accent); }
@@ -2348,3 +2350,9 @@ tr.fw-mark td { background: var(--accent-weak); }
 .d-ov-h { display: flex; align-items: center; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
 .d-ov-h h3 { margin: 0; }
 #dp-manage .dd-acts { margin: 4px 0 8px; }
+
+/* karta klienta: pevná IP a address-listy */
+.cl-fw { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 8px; }
+.cl-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.cl-chips .chip { padding: 1px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--accent); font-size: 12px; cursor: pointer; }
+.cl-chips .chip:hover { background: var(--accent-weak); }

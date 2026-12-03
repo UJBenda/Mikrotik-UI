@@ -178,3 +178,17 @@ def test_api_flow():
         assert any(x["mac"] == "00:11:32:AA:BB:01" and x["note"] and x["vendor"] == "Synology Incorporated" for x in cl)
     finally:
         drop_db(name)
+
+
+def test_client_lease_fix_and_address_lists():
+    inv = copy.deepcopy(INV)
+    inv["dhcp_leases"][0]["address-lists"] = "nas,servery"
+    inv["fw_addrlists"] = [{"list": "mtc-admin", "address": "10.0.0.1"}, {"list": "bad name!", "address": "1.1.1.1"}]
+    st = leases.client_lease(inv, "dhcp10", "00-11-32-aa-bb-01")
+    assert st["static"] and st["address"] == "192.168.10.10" and st["address_lists"] == "nas,servery"
+    assert st["lists"] == ["mtc-admin", "nas", "servery"]          # neplatné jméno listu se nenabízí
+    dyn = leases.client_lease(inv, "dhcp10", "B0:BE:76:12:34:56")
+    assert not dyn["static"] and dyn["address"] == "192.168.10.150" and dyn["address_lists"] == ""
+    # fix + list u dynamického klienta = make-static a address-lists v jednom kroku
+    p = leases.plan(inv, "dhcp10", "B0:BE:76:12:34:56", {"address": "192.168.10.30", "address_lists": "tiskarny"})
+    assert "make-static" in p["apply"] and 'address-lists="tiskarny"' in p["apply"]

@@ -1216,6 +1216,16 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!byId["cl-now"].hidden || byId["cl-time-label"].textContent !== "Teď") errors.push("klienti: zpět na teď");
       await rows[1].fire("click", { target: rows[1] });
       if (byId["cl-dlg"].hidden || byId["cl-icons"].children.length < 20) errors.push("klienti: editor");
+      await tick();
+      // pevná IP a address-listy: nabídnutý list se přidá, uložení jde na lease DHCP serveru
+      const chip = find(byId["cl-list-chips"], (n) => n.tagName === "BUTTON" && n.textContent.includes("tiskarny"));
+      if (byId["cl-fw"].hidden || !chip) errors.push("klienti: pevná IP a address-listy");
+      else {
+        await chip.fire("click");
+        const n1 = requests.length;
+        await byId["cl-fix"].fire("click"); await tick();
+        if (!byId["cl-fixchk"].checked || !requests.slice(n1).some((r) => r.startsWith("POST") && r.endsWith("/dhcp/dhcp10/lease"))) errors.push("klienti: uložení fix + address-list " + requests.slice(n1) + byId["cl-fix-res"].textContent);
+      }
       byId["cl-label"].value = "Tiskárna";
       await byId["cl-icons"].children[5].fire("click");
       let n0 = requests.length;
@@ -1509,11 +1519,19 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["ctx"].hidden || !diag || !items.some((c) => c.textContent.includes("Časová osa"))) errors.push("panel: menu ⋯ " + byId["ctx"].textContent.slice(0, 120));
       else { await diag.fire("click"); if (byId["dp-diag"].hidden) errors.push("panel: diagnostika z menu ⋯"); }
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
-      const tile = all(byId["d-quick"], (n) => n.tagName === "BUTTON" && /^port( |$)/.test(n.className))[0];
+      const tile = all(byId["d-quick"], (n) => n.tagName === "BUTTON" && /^pm-tile( |$)/.test(n.className))[0];
       if (!tile) errors.push("panel: přehled portů v rychlých údajích");
       else {
         await tile.fire("click"); await tick();
         if (!byId["detail"].hidden || !/active/.test(byId["nav-ports"].className)) errors.push("panel: klik na port → sekce Porty");
+        // MAC/IP klienta v tabulce portů → sekce Klienti s kartou klienta
+        const cl = all(byId["pm-body"], (n) => n.tagName === "A" && /^[0-9A-F]{2}:/.test(n.textContent))[0];
+        if (!cl) errors.push("porty: MAC klienta jako odkaz");
+        else {
+          await cl.fire("click", { preventDefault() {}, stopPropagation() {} }); await tick(); await tick();
+          if (!/active/.test(byId["nav-clients"].className) || byId["cl-dlg"].hidden) errors.push("porty: klik na klienta → Klienti " + byId["nav-clients"].className + byId["cl-dlg"].hidden);
+          byId["cl-dlg"].hidden = true;
+        }
       }
       await ctx.__t.openDetail(api.gw); await tick();
       await byId["nav-map"].fire("click"); await tick();

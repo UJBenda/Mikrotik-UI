@@ -1456,8 +1456,14 @@
     <div id="clp-edit">
       <div class="sd-sec"><span class="sd-label">Adresa</span>
         <p id="cl-addr" class="small"></p>
+        <div id="cl-fw" class="cl-fw" hidden>
+          <label class="check"><input id="cl-fixchk" type="checkbox"> <span id="cl-fixlab">Fix – pevná IP (rezervace v DHCP)</span></label>
+          <label class="pe-field"><span>Address-listy pro firewall</span><input id="cl-lists" maxlength="200" placeholder="např. tiskarny,iot"></label>
+          <div id="cl-list-chips" class="cl-chips"></div>
+          <p class="muted small">IP klienta bude v těchto listech, dokud má lease – ve firewallu je použiješ jako zdroj nebo cíl. Listy na DHCP leasu jdou jen s pevnou IP.</p>
+        </div>
         <div class="intent-acts">
-          <button id="cl-fix" type="button" class="small">Pevná IP (rezervace)</button>
+          <button id="cl-fix" type="button" class="small">Uložit na DHCP server</button>
           <button id="cl-timeline" type="button" class="small secondary" title="Připojení, odpojení a roaming klienta na časové ose">Časová osa</button>
           <button id="cl-dhcp" type="button" class="small secondary">DHCP options a další…</button>
         </div>

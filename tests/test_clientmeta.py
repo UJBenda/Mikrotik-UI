@@ -105,7 +105,9 @@ def test_client_meta_logos_and_dhcp_flow():
         assert {x["key"] for x in c.get(T + "/client-logos").json()["logos"]} == {vk}
         # DHCP ze seznamu klientů: najde server, globální nastavení sítě jako plán s návratem
         d = c.get(T + f"/sites/{sid}/clients/B0:BE:76:12:34:56/dhcp").json()
+        lease = d.pop("lease")
         assert d == {"device_id": gw, "server": "dhcp10", "device": "GW", "mac": "B0:BE:76:12:34:56"}
+        assert lease["static"] is False and lease["address_lists"] == "" and isinstance(lease["lists"], list)
         assert c.get(T + f"/sites/{sid}/clients/AA:00:00:00:00:01/dhcp").status_code == 404
         assert c.post(T + f"/devices/{gw}/modules", json_body={"module": "dhcp", "mode": "manage"}).status_code == 200
         r = c.post(T + f"/devices/{gw}/dhcp/dhcp10/network", json_body={"desired": {"dns": ["1.1.1.1"], "options": ["ntp"]}, "apply": True})

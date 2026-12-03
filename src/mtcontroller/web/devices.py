@@ -386,7 +386,10 @@ async def client_dhcp(request: Request, p: Principal, tid: str) -> Response:
         if not found:
             raise NotFound("klienta neobsluhuje žádný DHCP server na spravovaných zařízeních lokality")
         d = next(x for x in devs if str(x["id"]) == found[0])
-        return {"device_id": found[0], "server": found[1], "device": d["identity"] or d["serial"], "mac": mac}
+        with tenant_scope(st.db, tid) as tx:
+            fw = inventory.load(tx, d["id"], ["fw_addrlists"])
+        lease = leases.client_lease({**invs[found[0]], **fw}, found[1], mac)
+        return {"device_id": found[0], "server": found[1], "device": d["identity"] or d["serial"], "mac": mac, "lease": lease}
 
     return json_response(await run_in_threadpool(q))
 

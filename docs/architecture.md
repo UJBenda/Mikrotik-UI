@@ -2408,7 +2408,13 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
   porty nastavují. Přepnutí sekce v levém menu panel zavře. Diagnostika a logy jsou zatím dostupné z ⋯;
   přesunou se do vlastní levé sekce pro všechna zařízení s filtry (maketa). Původní záložka Porty v panelu
   (pohledy, tabulka, graf, editor) je skrytá – editor portu je společný se sekcí Porty; zbytek se odstraní,
-  až se nový panel osvědčí.
+  až se nový panel osvědčí. Proužek portů v panelu má stejné rozložení jako schéma v sekci Porty (`pmGrid`:
+  sudé nahoře, liché dole, SFP zvlášť); dlaždice se zvětšují podle šířky (container query, `--pm-cols`).
+- **Klient z tabulky portů:** MAC a IP v tabulce portů vedou do sekce Klienti na kartu klienta (`jumpClient`).
+  Karta ukazuje stav leasu (`GET …/clients/{mac}/dhcp` → `lease`: rezervace, address-listy, známé listy
+  z firewallu a leasů) a dovolí zaškrtnout „Fix – pevná IP“ a doplnit address-listy pro firewall. Obojí je
+  vlastnost leasu na DHCP serveru (`leases.plan`, commit-confirm, audit jako u editoru leasu); listy na leasu
+  RouterOS umí jen u statického leasu, proto bez „Fix“ nejdou.
 
 ## Firewall: úprava pravidel mezi zónami (řízená brána)
 

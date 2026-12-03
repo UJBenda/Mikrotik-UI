@@ -1854,8 +1854,8 @@ function openClient(c) {
   $("cl-logo-del").hidden = !c.logo;
   $("cl-warn").textContent = "";
   for (const id of ["cl-save", "cl-logo-client", "cl-logo-vendor", "cl-logo-del", "cl-dhcp", "cl-fix"]) $(id).disabled = !canOperate();
-  $("cl-fix").hidden = !c.ip; $("cl-fix-res").textContent = "";
-  $("cl-fix").textContent = c.ip ? __`Pevná IP ${c.ip} (rezervace v DHCP)` : __("Pevná IP");
+  $("cl-fix").hidden = true; $("cl-fw").hidden = true; $("cl-fix-res").textContent = ""; $("cl-fix-res").className = "muted small";
+  if (c.ip && siteId()) clLeaseLoad(c);
   clIcons();
   $("clt-jr").hidden = !(c.wifi || c.ssid || c.signal);
   clTab("edit");
@@ -1942,16 +1942,54 @@ async function openClientTraffic(mac) {
 $("clt-tr").addEventListener("click", () => loadClientTraffic());
 $("clt-edit").addEventListener("click", () => clTab("edit"));
 $("clt-jr").addEventListener("click", () => { if (clEdit) openJourney(clEdit.c.mac); });
-// pevná IP na jeden klik: rezervace aktuální adresy na DHCP serveru, který klienta obsluhuje
+// pevná IP (fix) a address-listy pro firewall: obojí je vlastnost leasu na DHCP serveru, který klienta obsluhuje
+async function clLeaseLoad(c) {
+  const res = $("cl-fix-res"); res.textContent = __("Hledám DHCP server…");
+  let r;
+  try { r = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/clients/${encodeURIComponent(c.mac)}/dhcp`); }
+  catch (e) { if (clEdit && clEdit.c.mac === c.mac) res.textContent = e.message; return; }
+  if (!clEdit || clEdit.c.mac !== c.mac) return;
+  const L = r.lease || { static: false, address: c.ip, address_lists: "", lists: [] };
+  clEdit.dhcp = r;
+  res.textContent = __`DHCP server ${r.server} na ${r.device}`;
+  $("cl-fixchk").checked = !!L.static;
+  $("cl-fixlab").textContent = __`Fix – pevná IP ${L.address || c.ip} (rezervace v DHCP)`;
+  $("cl-lists").value = L.address_lists || "";
+  const chips = $("cl-list-chips"); chips.textContent = "";
+  const have = (L.address_lists || "").split(",");
+  for (const n of (L.lists || []).filter((x) => !have.includes(x))) {
+    const b = el("button", "+ " + n, "chip small"); b.type = "button"; b.title = __("Přidat do listu");
+    b.addEventListener("click", () => {
+      const cur = $("cl-lists").value.split(",").map((x) => x.trim()).filter(Boolean);
+      if (!cur.includes(n)) cur.push(n);
+      $("cl-lists").value = cur.join(","); $("cl-fixchk").checked = true;
+    });
+    chips.appendChild(b);
+  }
+  for (const id of ["cl-fixchk", "cl-lists"]) $(id).disabled = !canOperate();
+  $("cl-fw").hidden = false; $("cl-fix").hidden = !canOperate();
+}
 $("cl-fix").addEventListener("click", async () => {
-  const c = clEdit && clEdit.c; if (!c) return;
-  const res = $("cl-fix-res"); res.className = "muted small"; res.textContent = __("Hledám DHCP server…");
+  const c = clEdit && clEdit.c, r = clEdit && clEdit.dhcp; if (!c || !r) return;
+  const L = r.lease || {}, fix = $("cl-fixchk").checked, al = $("cl-lists").value.replace(/\s+/g, "");
+  const res = $("cl-fix-res"); res.className = "muted small";
+  const desired = {};
+  if (!fix && L.static) {
+    if (!(await ask(__`Zrušit rezervaci ${L.address} pro ${c.mac}? Klient dostane adresu z poolu a vypadne i z address-listů.`, __("Zrušit rezervaci")))) return;
+    desired.remove = true;
+  } else if (!fix && al) {
+    res.textContent = __("Address-list na DHCP leasu jde jen s pevnou IP – zaškrtni Fix."); res.className = "sev-error small"; return;
+  } else if (fix) {
+    if (!L.static) desired.address = L.address || c.ip;
+    if (al !== (L.address_lists || "")) desired.address_lists = al;
+  }
+  if (!Object.keys(desired).length) { res.textContent = __("Beze změny."); return; }
+  res.textContent = __("Ukládám…");
   try {
-    const r = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/clients/${encodeURIComponent(c.mac)}/dhcp`);
     const out = await api("POST", `/tenants/${tenantId}/devices/${r.device_id}/dhcp/${encodeURIComponent(r.server)}/lease`,
-                          { mac: c.mac, desired: { address: c.ip }, apply: canManage() });
-    res.textContent = (out.command_id ? __`Rezervace ${c.ip} na ${r.device} se nastavuje (automatický návrat do 5 min při ztrátě spojení)`
-                                      : __("Rezervace uložena jako změna ke schválení")) +
+                          { mac: c.mac, desired, apply: canManage() });
+    res.textContent = (out.command_id ? __`Změna na ${r.device} se nastavuje (automatický návrat do 5 min při ztrátě spojení)`
+                                      : __("Uloženo jako změna ke schválení")) +
       (out.warnings && out.warnings.length ? " · " + out.warnings.join(" · ") : "");
   } catch (e) { res.textContent = e.message; res.className = "sev-error small"; }
 });
@@ -4983,6 +5021,18 @@ function jumpPorts(devId, port) {
   pm.dev = devId || ""; pm.sel = devId && port ? devId + "|" + port : null; pm.chartFor = null;
   showView("ports", true);
 }
+// klik na MAC/IP klienta (tabulka portů apod.): sekce Klienti vyfiltrovaná na klienta a rovnou jeho karta
+async function jumpClient(mac, fallback) {
+  closeDetail();
+  if (prefs.view !== "clients") showView("clients");
+  activateSub("clients", "clients");
+  $("clients-filter").value = "";
+  await loadClients();
+  const c = clientsCache.find((x) => x.mac === mac);
+  if (c) { $("clients-filter").value = mac; renderClients(); }
+  // klient z portu, který v seznamu lokality (zatím) není: karta aspoň z údajů portu
+  if (c || fallback) openClient(c || fallback); else msg(__("Klient už v seznamu není."), true);
+}
 function jumpWifi() {
   closeDetail();
   openSub("settings", "wifi");
@@ -7627,6 +7677,9 @@ function pmGrid(d, cell, labels) {
     }
     face.appendChild(grp);
   }
+  // počet sloupců pro CSS: dlaždice se zvětší, kolik šířka dovolí (container query v style.css)
+  const cols = groups.reduce((a, g) => a + (g.length > 8 ? Math.ceil(g.length / 2) : g.length), 0);
+  if (face.style && face.style.setProperty) { face.style.setProperty("--pm-cols", String(cols || 1)); face.style.setProperty("--pm-grps", String(groups.filter((g) => g.length).length)); }
   return face;
 }
 
@@ -7732,7 +7785,8 @@ function renderPortMap() {
     tr.append(pt, dv, el("td", p.comment || p.port, p.comment ? "" : "muted"), el("td", p.stp_role || "–", "muted"), cn,
               el("td", p.poe ? (p.poe_w > 0 ? p.poe_w + " W" : PM_POE[pmPoe(p)]) : "–", p.poe_w > 0 ? "" : "muted"),
               el("td", (sp === "10g" || sp === "up") && p.rate ? p.rate : PM_SPEED[sp], "pm-sp s-" + sp), pmErrCell(p),
-              el("td", c0 ? c0.mac + ((p.clients || []).length > 1 ? ` +${p.clients.length - 1}` : "") : "–", "mono"), el("td", c0 && c0.ip ? c0.ip : "–"),
+              pmClientCell(c0, c0 ? c0.mac + ((p.clients || []).length > 1 ? ` +${p.clients.length - 1}` : "") : "", "mono", c0 && pmClient(d, p, c0)),
+              pmClientCell(c0, c0 && c0.ip, "", c0 && pmClient(d, p, c0)),
               el("td", p.bond ? "bond " + p.bond : p.profile || "–", p.profile || p.bond ? "" : "muted"),
               el("td", p.pvid ? pmNet(p.pvid) : "–"), el("td", (p.tagged || []).join(", ") || "–", "muted"));
     tr.addEventListener("click", () => { pm.sel = pm.sel === key ? null : key; renderPortMap(); });
@@ -7742,6 +7796,14 @@ function renderPortMap() {
   $("pm-count").textContent = n === items.length ? __`${n} portů` : __`${n} z ${items.length} portů`;
 }
 
+// MAC / IP klienta v tabulce portů: klik skočí do Klientů na jeho kartu (pevná IP, address-listy, provoz)
+function pmClientCell(c, text, cls, full) {
+  const td = el("td", null, cls || "");
+  if (!c || !text) { td.textContent = "–"; return td; }
+  const a = el("a", text); a.href = "#"; a.title = __("Otevřít klienta – pevná IP, address-listy, provoz");
+  a.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); jumpClient(c.mac, full); });
+  td.appendChild(a); return td;
+}
 function pmErrCell(p) {
   const h = pmHealth(p), td = el("td", null, "pm-err h-" + (h.level || "ok"));
   if (h.level === "critical" || h.level === "warning") td.appendChild(el("i", "", "pm-dot h-" + h.level));
@@ -10315,18 +10377,25 @@ function renderQuickInfo(body, d, r) {
   // porty: stejný přehled jako na záložce Porty, klik otevře port
   const phys = (r.interfaces || []).filter((i) => i.type === "ether" && PORT_RE.test(i.name));
   if (phys.length) {
-    const cu = phys.filter((i) => !/^(sfp|qsfp)/.test(i.name)).sort((a, b) => portNum(a.name) - portNum(b.name));
-    const sfp = phys.filter((i) => /^(sfp|qsfp)/.test(i.name)).sort((a, b) => portNum(a.name) - portNum(b.name));
-    const strip = el("div", null, "dq-ports");
-    const tile = (i) => {
-      const tl = portTile(i, "link"); tl.type = "button";
-      tl.appendChild(el("span", String(portNum(i.name)), "num"));
-      tl.title = portTooltip(i);
-      tl.title += "\n" + __("klik = nastavení a podrobnosti v sekci Porty");
-      tl.addEventListener("click", () => jumpPorts(detailId, i.name));
-      return tl;
+    // stejné rozložení jako v sekci Porty: sudé nahoře, liché dole, SFP zvlášť
+    const dev = { ports: phys.slice().sort((a, b) => portNum(a.name) - portNum(b.name)).map((i) => {
+      const p = i.port || {};
+      return { i, port: i.name, sfp: /^(sfp|qsfp)/.test(i.name), disabled: i.disabled, rate: p.rate, poe_w: Number(p.poe_power) || 0, stp_role: p.stp_role,
+               running: !!i.running && (!p.link || p.link === "link-ok") };
+    }) };
+    const tile = (x) => {
+      const lv = portLevel(x.i);
+      const b = el("button", null, `pm-tile s-${pmSpeed(x)}` + (lv ? " h-" + (lv === "bad" ? "critical" : "warning") : "")); b.type = "button";
+      b.appendChild(el("span", String(portNum(x.port)), "pm-n"));
+      const marks = (x.poe_w > 0 ? "ϟ" : "") + (isUplink(x.i) ? "↑" : "");
+      if (marks) b.appendChild(el("span", marks, "pm-m"));
+      b.title = portTooltip(x.i) + "\n" + __("klik = nastavení a podrobnosti v sekci Porty");
+      b.setAttribute("aria-label", b.title.replace(/\n/g, ", "));
+      b.addEventListener("click", () => jumpPorts(detailId, x.port));
+      return b;
     };
-    for (const g of [cu, sfp]) if (g.length) { const row = el("div", null, "dq-prow"); for (const i of g) row.appendChild(tile(i)); strip.appendChild(row); }
+    const strip = el("div", null, "dq-ports");
+    strip.appendChild(pmGrid(dev, tile));
     body.appendChild(strip);
     const bad = phys.filter((i) => portLevel(i));
     const w = phys.reduce((a, i) => a + (Number((i.port || {}).poe_power) || 0), 0);
