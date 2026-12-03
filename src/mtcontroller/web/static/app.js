@@ -807,8 +807,15 @@ async function newToken() {
     $("token-exp").textContent = new Date(t.expires_at).toLocaleString(LOCALE);
     $("token-out").hidden = false;
   } catch (e) { msg(e.message, true); }
-  const st = sites.find((x) => x.id === site);
+  addAutoShow(sites.find((x) => x.id === site));
+}
+function addAutoShow(st) {
   $("add-auto").checked = !!(st && st.auto_adopt);
+  const ser = (st && st.auto_adopt_serials) || [];
+  $("add-auto-st").textContent = st && st.auto_adopt
+    ? __`Zapnuto do ${fmtTime(st.auto_adopt_until)}` + (ser.length ? " · " + __`jen ${ser.length} sériových čísel` : " · " + __("jakékoli zařízení s klíčem lokality")) + "."
+    : __("Vypnuto. Zapíná se vždy jen na omezenou dobu – kdo zná klíč lokality (je ve výchozí konfiguraci připravených zařízení), dostal by jinak do správy jakékoli zařízení.");
+  if (st && st.auto_adopt) $("add-auto-ser").value = ser.join(", ");
 }
 $("token-form").addEventListener("submit", (ev) => { ev.preventDefault(); newToken(); });
 $("token-site").addEventListener("change", newToken);
@@ -842,12 +849,15 @@ $("add-dev").addEventListener("click", openAdd);
 $("add-dev2").addEventListener("click", openAdd);
 $("add-auto").addEventListener("change", async (ev) => {
   const site = $("token-site").value, on = ev.target.checked;
-  if (on && !(await ask(__("Zapnout automatickou adopci v této lokalitě? Každé zařízení, které se ohlásí platným příkazem nebo klíčem lokality, ") +
-                        __("se schválí bez tvého potvrzení. Bez ptaní se přepíše jen tovární konfigurace.")))) { ev.target.checked = false; return; }
+  const hours = Number($("add-auto-h").value), serials = $("add-auto-ser").value;
+  if (on && !(await ask(__("Zapnout automatickou adopci v této lokalitě? Každé zařízení, které se ohlásí platným příkazem nebo klíčem lokality, se schválí bez tvého potvrzení.") + "\n\n"
+                        + __("Klíč lokality je ve výchozí konfiguraci každého připraveného zařízení – kdo ho získá, dostane své zařízení do správy (ve vzdáleném režimu i s tunelem na koncentrátor). Proto se adopce zapíná jen na zvolenou dobu a jde ji omezit na vyjmenovaná sériová čísla.")))) { ev.target.checked = false; return; }
   try {
-    await api("PUT", `/tenants/${tenantId}/sites/${site}/auto-adopt`, { enabled: on });
-    const st = sites.find((x) => x.id === site); if (st) st.auto_adopt = on;
-    msg(on ? __("Automatická adopce zapnuta") : __("Automatická adopce vypnuta"));
+    const r = await api("PUT", `/tenants/${tenantId}/sites/${site}/auto-adopt`, { enabled: on, hours, serials });
+    const st = sites.find((x) => x.id === site);
+    if (st) Object.assign(st, { auto_adopt: r.enabled, auto_adopt_until: r.until, auto_adopt_serials: r.serials });
+    addAutoShow(st);
+    msg(on ? __`Automatická adopce zapnuta do ${fmtTime(r.until)}` : __("Automatická adopce vypnuta"));
   } catch (e) { ev.target.checked = !on; msg(e.message, true); }
 });
 
@@ -6882,7 +6892,10 @@ function extDetail(d) {
   }
   const go = el("div", null, "ext-go");
   if (canManage()) { const b = el("button", __("Přístup a šablona"), "secondary"); b.type = "button"; b.addEventListener("click", () => extForm(d)); go.appendChild(b); }
-  const a = el("a", __("Otevřít zařízení ↗"), "xl-open"); a.href = "http://" + d.address.replace(/:\d+$/, "") + "/"; a.target = "_blank"; a.rel = "noopener noreferrer";
+  // webové rozhraní přes HTTPS (heslo nejde po síti čitelně); jen SwOS umí výhradně HTTP – tam to odkaz řekne
+  const swos = /SwOS/i.test(`${d.descr || ""} ${d.model || ""}`);
+  const a = el("a", swos ? __("Otevřít zařízení (jen HTTP) ↗") : __("Otevřít zařízení ↗"), "xl-open"); a.href = (swos ? "http://" : "https://") + d.address.replace(/:\d+$/, "") + "/"; a.target = "_blank"; a.rel = "noopener noreferrer";
+  if (swos) a.title = __("SwOS nemá HTTPS – heslo půjde po síti nešifrovaně");
   body.append(go, a, el("p", __("Controller zařízení jen čte. Nastavení se dělá v jeho vlastním rozhraní."), "ext-hint"));
 }
 

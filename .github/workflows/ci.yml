@@ -21,16 +21,30 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates python3 python3-pytest \
             python3-starlette python3-uvicorn python3-psycopg python3-pydantic python3-cryptography \
-            ieee-data nodejs dpkg-dev
+            ieee-data nodejs dpkg-dev postgresql
+
+      - name: Start PostgreSQL (unix socket, trust – only inside the CI container)
+        run: |
+          PGV=$(ls /etc/postgresql)
+          printf 'local all all trust\n' > /etc/postgresql/$PGV/main/pg_hba.conf
+          pg_ctlcluster "$PGV" main start
+          for i in $(seq 1 20); do psql -U postgres -qXAt -c 'select 1' postgres >/dev/null 2>&1 && break; sleep 1; done
+          psql -U postgres -qXAt -c 'select version()' postgres
 
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # build-deb.sh počítá verzi z historie
 
-      - name: Unit and end-to-end tests
+      - name: Unit and end-to-end tests (incl. database and tenant isolation)
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python3 -m pytest -q
+          MTC_REQUIRE_DB=1 python3 -m pytest -q
+
+      - name: Same tests through the real psycopg driver (production path)
+        run: MTC_REQUIRE_DB=1 MTC_TEST_PSYCOPG=1 python3 -m pytest -q
+
+      - name: Database schema, migrations up/down and row-level security checks
+        run: PGUSER=postgres sh tests/db/run.sh
 
       - name: UI render test
         run: |

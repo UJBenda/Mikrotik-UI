@@ -293,11 +293,18 @@ def auto_adopt(db: Database, settings: Settings, box: SecretBox, providers: list
 
     with tenant_scope(db, reg.tenant_id) as tx:
         d = tx.fetchone(
-            """SELECT d.model, d.site_id, s.auto_adopt,
+            """SELECT d.model, d.serial, d.site_id, s.auto_adopt, s.auto_adopt_serials,
+                      (s.auto_adopt_until IS NOT NULL AND s.auto_adopt_until > now()) AS in_window,
                       EXISTS (SELECT 1 FROM site_policy p WHERE p.site_id = d.site_id AND p.module = 'intent') AS nets
                FROM device d JOIN site s ON s.id = d.site_id WHERE d.id = %(d)s AND d.state = 'pending'""",
             {"d": str(reg.device_id)})
-        if not d or not d["auto_adopt"]:
+        if not d or not d["auto_adopt"] or not d["in_window"]:
+            return False
+        allowed = [str(x).upper() for x in (d["auto_adopt_serials"] or [])]
+        if allowed and str(d["serial"]).upper() not in allowed:
+            # mimo seznam: počká na ruční schválení; zapíše se, ať je vidět, že se o to něco pokusilo
+            audit(tx, "device.auto_adopt_skipped", tenant_id=reg.tenant_id, target=f"device:{reg.device_id}",
+                  after={"reason": "serial not listed", "serial": d["serial"]}, ip=ip)
             return False
         target = suggest_target(d["model"], bool(d["nets"]))
         audit(tx, "device.auto_adopt", tenant_id=reg.tenant_id, target=f"device:{reg.device_id}",
@@ -307,15 +314,45 @@ def auto_adopt(db: Database, settings: Settings, box: SecretBox, providers: list
     return True
 
 
+AUTO_ADOPT_MAX_HOURS = 168
+_SERIAL_LIST = re.compile(r"^[A-Za-z0-9]{6,20}$")
+
+
 def set_site_auto_adopt(db: Database, tenant_id: Any, site_id: Any, enabled: bool, user_id: Any = None,
-                        ip: str | None = None) -> None:
+                        ip: str | None = None, hours: Any = 24, serials: Any = None) -> dict:
+    """Automatická adopce jen na omezenou dobu (1–168 h) a volitelně jen pro vyjmenovaná sériová čísla.
+    Kdo zná klíč lokality (je ve výchozí konfiguraci připravených zařízení), dostane jinak své zařízení do správy."""
+    until, ser = None, []
+    if enabled:
+        try:
+            h = int(hours)
+        except (TypeError, ValueError):
+            raise ServiceError("doba automatické adopce je počet hodin 1–168") from None
+        if not 1 <= h <= AUTO_ADOPT_MAX_HOURS:
+            raise ServiceError("doba automatické adopce je počet hodin 1–168")
+        raw = serials if isinstance(serials, list) else re.split(r"[\s,;]+", str(serials or ""))
+        ser = sorted({str(x).strip().upper() for x in raw if str(x).strip()})
+        bad = [x for x in ser if not _SERIAL_LIST.match(x)]
+        if bad:
+            raise ServiceError(f"neplatné sériové číslo {bad[0]}")
+        if len(ser) > 200:
+            raise ServiceError("nejvýš 200 sériových čísel")
     with tenant_scope(db, tenant_id) as tx:
-        old = tx.fetchone("SELECT auto_adopt FROM site WHERE id = %(s)s FOR UPDATE", {"s": str(site_id)})
+        old = tx.fetchone("SELECT auto_adopt, auto_adopt_until, auto_adopt_serials FROM site WHERE id = %(s)s FOR UPDATE",
+                          {"s": str(site_id)})
         if not old:
             raise NotFound("lokalita neexistuje")
-        tx.execute("UPDATE site SET auto_adopt = %(a)s WHERE id = %(s)s", {"a": bool(enabled), "s": str(site_id)})
+        row = tx.fetchone(
+            """UPDATE site SET auto_adopt = %(a)s,
+                      auto_adopt_until = CASE WHEN %(a)s THEN now() + make_interval(hours => %(h)s) END,
+                      auto_adopt_serials = %(sr)s
+               WHERE id = %(s)s RETURNING auto_adopt_until""",
+            {"a": bool(enabled), "h": int(hours) if enabled else 0, "sr": ser, "s": str(site_id)})
+        iso = lambda t: t.isoformat() if t else None  # noqa: E731
         audit(tx, "site.auto_adopt", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
-              before={"enabled": old["auto_adopt"]}, after={"enabled": bool(enabled)}, ip=ip)
+              before={"enabled": old["auto_adopt"], "until": iso(old["auto_adopt_until"]), "serials": old["auto_adopt_serials"]},
+              after={"enabled": bool(enabled), "until": iso(row["auto_adopt_until"]), "serials": ser}, ip=ip)
+    return {"enabled": bool(enabled), "until": row["auto_adopt_until"], "serials": ser}
 
 
 # --- klíč lokality pro výchozí konfiguraci (ohlášení bez jednorázového tokenu) ----------------

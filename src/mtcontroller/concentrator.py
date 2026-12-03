@@ -68,6 +68,9 @@ def concentrator_script(settings: Settings, c: ConcentratorConfig, api_password:
 # --- bez ICMP redirectu: pri vypadku tunelu by controller dostal redirect na vychozi branu
 # a kernel by si cachoval spatnou routu na pool ---
 /ip settings set send-redirects=no
+# --- proti podvrzeni zdroje: zarizeni v tunelu nesmi poslat paket s adresou jineho zarizeni (logy a NetFlow
+# se rozlisuji podle zdrojove adresy). strict = zdroj musi byt dosazitelny pres rozhrani, kterym paket prisel ---
+/ip settings set rp-filter=strict
 # RouterOS 7.24+: sluzba reverse-proxy sedi na 443, na koncentratoru patri 443 jen SSTP
 :do {{ /ip service set reverse-proxy disabled=yes }} on-error={{}}
 # --- SSTP server na 443 (az po presunu www-ssl z 443 na port REST) ---

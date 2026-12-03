@@ -551,12 +551,14 @@ async def tenants(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(MANAGE)
 async def site_auto_adopt(request: Request, p: Principal, tid: str) -> Response:
-    """Automatická adopce lokality: {"enabled": true|false}."""
+    """Automatická adopce lokality: {"enabled": true|false, "hours": 1–168, "serials": [..] | "A, B"} – jen na omezenou
+    dobu a volitelně jen pro vyjmenovaná sériová čísla."""
     st = get_state(request)
     data = await _json(request)
-    await run_in_threadpool(services.set_site_auto_adopt, st.db, tid, _uuid(request.path_params["site_id"]),
-                            data.get("enabled") is True, p.user_id, client_ip(request))
-    return json_response({"ok": True, "enabled": data.get("enabled") is True})
+    out = await run_in_threadpool(lambda: services.set_site_auto_adopt(
+        st.db, tid, _uuid(request.path_params["site_id"]), data.get("enabled") is True, p.user_id, client_ip(request),
+        hours=data.get("hours", 24), serials=data.get("serials")))
+    return json_response({"ok": True, **out})
 
 
 @endpoint(READ)
@@ -760,7 +762,9 @@ async def sites(request: Request, p: Principal, tid: str) -> Response:
     def q():
         with tenant_scope(st.db, tid) as tx:
             return tx.fetchall(
-                """SELECT s.id, s.name, s.address, s.auto_adopt,
+                """SELECT s.id, s.name, s.address,
+                          (s.auto_adopt AND s.auto_adopt_until > now()) AS auto_adopt, s.auto_adopt_until,
+                          s.auto_adopt_serials,
                           (SELECT count(*) FROM device d WHERE d.site_id = s.id AND d.state <> 'removed') AS devices
                    FROM site s ORDER BY s.name""")
 

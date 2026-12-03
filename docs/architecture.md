@@ -2479,6 +2479,39 @@ Krok 1 záložní linky: jen čtení z inventury brány, na zařízení se nic n
 - **Meze**: dynamické trasy kromě výchozích se nečtou; rozhraní za VLAN/bondem se ukazuje jménem rozhraní; IPv6
   zatím ne. Ověřeno jen testy nad vzorovými konfiguracemi, **ne na skutečné bráně se dvěma linkami**.
 
+## Revize bezpečnosti 3. 12. 2026
+
+Nezávislá revize kódu (druhá relace) našla dvě střední a šest drobných slabin. Stav:
+
+- **Průzkum sítě přes „Přidat cizí zařízení“ (střední) – opraveno.** Dřív šlo controller poslat na jakoukoli
+  IP a port (`extdev.parse_address` vyřadil jen loopback apod.) – průzkum sítí, adresa controlleru, otisky
+  certifikátů u zařízení jiných zákazníků přes tunely. Nově `extdev.check_site_address`: jen neveřejné adresy
+  z vnitřních sítí lokality (`site_networks` = podsítě ze záměru + připojené sítě z inventury zařízení
+  lokality, bez /31 a /32), nikdy rozsah tunelů ani adresa controlleru. Platí pro zkoušku, přidání, změnu
+  přístupu i pravidelné dotazování (i dřív přidaná zařízení mimo sítě lokality hlásí chybu místo dotazu).
+- **Klíč lokality + automatická adopce (střední) – opraveno.** Klíč lokality je ve výchozí konfiguraci každého
+  připraveného zařízení (i v souborech pro Netinstall), takže trvale zapnutá automatická adopce pustila do
+  správy (ve vzdáleném režimu i s účtem SSTP) kohokoli, kdo klíč získal. Nově (migrace 0061)
+  `site.auto_adopt_until` – adopce se zapíná jen na 1–168 h a sama se zavře – a volitelně
+  `site.auto_adopt_serials`: automaticky jen vyjmenovaná sériová čísla, ostatní čekají na člověka (audit
+  `device.auto_adopt_skipped`). Lokality, které ji měly zapnutou, dostaly okno 24 h od aktualizace. UI při
+  zapínání vysvětlí riziko. Výměna klíče lokality už byla (Nasazení → Vyměnit klíč).
+- **Podvržený zdroj logů a NetFlow – opraveno pro vzdálený režim.** Koncentrátor má `rp-filter=strict`: paket
+  z tunelu musí mít zdroj dosažitelný přes tentýž tunel, zařízení se nevydá za jiné. *Omezení:* koncentrátor
+  s více linkami a asymetrickým směrováním by strict rozbil – takový koncentrátor nepodporujeme. V lokálním
+  režimu (bez tunelů) může zdroj podvrhnout kdokoli v síti správy; řešení je oddělená síť správy.
+- **Databázové testy v GitHub CI – opraveno.** CI instaluje PostgreSQL z Debianu, spouští celé testy dvakrát
+  (pgwire i skutečný psycopg) a `tests/db/run.sh` (migrace tam a zpět, kontroly RLS). `MTC_REQUIRE_DB=1`
+  zajistí, že se databázové testy v CI nepřeskočí potichu. Místní CI před každým commitem je spouštělo i dřív.
+- **„Otevřít zařízení“ přes `http://` – opraveno:** HTTPS; jen u SwOS (HTTPS nemá) HTTP s upozorněním.
+- **Zjištění, jestli e-mail v systému existuje (správce zákazníka při přidání uživatele) – zatím ne.**
+  Odpověď prozradí, jestli účet už existuje (nový dostane dočasné heslo). Čisté řešení je pozvánka e-mailem
+  s odkazem pro obě varianty; přijde s pozvánkami. Dopad je nízký (jen správce zákazníka, zapisuje se audit).
+- **Zámek účtu po 5 chybách jde zneužít ke schválnému zamčení – vědomý kompromis.** Zvážit postupné zpomalování
+  místo tvrdého zámku a počítání podle zdrojové adresy.
+- **`role_binding` bez RLS – záměr** (přihlášení ji potřebuje dřív, než je znám zákazník); přístup jen přes
+  služby, které filtrují podle zákazníka.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.

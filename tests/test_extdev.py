@@ -55,6 +55,30 @@ def _row(i, st, state="ok", fails=0, address="192.168.93.50", lost=None):
             "fails": fails, "data": d, "link_lost_min": lost}
 
 
+def _lan(db, tid, device_id, nets=("192.168.93.2/24", "10.200.1.2/32")):
+    """Zařízení lokality hlásí vnitřní síť (tunelová /32 se nepočítá) – jen v ní smí být cizí zařízení."""
+    with tenant_scope(db, tid) as tx:
+        tx.execute("""INSERT INTO device_inventory (tenant_id, device_id, section, data) VALUES (%(t)s, %(d)s, 'addresses', %(v)s)
+                      ON CONFLICT (device_id, section) DO UPDATE SET data = EXCLUDED.data""",
+                   {"t": tid, "d": str(device_id), "v": [{"address": n, "interface": "bridge"} for n in nets]})
+
+
+def test_site_address_limits():
+    """Průzkum sítě přes „Přidat cizí zařízení“: jen adresy z vnitřních sítí lokality, ne tunely, controller ani internet."""
+    import ipaddress as ip
+    nets = [ip.ip_network("192.168.93.0/24"), ip.ip_network("10.10.0.0/16")]
+    blocked = [ip.ip_network("10.200.0.0/16"), ip.ip_network("10.10.0.1/32")]
+    extdev.check_site_address("192.168.93.50", nets, blocked)
+    for host, why in (("8.8.8.8", "veřejná"), ("10.200.4.7", "tunelů"), ("10.10.0.1", "controlleru"), ("192.168.94.1", "neleží"),
+                      ("172.16.0.5", "neleží")):
+        with pytest.raises(ServiceError) as e:
+            extdev.check_site_address(host, nets, blocked)
+        assert why in str(e.value), (host, e.value)
+    with pytest.raises(ServiceError) as e:
+        extdev.check_site_address("192.168.93.50", [], blocked)
+    assert "nemá známé sítě" in str(e.value)
+
+
 def test_address_only_customer_network_ips():
     assert extdev.parse_address(" 192.168.93.52 ") == ("192.168.93.52", 443)
     assert extdev.parse_address("192.168.93.52:8443") == ("192.168.93.52", 8443)
@@ -234,6 +258,7 @@ def test_store_poll_alerts_and_api(monkeypatch):
     db, name, settings, box, app, tid, sid = _env()
     try:
         sw = _adopted(db, box, tid, sid, "SW1", "10.200.1.2", "sw-mlyn")
+        _lan(db, tid, sw)
         with tenant_scope(db, tid) as tx:
             tx.execute("""INSERT INTO client (tenant_id, site_id, mac, device_id, device, port)
                           VALUES (%(t)s, %(s)s, %(m)s, %(d)s, 'sw-mlyn', 'ether5')""", {"t": tid, "s": sid, "m": AP_MAC, "d": sw})
@@ -253,6 +278,9 @@ def test_store_poll_alerts_and_api(monkeypatch):
                                        "essid": "MLtoKR", "peers": [{"name": "Kravin-CL", "ip": "192.168.93.51"}]}
         assert c.post(base + "/probe", json_body={**body, "password": "spatne", "fingerprint": fp}).status_code == 400
         assert c.post(base + "/probe", json_body={**body, "address": "127.0.0.1"}).status_code == 400
+        for bad in ("8.8.8.8", "10.200.1.9", "192.168.94.1"):     # internet, tunel, cizí síť
+            r = c.post(base + "/probe", json_body={**body, "address": bad})
+            assert r.status_code == 400 and "192.168.93" not in bad, (bad, r.text)
 
         # 2) přidání: bez potvrzeného otisku ne; heslo jen zabalené; audit bez hesla
         assert c.post(base, json_body=body).status_code == 400
@@ -423,6 +451,7 @@ def test_snmp_devices_templates_and_api(monkeypatch):
     a = Agent(versions=(0,))
     try:
         sw = _adopted(db, box, tid, sid, "SW1", "10.200.1.2", "sw-statek")
+        _lan(db, tid, sw)
         with tenant_scope(db, tid) as tx:
             tx.execute("""INSERT INTO client (tenant_id, site_id, mac, device_id, device, port)
                           VALUES (%(t)s, %(s)s, '68:D7:9A:BF:0C:E0', %(d)s, 'sw-statek', 'ether2')""", {"t": tid, "s": sid, "d": sw})

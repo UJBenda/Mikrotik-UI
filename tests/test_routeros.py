@@ -153,6 +153,7 @@ def test_concentrator_script_is_ascii_and_balanced(tmp_path):
 
     st = make_settings(tmp_path)
     s = concentrator_script(st, st.tunnel.concentrators[0], "heslo_123")
+    assert "/ip settings set rp-filter=strict" in s        # zdroj logů a NetFlow nejde podvrhnout za jiné zařízení
     assert _balanced(s)
     s.encode("ascii")
     assert 'local-address="10.200.0.1"' in s and "port=8443" in s

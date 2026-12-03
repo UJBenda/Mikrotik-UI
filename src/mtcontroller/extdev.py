@@ -92,6 +92,70 @@ def parse_address(v: Any, default: int = 443) -> tuple[str, int]:
     return str(ip), port
 
 
+def site_networks(tx: Tx, site_id: Any) -> list:
+    """Vnitřní sítě lokality: podsítě ze záměru (Nastavení → Sítě) a připojené sítě, které hlásí zařízení lokality
+    v inventuře. Jen neveřejné rozsahy; adresy /31 a /32 (tunely, PPP) se nepočítají."""
+    nets: set = set()
+    r = tx.fetchone("SELECT data FROM site_policy WHERE site_id = %(s)s AND module = 'intent'", {"s": str(site_id)})
+    for n in ((r or {}).get("data") or {}).get("networks") or []:
+        try:
+            nets.add(ipaddress.ip_network(str(n.get("subnet") or ""), strict=False))
+        except ValueError:
+            pass
+    for row in tx.fetchall(
+            """SELECT i.data FROM device_inventory i JOIN device d ON d.id = i.device_id
+               WHERE d.site_id = %(s)s AND d.state IN ('adopted', 'offline') AND i.section = 'addresses'""",
+            {"s": str(site_id)}):
+        for a in row["data"] if isinstance(row["data"], list) else []:
+            if not isinstance(a, dict) or str(a.get("disabled")).lower() in ("true", "yes"):
+                continue
+            try:
+                net = ipaddress.ip_interface(str(a.get("address"))).network
+            except ValueError:
+                continue
+            if net.prefixlen < net.max_prefixlen - 1:
+                nets.add(net)
+    return sorted((n for n in nets if not n.is_global and n.prefixlen > 0), key=lambda n: (n.version, n))
+
+
+def check_site_address(host: str, nets: list, blocked: list | None = None) -> None:
+    """Controller se smí ptát jen zařízení ve vnitřní síti lokality – ne kamkoli, kam ukáže uživatel (průzkum sítě,
+    jiní zákazníci přes tunely, sám controller)."""
+    ip = ipaddress.ip_address(host)
+    for b in blocked or []:
+        if ip in b:
+            raise ServiceError(f"adresa {ip} patří do sítě tunelů nebo controlleru – sem se cizí zařízení přidat nedá")
+    if ip.is_global:
+        raise ServiceError(f"adresa {ip} je veřejná – cizí zařízení musí být ve vnitřní síti lokality")
+    if not nets:
+        raise ServiceError("lokalita zatím nemá známé sítě – doplň podsítě v Nastavení → Sítě, nebo počkej, až zařízení "
+                           "lokality pošlou inventuru")
+    if not any(ip in n for n in nets):
+        shown = ", ".join(str(n) for n in nets[:6]) + (" …" if len(nets) > 6 else "")
+        raise ServiceError(f"adresa {ip} neleží v žádné síti lokality ({shown})")
+
+
+def blocked_networks(settings: Any) -> list:
+    """Sítě, kam se cizí zařízení přidat nesmí: rozsah tunelů a adresa controlleru."""
+    out = []
+    t = getattr(settings, "tunnel", None)
+    for v in (getattr(t, "pool", None), getattr(t, "controller_ip", None)):
+        try:
+            if v:
+                out.append(ipaddress.ip_network(str(v), strict=False))
+        except ValueError:
+            pass
+    return out
+
+
+def _site_checked(db: Database, tenant_id: Any, site_id: Any, host: str, settings: Any) -> None:
+    with tenant_scope(db, tenant_id) as tx:
+        if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": str(site_id)}):
+            raise NotFound("lokalita neexistuje")
+        nets = site_networks(tx, site_id)
+    check_site_address(host, nets, blocked_networks(settings))
+
+
 def format_address(host: str, port: int, default: int = 443) -> str:
     if port == default:
         return host
@@ -487,11 +551,13 @@ def _snmp_summary(d: dict) -> dict:
             "values": [{"label": v["label"], "value": v["value"], "unit": v["unit"], "state": v["state"]} for v in d["values"]]}
 
 
-def probe_snmp(db: Database, address: Any, community: Any, version: Any, template_id: Any = None) -> dict:
+def probe_snmp(db: Database, address: Any, community: Any, version: Any, template_id: Any = None, *,
+               tenant_id: Any, site_id: Any, settings: Any = None) -> dict:
     """Zkouška SNMP před přidáním: co na adrese je, která šablona na to sedí a co by podle vybrané šablony vrátilo."""
     _, comm = _creds("snmp", "", community)
     ver = _snmp_version(version)
     host, port = parse_address(address, PORTS["snmp"])
+    _site_checked(db, tenant_id, site_id, host, settings)
     tpls = snmptpl.listing(db)
     tpl = _template(db, template_id) if template_id else None
     try:
@@ -512,13 +578,15 @@ def probe_snmp(db: Database, address: Any, community: Any, version: Any, templat
     return {"summary": _snmp_summary(d), "template": tpl["id"] if tpl else None, "snmp_version": ver}
 
 
-def probe(kind: Any, address: Any, username: Any, password: Any, fingerprint: Any = None) -> dict:
+def probe(kind: Any, address: Any, username: Any, password: Any, fingerprint: Any = None, *, db: Database,
+          tenant_id: Any, site_id: Any, settings: Any = None) -> dict:
     """Zkouška před přidáním. Bez otisku jen přečte certifikát a vrátí jeho otisk k potvrzení (heslo se neposílá);
     s potvrzeným otiskem se přihlásí a vrátí, co na adrese je."""
     if kind == "snmp":
         raise ServiceError("zkouška SNMP jde přes probe_snmp")
     user, pw = _creds(kind, username, password)
     host, port = parse_address(address)
+    _site_checked(db, tenant_id, site_id, host, settings)
     got = fetch_fingerprint(host, port)
     if not fingerprint:
         return {"need_pin": True, "fingerprint": got, "fingerprint_pretty": pretty_fp(got)}
@@ -535,7 +603,7 @@ def _summary(d: dict) -> dict:
 
 def add(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, kind: Any, address: Any, username: Any,
         password: Any, fingerprint: Any, *, snmp_version: Any = None, template_id: Any = None, user_id: Any = None,
-        ip: str | None = None) -> dict:
+        ip: str | None = None, settings: Any = None) -> dict:
     """Přidá cizí zařízení; musí právě teď odpovědět. airOS: otisk certifikátu musí být potvrzený (probe).
     SNMP: `password` je community, k tomu verze a šablona."""
     user, pw = _creds(kind, username, password)
@@ -548,9 +616,8 @@ def add(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, kind: Any, a
         fp = normalize_fp(str(fingerprint or ""))
         if not _FP.match(fp):
             raise ServiceError("chybí potvrzený otisk certifikátu")
+    _site_checked(db, tenant_id, site_id, host, settings)
     with tenant_scope(db, tenant_id) as tx:
-        if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": str(site_id)}):
-            raise NotFound("lokalita neexistuje")
         if tx.fetchone("SELECT 1 FROM ext_device WHERE site_id = %(s)s AND address = %(a)s", {"s": str(site_id), "a": addr}):
             raise ServiceError("tahle adresa už v lokalitě je")
     if kind == "snmp":
@@ -599,14 +666,16 @@ def _update_snmp(db: Database, box: SecretBox, tenant_id: Any, row: dict, commun
 
 def update(db: Database, box: SecretBox, tenant_id: Any, ext_id: Any, *, username: Any = None, password: Any = None,
            fingerprint: Any = None, snmp_version: Any = None, template_id: Any = None, user_id: Any = None,
-           ip: str | None = None) -> dict:
+           ip: str | None = None, settings: Any = None) -> dict:
     """Změna přístupu. airOS: nové jméno/heslo a/nebo přijetí nového certifikátu – bez `fingerprint` vrátí otisk,
     který zařízení nabízí teď, k potvrzení; uloží se až s ním a po úspěšném přihlášení. SNMP: community, verze, šablona."""
     with tenant_scope(db, tenant_id) as tx:
-        row = tx.fetchone("""SELECT id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp, snmp_version,
-                                    template_id FROM ext_device WHERE id = %(i)s""", {"i": str(ext_id)})
+        row = tx.fetchone("""SELECT id, site_id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp,
+                                    snmp_version, template_id FROM ext_device WHERE id = %(i)s""", {"i": str(ext_id)})
+        nets = site_networks(tx, row["site_id"]) if row else []
     if not row:
         raise NotFound("cizí zařízení neexistuje")
+    check_site_address(parse_address(row["address"], PORTS[row["kind"]])[0], nets, blocked_networks(settings))
     if row["kind"] == "snmp":
         return _update_snmp(db, box, tenant_id, row, password, snmp_version, template_id, user_id, ip)
     host, port = parse_address(row["address"])
@@ -720,6 +789,7 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
                WHERE %(force)s OR polled_at IS NULL OR polled_at < now() - make_interval(secs => %(s)s)
                ORDER BY polled_at NULLS FIRST LIMIT %(n)s""", {"s": POLL_EVERY_S - 5, "n": limit, "force": force})
         tpls = {str(r["template_id"]): snmptpl.get(tx, r["template_id"]) for r in rows if r["template_id"]}
+        site_nets = {str(sid): site_networks(tx, sid) for sid in {r["site_id"] for r in rows}}
         if time.monotonic() - _last_retention > 3600:
             _last_retention = time.monotonic()
             tx.execute("DELETE FROM ext_sample WHERE at < now() - make_interval(days => %(d)s)", {"d": SAMPLE_DAYS})
@@ -731,6 +801,8 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
         try:
             pw = _password(box, row)
             host, port = parse_address(row["address"], PORTS[row["kind"]])
+            # i dřív přidané zařízení se ptá jen uvnitř sítí lokality (oprava průzkumu sítě, revize 12/2026)
+            check_site_address(host, site_nets[str(row["site_id"])])
             if row["kind"] == "snmp":
                 tpl = tpls.get(str(row["template_id"]))
                 raw = fetch(row, pw) if fetch else snmp_read(host, port, pw, row["snmp_version"], tpl)

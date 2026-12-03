@@ -27,15 +27,17 @@ SOCKET = Path("/var/run/postgresql/.s.PGSQL.5432")
 
 def fresh_db():
     """Vytvoří čistou DB s aplikovanými migracemi, vrátí (app_db, name)."""
+    # v CI (MTC_REQUIRE_DB=1) se databázové testy nesmí tiše přeskočit – oddělení zákazníků (RLS) se musí ověřit
+    must = bool(os.environ.get("MTC_REQUIRE_DB"))
     if not SOCKET.exists():
-        pytest.skip("PostgreSQL není k dispozici")
+        (pytest.fail if must else pytest.skip)("PostgreSQL není k dispozici")
     from pgwire import PgConnection, PgWireDatabase
 
     name = "mtc_t_" + secrets.token_hex(4)
     try:
         su = PgConnection("postgres", "postgres")
     except Exception as e:  # noqa: BLE001
-        pytest.skip(f"PostgreSQL nedostupný: {e}")
+        (pytest.fail if must else pytest.skip)(f"PostgreSQL nedostupný: {e}")
     for role, extra in (("mtc_owner", ""), ("mtc_app", " NOBYPASSRLS")):
         if not su.query(f"SELECT 1 FROM pg_roles WHERE rolname = '{role}'")[0]:
             su.query(f"CREATE ROLE {role} LOGIN{extra}")

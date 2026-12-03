@@ -2335,3 +2335,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .zc-prev { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .zc-prev ul { margin: 6px 0; padding-left: 18px; } .zc-prev pre { white-space: pre-wrap; word-break: break-all; font-size: 11.5px; max-height: 220px; overflow: auto; }
 @media (max-width: 640px) { .zc-opts { grid-template-columns: 1fr; } }
+
+/* automatická adopce: doba a sériová čísla */
+.add-auto-opts { display: grid; grid-template-columns: 140px 1fr; gap: 8px; margin: 6px 0 0 24px; }
+#add-auto-st { margin: 4px 0 0 24px; }

@@ -162,8 +162,18 @@ def test_site_auto_adopt_approves_by_model():
         register("SER0001", "CRS326-24G-2S+")
         d = c.get(f"/api/admin/tenants/{tid}/devices").json()[0]
         assert d["state"] == "pending" and not d["adopt_flow"]  # výchozí: ruční schválení
-        r = c.request("PUT", f"/api/admin/tenants/{tid}/sites/{sid}/auto-adopt", json_body={"enabled": True})
-        assert r.status_code == 200 and c.get(f"/api/admin/tenants/{tid}/sites").json()[0]["auto_adopt"] is True
+        # jen na omezenou dobu a volitelně jen pro vyjmenovaná sériová čísla
+        for bad in ({"enabled": True, "hours": 0}, {"enabled": True, "hours": 500}, {"enabled": True, "serials": "SER 0002; x"}):
+            assert c.request("PUT", f"/api/admin/tenants/{tid}/sites/{sid}/auto-adopt", json_body=bad).status_code == 400, bad
+        r = c.request("PUT", f"/api/admin/tenants/{tid}/sites/{sid}/auto-adopt", json_body={"enabled": True, "serials": "ser0003"})
+        assert r.status_code == 200 and r.json()["serials"] == ["SER0003"] and r.json()["until"]
+        register("SER0009", "CRS326-24G-2S+")          # není na seznamu → čeká na člověka
+        d9 = next(x for x in c.get(f"/api/admin/tenants/{tid}/devices").json() if x["serial"] == "SER0009")
+        assert d9["state"] == "pending"
+        r = c.request("PUT", f"/api/admin/tenants/{tid}/sites/{sid}/auto-adopt", json_body={"enabled": True, "hours": 2})
+        assert r.status_code == 200 and r.json()["serials"] == []
+        s0 = c.get(f"/api/admin/tenants/{tid}/sites").json()[0]
+        assert s0["auto_adopt"] is True and s0["auto_adopt_until"]
         register("SER0002", "CRS326-24G-2S+")
         d = next(x for x in c.get(f"/api/admin/tenants/{tid}/devices").json() if x["serial"] == "SER0002")
         assert d["state"] != "pending" and d["role"] == "switch"
@@ -172,7 +182,13 @@ def test_site_auto_adopt_approves_by_model():
             acts = {x["action"] for x in tx.fetchall("SELECT action FROM audit_log")}
             did = d["id"]
             tx.execute("UPDATE device SET state = 'adopted' WHERE id = %(d)s", {"d": did})
-        assert {"site.auto_adopt", "device.auto_adopt", "device.approve"} <= acts
+        assert {"site.auto_adopt", "device.auto_adopt", "device.approve", "device.auto_adopt_skipped"} <= acts
+        # okno vypršelo: další zařízení čeká na člověka a lokalita hlásí vypnuto
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE site SET auto_adopt_until = now() - make_interval(mins => 1) WHERE id = %(s)s", {"s": sid})
+        register("SER0004", "CRS326-24G-2S+")
+        d4 = next(x for x in c.get(f"/api/admin/tenants/{tid}/devices").json() if x["serial"] == "SER0004")
+        assert d4["state"] == "pending" and c.get(f"/api/admin/tenants/{tid}/sites").json()[0]["auto_adopt"] is False
         # jednoduchá (ne tovární) konfigurace: automat se zeptá, ručně schválená by šla rovnou
         assert c.put(f"/api/admin/tenants/{tid}/sites/{sid}/intent", json_body=INTENT_RAW).status_code == 200
         adoptflow.step(db, settings, box, tid, did)

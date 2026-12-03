@@ -941,7 +941,7 @@ async def site_ext(request: Request, p: Principal, tid: str) -> Response:
         out = await run_in_threadpool(lambda: extdev.add(
             st.db, st.box, tid, sid, data.get("kind"), data.get("address"), data.get("username"), data.get("password"),
             data.get("fingerprint"), snmp_version=data.get("snmp_version"), template_id=data.get("template_id"),
-            user_id=p.user_id, ip=client_ip(request)))
+            user_id=p.user_id, ip=client_ip(request), settings=st.settings))
         return json_response({"ok": True, **out})
 
     def q():
@@ -958,13 +958,16 @@ async def site_ext_probe(request: Request, p: Principal, tid: str) -> Response:
     from .. import extdev
 
     data = await _json(request)
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
     if data.get("kind") == "snmp":
         # SNMP: co na adrese je, která šablona sedí a co by podle ní vrátilo
-        st = get_state(request)
         return json_response(await run_in_threadpool(lambda: extdev.probe_snmp(
-            st.db, data.get("address"), data.get("password"), data.get("snmp_version"), data.get("template_id"))))
+            st.db, data.get("address"), data.get("password"), data.get("snmp_version"), data.get("template_id"),
+            tenant_id=tid, site_id=sid, settings=st.settings)))
     return json_response(await run_in_threadpool(lambda: extdev.probe(
-        data.get("kind"), data.get("address"), data.get("username"), data.get("password"), data.get("fingerprint"))))
+        data.get("kind"), data.get("address"), data.get("username"), data.get("password"), data.get("fingerprint"),
+        db=st.db, tenant_id=tid, site_id=sid, settings=st.settings)))
 
 
 @endpoint(MANAGE)
@@ -985,7 +988,7 @@ async def ext_device(request: Request, p: Principal, tid: str) -> Response:
     return json_response(await run_in_threadpool(lambda: extdev.update(
         st.db, st.box, tid, eid, username=data.get("username"), password=data.get("password"),
         fingerprint=data.get("fingerprint"), snmp_version=data.get("snmp_version"), template_id=data.get("template_id"),
-        user_id=p.user_id, ip=client_ip(request))))
+        user_id=p.user_id, ip=client_ip(request), settings=st.settings)))
 
 
 @endpoint(READ)

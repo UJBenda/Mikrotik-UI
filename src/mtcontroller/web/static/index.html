@@ -1260,8 +1260,16 @@
         <li>Zařízení se tu do minuty objeví – vybereš jméno a roli, zbytek nastaví controller.</li>
       </ol>
       <div id="add-wait" class="add-wait muted">Čekám na zařízení…</div>
-      <label class="check" id="add-auto-f"><input type="checkbox" id="add-auto"> Tovární zařízení v této lokalitě adoptovat automaticky
-        <span class="muted small">(role podle modelu; cokoli s vlastní konfigurací počká na tebe)</span></label>
+      <div id="add-auto-f">
+        <label class="check"><input type="checkbox" id="add-auto"> Tovární zařízení v této lokalitě adoptovat automaticky
+          <span class="muted small">(role podle modelu; cokoli s vlastní konfigurací počká na tebe)</span></label>
+        <div class="add-auto-opts">
+          <label class="pe-field"><span>Na jak dlouho</span><select id="add-auto-h">
+            <option value="1">1 hodinu</option><option value="8">8 hodin</option><option value="24" selected>24 hodin</option><option value="168">7 dní</option></select></label>
+          <label class="pe-field"><span>Jen tato sériová čísla (nepovinné)</span><input id="add-auto-ser" placeholder="HE20A1B2C3D, HE20A1B2C3E" autocomplete="off"></label>
+        </div>
+        <p id="add-auto-st" class="muted small"></p>
+      </div>
     </div>
   </div>
 
