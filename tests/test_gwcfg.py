@@ -266,6 +266,10 @@ def test_gateway_takeover_flow():
         with operator_scope(db) as tx:
             raw = tx.fetchone("SELECT data::text AS d FROM site_policy WHERE site_id = %(s)s AND module = 'gateway'", {"s": sid})
             assert "Tajne" not in raw["d"] and '"user": "o2@o2"' in raw["d"]
+        zp = c.get(base + f"/sites/{sid}/zone-policy").json()
+        assert zp["editable"] is False and "převzatá" in zp["reason"] and zp["cells"]["GUEST>LAN"]["action"] == "drop"
+        r = c.put(base + f"/sites/{sid}/zone-policy", json_body={"src": "GUEST", "dst": "LAN", "cell": {"action": "accept"}})
+        assert r.status_code == 400 and "převzatá" in r.json()["detail"]
         pv = c.get(base + f"/devices/{gw}/takeover").json()
         assert pv["blockers"] == [] and pv["model"]["gw"]["wan"]["iface"] == "pppoe-wan", pv
         assert pv["classification"]["class"] == "factory"
@@ -308,6 +312,42 @@ def test_gateway_takeover_flow():
         body["wan"]["mode"] = "dhcp"
         r = c.put(base + f"/devices/{gw}/gateway", json_body=body)
         assert r.status_code == 400 and "WAN" in r.json()["detail"]
+        # matice zón: náhled (nic neuloží), uložení s výjimkou = plán s řetězcem a automatickým návratem, audit
+        Z = base + f"/sites/{sid}/zone-policy"
+        zp = c.get(Z).json()
+        assert zp["editable"] and zp["gateway"]["id"] == gw and zp["cells"]["GUEST>LAN"]["action"] == "drop", zp
+        assert zp["cells"]["LAN>GUEST"] == {"action": "accept", "exceptions": [], "default": "accept", "custom": False}
+        assert "print" in zp["services"] and zp["zones"][0] == "WAN"
+        cell = {"action": "drop", "exceptions": [{"dst": "10.10.0.20", "service": "print", "note": "tiskárna"}]}
+        pv = c.put(Z, json_body={"src": "GUEST", "dst": "LAN", "cell": cell, "preview": True})
+        assert pv.status_code == 200, pv.text
+        pv = pv.json()
+        assert "firewall: GUEST → LAN zakázat, výjimek: 1" in pv["changes"] and "chain=mtc-GUEST-LAN" in pv["apply"]
+        assert 'remove [find chain="mtc-GUEST-LAN"]' in pv["revert"] and "tiskárna" not in pv["apply"]
+        assert c.get(Z).json()["cells"]["GUEST>LAN"]["custom"] is False
+        r = c.put(Z, json_body={"src": "GUEST", "dst": "LAN", "cell": cell})
+        assert r.status_code == 200, r.text
+        res = r.json()
+        assert res["cell"]["exceptions"][0]["note"] == "tiskárna"
+        dev = res["apply"]["devices"][0]
+        assert dev["result"] in ("applying", "draft") and dev.get("plan_id"), res
+        script = _plan_script(db, dev["plan_id"])
+        assert 'chain=mtc-GUEST-LAN action=accept dst-address="10.10.0.20" protocol=tcp dst-port=9100,631,515' in script
+        with operator_scope(db) as tx:
+            pl = tx.fetchone("SELECT revert_script, confirm_minutes FROM config_plan WHERE id = %(i)s", {"i": dev["plan_id"]})
+            au = tx.fetchone("SELECT before::text AS b, after::text AS a FROM audit_log WHERE action = 'firewall.zone_cell'")
+        assert pl["revert_script"] and pl["confirm_minutes"] and '"GUEST>LAN": null' in au["b"] and "print" in au["a"]
+        assert c.get(Z).json()["cells"]["GUEST>LAN"]["custom"] is True
+        # formulář brány úpravy matice nesmaže
+        assert c.get(base + f"/devices/{gw}/gateway").status_code == 200
+        for bad in ({"src": "WAN", "dst": "LAN", "cell": {"action": "accept"}},
+                    {"src": "GUEST", "dst": "LAN", "cell": {"action": "drop", "exceptions": [{"service": "telnet"}]}},
+                    {"src": "GUEST", "dst": "NIC", "cell": {"action": "accept"}},
+                    {"src": "GUEST", "dst": "LAN", "cell": "accept"}):
+            r = c.put(Z, json_body=bad)
+            assert r.status_code == 400, (bad, r.text)
+        r = c.put(Z, json_body={"src": "GUEST", "dst": "LAN", "cell": None, "preview": True})
+        assert r.json()["cell"]["custom"] is False
     finally:
         drop_db(name)
 
@@ -319,3 +359,127 @@ def _plan_script(db, pid):
         return None
     with operator_scope(db) as tx:
         return tx.fetchone("SELECT script FROM config_plan WHERE id = %(i)s", {"i": pid})["script"]
+
+
+def _fw_rows(script: str) -> list[dict]:
+    """Řádky `/ip firewall filter add …` → řádky inventury (jak je vrátí REST API)."""
+    rows = []
+    for ln in script.splitlines():
+        if not ln.startswith("/ip firewall filter add "):
+            continue
+        r = {}
+        for k, v in re.findall(r'([a-z-]+)=("[^"]*"|\S+)', ln):
+            if k != "place-before":
+                r[k] = v.strip('"')
+        rows.append(r)
+    return rows
+
+
+def test_zone_exceptions_render_and_read_back():
+    from mtcontroller import firewall, fwmatrix
+
+    gw = {"device_id": "x", "wan": {"mode": "dhcp", "vlan": None}, "dhcp": {}}
+    gw = gwcfg.set_cell(gw, "GUEST", "LAN", {"action": "drop", "exceptions": [
+        {"dst": "10.10.0.20/32", "service": "print", "note": "tiskárna HP"}, {"service": "icmp"}]})
+    gw = gwcfg.set_cell(gw, "MGMT", "LAN", {"action": "accept", "exceptions": [{"dst": "10.10.0.5", "service": "smb"}]})
+    gw = gwcfg.set_cell(gw, "LAN", "WAN", {"action": "drop"})
+    m = _build(gw=gw)
+    g = m["gw"]
+    assert g["cells"]["GUEST>LAN"] == {"action": "drop", "default": "drop", "custom": True,
+                                       "exceptions": [{"src": None, "dst": "10.10.0.20", "service": "print", "note": "tiskárna HP"},
+                                                      {"src": None, "dst": None, "service": "icmp", "note": None}]}
+    assert g["cells"]["LAN>GUEST"] == {"action": "accept", "default": "accept", "custom": False, "exceptions": []}
+    body = "\n".join(gwcfg.config_lines(m))
+    _ascii(body)
+    assert 'chain=forward action=jump jump-target=mtc-GUEST-LAN in-interface-list="GUEST" out-interface-list="LAN"' in body
+    assert 'chain=mtc-GUEST-LAN action=accept dst-address="10.10.0.20" protocol=tcp dst-port=9100,631,515' in body
+    assert 'chain=mtc-GUEST-LAN action=accept protocol=icmp comment="mtc-fw: GUEST -> LAN vyjimka 2"' in body
+    assert 'chain=mtc-GUEST-LAN action=drop comment="mtc-fw: GUEST -> LAN vychozi"' in body
+    assert "tiskárna" not in body and "LAN -> WAN" not in body.replace("MGMT -> WAN", "").replace("GUEST -> WAN", "")
+    # řetězce až za výchozím zákazem forward (pořadí uvnitř forward se jimi nemění)
+    assert body.index("forward vychozi zakaz") < body.index("chain=mtc-GUEST-LAN")
+    # zpětné čtení: matice z firewall.analyze ukazuje totéž, co je nastavené
+    inv = managed_inv(m)
+    inv["fw_filter"] = _fw_rows(body)
+    a = firewall.analyze(inv)
+    mx = a["matrix"]
+    idx = {r.get("comment"): i for i, r in enumerate(inv["fw_filter"])}
+    # skok pro celou dvojici = pokračuje se v řetězci; výjimky jsou jeho pravidla, rozhodne „vychozi“
+    assert mx["GUEST"]["LAN"] == {"decision": "block", "rule": idx["mtc-fw: GUEST -> LAN vychozi"], "note": None,
+                                  "exceptions": [idx["mtc-fw: GUEST -> LAN vyjimka 1"], idx["mtc-fw: GUEST -> LAN vyjimka 2"]]}
+    assert mx["MGMT"]["LAN"]["decision"] == "allow" and mx["MGMT"]["LAN"]["exceptions"] == [idx["mtc-fw: MGMT -> LAN vyjimka 1"]]
+    assert mx["LAN"]["WAN"]["decision"] == "block" and mx["GUEST"]["WAN"]["decision"] == "allow"
+    assert mx["WAN"]["LAN"]["decision"] == "block"
+    # sladění téhož stavu nic nemění
+    r = switchcfg.reconcile(inv, m)
+    assert not any("firewall" in c for c in r["changes"]), r["changes"]
+    # validace
+    for bad, why in (({"action": "allow"}, "akce"), ({"action": "drop", "exceptions": [{"service": "any"}]}, "podmínku"),
+                     ({"action": "drop", "exceptions": [{"dst": "10.1.1.300"}]}, "IPv4"),
+                     ({"action": "drop", "exceptions": [{"service": "tcp:70000"}]}, "port"),
+                     ({"action": "drop", "exceptions": [{"service": "telnet"}]}, "služba")):
+        try:
+            gwcfg.set_cell(gw, "GUEST", "LAN", bad)
+            raise AssertionError(bad)
+        except gwcfg.GatewayError as e:
+            assert why in str(e), (bad, e)
+    for s, d in (("WAN", "LAN"), ("LAN", "LAN"), ("lan", "WAN")):
+        try:
+            gwcfg.set_cell(gw, s, d, {"action": "accept"})
+            raise AssertionError((s, d))
+        except gwcfg.GatewayError:
+            pass
+    # formulář WAN/DHCP úpravy matice nesmaže; vrácení buňky na výchozí
+    assert gwcfg.validate({"wan": {"mode": "dhcp"}}, gw)["policy"] == gw["policy"]
+    assert "LAN>WAN" not in gwcfg.set_cell(gw, "LAN", "WAN", None)["policy"]
+    # zóna, která na bráně není: úprava se nepoužije, jen varování
+    m2 = _build(gw=gwcfg.set_cell(gw, "IOT", "WAN", {"action": "drop"}))
+    assert any("IOT → WAN" in w for w in m2["warnings"])
+    assert fwmatrix.service_parts("udp:5000-5100,6000") == [("udp", "5000-5100,6000")]
+
+
+def test_reconcile_zone_exceptions_with_revert():
+    base = _build()
+    inv = managed_inv(base)
+    # přidat výjimky: z plného pravidla accept se stane skok do řetězce
+    gw = gwcfg.set_cell({"device_id": "x", "wan": {"mode": "dhcp", "vlan": None}, "dhcp": {}}, "LAN", "GUEST",
+                        {"action": "accept", "exceptions": [{"src": "10.10.0.0/25", "service": "smb"}]})
+    m = _build(inv, gw=gw)
+    r = switchcfg.reconcile(inv, m)
+    a, rv = r["apply"], r["revert"]
+    _ascii(a + rv)
+    assert r["changes"] == ["firewall: LAN → GUEST povolit, výjimek: 1"], r["changes"]
+    assert a.index('remove [find comment="mtc-fw: LAN -> GUEST"]') < a.index("chain=mtc-LAN-GUEST action=drop") \
+        < a.index("action=jump jump-target=mtc-LAN-GUEST")
+    assert 'action=jump jump-target=mtc-LAN-GUEST in-interface-list="LAN" out-interface-list="GUEST" comment="mtc-fw: LAN -> GUEST" place-before=' in a
+    # návrat: nové pryč, staré pravidlo zpět na místo před výchozí zákaz
+    assert rv.index('remove [find comment="mtc-fw: LAN -> GUEST"]') < rv.index('remove [find chain="mtc-LAN-GUEST"]') \
+        < rv.index('chain=forward action=accept in-interface-list="LAN" out-interface-list="GUEST" comment="mtc-fw: LAN -> GUEST" place-before=')
+    # po nasazení: stejný stav = žádná změna; změna výjimky vymění celý řetězec a návrat vrátí původní řetězec
+    inv2 = copy.deepcopy(inv)
+    inv2["fw_filter"] = [x for x in inv2["fw_filter"] if x.get("comment") != "mtc-fw: LAN -> GUEST"]
+    inv2["fw_filter"].insert(-1, {"chain": "forward", "action": "jump", "jump-target": "mtc-LAN-GUEST",
+                                  "in-interface-list": "LAN", "out-interface-list": "GUEST", "comment": "mtc-fw: LAN -> GUEST"})
+    inv2["fw_filter"] += [{"chain": "mtc-LAN-GUEST", "action": "drop", "src-address": "10.10.0.0/25", "protocol": "tcp",
+                           "dst-port": "445", "comment": "mtc-fw: LAN -> GUEST vyjimka 1"},
+                          {"chain": "mtc-LAN-GUEST", "action": "accept", "comment": "mtc-fw: LAN -> GUEST vychozi"}]
+    assert switchcfg.reconcile(inv2, m)["changes"] == []
+    gw3 = gwcfg.set_cell(gw, "LAN", "GUEST", {"action": "accept", "exceptions": [{"src": "10.10.0.0/25", "service": "rdp"}]})
+    r = switchcfg.reconcile(inv2, _build(inv2, gw=gw3))
+    a, rv = r["apply"], r["revert"]
+    assert 'remove [find chain="mtc-LAN-GUEST"]' in a and "dst-port=3389" in a and a.count("action=jump") == 1
+    assert rv.index('remove [find chain="mtc-LAN-GUEST"]') < rv.index('chain=mtc-LAN-GUEST action=drop src-address="10.10.0.0/25" protocol=tcp dst-port="445"') \
+        < rv.index('chain=mtc-LAN-GUEST action=accept comment="mtc-fw: LAN -> GUEST vychozi"') < rv.index("action=jump jump-target=")
+    # zákaz bez výjimek: pravidlo i řetězec pryč (platí výchozí zákaz)
+    gw4 = gwcfg.set_cell(gw, "LAN", "GUEST", {"action": "drop"})
+    r = switchcfg.reconcile(inv2, _build(inv2, gw=gw4))
+    assert r["changes"] == ["firewall: zrušit pravidlo LAN → GUEST"]
+    assert 'remove [find chain="mtc-LAN-GUEST"]' in r["apply"] and "add chain=" not in r["apply"]
+    # jen změna akce bez výjimek: set jako dřív
+    gw5 = gwcfg.set_cell(gw, "GUEST", "WAN", {"action": "drop"})
+    gw5 = gwcfg.set_cell(gw5, "LAN", "GUEST", None)
+    r = switchcfg.reconcile(inv, _build(inv, gw=gw5))
+    assert '/ip firewall filter remove [find comment="mtc-fw: GUEST -> WAN"]' in r["apply"]
+    gw6 = gwcfg.set_cell(gwcfg.set_cell(gw, "LAN", "GUEST", None), "GUEST", "LAN", {"action": "accept"})
+    r = switchcfg.reconcile(inv, _build(inv, gw=gw6))
+    assert r["changes"] == ["firewall: GUEST → LAN povolit"] and 'comment="mtc-fw: GUEST -> LAN" place-before=' in r["apply"]

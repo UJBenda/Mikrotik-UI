@@ -22,6 +22,7 @@ import re
 from typing import Any
 
 from . import fwmatrix
+from .translate import _T
 from .routeros import q
 
 BRIDGE = "bridge"
@@ -97,7 +98,42 @@ def validate(data: dict, old: dict | None = None) -> dict:
                 raise GatewayError(f"DHCP VLAN {vid}: doba zápůjčky např. 30m, 8h, 1d")
             item["lease"] = str(o["lease"])
         dhcp[str(int(vid))] = item
-    return {"device_id": old.get("device_id"), "wan": wan, "dhcp": dhcp}
+    # politiky zón se ukládají zvlášť (set_policy) – formulář WAN/DHCP je nesmí smazat
+    return {"device_id": old.get("device_id"), "wan": wan, "dhcp": dhcp, "policy": dict(old.get("policy") or {})}
+
+
+def policy_key(src: str, dst: str) -> str:
+    return f"{src}>{dst}"
+
+
+def default_policies(zones: dict[str, list[str]]) -> dict[tuple[str, str], str]:
+    """Výchozí matice brány: každá zóna do internetu, MGMT a LAN i do ostatních vnitřních zón, zbytek zakázáno."""
+    inner = [z for z in zones if z != WAN_ZONE]
+    out = {}
+    for s in inner:
+        for d in zones:
+            if d == s:
+                continue
+            out[(s, d)] = "accept" if d == WAN_ZONE or s in TRUSTED else "drop"
+    return out
+
+
+def set_cell(gw: dict, src: str, dst: str, cell: dict | None) -> dict:
+    """Nastavení brány s upravenou buňkou matice (None = vrátit na výchozí). Buňky z WAN se tu nenastavují –
+    spojení zvenku jdou jen přes přesměrování portů."""
+    if not fwmatrix.ZONE_RE.match(src) or not fwmatrix.ZONE_RE.match(dst) or src == dst:
+        raise GatewayError("neplatná dvojice zón")
+    if src == WAN_ZONE:
+        raise GatewayError("spojení z internetu se povolují přesměrováním portů, ne v matici")
+    pol = dict(gw.get("policy") or {})
+    if cell is None:
+        pol.pop(policy_key(src, dst), None)
+    else:
+        try:
+            pol[policy_key(src, dst)] = fwmatrix.clean_cell(cell)
+        except fwmatrix.MatrixError as e:
+            raise GatewayError(str(e)) from None
+    return {**gw, "policy": pol}
 
 
 def _ranges(net: ipaddress.IPv4Network, gw: ipaddress.IPv4Address, o: dict) -> str | None:
@@ -186,9 +222,17 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
         blockers.append("brána: žádná síť lokality nemá podsíť – doplň ji v sítích (Nastavení → Sítě)")
     if not any(n["vid"] == mg_vid for n in nets):
         blockers.append("brána: síť managementu musí mít podsíť (brána v ní dostane adresu)")
-    inner = [z for z in zones if z != WAN_ZONE]
-    policies = [{"src": z, "dst": WAN_ZONE, "action": "accept"} for z in inner]
-    policies += [{"src": s, "dst": d, "action": "accept"} for s in inner if s in TRUSTED for d in inner if d != s]
+    defaults = default_policies(zones)
+    cells: dict[tuple[str, str], dict] = {k: {"action": v, "exceptions": []} for k, v in defaults.items()}
+    for key, o in sorted((gw.get("policy") or {}).items()):
+        src, _sep, dst = key.partition(">")
+        if (src, dst) not in cells:
+            warnings.append(f"úprava firewallu {src} → {dst} se nepoužije – zóna na bráně není")
+            continue
+        cells[(src, dst)] = {"action": o["action"], "exceptions": list(o.get("exceptions") or []), "custom": True}
+    # do konfigurace jen dvojice, které něco povolují nebo mají výjimky; zakázané bez výjimek drží výchozí zákaz
+    policies = [{"src": s, "dst": d, "action": c["action"], "exceptions": c["exceptions"]}
+                for (s, d), c in cells.items() if c["action"] == "accept" or c["exceptions"]]
     admin_zone = next((z for z in TRUSTED if z in zones), None)
     admin = [n["network"] for n in nets if n["zone"] == admin_zone]
     if not admin:
@@ -202,7 +246,10 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
         except (KeyError, ValueError):
             blockers.append("WAN: chybí statická adresa")
     return ({"wan": w, "nets": nets, "zones": zones, "policies": policies, "admin": admin,
-             "admin_zone": admin_zone}, blockers, warnings)
+             "admin_zone": admin_zone,
+             "cells": {policy_key(s, d): {"action": c["action"], "exceptions": c["exceptions"],
+                                          "default": defaults[(s, d)], "custom": bool(c.get("custom"))}
+                       for (s, d), c in cells.items()}}, blockers, warnings)
 
 
 # --- čistá konfigurace (bootstrap při převzetí) -----------------------------------------------------
@@ -426,29 +473,67 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
                       f'/interface vlan add name={q(iface)} interface={BRIDGE} '
                       f'vlan-id={q(str(vlan_if[iface].get("vlan-id")))} comment="mtc"'))
         changes.append(f"zrušit síť na {iface}")
-    # politiky mezi zónami (různé zóny; pravidla uvnitř zóny a služby drží _zone_rules)
-    cur_pol: dict[tuple[str, str], str] = {}
+    # politiky mezi zónami (různé zóny; pravidla uvnitř zóny a služby drží _zone_rules). Dvojice s výjimkami
+    # má vlastní řetězec mtc-ZDROJ-CÍL; při změně se celá dvojice vymění (pravidlo ve forward + řetězec) a návrat
+    # vrátí původní pravidla z inventury.
+    fwd_cur: dict[tuple[str, str], dict] = {}
     for r in fw:
         m = re.fullmatch(re.escape(FW_PREFIX) + r"([A-Z][A-Z0-9_-]*) -> ([A-Z][A-Z0-9_-]*)", str(r.get("comment")))
         if m and m.group(1) != m.group(2) and str(r.get("chain")) == "forward":
-            cur_pol[(m.group(1), m.group(2))] = str(r.get("action"))
-    want_pol = {(p["src"], p["dst"]): p["action"] for p in g["policies"]}
-    for (s, d), act in want_pol.items():
-        c = f"{FW_PREFIX}{s} -> {d}"
-        if (s, d) not in cur_pol:
-            pairs.append((_policy_line({"src": s, "dst": d, "action": act}),
-                          f"/ip firewall filter remove [find comment={q(c)}]"))
-            changes.append(f"firewall: {s} → {d} {'povolit' if act == 'accept' else 'zakázat'}")
-        elif cur_pol[(s, d)] != act:
-            pairs.append((f"/ip firewall filter set [find comment={q(c)}] action={act}",
-                          f"/ip firewall filter set [find comment={q(c)}] action={cur_pol[(s, d)]}"))
-            changes.append(f"firewall: {s} → {d} {'povolit' if act == 'accept' else 'zakázat'}")
-    for (s, d), act in sorted(cur_pol.items()):
-        if (s, d) not in want_pol:
-            c = f"{FW_PREFIX}{s} -> {d}"
-            pairs.append((f"/ip firewall filter remove [find comment={q(c)}]",
-                          _policy_line({"src": s, "dst": d, "action": act})))
-            changes.append(f"firewall: zrušit pravidlo {s} → {d}")
+            fwd_cur[(m.group(1), m.group(2))] = r
+    chain_cur: dict[str, list[dict]] = {}
+    for r in _rows(inv, "fw_filter"):
+        ch = str(r.get("chain") or "")
+        if ch.startswith(fwmatrix.CHAIN_PREFIX) and str(r.get("comment") or "").startswith(FW_PREFIX):
+            chain_cur.setdefault(ch, []).append(r)
+    want_pol = {(p["src"], p["dst"]): p for p in g["policies"]}
+
+    def said(s_: str, d_: str, p: dict) -> str:
+        n = len(p.get("exceptions") or [])
+        if p["action"] == "accept":
+            return f"firewall: {s_} → {d_} povolit, výjimek: {n}" if n else _T(f"firewall: {s_} → {d_} povolit")
+        return f"firewall: {s_} → {d_} zakázat, výjimek: {n}" if n else f"firewall: {s_} → {d_} zakázat"
+
+    for key in list(want_pol) + sorted(k for k in fwd_cur if k not in want_pol):
+        s_, d_ = key
+        want, cur = want_pol.get(key), fwd_cur.get(key)
+        ch = fwmatrix.chain_name(s_, d_)
+        cur_chain = chain_cur.get(str((cur or {}).get("jump-target") or ch), []) if cur else chain_cur.get(ch, [])
+        if fwmatrix.pair_signature(want) == fwmatrix.rows_signature(cur, cur_chain):
+            continue
+        c = f"{FW_PREFIX}{s_} -> {d_}"
+        simple = want is not None and not want.get("exceptions") and cur is not None \
+            and str(cur.get("action")) in fwmatrix.ACTIONS and not cur_chain
+        if simple:
+            pairs.append((f"/ip firewall filter set [find comment={q(c)}] action={want['action']}",
+                          f"/ip firewall filter set [find comment={q(c)}] action={cur.get('action')}"))
+            changes.append(said(s_, d_, want))
+            continue
+        old_ch = str((cur or {}).get("jump-target") or ch)
+        # pryč staré (řetězec až po pravidle, které do něj skáče), návrat je vrátí v původním pořadí
+        if cur is not None:
+            pairs.append((f"/ip firewall filter remove [find comment={q(c)}]", ""))
+        if cur_chain:
+            pairs.append((f"/ip firewall filter remove [find chain={q(old_ch)}]", ""))
+        if want is not None:
+            lines, fwd = fwmatrix.pair_lines(want, _fw_place("forward"))
+            for ln in lines:
+                pairs.append((ln, ""))
+            pairs.append((fwd, ""))
+        # návrat se provádí v opačném pořadí, než je tu zapsaný: nové pravidlo a řetězec pryč, pak staré
+        # pravidla řetězce v původním pořadí a nakonec skok do něj
+        if cur is not None:
+            old = dict(cur)
+            old.setdefault("in-interface-list", s_)
+            old.setdefault("out-interface-list", d_)
+            pairs.append(("", fwmatrix.row_line(old, _fw_place("forward"))))
+        for r in reversed(cur_chain):
+            pairs.append(("", fwmatrix.row_line(r)))
+        if want is not None:
+            if want.get("exceptions"):
+                pairs.append(("", f"/ip firewall filter remove [find chain={q(ch)}]"))
+            pairs.append(("", f"/ip firewall filter remove [find comment={q(c)}]"))
+        changes.append(said(s_, d_, want) if want else f"firewall: zrušit pravidlo {s_} → {d_}")
     # kdo smí spravovat router (address-list mtc-admin); bez sekce v inventuře (starší data) neřešit
     if isinstance(inv.get("fw_admin"), list):
         cur_adm = {str(x.get("address")) for x in _rows(inv, "fw_admin") if str(x.get("dynamic")) not in ("true", "True")}

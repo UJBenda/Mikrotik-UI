@@ -2,7 +2,9 @@
 
 - zóna = /interface list (WAN, LAN, později HOSTE, IOT…),
 - objekt = /ip firewall address-list (např. mtc-admin = kdo smí spravovat router),
-- politika = dvojice zón zdroj → cíl s akcí accept/drop; na konci výchozí zákaz.
+- politika = dvojice zón zdroj → cíl s akcí accept/drop; na konci výchozí zákaz,
+- výjimky dvojice = vlastní řetězec `mtc-ZDROJ-CÍL` (jump z forward), v něm výjimky s opačnou akcí a na konci
+  výchozí akce buňky; dvojice bez výjimek je jedno pravidlo ve forward.
 
 Před maticí obecná pravidla podle defconf MikroTiku (navázaná spojení, neplatné
 pakety, ICMP, WAN bez dstnat). Pravidla mají komentář `mtc-fw: …` – pohled
@@ -25,8 +27,162 @@ ADMIN_LIST = "mtc-admin"
 SERVICES = (("udp", "53,67,123"), ("tcp", "53"))
 
 
+# služby pro výjimky: klíč → [(protokol, porty)]; prázdný seznam = jakýkoli provoz
+SERVICE_PRESETS: dict[str, list[tuple[str, str | None]]] = {
+    "any": [],
+    "web": [("tcp", "80,443")],
+    "print": [("tcp", "9100,631,515")],
+    "dns": [("udp", "53"), ("tcp", "53")],
+    "ntp": [("udp", "123")],
+    "ssh": [("tcp", "22")],
+    "rdp": [("tcp", "3389"), ("udp", "3389")],
+    "smb": [("tcp", "445")],
+    "mail": [("tcp", "25,465,587,993,995")],
+    "icmp": [("icmp", None)],
+}
+CUSTOM_RE = re.compile(r"^(tcp|udp):(\d{1,5}(-\d{1,5})?)(,\d{1,5}(-\d{1,5})?){0,9}$")
+MAX_EXCEPTIONS = 32
+CHAIN_PREFIX = "mtc-"
+
+
 class MatrixError(ValueError):
     pass
+
+
+def service_parts(key: str) -> list[tuple[str, str | None]]:
+    """Služba výjimky → [(protokol, porty)]. Vlastní: „tcp:8080“, „udp:5000-5100“, „tcp:80,443“."""
+    if key in SERVICE_PRESETS:
+        return SERVICE_PRESETS[key]
+    if CUSTOM_RE.match(key):
+        proto, ports = key.split(":", 1)
+        for part in ports.split(","):
+            lo, _sep, hi = part.partition("-")
+            if not 1 <= int(lo) <= 65535 or hi and not int(lo) <= int(hi) <= 65535:
+                raise MatrixError(f"neplatný port ve službě {key!r}")
+        return [(proto, ports)]
+    raise MatrixError(f"neznámá služba {key!r} (např. web, dns, tcp:8080)")
+
+
+def _cidr(v: object, i: int, side: str) -> str | None:
+    if v in (None, ""):
+        return None
+    try:
+        n = ipaddress.IPv4Network(str(v).strip(), strict=False)
+    except ValueError:
+        if side == "src":
+            raise MatrixError(f"výjimka {i}: odkud – neplatná IPv4 adresa nebo síť {v!r}") from None
+        raise MatrixError(f"výjimka {i}: kam – neplatná IPv4 adresa nebo síť {v!r}") from None
+    return str(n.network_address) if n.prefixlen == 32 else str(n)
+
+
+def clean_cell(data: dict) -> dict:
+    """Nastavení jedné buňky matice z UI → uložená podoba {action, exceptions[{src, dst, service, note}]}.
+    Výjimka má opačnou akci než buňka (zakázat s výjimkami = povolené cíle, povolit s výjimkami = zakázané)."""
+    action = str(data.get("action") or "")
+    if action not in ACTIONS:
+        raise MatrixError("akce accept nebo drop")
+    raw = data.get("exceptions") or []
+    if not isinstance(raw, list) or len(raw) > MAX_EXCEPTIONS:
+        raise MatrixError(f"nejvýš {MAX_EXCEPTIONS} výjimek")
+    out, seen = [], set()
+    for i, e in enumerate(raw, 1):
+        if not isinstance(e, dict):
+            raise MatrixError(f"výjimka {i}: neplatný záznam")
+        src, dst = _cidr(e.get("src"), i, "src"), _cidr(e.get("dst"), i, "dst")
+        svc = str(e.get("service") or "any").strip().lower()
+        service_parts(svc)
+        if not src and not dst and svc == "any":
+            raise MatrixError(f"výjimka {i} nemá žádnou podmínku – změň raději výchozí akci buňky")
+        key = (src, dst, svc)
+        if key in seen:
+            raise MatrixError(f"výjimka {i} je tam dvakrát")
+        seen.add(key)
+        note = re.sub(r"\s+", " ", str(e.get("note") or "")).strip()[:80]
+        out.append({"src": src, "dst": dst, "service": svc, "note": note or None})
+    return {"action": action, "exceptions": out}
+
+
+def chain_name(src: str, dst: str) -> str:
+    return f"{CHAIN_PREFIX}{src}-{dst}"
+
+
+def pair_lines(p: dict, place: str = "") -> tuple[list[str], str]:
+    """Pravidla jedné dvojice zón: (řádky vlastního řetězce, pravidlo ve forward). Bez výjimek je to jedno
+    pravidlo ve forward; s výjimkami skok do řetězce mtc-ZDROJ-CÍL, v něm výjimky v pořadí a nakonec výchozí akce
+    buňky. Každý řetězec končí vlastním rozhodnutím – nic z něj nepropadne zpět do forward."""
+    f = "/ip firewall filter add"
+    src, dst, act = p["src"], p["dst"], p["action"]
+    c = f"mtc-fw: {src} -> {dst}"
+    exc = p.get("exceptions") or []
+    tail = f" {place}" if place else ""
+    if not exc:
+        return [], (f'{f} chain=forward action={act} in-interface-list={q(src)} out-interface-list={q(dst)} '
+                    f'comment="{c}"{tail}')
+    ch = chain_name(src, dst)
+    other = "drop" if act == "accept" else "accept"
+    L = []
+    n = 0
+    for e in exc:
+        for proto, ports in service_parts(e["service"]) or [(None, None)]:
+            n += 1
+            cond = "".join([f" src-address={q(e['src'])}" if e.get("src") else "",
+                            f" dst-address={q(e['dst'])}" if e.get("dst") else "",
+                            f" protocol={proto}" if proto else "", f" dst-port={ports}" if ports else ""])
+            L.append(f'{f} chain={ch} action={other}{cond} comment="{c} vyjimka {n}"')
+    L.append(f'{f} chain={ch} action={act} comment="{c} vychozi"')
+    return L, (f'{f} chain=forward action=jump jump-target={ch} in-interface-list={q(src)} out-interface-list={q(dst)} '
+               f'comment="{c}"{tail}')
+
+
+def pair_signature(p: dict | None) -> tuple:
+    """Porovnatelná podoba dvojice (z modelu) – stejná jako `rows_signature` z inventury."""
+    if p is None:
+        return ()
+    exc = p.get("exceptions") or []
+    if not exc:
+        return ((p["action"], None),)
+    other = "drop" if p["action"] == "accept" else "accept"
+    rows = [("jump", chain_name(p["src"], p["dst"]))]
+    for e in exc:
+        for proto, ports in service_parts(e["service"]) or [(None, None)]:
+            rows.append((other, e.get("src") or None, e.get("dst") or None, proto, ports))
+    rows.append((p["action"], None, None, None, None))
+    return tuple(rows)
+
+
+def rows_signature(fwd: dict | None, chain: list[dict]) -> tuple:
+    """Porovnatelná podoba dvojice z inventury: pravidlo ve forward + pravidla jejího řetězce v pořadí."""
+    if fwd is None:
+        return ()
+    act = str(fwd.get("action") or "accept")
+    if act != "jump":
+        return ((act, None),)
+    rows: list[tuple] = [("jump", str(fwd.get("jump-target") or ""))]
+    for r in chain:
+        rows.append((str(r.get("action") or "accept"), _norm_addr(r.get("src-address")), _norm_addr(r.get("dst-address")),
+                     r.get("protocol") or None, r.get("dst-port") or None))
+    return tuple(rows)
+
+
+def _norm_addr(v: object) -> str | None:
+    if not v:
+        return None
+    s = str(v)
+    return s[:-3] if s.endswith("/32") else s
+
+
+def row_line(r: dict, place: str = "") -> str:
+    """Pravidlo z inventury zpět jako příkaz (pro návrat). Jen pole, která controller sám zapisuje."""
+    parts = ["/ip firewall filter add"]
+    for k in ("chain", "action", "jump-target", "in-interface-list", "out-interface-list", "src-address", "dst-address",
+              "protocol", "dst-port"):
+        if r.get(k):
+            parts.append(f"{k}={q(str(r[k])) if k not in ('chain', 'action', 'protocol') else r[k]}")
+    if r.get("comment"):
+        parts.append(f"comment={q(str(r['comment']))}")
+    if place:
+        parts.append(place)
+    return " ".join(parts)
 
 
 def validate(zones: dict[str, list[str]], policies: list[dict], admin: list[str], wan: str = "WAN") -> None:
@@ -44,6 +200,8 @@ def validate(zones: dict[str, list[str]], policies: list[dict], admin: list[str]
             raise MatrixError(f"politika {p.get('src')} → {p.get('dst')}: neznámá zóna")
         if p.get("action") not in ACTIONS:
             raise MatrixError(f"politika {p['src']} → {p['dst']}: akce accept nebo drop")
+        for e in p.get("exceptions") or []:
+            service_parts(str(e.get("service") or "any"))
         if (p["src"], p["dst"]) in seen:
             raise MatrixError(f"politika {p['src']} → {p['dst']} je dvakrát")
         seen.add((p["src"], p["dst"]))
@@ -90,14 +248,19 @@ def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], 
           f'{f} chain=forward action=drop connection-state=invalid comment="mtc-fw: neplatne"',
           f'{f} chain=forward action=drop in-interface-list={wan} connection-nat-state=!dstnat connection-state=new '
           f'comment="mtc-fw: {wan} bez dstnat"']
+    chains: list[str] = []
     for p in policies:
-        L.append(f'{f} chain=forward action={p["action"]} in-interface-list={q(p["src"])} out-interface-list={q(p["dst"])} '
-                 f'comment="mtc-fw: {p["src"]} -> {p["dst"]}"')
+        ch, fwd = pair_lines(p)
+        chains += ch
+        L.append(fwd)
     if intra_allow:
         for z in inner:
             L.append(f'{f} chain=forward action=accept in-interface-list={q(z)} out-interface-list={q(z)} '
                      f'comment="mtc-fw: {z} -> {z}"')
     L.append(f'{f} chain=forward action=drop comment="mtc-fw: forward vychozi zakaz"')
+    if chains:
+        L.append("# --- vyjimky mezi zonami (retezec na dvojici zon) ---")
+        L += chains
     L += ["# --- NAT ---",
           f'/ip firewall nat add chain=srcnat action=masquerade out-interface-list={wan} ipsec-policy=out,none '
           f'comment="mtc-fw: maskarada {wan}"',
@@ -116,7 +279,7 @@ def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], 
 
 
 def matrix(zones: dict[str, list[str]], policies: list[dict], wan: str = "WAN", intra_allow: bool = True) -> dict:
-    """Matice pro zobrazení: {zdroj: {cíl: accept|drop}} včetně výchozího zákazu."""
+    """Matice pro zobrazení: {zdroj: {cíl: accept|drop}} včetně výchozího zákazu (výjimky se tu neukazují)."""
     pol = {(p["src"], p["dst"]): p["action"] for p in policies}
     out: dict[str, dict[str, str]] = {}
     for s in zones:

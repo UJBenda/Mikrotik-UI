@@ -1811,6 +1811,38 @@ async def site_intent_reconcile(request: Request, p: Principal, tid: str) -> Res
 
 
 @endpoint(READ)
+async def site_zone_policy_get(request: Request, p: Principal, tid: str) -> Response:
+    """Matice zón řízené brány pro úpravy (Firewall → Pravidla mezi zónami)."""
+    from .. import takeover
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    return json_response(await run_in_threadpool(takeover.zone_policy_view, st.db, tid, sid))
+
+
+@endpoint(MANAGE)
+async def site_zone_policy_put(request: Request, p: Principal, tid: str) -> Response:
+    """Úprava buňky matice: {src, dst, cell: {action, exceptions} | null, preview}. Bez preview uloží a nasadí
+    na bránu plánem s automatickým návratem (když se brána po změně neozve, vrátí se sama)."""
+    from .. import takeover
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    data = await _json(request)
+    cell = data.get("cell")
+    if cell is not None and not isinstance(cell, dict):
+        raise ServiceError("cell je objekt nebo null")
+    preview = bool(data.get("preview"))
+    res = await run_in_threadpool(lambda: takeover.set_zone_cell(
+        st.db, st.settings, tid, sid, str(data.get("src") or ""), str(data.get("dst") or ""), cell,
+        preview=preview, user_id=p.user_id, ip=client_ip(request)))
+    if preview:
+        return json_response(res)
+    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False)
+    return json_response({"ok": True, "cell": res["cell"], "apply": apply})
+
+
+@endpoint(READ)
 async def device_gateway_get(request: Request, p: Principal, tid: str) -> Response:
     """Nastavení řízené brány (WAN, DHCP po sítích, navržené zóny)."""
     from .. import takeover
@@ -2628,6 +2660,8 @@ def routes() -> list[Route]:
         Route(s + "/infra-at", site_infra_at, methods=["GET"]),
         Route(s + "/dash", site_dash, methods=["GET"]),
         Route(s + "/wan", site_wan, methods=["GET"]),
+        Route(s + "/zone-policy", site_zone_policy_get, methods=["GET"]),
+        Route(s + "/zone-policy", site_zone_policy_put, methods=["PUT"]),
         Route(s + "/security", site_security, methods=["GET"]),
         Route(s + "/traffic", site_traffic, methods=["GET"]),
         Route(s + "/availability", site_availability, methods=["GET"]),

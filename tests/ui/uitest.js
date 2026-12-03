@@ -849,8 +849,36 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const segOn = all(byId["setfw-body"], (n) => n.tagName === "BUTTON" && n.textContent.startsWith("Zapnutá"))[0];
         if (offRows() !== 2 || !segOn) errors.push("nastavení: firewall – řádky vypnutých " + offRows());
         else { await segOn.fire("click"); if (offRows() !== 0) errors.push("nastavení: firewall – filtr zapnutých"); await all(byId["setfw-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Vše")[0].fire("click"); }
-        await all(byId["setfw-body"], (n) => n.tagName === "BUTTON" && n.className.startsWith("fwz-c"))[1].fire("click");
+        await all(byId["setfw-body"], (n) => n.tagName === "BUTTON" && n.className.startsWith("fwz-c") && !n.className.includes("zc-e"))[1].fire("click");
         if (!byId["setfw-body"].textContent.includes("Zobrazit všechna pravidla") || byId["setfw-body"].textContent.includes("Všechna pravidla (")) errors.push("nastavení: firewall – pravidla buňky");
+      }
+    }
+    {
+      // Firewall → Kdo smí kam (řízená brána): buňka → dialog, výjimka, náhled příkazů, uložení
+      const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+      const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
+      await byId["nav-firewall"].fire("click"); await tick();
+      const fb = byId["setfw-body"], ed = all(fb, (n) => n.tagName === "BUTTON" && n.className.includes("zc-e"));
+      if (!fb.textContent.includes("Kdo smí kam") || ed.length !== 9 || !fb.textContent.includes("uvnitř zóny")) errors.push("firewall úpravy: matice " + ed.length);
+      const gl = ed.find((b) => b.className.includes("zc-custom"));
+      if (!gl || gl.textContent !== "Zakázat (1)") errors.push("firewall úpravy: upravená buňka " + (gl && gl.textContent));
+      else {
+        await gl.fire("click"); await tick();
+        if (byId["zc-dlg"].hidden || byId["zc-title"].textContent !== "GUEST → LAN" || byId["zc-reset"].hidden) errors.push("firewall úpravy: dialog");
+        if (!byId["zc-exc"].textContent.includes("tisk (9100, 631, 515)") || !byId["zc-exc"].textContent.includes("tiskárna HP")) errors.push("firewall úpravy: výjimky " + byId["zc-exc"].textContent);
+        byId["zc-src"].value = "10.20.0.0/24"; byId["zc-svc"].value = "icmp"; byId["zc-note"].value = "ping";
+        await byId["zc-add"].fire("click");
+        if (!byId["zc-exc"].textContent.includes("ping (ICMP)") || !byId["zc-exc"].textContent.includes("10.20.0.0/24")) errors.push("firewall úpravy: přidání výjimky");
+        const n0 = requests.length;
+        await byId["zc-preview"].fire("click"); await tick();
+        if (!requests.slice(n0).some((r) => r.startsWith("PUT ") && r.endsWith("/zone-policy")) || byId["zc-prev"].hidden
+          || !byId["zc-prev"].textContent.includes("GUEST → LAN zakázat, výjimek: 2") || !byId["zc-prev"].textContent.includes("mtc-GUEST-LAN")) errors.push("firewall úpravy: náhled " + byId["zc-prev"].textContent);
+        // přepnutí na „zakázat vše“ výjimky skryje a neodešle
+        const r0 = all(byId["zc-opts"], (n) => n.tagName === "INPUT" && n.value === "drop")[0];
+        await r0.fire("change");
+        if (!byId["zc-exc-box"].hidden) errors.push("firewall úpravy: režim bez výjimek");
+        await byId["zc-save"].fire("click"); await tick();
+        if (!byId["zc-dlg"].hidden || requests.slice(n0).filter((r) => r.startsWith("PUT ") && r.endsWith("/zone-policy")).length !== 2) errors.push("firewall úpravy: uložení");
       }
     }
     {

@@ -3404,7 +3404,7 @@ function renderWanConf(box, w) {
 }
 
 // Nastavení → Firewall: zóny, matice a pravidla brány lokality (maketa 11). Jen čtení – úpravy zatím nejsou.
-const setfw = { fw: null, gw: null, sel: null, state: "all", mark: null };
+const setfw = { fw: null, gw: null, zp: null, sel: null, state: "all", mark: null };
 const FW_STATES = [["all", __("Vše")], ["on", __("Zapnutá")], ["off", __("Vypnutá")]];
 const fwStateOk = (r) => setfw.state === "all" || (setfw.state === "off") === !!r.disabled;
 const fwZones = (z) => (z == null ? __("kdekoli") : z.length ? z.join(", ") : "–");
@@ -4422,9 +4422,149 @@ async function loadSetFirewall() {
   const g = setov.dash && setov.dash.gateway;
   let fw = null;
   if (g) try { fw = (await api("GET", `/tenants/${tenantId}/devices/${g.id}`)).firewall || null; } catch (_e) { /* bez firewallu */ }
+  let zp = null;
+  try { zp = await api("GET", `/tenants/${tenantId}/sites/${site}/zone-policy`); } catch (_e) { /* bez řízené brány */ }
   if (site !== siteId()) return;
-  setfw.gw = g || null; setfw.fw = fw; setfw.sel = null;
+  setfw.gw = g || null; setfw.fw = fw; setfw.zp = zp; setfw.sel = null;
   renderSetFirewall();
+}
+
+// --- Firewall: úprava buňky matice řízené brány (výjimky = řetězec mtc-ZDROJ-CÍL na bráně) ----------------------
+const ZC_SVC = { any: __("cokoli"), web: __("web (80, 443)"), print: __("tisk (9100, 631, 515)"), dns: "DNS (53)", ntp: __("čas NTP (123)"),
+  ssh: "SSH (22)", rdp: __("vzdálená plocha RDP (3389)"), smb: __("sdílení souborů SMB (445)"), mail: __("pošta (25, 465, 587, 993, 995)"), icmp: "ping (ICMP)" };
+const zc = { src: null, dst: null, mode: "drop", exc: [], cell: null };
+function zcSvcName(k) { return ZC_SVC[k] || k; }
+function zcModes() {
+  return [["accept", __("Povolit vše"), __("celá zóna smí kamkoli do cílové zóny")], ["drop", __("Zakázat vše"), __("nová spojení se zahodí")],
+    ["drop+", __("Zakázat, s výjimkami"), __("povolí se jen vyjmenované cíle a služby")], ["accept+", __("Povolit, s výjimkami"), __("zakáže se jen vyjmenované")]];
+}
+function zcOpen(src, dst) {
+  const c = setfw.zp.cells[`${src}>${dst}`];
+  if (!c) return;
+  Object.assign(zc, { src, dst, cell: c, mode: c.action + (c.exceptions.length ? "+" : ""), exc: c.exceptions.map((e) => ({ ...e })) });
+  $("zc-title").textContent = `${src} → ${dst}`;
+  $("zc-sub").textContent = __`Výchozí nastavení: ${c.default === "accept" ? __("povoleno") : __("zakázáno")}.` + (c.custom ? " " + __("Teď je upravené.") : "");
+  const svc = $("zc-svc"); svc.textContent = "";
+  for (const k of [...setfw.zp.services, "custom"]) { const o = el("option", k === "custom" ? __("vlastní…") : zcSvcName(k)); o.value = k; svc.appendChild(o); }
+  svc.value = "any";
+  for (const id of ["zc-src", "zc-dst", "zc-custom", "zc-note"]) $(id).value = "";
+  $("zc-f-custom").hidden = true; $("zc-prev").hidden = true; $("zc-reset").hidden = !c.custom;
+  zcRender();
+  $("zc-dlg").hidden = false;
+}
+function zcClose() { $("zc-dlg").hidden = true; }
+function zcRender() {
+  const box = $("zc-opts"); box.textContent = "";
+  for (const [v, t, hint] of zcModes()) {
+    const l = el("label", null, "zc-opt" + (zc.mode === v ? " on" : "")), i = el("input"); i.type = "radio"; i.name = "zc-mode"; i.value = v; i.checked = zc.mode === v;
+    i.addEventListener("change", () => { zc.mode = v; $("zc-prev").hidden = true; zcRender(); });
+    const tx = el("span"); tx.append(el("b", t), el("small", hint, "muted"));
+    l.append(i, tx); box.appendChild(l);
+  }
+  const plus = zc.mode.endsWith("+");
+  $("zc-exc-box").hidden = !plus;
+  const list = $("zc-exc"); list.textContent = "";
+  if (plus) {
+    if (!zc.exc.length) list.appendChild(el("p", __("Zatím žádná výjimka."), "muted small"));
+    else {
+      const t = el("table", null, "so-t"), hr = el("tr");
+      for (const c of [__("Odkud"), __("Kam"), __("Služba"), __("Poznámka"), ""]) hr.appendChild(el("th", c));
+      const th = el("thead"); th.appendChild(hr); t.appendChild(th);
+      const tb = el("tbody");
+      zc.exc.forEach((e, i) => {
+        const tr = el("tr");
+        for (const v of [e.src || __("celá zóna"), e.dst || __("celá zóna"), zcSvcName(e.service), e.note || "–"]) tr.appendChild(el("td", v));
+        const td = el("td"), b = el("button", "×", "icon-btn"); b.type = "button"; b.title = __("Odebrat výjimku");
+        b.addEventListener("click", () => { zc.exc.splice(i, 1); $("zc-prev").hidden = true; zcRender(); });
+        td.appendChild(b); tr.appendChild(td); tb.appendChild(tr);
+      });
+      t.appendChild(tb); list.appendChild(t);
+    }
+  }
+}
+function zcBody() {
+  const plus = zc.mode.endsWith("+");
+  return { action: zc.mode.replace("+", ""), exceptions: plus ? zc.exc : [] };
+}
+async function zcSend(cell, preview) {
+  return api("PUT", `/tenants/${tenantId}/sites/${siteId()}/zone-policy`, { src: zc.src, dst: zc.dst, cell, preview });
+}
+function zcCheck() {
+  if (zc.mode.endsWith("+") && !zc.exc.length) { msg(__("Přidej aspoň jednu výjimku, nebo zvol povolit / zakázat vše."), true); return false; }
+  return true;
+}
+$("zc-svc").addEventListener("change", () => { $("zc-f-custom").hidden = $("zc-svc").value !== "custom"; });
+$("zc-add").addEventListener("click", () => {
+  const svc = $("zc-svc").value === "custom" ? $("zc-custom").value.trim().toLowerCase() : $("zc-svc").value;
+  const e = { src: $("zc-src").value.trim() || null, dst: $("zc-dst").value.trim() || null, service: svc || "any", note: $("zc-note").value.trim() || null };
+  if (!e.src && !e.dst && e.service === "any") { msg(__("Výjimka potřebuje aspoň odkud, kam nebo službu."), true); return; }
+  zc.exc.push(e);
+  for (const id of ["zc-src", "zc-dst", "zc-custom", "zc-note"]) $(id).value = "";
+  $("zc-prev").hidden = true;
+  zcRender();
+});
+$("zc-preview").addEventListener("click", async () => {
+  if (!zcCheck()) return;
+  let r;
+  try { r = await zcSend(zcBody(), true); } catch (e) { msg(e.message, true); return; }
+  const box = $("zc-prev"); box.textContent = ""; box.hidden = false;
+  box.appendChild(el("b", __("Co se na bráně změní")));
+  const ul = el("ul");
+  for (const c of r.changes.length ? r.changes : [__("nic – brána už to tak má")]) ul.appendChild(el("li", trServer(c)));
+  box.appendChild(ul);
+  for (const [label, text] of [[__("Příkazy"), r.apply], [__("Návrat, když se brána neozve"), r.revert]]) {
+    if (!text) continue;
+    const d = el("details"); d.append(el("summary", label), el("pre", text)); box.appendChild(d);
+  }
+  if (r.changes.some((c) => !String(c).startsWith("firewall"))) box.appendChild(el("p", __("Brána má i jiné neuložené rozdíly proti nastavení lokality – nasadí se spolu s touto změnou."), "dz-warn small"));
+});
+async function zcSave(cell) {
+  let r;
+  try { r = await zcSend(cell, false); } catch (e) { msg(e.message, true); return; }
+  const d = ((r.apply || {}).devices || [])[0] || {};
+  if (d.result === "applying") msg(__("Uloženo a nasazuje se na bránu. Když se do 5 minut neozve, vrátí se sama."));
+  else if (d.result === "draft") msg(__`Uloženo jako plán ke schválení: ${trServer(d.reason || "")}`);
+  else if (d.result === "blocked") msg(__`Uloženo, ale na bránu to teď nejde: ${trServer(d.reason || "")}`, true);
+  else msg(__("Uloženo, brána už to tak má."));
+  zcClose();
+  loadSetFirewall();
+}
+$("zc-save").addEventListener("click", () => { if (zcCheck()) zcSave(zcBody()); });
+$("zc-reset").addEventListener("click", () => zcSave(null));
+$("zc-close").addEventListener("click", zcClose);
+$("zc-cancel").addEventListener("click", zcClose);
+function renderZoneEdit(box) {
+  const zp = setfw.zp;
+  if (!zp || !zp.gateway) return;
+  const s = el("section", null, "so-block"), h = el("div", null, "so-h");
+  h.append(navIcon("zone"), el("b", __("Kdo smí kam")), el("span", __("řádek = odkud, sloupec = kam · klik na pole otevře úpravu"), "muted"));
+  s.appendChild(h);
+  if (!zp.editable) { s.appendChild(el("p", trServer(zp.reason || ""), "muted")); box.appendChild(s); return; }
+  const inner = zp.zones.filter((z) => z !== "WAN");
+  const t = el("table", null, "fwz"), hr = el("tr"); hr.appendChild(el("th", ""));
+  for (const z of zp.zones) hr.appendChild(el("th", "→ " + z));
+  const th = el("thead"); th.appendChild(hr); t.appendChild(th);
+  const tb = el("tbody");
+  for (const src of inner) {
+    const tr = el("tr"); tr.appendChild(el("th", src));
+    for (const dst of zp.zones) {
+      const td = el("td");
+      if (src === dst) { td.appendChild(el("span", __("uvnitř zóny"), "muted small")); tr.appendChild(td); continue; }
+      const c = zp.cells[`${src}>${dst}`];
+      if (!c) { tr.appendChild(td); continue; }
+      const b = el("button", null, "fwz-c zc-e " + (c.action === "accept" ? "fwz-allow" : "fwz-block") + (c.custom ? " zc-custom" : "")); b.type = "button";
+      b.append(document.createTextNode(c.action === "accept" ? __("Povolit") : __("Zakázat")));
+      if (c.exceptions.length) b.appendChild(el("b", ` (${c.exceptions.length})`));
+      b.title = c.custom ? __("upraveno") : __("výchozí");
+      b.addEventListener("click", () => zcOpen(src, dst));
+      td.appendChild(b); tr.appendChild(td);
+    }
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb); s.appendChild(t);
+  s.appendChild(el("p", __("Číslo v závorce = počet výjimek, tečka = upravené proti výchozímu stavu. Odpovědi na povolená spojení procházejí vždy, spojení z internetu se povolují přesměrováním portů. Výjimky má každý směr ve vlastním řetězci (mtc-ZDROJ-CÍL)."), "muted"));
+  for (const w of zp.warnings || []) s.appendChild(el("div", "▲ " + trServer(w), "dz-banner"));
+  box.appendChild(s);
 }
 const FW_HITS = (n) => (n == null ? "–" : n.toLocaleString(LOCALE));
 // --- Firewall → Přehled a kontrola: souhrn, nálezy, co je vidět z internetu, zkouška „prošlo by to?“ -----------
@@ -4521,8 +4661,12 @@ function renderSetFirewall() {
   if (!fw) { box.appendChild(el("p", __`Brána ${g.name} zatím nemá firewall v inventuře – zkus to za pár minut.`, "muted wl-note")); return; }
   const intro = el("p", null, "muted wl-note");
   const dev = el("button", g.name, "ux-link"); dev.type = "button"; dev.addEventListener("click", () => openDetail(g.id));
-  intro.append(document.createTextNode(__("Firewall brány") + " "), dev, document.createTextNode(" · " + __`${fw.rules.length} pravidel, ${fw.zones.length} zón. Zóna = seznam rozhraní na bráně. Zatím jen čtení – úpravy pravidel odsud zatím nejdou.`));
+  const editable = setfw.zp && setfw.zp.editable;
+  intro.append(document.createTextNode(__("Firewall brány") + " "), dev, document.createTextNode(" · " + (editable
+    ? __`${fw.rules.length} pravidel, ${fw.zones.length} zón. Nahoře nastavení, které controller na bráně drží; matice zón pod ním ukazuje, co brána podle svých pravidel opravdu dělá.`
+    : __`${fw.rules.length} pravidel, ${fw.zones.length} zón. Zóna = seznam rozhraní na bráně. Zatím jen čtení – úpravy pravidel odsud zatím nejdou.`)));
   box.appendChild(intro);
+  renderZoneEdit(box);
   for (const n of fw.notes || []) box.appendChild(el("div", "▲ " + n, "dz-banner"));
   const sub = fw.subnets || {};
   setBlock(box, __("Zóny"), "zone", [__("Zóna"), __("Rozhraní"), __("Podsítě")], fw.zones.map((z) => [z, (fw.members[z] || []).join(", ") || __("bez členů"), (sub[z] || []).join(", ") || __("bez adresy")]), [],
@@ -10195,6 +10339,7 @@ function layerList() {
     ["lacp-dlg", () => { $("lacp-dlg").hidden = true; }, false],
     ["rfopt-dlg", () => { $("rfopt-dlg").hidden = true; loadRfopt(); }, true],
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
+    ["zc-dlg", zcClose, false],
     ["dbv-dlg", () => { $("dbv-dlg").hidden = true; }, true],
     ["port-edit", () => { $("port-edit").hidden = true; }, false],
 ["grp-dlg", () => { $("grp-dlg").hidden = true; }, false], ["cl-dlg", clClose, false], ["ext-side", extClose, false], ["pm-side", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); }, false], ["detail", closeDetail, false],

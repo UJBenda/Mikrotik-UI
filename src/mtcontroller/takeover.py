@@ -274,6 +274,84 @@ def set_gateway(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, da
     return new
 
 
+# --- firewall: matice zón řízené brány ------------------------------------------------------------------
+
+def _zone_gateway(tx: Tx, site_id: Any) -> tuple[dict | None, dict | None, str | None]:
+    """(nastavení brány, zařízení, proč nejde upravovat)."""
+    gw = load_gateway(tx, site_id)
+    if not gw or not gw.get("device_id"):
+        return None, None, "Úpravy jdou jen na bráně, kterou controller řídí (převzetí zařízení v roli Brána)."
+    d = tx.fetchone("""SELECT id, serial, identity, model, role::text AS role, state, site_id, managed_at, inventory_at
+                       FROM device WHERE id = %(d)s AND site_id = %(s)s""", {"d": str(gw["device_id"]), "s": str(site_id)})
+    if not d or d["role"] != "gateway":
+        return gw, None, "Úpravy jdou jen na bráně, kterou controller řídí (převzetí zařízení v roli Brána)."
+    if d["managed_at"] is None:
+        return gw, d, "Brána zatím není převzatá – firewall na ní controller nespravuje."
+    return gw, d, None
+
+
+def zone_policy_view(db: Database, tenant_id: Any, site_id: Any) -> dict:
+    """Matice zón řízené brány pro úpravy: buňky (akce, výjimky, výchozí stav), zóny, služby."""
+    from . import fwmatrix, gwcfg
+
+    with tenant_scope(db, tenant_id) as tx:
+        if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": str(site_id)}):
+            raise NotFound("lokalita neexistuje")
+        gw, d, why = _zone_gateway(tx, site_id)
+        out: dict[str, Any] = {"gateway": None, "editable": False, "reason": why, "zones": [], "members": {},
+                               "cells": {}, "services": list(fwmatrix.SERVICE_PRESETS), "warnings": []}
+        if d is not None:
+            out["gateway"] = {"id": str(d["id"]), "name": d["identity"] or d["serial"], "managed": d["managed_at"] is not None}
+        site_intent = load_intent(tx, site_id)
+        if gw is None or d is None or not site_intent:
+            return out
+        inv = inventory.load(tx, d["id"], ["ethernet", "addresses", "routes_default", "dhcp_client", "neighbors"])
+        part, _b, warns = gwcfg.plan(site_intent, gw, (gw.get("wan") or {}).get("port") or switchcfg.mgmt_path(inv).get("uplink"),
+                                     int(site_intent["mgmt_vlan"]))
+    out.update(editable=why is None, zones=list(part["zones"]), members=part["zones"], cells=part["cells"],
+               warnings=[w for w in warns if w.startswith("úprava firewallu")])
+    return out
+
+
+def set_zone_cell(db: Database, settings: Settings, tenant_id: Any, site_id: Any, src: str, dst: str,
+                  cell: dict | None, *, preview: bool = False, user_id: Any = None, ip: str | None = None) -> dict:
+    """Úprava jedné buňky matice (cell None = vrátit na výchozí). preview = jen spočítat příkazy (nic neuloží);
+    jinak uloží do nastavení brány a zapíše audit – nasazení (plán s automatickým návratem) spustí volající."""
+    from . import gwcfg
+    from .netsvc import device_view
+
+    ctl = device_view(db, settings) if preview else None
+    with tenant_scope(db, tenant_id) as tx:
+        if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": str(site_id)}):
+            raise NotFound("lokalita neexistuje")
+        gw, d, why = _zone_gateway(tx, site_id)
+        if why:
+            raise ServiceError(why)
+        try:
+            new = gwcfg.set_cell(gw, str(src), str(dst), cell)
+        except gwcfg.GatewayError as e:
+            raise ServiceError(str(e)) from e
+        dd = _device(tx, d["id"])
+        inv = inventory.load(tx, d["id"])
+        model, _di = _model(tx, dd, inv, ctl=ctl, gateway=new)
+        if model is None:
+            raise ServiceError("lokalita nemá záměr")
+        if src not in model["gw"]["zones"] or dst not in model["gw"]["zones"]:
+            raise ServiceError(f"zóna {src if src not in model['gw']['zones'] else dst} na bráně není")
+        key = gwcfg.policy_key(src, dst)
+        if preview:
+            if not inv:
+                raise ServiceError("brána zatím nemá inventuru")
+            r = switchcfg.reconcile(inv, model)
+            return {"changes": r["changes"], "apply": r["apply"], "revert": r["revert"], "blockers": model["blockers"],
+                    "cell": model["gw"]["cells"].get(key)}
+        before = (gw.get("policy") or {}).get(key)
+        _save_gateway(tx, tenant_id, site_id, new, user_id)
+        audit(tx, "firewall.zone_cell", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
+              before={key: before}, after={key: (new.get("policy") or {}).get(key)}, ip=ip)
+        return {"device_id": str(d["id"]), "cell": model["gw"]["cells"].get(key)}
+
+
 # --- model a náhled převzetí ---------------------------------------------------------------------------
 
 def _device(tx: Tx, device_id: Any) -> dict:
@@ -286,7 +364,8 @@ def _device(tx: Tx, device_id: Any) -> dict:
     return d
 
 
-def _model(tx: Tx, d: dict, inv: dict, dev_intent: dict | None = None, ctl: dict | None = None) -> tuple[dict | None, dict]:
+def _model(tx: Tx, d: dict, inv: dict, dev_intent: dict | None = None, ctl: dict | None = None,
+           gateway: dict | None = None) -> tuple[dict | None, dict]:
     """Model cílové konfigurace řízeného zařízení. `ctl` = netsvc.device_view: NTP vždy z controlleru,
     DNS z administrace (bez `ctl` – náhled bez nastavení – zůstává NTP politika lokality)."""
     site_intent = load_intent(tx, d["site_id"]) if d["site_id"] else None
@@ -299,7 +378,7 @@ def _model(tx: Tx, d: dict, inv: dict, dev_intent: dict | None = None, ctl: dict
     gw = None
     if d["role"] == "gateway":
         role = "gateway"
-        gw = load_gateway(tx, d["site_id"], d["id"]) or {}
+        gw = gateway if gateway is not None else (load_gateway(tx, d["site_id"], d["id"]) or {})
     if ctl:
         ntp_pol = {**ntp_pol, "upstream": ctl["ntp"]}
     model = switchcfg.build(inv, site_intent, dev_intent, model_name=d["model"] or "",

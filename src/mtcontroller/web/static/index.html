@@ -1316,6 +1316,34 @@
     </div>
   </div>
 
+  <div id="zc-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="zc-title">
+      <div class="sd-head"><h3 id="zc-title">Pravidlo mezi zónami</h3><button id="zc-close" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <p id="zc-sub" class="muted small"></p>
+      <div id="zc-opts" class="zc-opts"></div>
+      <div id="zc-exc-box">
+        <h4 class="zc-h">Výjimky</h4>
+        <div id="zc-exc"></div>
+        <div class="sd-grid zc-add">
+          <label class="pe-field"><span>Odkud (nepovinné)</span><input id="zc-src" placeholder="celá zóna" autocomplete="off"></label>
+          <label class="pe-field"><span>Kam (nepovinné)</span><input id="zc-dst" placeholder="např. 10.10.0.20" autocomplete="off"></label>
+          <label class="pe-field"><span>Služba</span><select id="zc-svc"></select></label>
+          <label class="pe-field" id="zc-f-custom" hidden><span>Vlastní služba</span><input id="zc-custom" placeholder="tcp:8080 nebo udp:5000-5100" autocomplete="off"></label>
+          <label class="pe-field"><span>Poznámka</span><input id="zc-note" maxlength="80" placeholder="tiskárna HP"></label>
+        </div>
+        <button id="zc-add" type="button" class="secondary">Přidat výjimku</button>
+      </div>
+      <div id="zc-prev" class="zc-prev" hidden></div>
+      <p class="muted small">Uložení se hned nasadí na bránu. Když se brána po změně do 5 minut neozve, vrátí se sama do původního stavu.</p>
+      <div class="modal-acts">
+        <button id="zc-reset" type="button" class="secondary">Vrátit na výchozí</button>
+        <span class="grow"></span>
+        <button id="zc-preview" type="button" class="secondary">Náhled příkazů</button>
+        <button id="zc-cancel" type="button" class="secondary">Zrušit</button>
+        <button id="zc-save" type="button">Uložit a nasadit</button>
+      </div>
+    </div>
+  </div>
   <div id="nt-dlg" class="modal" hidden>
     <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="nt-title">
       <div class="sd-head"><h3 id="nt-title">Cíl notifikací</h3><button id="nt-close" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>

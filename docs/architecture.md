@@ -2373,6 +2373,38 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
   a uložené volby se převedou na nové místo (`VIEW_OLD`, `ACT_OLD`).
 - Zatím ne: sloučení Portů a Spojů pod Zařízení a jeden seznam ostatních zařízení (maketa 24) – čeká na rozhodnutí.
 
+## Firewall: úprava pravidel mezi zónami (řízená brána)
+
+Jen na bráně, kterou controller řídí (převzetí v roli Brána); jinde zůstává matice jen ke čtení.
+API `GET/PUT /tenants/{t}/sites/{s}/zone-policy`, v rozhraní Firewall → Pravidla mezi zónami → „Kdo smí kam“
+(dialog buňky podle makety 26).
+
+- **Uložení**: úpravy buněk jsou v nastavení brány (`site_policy gateway`, klíč `policy`: `"ZDROJ>CÍL"` →
+  `{action, exceptions[{src, dst, service, note}]}`); formulář WAN/DHCP je nemaže. Buňka bez úpravy má výchozí
+  stav (`gwcfg.default_policies`: každá zóna do internetu, MGMT a LAN i do ostatních zón, zbytek zakázáno).
+  Buňky ze zóny WAN se v matici nenastavují – spojení z internetu jdou přes přesměrování portů.
+- **Na bráně** (`fwmatrix.pair_lines`): buňka bez výjimek = jedno pravidlo ve `forward` (zakázaná bez výjimek
+  nemá žádné – platí výchozí zákaz). Buňka s výjimkami = `jump` ve `forward` (podle seznamů rozhraní obou zón) do
+  vlastního řetězce `mtc-ZDROJ-CÍL`; v něm výjimky s opačnou akcí v pořadí z rozhraní a na konci výchozí akce
+  buňky – řetězec vždy rozhodne sám, `return` se nepoužívá. Každý směr má vlastní řetězec. Řetězce jsou až za
+  výchozím zákazem forward (pořadí ve forward se jimi nemění). Poznámka výjimky zůstává jen v controlleru.
+- **Služby výjimek**: předvolby (`SERVICE_PRESETS`: web, tisk, DNS, NTP, SSH, RDP, SMB, pošta, ICMP, cokoli) nebo
+  vlastní `tcp:8080`, `udp:5000-5100`. Odkud / kam = IPv4 adresa nebo síť, prázdné = celá zóna. Výjimka bez
+  podmínky se odmítne (to je změna výchozí akce).
+- **Nasazení**: uložení zapíše audit `firewall.zone_cell` (před / po) a hned spustí sladění brány (`autoapply`) –
+  plán s automatickým návratem (`CONFIRM_MINUTES`), technik bez práva schvalovat vytvoří jen plán ke schválení.
+  `preview` vrátí změny, příkazy a návrat bez uložení.
+- **Sladění** (`gwcfg.reconcile`): dvojice se porovná podle podpisu (`pair_signature` z modelu proti
+  `rows_signature` z inventury – pravidlo ve forward + pravidla řetězce v pořadí). Jen změna akce bez řetězců =
+  `set action=`; jinak se celá dvojice vymění (staré pravidlo a řetězec pryč, nový řetězec, skok před výchozí
+  zákaz). Návrat vrátí původní pravidla z inventury v původním pořadí. Ruční pravidla v řetězci `mtc-…` bez
+  komentáře `mtc-fw:` se při výměně smažou a návrat je nevrací.
+- **Zpětná kontrola**: matice zón z `firewall.analyze` (skoky se procházejí) ukazuje po nasazení totéž – test
+  `test_zone_exceptions_render_and_read_back`.
+- **Neověřeno na skutečné bráně** – zkoušet jen na testovacím MikroTiku.
+- Proti maketě 26 zatím chybí: fronta více změn najednou („Přidat ke změnám“), výběr cíle ze seznamu klientů
+  a zařízení, počet zahozených pokusů za 24 h.
+
 ## Firewall: přehled a kontrola (`fwcheck.py`)
 
 Jen čte z inventury brány (`fwcheck.SECTIONS`); na zařízení nic neposílá a nic nemění, proto nezapisuje audit.
@@ -2436,7 +2468,7 @@ Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ov
 1. **Délka klíče vlastní CA a certifikátů** – dnes RSA 2048 (kvůli `fetch` a SSTP na RouterOS, který jiné než
    RSA šifry nenabízí); doplnit volbu 3072/4096 bitů. **Nejdřív ověřit na skutečném MikroTiku**, že delší klíč
    zvládne `fetch` i SSTP. Data v databázi se to netýká (AES-256-GCM, `SecretBox`).
-2. **Firewall** (makety 26–28), postupně: ~~přehled a kontrola~~ (hotovo, viz výše) → úprava pravidel mezi zónami s výjimkami → přesměrování portů s kontrolou rizika → blokování
+2. **Firewall** (makety 26–28), postupně: ~~přehled a kontrola~~ (hotovo, viz výše) → ~~úprava pravidel mezi zónami s výjimkami~~ (hotovo, viz výše) → přesměrování portů s kontrolou rizika → blokování
    a dočasné výjimky. Úpravy jen na bráně řízené controllerem, vždy s náhledem příkazů a samočinným návratem;
    **zkoušet jen na testovacím MikroTiku**. Hromadné převzetí zařízení a import z The Dude se nedělá.
 3. **Náhled změny před použitím** (maketa 17) – porovnání, co se změní, ruční úprava příkazu jen pro vybrané
