@@ -2410,6 +2410,10 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
   (pohledy, tabulka, graf, editor) je skrytá – editor portu je společný se sekcí Porty; zbytek se odstraní,
   až se nový panel osvědčí. Proužek portů v panelu má stejné rozložení jako schéma v sekci Porty (`pmGrid`:
   sudé nahoře, liché dole, SFP zvlášť); dlaždice se zvětšují podle šířky (container query, `--pm-cols`).
+- **Klienti → Rozbor připojení:** filtry a seznam klientů jdou skrýt ouškem na pravé hraně sloupce (pamatuje se
+  v prohlížeči). Tažení nahoru/dolů po časové ose posouvá kurzor času (`cvCursor`): svislá čára s časem a hodnotami
+  ve všech grafech rozboru, zvýrazněná nejbližší událost v záznamu; klik na TEĎ kurzor zruší. Ouška pro skrytí
+  panelů mají všude stejnou velikost (22 × 28 px). Karta klienta → Provoz kreslí stejné čárové grafy (`cvChart`).
 - **Klient z tabulky portů:** MAC a IP v tabulce portů vedou do sekce Klienti na kartu klienta (`jumpClient`).
   Karta ukazuje stav leasu (`GET …/clients/{mac}/dhcp` → `lease`: rezervace, address-listy, známé listy
   z firewallu a leasů) a dovolí zaškrtnout „Fix – pevná IP“ a doplnit address-listy pro firewall. Obojí je

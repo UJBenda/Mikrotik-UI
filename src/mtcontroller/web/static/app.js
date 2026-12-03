@@ -3913,7 +3913,7 @@ function pwStepReview(body) {
 }
 
 // --- Klienti → Rozbor připojení (clientview.py): filtry, seznam, časová osa, cesta, klient / AP / lokalita ---
-const cv = { site: null, clients: [], sel: null, hours: 24, q: "", data: null, tab: "log", seq: 0,
+const cv = { site: null, clients: [], sel: null, hours: 24, q: "", data: null, tab: "log", seq: 0, at: null, cursors: [], logRows: [], tl: null,
   f: { state: new Set(["online"]), conn: new Set(["wifi"]), ap: new Set(), ssid: new Set(), vlan: new Set(), vendor: new Set() } };
 const CV_HOURS = [[6, __("6 h")], [24, __("24 h")], [168, __("7 dní")]];
 const CV_GROUPS = [["state", __("Stav")], ["conn", __("Připojení")], ["ap", __("Přístupové body")], ["ssid", __("Wi-Fi sítě")], ["vlan", __("Sítě (VLAN)")], ["vendor", __("Výrobce")]];
@@ -4017,6 +4017,21 @@ function cvChart(o) {
     g.appendChild(svgEl("text", { x: x(t), y: H - 3, class: "lab " + (k === 6 ? "end" : k ? "mid" : "") },
       k === 6 ? __("teď") : new Date(t).toLocaleString(LOCALE, day ? { day: "numeric", month: "numeric", hour: "2-digit" } : { hour: "2-digit", minute: "2-digit" })));
   }
+  // kurzor času z časové osy (tažení po ose): svislá čára a čas, u řad s fmt i hodnota v tu chvíli
+  if (o.cursors) {
+    const ln = svgEl("line", { x1: 0, y1: Y0, x2: 0, y2: Y1, class: "cur" }), tx = svgEl("text", { x: 0, y: Y0 + 8, class: "curt" }, "");
+    ln.setAttribute("display", "none"); tx.setAttribute("display", "none"); g.append(ln, tx);
+    o.cursors.push((t) => {
+      const on = t != null && t >= t0 && t <= t1; for (const e of [ln, tx]) e.setAttribute("display", on ? "inline" : "none"); if (!on) return;
+      const px = x(t).toFixed(1); for (const a of ["x1", "x2"]) ln.setAttribute(a, px);
+      const vals = o.series.filter((sr) => sr.fmt && sr.pts.length).map((sr) => {
+        const near = sr.pts.reduce((b, q) => Math.abs(q[0] - t) < Math.abs(b[0] - t) ? q : b);
+        return Math.abs(near[0] - t) <= (sr.gap || 20 * 60000) ? sr.fmt(near[1]) : null;
+      }).filter(Boolean);
+      tx.textContent = [new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }), ...vals].join(" · ");
+      const right = x(t) > (X0 + X1) / 2; tx.setAttribute("x", (x(t) + (right ? -5 : 5)).toFixed(1)); tx.setAttribute("text-anchor", right ? "end" : "start");
+    });
+  }
   return g;
 }
 function cvStat(cls, label, val) {
@@ -4056,6 +4071,7 @@ function cvMarks(evs, from, until) {
 }
 function cvRender() {
   const d = cv.data, main = $("cv-main"); main.textContent = "";
+  cv.cursors = []; cv.logRows = [];
   if (!d) return;
   const c = d.client, j = d.journey, from = new Date(j.from).getTime(), until = new Date(j.until).getTime();
   const evs = cvEvents(d), marks = cvMarks(evs, from, until), ms = (t) => new Date(t).getTime();
@@ -4085,15 +4101,15 @@ function cvRender() {
       w && w.signal != null ? cvStat("sig", __("Signál"), `${w.signal} dBm`) : null,
       w && (w.tx_rate || w.rx_rate) ? cvStat(null, __("Rychlost"), `↓ ${String(w.tx_rate || "–").split("-")[0]} / ↑ ${String(w.rx_rate || "–").split("-")[0]}`) : null,
       cvStat("act", cv.hours === 24 ? __("Přeneseno 24 h") : __("Přeneseno"), d.activity.length ? fmtBytes(total) : "–")],
-      cvChart({ label: __("Signál a přenesená data klienta"), from, until, gaps, marks, right: ["−40", "−67", "−95 dBm"],
-        series: [{ pts: actPts, lo: 0, hi: actMax, cls: "act", fill: true }, { pts: sigPts, lo: -95, hi: -40, cls: "sig" }] }),
+      cvChart({ cursors: cv.cursors, label: __("Signál a přenesená data klienta"), from, until, gaps, marks, right: ["−40", "−67", "−95 dBm"],
+        series: [{ pts: actPts, lo: 0, hi: actMax, cls: "act", fill: true }, { pts: sigPts, lo: -95, hi: -40, cls: "sig", fmt: (v) => `${Math.round(v)} dBm` }] }),
       el("p", sigPts.length ? __("šedě = klient nebyl připojený · kroužky = přechody mezi AP a odpojení") : __("Za zvolené období nejsou vzorky signálu – klient nebyl na Wi-Fi vidět."), "muted small")));
   } else {
     const pts = cv.extra.port && cv.extra.port.points || [];
     const dn = pts.map((p) => [ms(p.t), Number(p.tx) || 0]), up = pts.map((p) => [ms(p.t), Number(p.rx) || 0]), mx = Math.max(1, ...dn.map((p) => p[1]), ...up.map((p) => p[1]));
     main.appendChild(cvPanel(__("Klient"), [cvStat(null, __("Port"), `${c.port || "?"} · ${c.device || "?"}`), c.vlan ? cvStat(null, "VLAN", c.vlan) : null,
       pts.length ? cvStat("act", __("Teď"), `↓ ${fmtBps(dn[dn.length - 1][1])} / ↑ ${fmtBps(up[up.length - 1][1])}`) : null],
-      cvChart({ label: __("Provoz portu klienta"), from, until, right: [fmtBps(mx), fmtBps(mx / 2), "0"], series: [{ pts: dn, lo: 0, hi: mx, cls: "act", fill: true, gap: 4 * 3600000 }, { pts: up, lo: 0, hi: mx, cls: "sig", gap: 4 * 3600000 }] }),
+      cvChart({ cursors: cv.cursors, label: __("Provoz portu klienta"), from, until, right: [fmtBps(mx), fmtBps(mx / 2), "0"], series: [{ pts: dn, lo: 0, hi: mx, cls: "act", fill: true, gap: 4 * 3600000, fmt: (v) => "↓ " + fmtBps(v) }, { pts: up, lo: 0, hi: mx, cls: "sig", gap: 4 * 3600000, fmt: (v) => "↑ " + fmtBps(v) }] }),
       el("p", __("Klient na kabelu: provoz portu, na kterém je připojený (fialová = ke klientovi, zelená = od klienta)."), "muted small")));
   }
   // AP
@@ -4107,7 +4123,7 @@ function cvRender() {
     }
     main.appendChild(cvPanel(`AP ${a.name || ""}`, [cvStat(null, __("Rádio"), `${a.radio}${a.channel ? " · " + __("kanál") + " " + a.channel : ""}`), cvStat("cli", __("Klientů"), String(a.clients)),
       rt.length ? cvStat("act", __("Provoz rádia"), fmtBps(rt[rt.length - 1][1])) : null, a.channel ? cvStat(null, __("Cizích sítí na kanálu"), String(a.foreign)) : null],
-      cvChart({ label: __("Počet klientů a provoz rádia AP"), from, until, marks, right: [String(cmax), String(Math.round(cmax / 2)), "0"],
+      cvChart({ cursors: cv.cursors, label: __("Počet klientů a provoz rádia AP"), from, until, marks, right: [String(cmax), String(Math.round(cmax / 2)), "0"],
         series: [{ pts: rt, lo: 0, hi: rmax, cls: "act", fill: true, gap: 4 * 3600000 }, { pts: cl, lo: 0, hi: cmax, cls: "cli", step: true, gap: cv.hours > 48 ? 3 * 3600000 : 20 * 60000 }] }), a.others.length ? foot : null));
   }
   // lokalita
@@ -4115,8 +4131,8 @@ function cvRender() {
   const rmx = Math.max(20, ...rtt.map((p) => p[1])), lastR = rtt.length ? rtt[rtt.length - 1][1] : null, lastL = loss.length ? loss[loss.length - 1][1] : null;
   main.appendChild(cvPanel(__("Lokalita"), [cvStat("rtt", __("Odezva"), lastR == null ? "–" : `${Math.round(lastR)} ms`), cvStat("loss", __("Ztrátovost"), lastL == null ? "–" : `${Math.round(lastL)} %`),
     cvStat("sig", __("Dostupnost"), d.site.availability == null ? "–" : `${d.site.availability} %`)],
-    sp.length ? cvChart({ label: __("Odezva a ztrátovost internetu"), from, until, right: [`${Math.round(rmx)} ms`, String(Math.round(rmx / 2)), "0"],
-      series: [{ pts: rtt, lo: 0, hi: rmx, cls: "rtt", gap: cv.hours > 48 ? 3 * 3600000 : 20 * 60000 }, { pts: loss, lo: 0, hi: 100, cls: "loss", gap: cv.hours > 48 ? 3 * 3600000 : 20 * 60000 }] }) : null,
+    sp.length ? cvChart({ cursors: cv.cursors, label: __("Odezva a ztrátovost internetu"), from, until, right: [`${Math.round(rmx)} ms`, String(Math.round(rmx / 2)), "0"],
+      series: [{ pts: rtt, lo: 0, hi: rmx, cls: "rtt", gap: cv.hours > 48 ? 3 * 3600000 : 20 * 60000, fmt: (v) => `${Math.round(v)} ms` }, { pts: loss, lo: 0, hi: 100, cls: "loss", gap: cv.hours > 48 ? 3 * 3600000 : 20 * 60000, fmt: (v) => `${Math.round(v)} %` }] }) : null,
     sp.length ? null : el("p", __("Měření internetu zatím nemá data (potřebuje bránu s rolí Brána)."), "muted small")));
   // záznam připojení / provoz
   const log = el("section", null, "cv-panel cv-log"), seg = el("div", null, "seg");
@@ -4128,7 +4144,7 @@ function cvRender() {
     if (!evs.length) log.appendChild(el("p", c.ssid || j.samples.length ? __("Za zvolené období žádné přechody ani odpojení.") : __("Klient na kabelu – záznam Wi-Fi připojení se ho netýká."), "muted wl-note"));
     else {
       const t = el("table", null, "so-t");
-      for (const e of evs.slice(0, 200)) { const tr = el("tr"); tr.append(el("td", e.text, "cv-ev " + e.kind), el("td", new Date(e.at).toLocaleString(LOCALE), "muted cv-when")); t.appendChild(tr); }
+      for (const e of evs.slice(0, 200)) { const tr = el("tr"); tr.append(el("td", e.text, "cv-ev " + e.kind), el("td", new Date(e.at).toLocaleString(LOCALE), "muted cv-when")); t.appendChild(tr); cv.logRows.push({ tr, t: new Date(e.at).getTime() }); }
       log.appendChild(t);
     }
   } else {
@@ -4141,11 +4157,12 @@ function cvRender() {
     }
   }
   main.appendChild(log);
+  cvCursor(cv.at);
 }
 function cvTimeline(evs, from, until) {
   const box = $("cv-tl"); box.textContent = "";
   const seg = el("div", null, "seg");
-  for (const [h, lab] of CV_HOURS) { const b = el("button", lab, h === cv.hours ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { cv.hours = h; if (cv.sel) cvSelect(cv.sel); }); seg.appendChild(b); }
+  for (const [h, lab] of CV_HOURS) { const b = el("button", lab, h === cv.hours ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { cv.hours = h; cv.at = null; if (cv.sel) cvSelect(cv.sel); }); seg.appendChild(b); }
   box.append(el("div", __`${evs.length} událostí`, "muted small"), seg);
   const H = 520, g = svgEl("svg", { viewBox: `0 0 110 ${H}`, class: "cv-tlsvg", role: "img", "aria-label": __("Časová osa událostí klienta"), preserveAspectRatio: "xMidYMin meet" });
   const y = (t) => 26 + (H - 36) * (until - t) / (until - from || 1);
@@ -4168,8 +4185,51 @@ function cvTimeline(evs, from, until) {
     if (gr.n > 1) g.appendChild(svgEl("text", { x: 70, y: y(gr.t) + 4, class: "cnt" }, String(gr.n)));
   }
   g.appendChild(svgEl("line", { x1: 0, y1: 26, x2: 110, y2: 26, class: "now" }));
-  g.appendChild(svgEl("text", { x: 6, y: 18, class: "nowt" }, __("TEĎ")));
+  const nowt = svgEl("text", { x: 6, y: 18, class: "nowt" }, __("TEĎ")); g.appendChild(nowt);
+  // tažení nahoru/dolů po ose = posun v čase; grafy ukážou kurzor, záznam zvýrazní nejbližší událost; klik na TEĎ = zpět
+  const cl = svgEl("line", { x1: 0, y1: 0, x2: 110, y2: 0, class: "cur" }), ct = svgEl("text", { x: 108, y: 0, class: "curt", "text-anchor": "end" }, "");
+  cl.setAttribute("display", "none"); ct.setAttribute("display", "none"); g.append(cl, ct);
+  cv.tl = { from, until, set: (t) => {
+    for (const e of [cl, ct]) e.setAttribute("display", t == null ? "none" : "inline"); if (t == null) return;
+    const yy = y(t); for (const a of ["y1", "y2"]) cl.setAttribute(a, yy.toFixed(1));
+    ct.setAttribute("y", (yy - 4).toFixed(1));
+    ct.textContent = new Date(t).toLocaleString(LOCALE, until - from > 36 * 3600000 ? { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+  } };
+  const at = (ev) => {
+    const r = g.getBoundingClientRect ? g.getBoundingClientRect() : null;
+    const sy = r && r.height ? (ev.clientY - r.top) * H / r.height : Number(ev.svgY) || 26;
+    return Math.round(Math.min(until, Math.max(from, until - (sy - 26) / (H - 36) * (until - from))));
+  };
+  let drag = false;
+  g.addEventListener("pointerdown", (ev) => { drag = true; try { g.setPointerCapture(ev.pointerId); } catch (_e) { /* jen tažení */ } cvCursor(at(ev)); });
+  g.addEventListener("pointermove", (ev) => { if (drag) cvCursor(at(ev)); });
+  for (const k of ["pointerup", "pointercancel"]) g.addEventListener(k, () => { drag = false; });
+  nowt.addEventListener("pointerdown", (ev) => { if (ev.stopPropagation) ev.stopPropagation(); cvCursor(null); });
+  g.appendChild(svgEl("title", {}, __("Táhni nahoru a dolů – posun v čase; klik na TEĎ = zpět")));
   box.appendChild(g);
+}
+// kurzor času: časová osa, všechny grafy rozboru a nejbližší událost v záznamu
+function cvCursor(t) {
+  cv.at = t;
+  if (cv.tl) cv.tl.set(t);
+  for (const f of cv.cursors || []) f(t);
+  let best = null;
+  if (t != null) for (const r of cv.logRows || []) if (!best || Math.abs(r.t - t) < Math.abs(best.t - t)) best = r;
+  const tol = cv.tl ? (cv.tl.until - cv.tl.from) * 0.02 : 0;
+  for (const r of cv.logRows || []) r.tr.className = r === best && Math.abs(r.t - t) <= tol ? "cur" : "";
+}
+// skrývání sloupců rozboru (filtry, seznam klientů): ouško na pravé hraně sloupce, volba se pamatuje
+for (const [k, show, hide] of [["side", __("Zobrazit filtry"), __("Skrýt filtry")], ["list", __("Zobrazit seznam klientů"), __("Skrýt seznam klientů")]]) {
+  const b = $("cv-tog-" + k), box = $("clv-wrap"), key = "mtc.cv." + k;
+  const set = (on) => {
+    box.className = box.className.split(" ").filter((x) => x && x !== "no" + k).concat(on ? [] : ["no" + k]).join(" ");
+    b.textContent = on ? "‹" : "›"; b.title = on ? hide : show; b.setAttribute("aria-label", b.title); b.setAttribute("aria-expanded", on ? "true" : "false");
+  };
+  b.addEventListener("click", () => {
+    const on = box.className.split(" ").includes("no" + k); set(on);
+    try { localStorage.setItem(key, on ? "1" : "0"); } catch (_e) { /* jen pohodlí */ }
+  });
+  try { if (localStorage.getItem(key) === "0") set(false); } catch (_e) { /* jen pohodlí */ }
 }
 $("cv-q").addEventListener("input", () => { cv.q = $("cv-q").value.trim(); cvRenderList(); });
 $("cv-clear").addEventListener("click", () => { for (const [g] of CV_GROUPS) cv.f[g].clear(); cv.q = ""; $("cv-q").value = ""; cvRenderList(); });

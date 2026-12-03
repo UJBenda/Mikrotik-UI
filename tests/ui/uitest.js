@@ -1193,6 +1193,22 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const charts = all(byId["cv-main"], (n) => n.tagName === "SVG" && (n.attrs.class || "") === "cv-chart");
         if (charts.length !== 3 || !all(charts[0], (n) => n.tagName === "CIRCLE").length) errors.push("rozbor: grafy a značky " + charts.length);
         if (!all(byId["cv-tl"], (n) => n.tagName === "CIRCLE").length || !byId["cv-tl"].textContent.includes("TEĎ")) errors.push("rozbor: časová osa");
+        // tažení po časové ose: kurzor v ose i ve všech grafech; klik na TEĎ ho zruší
+        {
+          const tsvg = all(byId["cv-tl"], (n) => n.tagName === "SVG")[0];
+          await tsvg.fire("pointerdown", { svgY: 200, pointerId: 1 });
+          const curs = all(byId["cv-main"], (n) => n.tagName === "LINE" && (n.attrs.class || "") === "cur" && n.attrs.display === "inline");
+          const tcur = all(tsvg, (n) => n.tagName === "TEXT" && (n.attrs.class || "") === "curt")[0];
+          if (curs.length !== 3 || !tcur || tcur.attrs.display !== "inline" || !/\d:\d\d/.test(tcur.textContent)) errors.push("rozbor: kurzor z časové osy " + curs.length);
+          await tsvg.fire("pointerup", {});
+          const nowt = all(tsvg, (n) => n.tagName === "TEXT" && n.textContent === "TEĎ")[0];
+          await nowt.fire("pointerdown", { stopPropagation() {} });
+          if (all(byId["cv-main"], (n) => n.tagName === "LINE" && (n.attrs.class || "") === "cur" && n.attrs.display === "inline").length) errors.push("rozbor: TEĎ kurzor nezrušilo");
+          // ouška: skrytí filtrů a seznamu
+          await byId["cv-tog-side"].fire("click"); await byId["cv-tog-list"].fire("click");
+          if (!/noside/.test(byId["clv-wrap"].className) || !/nolist/.test(byId["clv-wrap"].className) || byId["cv-tog-side"].textContent !== "›") errors.push("rozbor: ouška " + byId["clv-wrap"].className);
+          await byId["cv-tog-side"].fire("click"); await byId["cv-tog-list"].fire("click");
+        }
         // kabel: jiný klient, panel s portem; zrušení filtrů ukáže všechny
         await byId["cv-clear"].fire("click"); await tlTick(); await tlTick();
         if (byId["cv-list"].children.length !== 3) errors.push("rozbor: zrušení filtrů " + byId["cv-list"].children.length);
