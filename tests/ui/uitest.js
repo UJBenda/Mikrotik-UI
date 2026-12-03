@@ -911,7 +911,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await b.fire("click"); await tlTick(); await tlTick(); await tlTick();
         const t = byId["cl-tr"].textContent;
         if (byId["cl-dlg"].hidden || byId["clp-tr"].hidden || !byId["clp-edit"].hidden || !t.includes("Port ether2") || !t.includes("Staženo")) errors.push("klient: provoz " + t.slice(0, 200));
-        if (all(byId["cl-tr"], (n) => n.className === "fl-col").length !== 24) errors.push("klient: graf po hodinách " + all(byId["cl-tr"], (n) => n.className === "fl-col").length);
+        // čárový graf jako v Rozboru připojení (žádné sloupce)
+        const lines = all(byId["cl-tr"], (n) => /^ln (act|sig)$/.test(n.attrs && n.attrs.class || ""));
+        if (!all(byId["cl-tr"], (n) => n.tagName === "svg" || n.tagName === "SVG").length || lines.length < 2) errors.push("klient: čárový graf provozu " + lines.length);
         byId["cl-dlg"].hidden = true;
       }
     }

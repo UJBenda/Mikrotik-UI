@@ -1797,10 +1797,9 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
 .fl-filter { display: flex; gap: 12px; align-items: baseline; font-size: 13px; } .fl-filter .ux-link { width: auto; padding: 0; }
 .fl-kpi { display: flex; gap: 28px; flex-wrap: wrap; padding: 6px 10px; } .fl-kpi div { display: flex; flex-direction: column; }
 .fl-kpi span { font-size: 12px; } .fl-kpi b { font-size: 18px; }
-.fl-cols { display: flex; align-items: flex-end; gap: 2px; height: 90px; padding: 6px 10px 0; }
-.fl-col { flex: 1; min-width: 2px; max-width: 26px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
-.fl-col i { display: block; min-height: 1px; } .fl-col .dn, .fl-legend .dn { background: var(--accent); }
-.fl-col .up, .fl-legend .up { background: var(--ok); }
+.fl-legend .dn { background: var(--accent); }
+.fl-legend .up { background: var(--ok); }
+.fl-sum .cv-stats { display: flex; gap: 6px; padding: 6px 10px 2px; } .fl-sum .cv-chart { padding: 0 6px; box-sizing: border-box; }
 .fl-legend { padding: 4px 10px 0; font-size: 12px; } .fl-legend i { display: inline-block; width: 9px; height: 9px; margin: 0 4px 0 0; border-radius: 2px; }
 .fl-track { display: inline-block; width: 120px; vertical-align: middle; }
 #flow-body .so-t .ux-link { width: auto; padding: 0; }

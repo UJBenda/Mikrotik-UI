@@ -1258,7 +1258,7 @@
 "Provoz portu, na kterém je klient připojený sám.": "",
 "Pozor: port sdílí {0} klientů – graf je součet za všechny.": "",
 "Přes bránu (NetFlow) · {0}": "",
-"Jen provoz, který prošel bránou – po hodinách.": "",
+"Jen provoz, který prošel bránou – průměr po hodinách.": "",
 "Služby": "",
 "ostatní": "",
 "Kam provoz směřuje": "",

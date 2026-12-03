@@ -1904,24 +1904,41 @@ async function loadClientTraffic() {
     wired ? api("GET", `/tenants/${tenantId}/devices/${c.device_id}/traffic?interface=${encodeURIComponent(c.port)}&hours=${clTr.hours}`).catch(() => null) : null,
     c.ip && siteId() ? api("GET", `/tenants/${tenantId}/sites/${siteId()}/traffic?hours=${clTr.hours}&client=${encodeURIComponent(c.ip)}`).catch(() => null) : null]);
   if (!clEdit || clEdit.c.mac !== c.mac || clTr.mac !== c.mac) return;
-  const sumBlock = (title, series, note) => {
+  // stejný čárový graf jako v Klienti → Rozbor připojení: fialová = ke klientovi (staženo), zelená = od klienta
+  const until = Date.now(), from = until - clTr.hours * 3600000;
+  const sumBlock = (title, series, note, rates) => {
     const s = el("section", null, "so-block fl-sum"), h = el("div", null, "so-h"); h.appendChild(el("b", title)); s.appendChild(h);
     const kpi = el("div", null, "fl-kpi");
     for (const [lab, val] of [[__("Staženo"), fmtBytes(series.reduce((a, r) => a + r.down, 0))], [__("Odesláno"), fmtBytes(series.reduce((a, r) => a + r.up, 0))]]) { const k = el("div"); k.append(el("span", lab, "muted"), el("b", val)); kpi.appendChild(k); }
     s.appendChild(kpi);
-    if (series.length > 1) s.appendChild(flowCols(series));
-    const lg = el("div", null, "fl-legend muted"); lg.append(el("i", "", "dn"), document.createTextNode(__("staženo") + "  "), el("i", "", "up"), document.createTextNode(__("odesláno")));
-    s.append(lg, el("p", note, "muted small wl-note")); box.appendChild(s);
+    if (rates.dn.length) {
+      const mx = Math.max(1, ...rates.dn.map((p) => p[1]), ...rates.up.map((p) => p[1]));
+      const keys = el("div", null, "cv-stats");
+      keys.append(cvStat("act", "↓", __("staženo")), cvStat("sig", "↑", __("odesláno")));
+      s.append(keys, cvChart({ label: title, from, until, right: [fmtBps(mx), fmtBps(mx / 2), "0"],
+        series: [{ pts: rates.dn, lo: 0, hi: mx, cls: "act", fill: true, gap: rates.gap }, { pts: rates.up, lo: 0, hi: mx, cls: "sig", gap: rates.gap }] }));
+    }
+    s.append(el("p", note, "muted small wl-note")); box.appendChild(s);
   };
   let shown = false;
   if (port && port.points && port.points.length) {
     const alone = !(c.port_clients > 1);
+    const t = (p) => new Date(p.t).getTime();
     sumBlock(__`Port ${c.port} na ${c.device || "?"}`, clTrBuckets(port.points, step),
-      alone ? __("Provoz portu, na kterém je klient připojený sám.") : __`Pozor: port sdílí ${c.port_clients} klientů – graf je součet za všechny.`);
+      alone ? __("Provoz portu, na kterém je klient připojený sám.") : __`Pozor: port sdílí ${c.port_clients} klientů – graf je součet za všechny.`,
+      { dn: port.points.map((p) => [t(p), Number(p.tx) || 0]), up: port.points.map((p) => [t(p), Number(p.rx) || 0]), gap: 4 * 3600000 });
     shown = true;
   }
   if (flow && flow.total && flow.total.flows) {
-    sumBlock(__`Přes bránu (NetFlow) · ${c.ip}`, flow.series.map((r) => ({ hour: r.hour, up: r.up, down: r.down })), __("Jen provoz, který prošel bránou – po hodinách."));
+    // NetFlow je po hodinách v bajtech → průměrná rychlost v hodině; hodiny bez provozu = 0 (čára nespadne do mezery)
+    const fs = (flow.step || 3600) * 1000, byH = new Map(flow.series.map((r) => [Math.floor(new Date(r.hour).getTime() / fs), r]));
+    const dn = [], up = [];
+    for (let k = Math.floor(from / fs); k <= Math.floor(until / fs); k++) {
+      const r = byH.get(k) || { up: 0, down: 0 }, at = Math.min(until, k * fs + fs / 2);
+      dn.push([at, r.down * 8 / (fs / 1000)]); up.push([at, r.up * 8 / (fs / 1000)]);
+    }
+    sumBlock(__`Přes bránu (NetFlow) · ${c.ip}`, flow.series.map((r) => ({ hour: r.hour, up: r.up, down: r.down })), __("Jen provoz, který prošel bránou – průměr po hodinách."),
+      { dn, up, gap: 2 * fs });
     const tot = (r) => r.up + r.down, bar = (r, max) => { const b = el("span", null, "dz-track fl-track"), f = el("i", "", "rx"); f.style.width = Math.max(2, Math.round(tot(r) / max * 100)) + "%"; b.appendChild(f); return b; };
     const ms = Math.max(1, ...flow.services.map(tot)), mp = Math.max(1, ...flow.peers.map(tot));
     setBlock(box, __("Služby"), "rules", [__("Služba"), "", __("Staženo"), __("Odesláno")], flow.services.map((x) => [x.name === "ostatní" ? __("ostatní") : x.name, bar(x, ms), fmtBytes(x.down), fmtBytes(x.up)]), [], "");
@@ -4184,17 +4201,6 @@ async function flowToggle(g, on) {
     msg(on ? __`${g.name}: sběr provozu se zapíná, první data do několika minut` : __`${g.name}: sběr provozu se vypíná`);
     loadFlow();
   } catch (e) { msg(e.message, true); }
-}
-// sloupcový graf po hodinách (karta klienta → Provoz)
-function flowCols(series) {
-  const w = el("div", null, "fl-cols"), max = Math.max(1, ...series.map((r) => r.up + r.down));
-  for (const r of series) {
-    const c = el("div", null, "fl-col"), dn = el("i", "", "dn"), up = el("i", "", "up");
-    dn.style.height = Math.round(r.down / max * 100) + "%"; up.style.height = Math.round(r.up / max * 100) + "%";
-    c.title = `${new Date(r.hour).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })} · ↓ ${fmtBytes(r.down)} · ↑ ${fmtBytes(r.up)}`;
-    c.append(up, dn); w.appendChild(c);
-  }
-  return w;
 }
 // Plošný graf provozu (stahování / odesílání) po krocích řady; tažením myší se vybere úsek.
 function flowChart(d) {

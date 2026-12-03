@@ -1258,7 +1258,7 @@
 "Provoz portu, na kterém je klient připojený sám.": "Verkehr des Ports, an dem der Client allein angeschlossen ist.",
 "Pozor: port sdílí {0} klientů – graf je součet za všechny.": "Hinweis: {0} Clients teilen sich diesen Port – das Diagramm ist die Summe für alle.",
 "Přes bránu (NetFlow) · {0}": "Über das Gateway (NetFlow) · {0}",
-"Jen provoz, který prošel bránou – po hodinách.": "Nur Verkehr, der durch das Gateway ging – stündlich.",
+"Jen provoz, který prošel bránou – průměr po hodinách.": "Nur Verkehr, der über das Gateway lief – Stundenmittel.",
 "Služby": "Dienste",
 "ostatní": "sonstige",
 "Kam provoz směřuje": "Wohin der Verkehr geht",
