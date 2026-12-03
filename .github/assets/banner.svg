@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="MikroTik Controller – self-hosted, UniFi-style management for MikroTik RouterOS v7">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#12233f"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#6366f1"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.82" cy="0.45" r="0.5">
+      <stop offset="0" stop-color="#3b82f6" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#ffffff" stroke-opacity="0.035"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="360" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="360" rx="24" fill="url(#grid)"/>
+  <rect width="1280" height="360" rx="24" fill="url(#glow)"/>
+
+  <!-- topologie vpravo -->
+  <g stroke="#7dd3fc" stroke-opacity="0.55" stroke-width="2" fill="none">
+    <path d="M1040 70 L940 160 M1040 70 L1140 160 M940 160 L880 260 M940 160 L1000 260 M1140 160 L1080 260 M1140 160 L1200 260"/>
+    <path d="M1000 260 L1080 260" stroke-dasharray="6 6" stroke="#a5b4fc"/>
+  </g>
+  <g fill="#0b1220" stroke-width="3">
+    <circle cx="1040" cy="70" r="16" stroke="#38bdf8"/>
+    <circle cx="940" cy="160" r="13" stroke="#38bdf8"/>
+    <circle cx="1140" cy="160" r="13" stroke="#38bdf8"/>
+    <circle cx="880" cy="260" r="10" stroke="#818cf8"/>
+    <circle cx="1000" cy="260" r="10" stroke="#818cf8"/>
+    <circle cx="1080" cy="260" r="10" stroke="#818cf8"/>
+    <circle cx="1200" cy="260" r="10" stroke="#818cf8"/>
+  </g>
+  <circle cx="1040" cy="70" r="6" fill="#38bdf8"/>
+  <g fill="#22c55e"><circle cx="940" cy="160" r="4"/><circle cx="1140" cy="160" r="4"/></g>
+  <g fill="#a5b4fc"><circle cx="880" cy="260" r="3.5"/><circle cx="1000" cy="260" r="3.5"/><circle cx="1080" cy="260" r="3.5"/><circle cx="1200" cy="260" r="3.5"/></g>
+
+  <!-- logo -->
+  <g transform="translate(72 74)">
+    <path d="M40 0 L74.6 20 L74.6 60 L40 80 L5.4 60 L5.4 20 Z" fill="url(#accent)"/>
+    <g stroke="#0b1220" stroke-width="4" stroke-linecap="round">
+      <path d="M40 24 L24 50 M40 24 L56 50 M24 50 L56 50"/>
+    </g>
+    <g fill="#0b1220"><circle cx="40" cy="24" r="7"/><circle cx="24" cy="50" r="6"/><circle cx="56" cy="50" r="6"/></g>
+  </g>
+
+  <g font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="176" y="122" fill="#f8fafc" font-size="52" font-weight="700" letter-spacing="-1">MikroTik Controller</text>
+    <text x="74" y="196" fill="#cbd5e1" font-size="26">Self-hosted, UniFi-style management for MikroTik RouterOS v7.</text>
+    <text x="74" y="232" fill="#94a3b8" font-size="20">Topology · Wi-Fi · VLANs · Traffic · Safe rollbacks · Multi-tenant</text>
+    <g font-size="15" font-weight="600">
+      <rect x="74" y="272" width="138" height="34" rx="17" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.5"/>
+      <text x="143" y="294" fill="#7dd3fc" text-anchor="middle">Open source</text>
+      <rect x="224" y="272" width="122" height="34" rx="17" fill="#818cf8" fill-opacity="0.14" stroke="#818cf8" stroke-opacity="0.5"/>
+      <text x="285" y="294" fill="#c7d2fe" text-anchor="middle">AGPL-3.0</text>
+      <rect x="358" y="272" width="170" height="34" rx="17" fill="#22c55e" fill-opacity="0.12" stroke="#22c55e" stroke-opacity="0.45"/>
+      <text x="443" y="294" fill="#86efac" text-anchor="middle">Debian · no Docker</text>
+    </g>
+  </g>
+</svg>

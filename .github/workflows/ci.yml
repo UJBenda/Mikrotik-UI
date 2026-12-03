@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and package (Debian 13)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install Debian packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates python3 python3-pytest \
+            python3-starlette python3-uvicorn python3-psycopg python3-pydantic python3-cryptography \
+            ieee-data nodejs dpkg-dev
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # build-deb.sh počítá verzi z historie
+
+      - name: Unit and end-to-end tests
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -m pytest -q
+
+      - name: UI render test
+        run: |
+          node tests/ui/uitest.js src/mtcontroller/web/static/app.js \
+            src/mtcontroller/web/static/index.html tests/ui/api-fixture.json
+
+      - name: English translation is complete
+        run: python3 tools/i18n.py check en
+
+      - name: Other translations (report only)
+        run: |
+          for f in src/mtcontroller/i18n/*.json; do
+            code=$(basename "$f" .json)
+            case "$code" in template|en) continue ;; esac
+            echo "== $code"; python3 tools/i18n.py check "$code" | head -3 || true
+          done
+
+      - name: Build .deb
+        run: sh packaging/build-deb.sh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mtcontroller-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mtcontroller-deb
+          path: dist
+      - name: Create release with the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.deb \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

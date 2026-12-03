@@ -1,0 +1,16 @@
+name: Translation
+description: Offer or fix a translation of the interface
+labels: [translation]
+body:
+  - type: input
+    id: language
+    attributes:
+      label: Language
+      placeholder: "French (fr)"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What would you like to translate or fix?
+      description: See docs/TRANSLATING.md – a language is a single JSON file, a pull request is welcome.

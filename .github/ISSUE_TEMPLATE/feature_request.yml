@@ -1,0 +1,21 @@
+name: Feature request
+description: An idea or a need from your network
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you need to do?
+      description: Describe the situation in your network and what is hard or impossible today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: Optional – a sketch, a screenshot from another tool (e.g. UniFi), RouterOS commands.
+  - type: input
+    id: scale
+    attributes:
+      label: Size of your setup
+      placeholder: "3 customers, 40 devices, CRS3xx + cAP ax"

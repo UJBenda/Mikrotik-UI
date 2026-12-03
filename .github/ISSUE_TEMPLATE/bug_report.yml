@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! Please do not post passwords, keys or public addresses you want to keep private.
+        Security problems belong to a [private report](https://github.com/UJBenda/Mikrotik-UI/security/advisories/new), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to …
+        2. Click …
+  - type: input
+    id: version
+    attributes:
+      label: Controller version
+      description: "`cat /opt/mtcontroller/app/VERSION` on the server"
+    validations:
+      required: true
+  - type: input
+    id: devices
+    attributes:
+      label: MikroTik model(s) and RouterOS version
+      placeholder: "CRS328-24P-4S+, RouterOS 7.19.4"
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Device mode
+      options: [Managed, Monitor only, Both / not sure]
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `sudo mtc-admin doctor` and relevant logs
+      description: "`journalctl -u mtc-web -u mtc-worker --since '1 hour ago'`"
+      render: text
