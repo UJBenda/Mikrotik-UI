@@ -25,7 +25,9 @@ def detect(clients: list[dict]) -> dict[tuple[str, str], dict]:
     """Z výstupu clients.correlate: {(zařízení, port): {clients, shared}}."""
     out: dict[tuple[str, str], dict] = {}
     for c in clients:
-        if not c.get("device_id") or c.get("wifi") or not c.get("port") or c.get("via_link"):
+        # nejistá poloha (MAC jen na portu nahoru, za přímo připojeným spravovaným zařízením, na dvou místech
+        # zároveň) není důkaz větvení – počítají se jen klienti s jistou polohou
+        if not c.get("device_id") or c.get("wifi") or not c.get("port") or c.get("via_link") or c.get("uncertain"):
             continue
         e = out.setdefault((str(c["device_id"]), str(c["port"])), {"clients": 0, "shared": False})
         e["clients"] += 1

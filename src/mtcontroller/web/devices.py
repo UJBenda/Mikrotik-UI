@@ -1278,7 +1278,7 @@ async def site_clients(request: Request, p: Principal, tid: str) -> Response:
             invs = {str(d["id"]): inventory.load(tx, d["id"], clients.SECTIONS) for d in devs}
             seen = {r["mac"]: r for r in tx.fetchall(
                 "SELECT mac, first_seen, last_seen FROM client WHERE site_id = %(s)s", {"s": sid})}
-            out = clients.correlate(devs, invs)
+            out = clients.correlate(devs, invs, clients.site_hints(tx, sid))
             clientmeta.annotate(tx, out)
         for c in out:
             h = seen.get(c["mac"])

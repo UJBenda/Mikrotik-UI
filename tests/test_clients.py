@@ -173,3 +173,37 @@ def test_capsman_clients_belong_to_their_ap():
     devs2 = devs + [{"id": "ap3", "serial": "A3", "identity": "AP-Sklad"}]
     got2 = {c["mac"]: c for c in correlate(devs2, dict(invs, ap3={}))}
     assert got2["50:00:00:00:00:03"]["device"] == "GW"
+
+
+def test_map_hints_stop_false_unmanaged_switches():
+    """Revize 12/2026: v seznamu „Nespravované switche“ byly uplinky (CORE bond1, AP ether1) a porty k přímo
+    připojeným spravovaným zařízením. Příčina: MAC tabulky z jedné inventury – switch ne vždy vidí MAC brány
+    na uplinku a klient, který downstream už vypršel, „visel“ jen výš. Mapa (s pamětí) to ví líp."""
+    from mtcontroller import unmanaged
+
+    h = lambda mac, port: {"mac-address": mac, "on-interface": port, "local": "false"}  # noqa: E731
+    gw = {"interfaces": [_iface("ether4", "AA:00:00:00:00:04")],
+          # brána vidí klienty za portem ke COREs; spravovaný CORE je tam taky
+          "bridge_hosts": [h("C0:00:00:00:00:01", "ether4"), h("D0:00:00:00:00:01", "ether4"), h("BB:00:00:00:00:01", "ether4")]}
+    core = {"interfaces": [_iface("bond1", "BB:00:00:00:00:01")],
+            # CORE na bond1 nevidí MAC brány (tabulka bez ní), jen klienty odjinud z celé sítě
+            "bridge_hosts": [h("E0:00:00:00:00:0%d" % i, "bond1") for i in range(1, 6)]
+            + [h("CC:00:00:00:00:01", "ether17"), h("D0:00:00:00:00:01", "ether17")]}
+    lhg = {"interfaces": [_iface("ether1", "CC:00:00:00:00:01")], "bridge_hosts": []}   # klienta D0 zrovna nevidí
+    devs = [{"id": "gw", "identity": "GW", "role": "gateway"}, {"id": "core", "identity": "CORE01"}, {"id": "lhg", "identity": "LHG"}]
+    invs = {"gw": gw, "core": core, "lhg": lhg}
+    bad = unmanaged.detect(correlate(devs, invs))
+    assert ("core", "bond1") in bad and ("core", "ether17") in bad          # dřív: plané nálezy
+    hints = {"up": {"core": "bond1", "lhg": "ether1"}, "direct": {("gw", "ether4"): "core", ("core", "ether17"): "lhg"},
+             "hub": set()}
+    cl = {c["mac"]: c for c in correlate(devs, invs, hints)}
+    assert cl["D0:00:00:00:00:01"]["uncertain"] and not cl["D0:00:00:00:00:01"].get("shared")
+    assert cl["E0:00:00:00:00:01"]["uncertain"]                              # jen na uplinku = poloha nejistá
+    assert unmanaged.detect(list(cl.values())) == {}
+    # LHG klienta vidí na svém portu nahoru → klient je mezi CORE a LHG, tedy opravdu nespravovaný switch
+    lhg["bridge_hosts"] = [h("D0:00:00:00:00:01", "ether1")]
+    assert ("core", "ether17") in unmanaged.detect(correlate(devs, invs, hints))
+    lhg["bridge_hosts"] = []
+    # mapa ví o nespravovaném switchi mezi CORE a LHG → nález zůstane
+    hints["hub"] = {("core", "ether17")}
+    assert ("core", "ether17") in unmanaged.detect(correlate(devs, invs, hints))

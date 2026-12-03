@@ -80,7 +80,44 @@ def port_kinds(devices: list[dict], invs: dict[str, dict], owner: dict[str, str]
     return infra_seen, upstream
 
 
-def correlate(devices: list[dict], invs: dict[str, dict]) -> list[dict]:
+def site_hints(tx: Any, site_id: Any) -> dict:
+    """Co o portech ví mapa lokality (infra.site_infra s pamětí): port nahoru každého zařízení, porty, za kterými
+    je spravované zařízení připojené přímo ({(rodič, port): dítě}), a porty, za kterými mapa ví o nespravovaném
+    switchi (uzel hub).
+    MAC tabulky z jedné inventury na to nestačí – zařízení ne vždy vidí MAC brány na svém uplinku (CRS s bondem,
+    starší AP) a zařízení se čtou v různou dobu, takže klient, který downstream už vypršel, „visí“ jen výš."""
+    from . import infra, inventory
+
+    devs = tx.fetchall("""SELECT id, serial, identity, model, role::text AS role, state::text AS state, ros_version
+                          FROM device WHERE site_id = %(s)s AND state IN ('adopted', 'offline', 'provisioning')""",
+                       {"s": str(site_id)})
+    if not devs:
+        return {"up": {}, "direct": {}, "hub": set()}
+    invs = {str(d["id"]): inventory.load(tx, d["id"], infra.SECTIONS) for d in devs}
+    tree = infra.site_infra(devs, invs, infra.load_state(tx, site_id))
+    nodes = {n["id"]: n for n in tree["nodes"]}
+    up: dict[str, str] = {}
+    direct: dict[tuple[str, str], str] = {}
+    hub: set[tuple[str, str]] = set()
+    for n in tree["nodes"]:
+        par = nodes.get(n.get("parent")) if n.get("parent") else None
+        if n.get("kind") == "hub":
+            if par and n.get("parent_port"):
+                hub.add((str(par["id"]), str(n["parent_port"])))
+            continue
+        if n.get("uplink_port"):
+            up[str(n["id"])] = str(n["uplink_port"])
+        if par and par.get("kind") != "hub" and n.get("parent_port"):
+            direct[(str(par["id"]), str(n["parent_port"]))] = str(n["id"])
+    return {"up": up, "direct": direct, "hub": hub}
+
+
+def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = None) -> list[dict]:
+    """`hints` = site_hints: porty nahoru a přímá spojení podle mapy (bez nich jen z MAC tabulek)."""
+    hints = hints or {}
+    hint_up: dict[str, str] = hints.get("up") or {}
+    direct: dict = hints.get("direct") or {}
+    hubs: set = hints.get("hub") or set()
     infra_macs: set[str] = set()
     owner: dict[str, str] = {}
     for d in devices:
@@ -170,7 +207,7 @@ def correlate(devices: list[dict], invs: dict[str, dict]) -> list[dict]:
             if not mac or not port or mac in infra_macs:
                 continue
             port_count[(did, port)] += 1
-            kind = ("up" if upstream.get(did) == port else
+            kind = ("up" if upstream.get(did) == port or hint_up.get(did) == port else
                     "shared" if port in uplinks or infra_seen.get((did, port)) else "edge")
             seen[mac].append((did, port, h.get("vid"), kind))
     for mac, places in seen.items():
@@ -192,7 +229,14 @@ def correlate(devices: list[dict], invs: dict[str, dict]) -> list[dict]:
         elif shared:
             # nejhlouběji = port, za kterým je nejméně spravovaných zařízení (a nejméně MAC)
             pick = min(shared, key=lambda p: (len(infra_seen.get((p[0], p[1]), ())), port_count[(p[0], p[1])]))
-            c["shared"] = True
+            child = direct.get((pick[0], pick[1]))
+            if child and (pick[0], pick[1]) not in hubs and not any(p[0] == child and p[3] == "up" for p in places):
+                # mapa ví, že za portem je spravované zařízení připojené přímo, a to klienta vůbec nevidí: klient je
+                # někde za ním, jen ho jeho tabulka zrovna neukázala – to není nespravovaný switch. Kdyby ho dítě
+                # vidělo na svém portu nahoru, je klient mezi nimi (opravdový switch) a nález platí.
+                c["uncertain"] = True
+            else:
+                c["shared"] = True
         else:
             # MAC je vidět jen na portech nahoru (klient právě odpojený, neúplné tabulky) – nejméně špatný odhad
             pick = min(places, key=lambda p: port_count[(p[0], p[1])])
@@ -209,7 +253,7 @@ def correlate(devices: list[dict], invs: dict[str, dict]) -> list[dict]:
     # znamená nespravovaný switch za portem
     per_port: dict[tuple[str, str], int] = defaultdict(int)
     for c in clients.values():
-        if c["device_id"] and not c["wifi"] and not c.get("via_link"):
+        if c["device_id"] and not c["wifi"] and not c.get("via_link") and not c.get("uncertain"):
             per_port[(c["device_id"], c["port"])] += 1
     for c in clients.values():
         if c["device_id"] and not c["wifi"]:
@@ -266,7 +310,7 @@ def record(db: Database) -> int:
                                   WHERE site_id = %(s)s AND state IN ('adopted', 'offline')""",
                                {"s": str(s["site_id"])})
             invs = {str(d["id"]): inventory.load(tx, d["id"], SECTIONS) for d in devs}
-            found = correlate(devs, invs)
+            found = correlate(devs, invs, site_hints(tx, s["site_id"]))
             rows = [_row(c) for c in found
                     if present(c) and re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", c["mac"])]
             # nespravované switche: evidence portů, kde něco větví (nové hlásí alert)

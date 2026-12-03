@@ -1570,6 +1570,15 @@ Navazuje na polohu klientů výše. Tři věci:
   `unmanaged_switch` (warning), dokud to správce neschválí (`approved`, poznámka, audit `site.unmanaged_approve`)
   nebo to nezmizí; neschválený zmizelý nález se po 24 h zapomene. API `GET …/sites/{id}/unmanaged`,
   `PUT …/sites/{id}/unmanaged/{uid}` `{approved, note}`. UI: Zařízení → Spoje, tabulka „Nespravované switche“.
+- **Plané nálezy (oprava 3. 12. 2026).** V seznamu byly uplinky (CORE bond1, AP ether1) a porty k přímo
+  připojeným spravovaným zařízením („1 klient + spravované zařízení“). Příčina: poloha jen z MAC tabulek jedné
+  inventury – switch ne vždy vidí na uplinku MAC brány (CRS s bondem, starší AP), takže uplink nepoznal, a zařízení
+  se čtou v různou dobu, takže klient, který downstream už vypršel, „visel“ jen výš. Oprava: `clients.site_hints`
+  vezme z mapy lokality (`infra.site_infra` s pamětí) port nahoru každého zařízení, přímá spojení
+  {(rodič, port): dítě} a porty s uzlem „nespravovaný switch“. Port nahoru podle mapy je vždy `up`. Klient jen
+  na portu k přímo připojenému dítěti, které ho vůbec nevidí, je `uncertain` (je někde za dítětem); když ho dítě
+  vidí na svém portu nahoru, je mezi nimi a nález platí. `unmanaged.detect` počítá jen klienty s jistou polohou.
+  Staré plané nálezy se přestanou obnovovat a neschválené se po 24 h samy smažou.
 - **Hlídaný úsek** (`wlink.watch` / `unwatch`, `wlink.kind = 'foreign'`, `manual`, migrace 0035): úsek mezi dvěma
   spravovanými zařízeními přes něco nespravovaného zakládá správce ručně – tlačítkem „Hlídat pingem“ u portu
   v Zařízení → Nespravované nebo klikem na odhadnutý nespravovaný switch v mapě (`POST …/sites/{id}/links`
