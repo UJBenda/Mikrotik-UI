@@ -73,7 +73,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
 
 (async () => {
   try {
-    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker };", ctx);
+    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic };", ctx);
     await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
@@ -1297,7 +1297,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (byId["detail"].hidden || byId["app"].hidden) errors.push("panel zařízení: viditelnost");
     if (byId["dp-over"].hidden || !byId["dp-ports"].hidden) errors.push("panel zařízení: výchozí záložka Přehled");
     if (!byId["d-quick"].textContent.includes("portů s linkou")) errors.push("panel zařízení: přehled portů " + byId["d-quick"].textContent.slice(0, 100));
-    if (!byId["dt-wifi"].hidden) errors.push("panel zařízení: Wi-Fi záložka u brány bez rádií");
+    if (!byId["d-ov-wifi"].hidden) errors.push("panel zařízení: Wi-Fi u brány bez rádií");
     // detail: logy a test rychlosti
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
@@ -1465,7 +1465,8 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (pl !== 1) errors.push("graf: po volbě RX čekána 1 křivka, je " + pl);
     await byId["tr-dir"].children[0].fire("click");
     await byId["tr-metric"].children[0].fire("click");
-    await byId["d-ifaces"].children[0].fire("click");
+    // seznam rozhraní (diagnostika) už vede do sekce Porty; editor portu je společný se sekcí Porty – zkouší se přímo
+    ctx.__t.selectPortTraffic(byId["d-ifaces"].children[0].children[0].textContent);
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
     const lines = byId["d-traffic-svg"].children.filter((c) => c.tagName === "POLYLINE").length;
     if (byId["d-traffic"].hidden || lines !== 2) errors.push("graf provozu: čekány 2 křivky, je " + lines);
@@ -1498,6 +1499,27 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (l7 !== 4) errors.push("graf 7 dní: čekány 2 křivky + 2 špičky, je " + l7);
     await byId["tr-range"].children[1].fire("click");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    // panel: ⋯ vedle jména, přehled portů vede do sekce Porty, přepnutí sekce panel zavře
+    {
+      const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+      await ctx.__t.openDetail(api.gw); await tick();
+      await byId["d-more"].fire("click");
+      const items = byId["ctx"].children.filter((c) => /^ctx-item/.test(c.className || ""));
+      const diag = items.find((c) => c.textContent.includes("Diagnostika a logy"));
+      if (byId["ctx"].hidden || !diag || !items.some((c) => c.textContent.includes("Časová osa"))) errors.push("panel: menu ⋯ " + byId["ctx"].textContent.slice(0, 120));
+      else { await diag.fire("click"); if (byId["dp-diag"].hidden) errors.push("panel: diagnostika z menu ⋯"); }
+      const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
+      const tile = all(byId["d-quick"], (n) => n.tagName === "BUTTON" && /^port( |$)/.test(n.className))[0];
+      if (!tile) errors.push("panel: přehled portů v rychlých údajích");
+      else {
+        await tile.fire("click"); await tick();
+        if (!byId["detail"].hidden || !/active/.test(byId["nav-ports"].className)) errors.push("panel: klik na port → sekce Porty");
+      }
+      await ctx.__t.openDetail(api.gw); await tick();
+      await byId["nav-map"].fire("click"); await tick();
+      if (!byId["detail"].hidden) errors.push("panel: přepnutí sekce v levém menu ho nezavřelo");
+      await byId["nav-devices"].fire("click"); await tick();
+    }
     const diffBtn = byId["d-backups"].children[0].children[4].children[0];
     if (diffBtn && diffBtn.onclick) await diffBtn.onclick();
     const diffShown = !byId["d-diff"].hidden;

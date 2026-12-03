@@ -2916,7 +2916,8 @@ function buildNav() {
     b.appendChild(lab);
     const badge = el("span", "", "nbadge"); badge.hidden = true;
     b.appendChild(badge); navBadges[key] = badge;
-    b.addEventListener("click", () => { hmenuClose(); if ($("app").hidden) { show("app"); loadDevices(); } showView(key, true); });
+    // přepnutí sekce v levém menu zavře panel zařízení (patří k sekci, ze které se otevřel)
+    b.addEventListener("click", () => { hmenuClose(); if (detailId) closeDetail(); if ($("app").hidden) { show("app"); loadDevices(); } showView(key, true); });
     nav.appendChild(b);
   }
   setMenuRoles();
@@ -4958,7 +4959,36 @@ function openTimelineFor(deviceId) {
   if ($("app").hidden) show("app");
   openSub("activity", "tl");
 }
-$("d-timeline").addEventListener("click", () => openTimelineFor(detailId));
+// ⋯ vedle jména zařízení: méně častá akce (časová osa, záloha, přeskoky do sekcí, diagnostika)
+$("d-more").addEventListener("click", (ev) => {
+  const d = detailData;
+  if (!d) return;
+  const row = devOf(detailId);
+  const base = row && row.id === detailId ? deviceMenu(row).filter((x) => !x || x.label !== __("Otevřít detail")) : [];
+  ctxMenu(ev, d.device.identity || d.device.serial, [
+    { label: __("Časová osa"), hint: __("Co se na zařízení dělo – události na časové ose"), act: () => openTimelineFor(detailId) },
+    { label: __("Zálohovat teď"), act: () => $("d-backup").click() },
+    { label: __("Nástroje (ping, test rychlosti)"), act: () => openDetailTab("tools") },
+    { label: __("Diagnostika a logy"), hint: __("Bezpečnost, VLAN a rozhraní, nástroje, logy"), act: () => openDetailTab("diag") },
+    { sep: true },
+    { label: __("Porty – nastavení a podrobnosti"), act: () => jumpPorts(detailId) },
+    hasWifi(d) && { label: __("Nastavení Wi-Fi"), act: () => jumpWifi() },
+    base.length ? { sep: true } : null,
+    ...base,
+  ]);
+});
+// přeskok z panelu do levé sekce: panel se zavře, sekce se otevře rovnou s tímto zařízením (a portem)
+function jumpPorts(devId, port) {
+  closeDetail();
+  pm.dev = devId || ""; pm.sel = devId && port ? devId + "|" + port : null; pm.chartFor = null;
+  showView("ports", true);
+}
+function jumpWifi() {
+  closeDetail();
+  openSub("settings", "wifi");
+}
+$("d-goports").addEventListener("click", () => jumpPorts(detailId));
+$("d-gowifi").addEventListener("click", jumpWifi);
 $("cl-timeline").addEventListener("click", () => {
   const c = clEdit && clEdit.c; if (!c) return;
   $("cl-dlg").hidden = true;
@@ -5021,12 +5051,16 @@ function setBadge(key, n, cls) {
 }
 
 // panel zařízení: Přehled · Porty · Wi-Fi · Diagnostika a logy (ta má vlastní podzáložky)
+// záložky panelu: Přehled, Řízení, Změny. Porty a Wi-Fi mají své sekce vlevo; diagnostika a logy jsou zatím
+// v menu ⋯ (přesunou se do vlastní sekce vlevo)
 const DETAIL_TABS = ["over", "ports", "manage", "wifi", "chg", "diag"];
 const DIAG_TABS = ["sec", "vlan", "tools", "logs"];
-const DETAIL_LOADERS = { over: (id) => loadControl(id), manage: (id) => loadControl(id), wifi: (id) => loadDevWifi(id), chg: (id) => loadChanges(id), logs: (id) => loadLogs(id), tools: (id) => loadBw(id) };
+const DETAIL_LOADERS = { over: (id) => { loadControl(id); if (detailData && hasWifi(detailData)) loadDevWifi(id); }, manage: (id) => loadControl(id),
+  chg: (id) => loadChanges(id), logs: (id) => loadLogs(id), tools: (id) => loadBw(id) };
 function showDetailTab(key) {
   if (DIAG_TABS.includes(key)) { prefs.diagTab = key; key = "diag"; }
-  if (!DETAIL_TABS.includes(key) || $("dt-" + key).hidden) key = "over";
+  if (key === "ports" || key === "wifi") key = "over";
+  if (!DETAIL_TABS.includes(key) || ($("dt-" + key).hidden && key !== "diag")) key = "over";
   prefs.detailTab = key; savePrefs();
   for (const k of DETAIL_TABS) { $("dp-" + k).hidden = k !== key; $("dt-" + k).className = k === key ? "active" : ""; }
   const dk = DIAG_TABS.includes(prefs.diagTab) ? prefs.diagTab : "sec";
@@ -9396,8 +9430,8 @@ async function openDetail(id) {
   try { d = await api("GET", `/tenants/${tenantId}/devices/${id}`); } catch (e) { return msg(e.message, true); }
   show("detail");
   detailData = d;
-  $("dt-wifi").hidden = !hasWifi(d);
-  openDetailTab(prefs.detailTab || "over");
+  $("d-ov-wifi").hidden = !hasWifi(d);
+  openDetailTab(prefs.detailTab === "diag" ? "over" : prefs.detailTab || "over");
   renderDevices();
   if (!watch || watch.id !== id) { $("d-live").hidden = true; watchDevice(id, null, true); }
   const dev = d.device, sm = d.summary;
@@ -9531,7 +9565,7 @@ async function openDetail(id) {
     const tr = el("tr");
     tr.className = "clickable";
     tr.title = __("Graf provozu");
-    tr.addEventListener("click", () => selectPortTraffic(i.name));
+    tr.addEventListener("click", () => jumpPorts(detailId, i.name));
     const p = i.port || {};
     let link = "";
     if (p.rate) link = p.rate + (p.full_duplex === false ? " half-duplex" : "");
@@ -10288,7 +10322,8 @@ function renderQuickInfo(body, d, r) {
       const tl = portTile(i, "link"); tl.type = "button";
       tl.appendChild(el("span", String(portNum(i.name)), "num"));
       tl.title = portTooltip(i);
-      tl.addEventListener("click", () => { openDetailTab("ports"); selectPortTraffic(i.name); });
+      tl.title += "\n" + __("klik = nastavení a podrobnosti v sekci Porty");
+      tl.addEventListener("click", () => jumpPorts(detailId, i.name));
       return tl;
     };
     for (const g of [cu, sfp]) if (g.length) { const row = el("div", null, "dq-prow"); for (const i of g) row.appendChild(tile(i)); strip.appendChild(row); }
@@ -10299,20 +10334,15 @@ function renderQuickInfo(body, d, r) {
       bad.length ? __`⚠ ${bad.length} ${bad.length === 1 ? __("port potřebuje") : __("porty potřebují")} pozornost` : ""].filter(Boolean).join(" · "),
       bad.length ? "small sev-warning" : "small muted"));
   }
+  // restart, nástroje a ostatní akce jsou v ⋯ vedle jména zařízení; tady jen hlavní výzva (převzetí)
   const acts = el("div", null, "dq-acts");
-  if (d.state === "adopted" && canOperate()) {
-    const rb = el("button", __("Restart"), "small secondary"); rb.type = "button"; rb.onclick = () => sendCommand(d, "reboot", __("Restart"));
-    const tl = el("button", __("Nástroje (ping, test rychlosti)"), "small secondary"); tl.type = "button"; tl.onclick = () => openDetailTab("tools");
-    acts.append(rb, tl);
-  }
   // sledované zařízení: převzetí do řízení stejným řetězcem jako při adopci
   if (d.state === "adopted" && !(r.device && r.device.managed_at) && !flowActive(d) && canManage()
       && d.role !== "gateway" && suggestMode(d, true) !== "monitor") {
     if (hasWifi(r)) acts.append(actBtn(__("Převzít do řízení (AP + switch)"), () => startManage(d, "ap")));
     acts.append(actBtn(hasWifi(r) ? __("…jen jako switch") : __("Převzít do řízení"), () => startManage(d, "switch")));
   }
-  acts.appendChild(moreButton(d.identity || d.serial, () => deviceMenu(d)));
-  body.appendChild(acts);
+  if (acts.children.length) body.appendChild(acts);
   const grid = el("div", null, "dq-grid");
   body.appendChild(grid);
   const left = el("div"), right = el("div");

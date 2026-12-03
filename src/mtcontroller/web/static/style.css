@@ -2339,3 +2339,12 @@ tr.fw-mark td { background: var(--accent-weak); }
 /* automatická adopce: doba a sériová čísla */
 .add-auto-opts { display: grid; grid-template-columns: 140px 1fr; gap: 8px; margin: 6px 0 0 24px; }
 #add-auto-st { margin: 4px 0 0 24px; }
+
+/* panel zařízení: ⋯ vedle jména, záložky hned pod ním, přehled portů a Wi-Fi s přeskokem do sekcí */
+.dd-title-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.dd-title-row h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dd-head .dtabs { margin-top: 10px; }
+.d-ov-ports, .d-ov-wifi { margin: 12px 0; }
+.d-ov-h { display: flex; align-items: center; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.d-ov-h h3 { margin: 0; }
+#dp-manage .dd-acts { margin: 4px 0 8px; }

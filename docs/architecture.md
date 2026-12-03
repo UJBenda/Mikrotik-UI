@@ -2400,6 +2400,16 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
   a uložené volby se převedou na nové místo (`VIEW_OLD`, `ACT_OLD`).
 - Zatím ne: sloučení Portů a Spojů pod Zařízení a jeden seznam ostatních zařízení (maketa 24) – čeká na rozhodnutí.
 
+- **Panel zařízení (prosinec 2026, na přání uživatele zeštíhlený):** hned pod jménem a modelem tři záložky –
+  *Přehled* (stav zařízení, proužek portů, u AP rádia; tlačítka „Porty – nastavení a podrobnosti →“ a
+  „Nastavení Wi-Fi →“), *Řízení* (aktualizace a záloha, obecné údaje, převzetí a řízení, moduly) a *Změny*.
+  Méně časté akce (časová osa, záloha, restart, nástroje, diagnostika a logy, akce ze seznamu zařízení) jsou
+  v ⋯ vedle jména. Klik na port v panelu otevře sekci Porty s tímto zařízením a portem (`jumpPorts`) – tam se
+  porty nastavují. Přepnutí sekce v levém menu panel zavře. Diagnostika a logy jsou zatím dostupné z ⋯;
+  přesunou se do vlastní levé sekce pro všechna zařízení s filtry (maketa). Původní záložka Porty v panelu
+  (pohledy, tabulka, graf, editor) je skrytá – editor portu je společný se sekcí Porty; zbytek se odstraní,
+  až se nový panel osvědčí.
+
 ## Firewall: úprava pravidel mezi zónami (řízená brána)
 
 Jen na bráně, kterou controller řídí (převzetí v roli Brána); jinde zůstává matice jen ke čtení.

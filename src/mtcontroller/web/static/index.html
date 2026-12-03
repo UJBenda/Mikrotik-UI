@@ -911,15 +911,17 @@
   <section id="detail" class="dev-drawer" hidden aria-label="Detail zařízení">
     <div class="dd-head">
       <div class="dd-top">
-        <div class="dd-name"><h2 id="d-title"></h2><div id="d-sub" class="dd-sub"></div></div>
+        <div class="dd-name"><div class="dd-title-row"><h2 id="d-title"></h2><button id="d-more" type="button" class="icon-btn" title="Další akce" aria-label="Další akce" aria-haspopup="menu">⋯</button></div><div id="d-sub" class="dd-sub"></div></div>
         <button id="d-wide" type="button" class="icon-btn" title="Rozšířit panel" aria-label="Rozšířit panel" aria-pressed="false">⤢</button>
         <button id="d-close" type="button" class="icon-btn" title="Zavřít (Esc)">×</button>
       </div>
-      <div class="dd-acts">
-        <button id="d-upgrade" type="button" class="small primary" hidden></button>
-        <button id="d-firmware" type="button" class="small secondary" hidden></button>
-        <button id="d-backup" type="button" class="small secondary">Zálohovat teď</button>
-        <button id="d-timeline" type="button" class="small secondary" title="Co se na zařízení dělo – události na časové ose">Časová osa</button>
+      <div id="d-tabs" class="seg dtabs">
+        <button id="dt-over" type="button">Přehled</button>
+        <button id="dt-manage" type="button">Řízení</button>
+        <button id="dt-chg" type="button">Změny</button>
+        <button id="dt-ports" type="button" hidden>Porty</button>
+        <button id="dt-wifi" type="button" hidden>Wi-Fi</button>
+        <button id="dt-diag" type="button" hidden>Diagnostika a logy</button>
       </div>
     </div>
     <div class="dd-body">
@@ -935,30 +937,33 @@
         <p id="d-notes-more" class="muted"></p>
       </div>
       </details>
-      <div id="d-tabs" class="seg dtabs">
-        <button id="dt-over" type="button">Přehled</button>
-        <button id="dt-ports" type="button">Porty</button>
-        <button id="dt-manage" type="button">Řízení</button>
-        <button id="dt-wifi" type="button">Wi-Fi</button>
-        <button id="dt-chg" type="button">Změny</button>
-        <button id="dt-diag" type="button">Diagnostika a logy</button>
-      </div>
       <div id="dp-over" class="dpane">
         <div id="d-quick" class="d-quick"></div>
         <div class="grp-line"><span class="sd-label">Skupiny</span><div id="d-groups" class="grp-pick"></div></div>
+        <div class="d-ov-h d-ov-ports"><button id="d-goports" type="button" class="small secondary">Porty – nastavení a podrobnosti →</button></div>
+        <div id="d-ov-wifi" class="d-ov-wifi" hidden>
+          <div class="d-ov-h"><h3>Wi-Fi</h3><button id="d-gowifi" type="button" class="small secondary">Nastavení Wi-Fi →</button></div>
+          <div id="d-wifi"></div>
+        </div>
       <div class="dgrid">
-        <div><h3>Přehled</h3><table class="kv kv2"><tbody id="d-summary"></tbody></table></div>
+        <div><h3>Stav zařízení</h3><table class="kv kv2"><tbody id="d-summary"></tbody></table></div>
         <div><h3>NTP</h3><table class="kv"><tbody id="d-ntp"></tbody></table></div>
       </div>
-        <details class="fold"><summary>Zálohy a historie změn</summary>
+      </div>
+      <div id="dp-manage" class="dpane">
+        <h3>Aktualizace a záloha</h3>
+        <div class="dd-acts">
+          <button id="d-upgrade" type="button" class="small primary" hidden></button>
+          <button id="d-firmware" type="button" class="small secondary" hidden></button>
+          <button id="d-backup" type="button" class="small secondary">Zálohovat teď</button>
+        </div>
+        <details class="fold"><summary>Zálohy a historie plánů</summary>
       <h3>Zálohy</h3>
       <table><thead><tr><th>Čas</th><th>Důvod</th><th>Velikost</th><th>Změna</th><th></th></tr></thead><tbody id="d-backups"></tbody></table>
       <pre id="d-diff" hidden></pre>
       <h3>Plány a příkazy</h3>
       <table><thead><tr><th>Čas</th><th>Co</th><th>Stav</th></tr></thead><tbody id="d-history"></tbody></table>
         </details>
-      </div>
-      <div id="dp-manage" class="dpane">
         <h3>Obecné</h3>
         <form id="d-edit" class="inline">
           <input id="d-edit-name" maxlength="63" size="16" aria-label="Jméno zařízení">
@@ -1070,9 +1075,7 @@
         <div id="chg-list" class="chg-list"></div>
         <p class="muted small">Změny z controlleru se zapisují přesně. Změny mimo controller se čtou z historie zařízení při každé inventuře – stejně i u sledovaných zařízení. Odkud změna přišla, je vidět jen u zařízení, která posílají logy. Když se zařízení restartuje dřív, než controller historii přečte, pozná se změna jen porovnáním záloh a jméno chybí.</p>
       </div>
-      <div id="dp-wifi" class="dpane" hidden>
-        <div id="d-wifi"></div>
-      </div>
+      <div id="dp-wifi" class="dpane" hidden></div>
       <div id="dp-diag" class="dpane" hidden>
         <div id="d-diag-tabs" class="seg">
           <button id="dt-sec" type="button">Bezpečnost a firewall</button>
