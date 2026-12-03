@@ -62,6 +62,29 @@ def input_catch_all(inv: dict) -> bool:
     return False
 
 
+# výchozí stav funkcí podle režimu device-mode (RouterOS 7.17+, manuál MikroTiku): home / basic / advanced / rose
+DM_DEFAULTS = {
+    "fetch": {"home": False, "basic": True, "advanced": True, "enterprise": True, "rose": True},
+    "scheduler": {"home": False, "basic": True, "advanced": True, "enterprise": True, "rose": True},
+    "bandwidth-test": {"home": False, "basic": False, "advanced": True, "enterprise": True, "rose": True},
+    "sniffer": {"home": False, "basic": True, "advanced": True, "enterprise": True, "rose": True},
+}
+
+
+def device_mode(inv: dict) -> dict | None:
+    """Režim a stav funkcí, které controller používá ({mode, flagged, features: {fetch: bool, …}}).
+    None = zařízení device-mode nemá nebo ho inventura ještě nečetla. Prázdná hodnota = výchozí stav režimu."""
+    dm = _obj(inv, "device_mode")
+    if not dm or not dm.get("mode"):
+        return None
+    mode = str(dm["mode"]).lower()
+    feats = {}
+    for f, defaults in DM_DEFAULTS.items():
+        v = dm.get(f)
+        feats[f] = _true(v) if v not in (None, "") else defaults.get(mode, True)
+    return {"mode": mode, "flagged": _true(dm.get("flagged")), "features": feats}
+
+
 def audit(inv: dict) -> list[dict]:
     if not inv:
         return []
@@ -135,6 +158,19 @@ def audit(inv: dict) -> list[dict]:
     if _true(_obj(inv, "romon").get("enabled")):
         add("info", "romon", "RoMON je zapnutý", "/tool romon set enabled=no (pokud ho nepoužíváš)")
 
+    dm = device_mode(inv)
+    if dm and dm["flagged"]:
+        add("critical", "device_mode_flagged",
+            "RouterOS při startu našel podezřelou konfiguraci (device-mode flagged), vypnul ji a zablokoval část "
+            "funkcí – zařízení mohlo být napadené: zkontroluj skripty, plánovač, uživatele a proxy",
+            "po kontrole /system/device-mode/update flagged=no, potvrdit tlačítkem nebo vypnutím napájení, "
+            "pak změnit všechna hesla a aktualizovat RouterOS")
+    if dm and not (dm["features"]["fetch"] and dm["features"]["scheduler"]):
+        off = ", ".join(f for f in ("fetch", "scheduler") if not dm["features"][f])
+        add("warning", "device_mode_mgmt",
+            f"device-mode (režim {dm['mode']}) zakazuje {off} – controller nemůže posílat změny, aktualizace ani "
+            f"zálohy přes check-in",
+            "/system/device-mode/update fetch=yes scheduler=yes  a do 5 minut potvrdit tlačítkem reset/mode nebo vypnutím napájení")
     order = {"critical": 0, "warning": 1, "info": 2}
     out.sort(key=lambda f: order[f["severity"]])
     return out

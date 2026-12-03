@@ -131,3 +131,21 @@ def test_security_overview_and_fix_plan():
         assert re.search(r"ack\\\?id=\d+", s)
     finally:
         drop_db(name)
+
+
+def test_device_mode():
+    """device-mode: prázdná hodnota = výchozí stav režimu; home zakazuje fetch i scheduler; flagged = kritické."""
+    assert hardening.device_mode({}) is None
+    adv = hardening.device_mode({"device_mode": {"mode": "advanced", "fetch": "", "flagged": "false"}})
+    assert adv == {"mode": "advanced", "flagged": False,
+                   "features": {"fetch": True, "scheduler": True, "bandwidth-test": True, "sniffer": True}}
+    home = {"device_mode": {"mode": "home"}}
+    f = {x["code"]: x for x in hardening.audit(home)}
+    assert f["device_mode_mgmt"]["severity"] == "warning" and "fetch, scheduler" in f["device_mode_mgmt"]["text"]
+    assert "fetch=yes scheduler=yes" in f["device_mode_mgmt"]["fix"]
+    # home s povoleným fetch a scheduler (jak radí pojistka adopce) je v pořádku; basic nemá bandwidth-test
+    ok = {"device_mode": {"mode": "home", "fetch": "true", "scheduler": "yes"}}
+    assert "device_mode_mgmt" not in {x["code"] for x in hardening.audit(ok)}
+    assert hardening.device_mode({"device_mode": {"mode": "basic"}})["features"]["bandwidth-test"] is False
+    bad = {x["code"]: x for x in hardening.audit({"device_mode": {"mode": "advanced", "flagged": "true"}})}
+    assert bad["device_mode_flagged"]["severity"] == "critical" and "flagged=no" in bad["device_mode_flagged"]["fix"]

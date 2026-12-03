@@ -149,6 +149,24 @@ nemá žádnou IP ani DHCP klienta, založí `bridge` se všemi ethernety, DHCP 
 RTC začíná v roce 1970 a ověření certifikátu controlleru by selhalo). Zařízení s IP nemění.
 Příkaz se vkládá přes Winbox (MAC) nebo sériovou konzoli.
 
+### Device-mode (RouterOS 7.13+)
+
+Od 7.17 mají nové routery režim z výroby: advanced na CCR a řadě 1100, home na domácích routerech, basic na
+ostatních. Home zakazuje `/tool fetch` i plánovač – bez nich adopce ani check-in nefungují – a zapnout je jde jen
+s fyzickým potvrzením (tlačítko reset/mode nebo vypnutí napájení do 5 minut), vzdáleně ne.
+
+- **Pojistka adopce** (`routeros.device_mode_guard`): příkaz adopce nejdřív zjistí, jestli smí fetch a scheduler.
+  Hodnota, kterou uživatel nezměnil, může přijít prázdná – pak platí výchozí stav režimu (home = vypnuto). Když
+  nesmí, skript skončí srozumitelnou hláškou s příkazem `/system/device-mode/update fetch=yes scheduler=yes`
+  (povolí jen to potřebné, režim zůstane; dřív radil přepnout celé zařízení na advanced).
+- **Inventura** čte `/system/device-mode` (sekce `device_mode`, pomalá). `hardening.device_mode` z ní spočítá
+  režim, příznak flagged a stav funkcí, které controller používá (fetch, scheduler, bandwidth-test, sniffer).
+- **Nálezy** v bezpečnostním auditu: `device_mode_flagged` (kritické → alert `security_exposed`: RouterOS při
+  startu našel podezřelou konfiguraci, vypnul ji a omezil funkce – zařízení mohlo být napadené) a
+  `device_mode_mgmt` (varování: device-mode zakazuje fetch nebo scheduler, controller nemůže posílat změny).
+- Neověřeno na zařízení v režimu home – hlavně jestli REST vrací u nezměněných funkcí prázdnou hodnotu, nebo
+  skutečný stav.
+
 ## Sběr dat
 
 Worker (asyncio, omezený počet souběžných spojení) se ptá každého zařízení zvlášť přes REST API nad tunelem. Intervaly jsou odstupňované podle toho, jak rychle se data mění.

@@ -360,7 +360,11 @@ def test_net_bootstrap_only_for_blank_device():
     adresu a NTP; zařízení s IP / DHCP klientem se nemění. Pořadí: síť → CA → adopce."""
     # device-mode: adopce nejdřív ověří, že zařízení smí fetch a scheduler, a srozumitelně to ohlásí
     g = routeros.device_mode_guard()
-    assert _balanced(g) and g.isascii() and "device-mode get fetch" in g and "mode=advanced" in g and "on-error={}" in g
+    assert _balanced(g) and g.isascii() and "device-mode get fetch" in g and "on-error={}" in g
+    # nastavení, které si uživatel nezměnil, přijde prázdné → výchozí stav režimu (home = vypnuto)
+    assert ':if ([:typeof $f] != "bool") do={ :set f ($m != "home") }' in g and '[:typeof $s] = "str"' in g
+    # doporučí povolit jen to potřebné, ne celé zařízení přepnout na advanced
+    assert "update fetch=yes scheduler=yes" in g and "mode=advanced" not in g
     line = routeros.adopt_one_liner("https://c.test", "tok", routeros.FetchOpts(check_certificate="yes"))
     assert line.startswith("{ :local mtcdm true;") and line.index(":error") < line.index("/tool fetch") and _balanced(line)
     b = routeros.net_bootstrap_body(["tik.cesnet.cz", "x; /system reset"])

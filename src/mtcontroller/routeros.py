@@ -152,15 +152,21 @@ def trust_ca_body(opts: FetchOpts) -> str:
 
 
 DEVICE_MODE_HINT = ("mtc: device-mode zarizeni blokuje fetch nebo scheduler. Spust: "
-                    "/system/device-mode/update mode=advanced  - a do 5 minut potvrd stiskem tlacitka reset/mode "
-                    "nebo odpojenim napajeni. Po nabehnuti vloz prikaz adopce znovu.")
+                    "/system/device-mode/update fetch=yes scheduler=yes  - a do 5 minut potvrd stiskem tlacitka "
+                    "reset/mode nebo odpojenim napajeni. Po nabehnuti vloz prikaz adopce znovu.")
+# výchozí stav funkcí podle režimu (RouterOS 7.17+): home má fetch i scheduler vypnuté, basic/advanced/rose zapnuté
+_DM_ON = ':if ([:typeof $X] = "str") do={ :set X ($X = "yes" || $X = "true") }; :if ([:typeof $X] != "bool") do={ :set X ($m != "home") }'
 
 
 def device_mode_guard() -> str:
-    """RouterOS 7.17+: režimy home/basic zakazují /tool fetch a scheduler, bez kterých adopce ani check-in
-    nefungují. Změnu device-mode musí někdo fyzicky potvrdit (tlačítko / napájení), takže ji skript jen
-    srozumitelně ohlásí místo holého „not allowed by device-mode“. Starší verze položky nemají – projde."""
-    return (':local mtcdm true; :do { :set mtcdm ([/system device-mode get fetch] && [/system device-mode get scheduler]) } '
+    """RouterOS 7.13+: device-mode může zakázat /tool fetch a scheduler, bez kterých adopce ani check-in
+    nefungují (od 7.17 mají domácí routery z výroby režim home). Změnu device-mode musí někdo fyzicky potvrdit
+    (tlačítko / napájení), takže ji skript jen srozumitelně ohlásí místo holého „not allowed by device-mode“.
+    Hodnota, kterou si uživatel nezměnil, může přijít prázdná – pak platí výchozí stav režimu. Starší verze
+    položku nemají – projde. Doporučí povolit jen fetch a scheduler, ne přepnout celé zařízení na advanced."""
+    return (':local mtcdm true; :do { :local m [/system device-mode get mode]; '
+            ':local f [/system device-mode get fetch]; :local s [/system device-mode get scheduler]; '
+            + _DM_ON.replace("X", "f") + "; " + _DM_ON.replace("X", "s") + '; :set mtcdm ($f && $s) } '
             f'on-error={{}}; :if (!$mtcdm) do={{ :put {q(DEVICE_MODE_HINT)}; :log error {q(DEVICE_MODE_HINT)}; '
             f':error {q(DEVICE_MODE_HINT)} }}')
 

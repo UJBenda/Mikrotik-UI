@@ -40,7 +40,7 @@ SLOW_EVERY_MIN = 60
 SLOW = frozenset({
     "routerboard", "packages", "update", "switch", "mlag", "switch_rules", "bridge_filters", "ntp_server",
     "dhcp_options", "dhcp_networks", "ip_pools", "dhcp_relays", "dhcp_alerts", "ip_services", "users", "mac_server",
-    "mac_winbox", "neighbor_discovery", "dns", "snmp", "socks", "proxy", "bw_server", "romon", "upnp", "smb", "ssh",
+    "mac_winbox", "neighbor_discovery", "dns", "snmp", "socks", "proxy", "bw_server", "romon", "device_mode", "upnp", "smb", "ssh",
     "fw_filter", "fw_nat", "fw_admin", "fw_addrlists", "if_lists", "if_list_members", "scripts", "wifi_prov",
     "wifi_capsman", "wifi_cap", "bridge_cost", "routes_static", "routing_tables", "routing_rules", "fw_mangle",
     "dhcp_client_tables", "pppoe_client_tables"})
@@ -128,6 +128,8 @@ SECTIONS: list[Section] = [
     Section("proxy", "/ip/proxy", "enabled"),
     Section("bw_server", "/tool/bandwidth-server", "enabled,authenticate"),
     Section("romon", "/tool/romon", "enabled"),
+    # device-mode (7.13+): co RouterOS na zařízení zakazuje; flagged = RouterOS zařízení označil za podezřelé
+    Section("device_mode", "/system/device-mode"),
     Section("upnp", "/ip/upnp", "enabled"),
     Section("smb", "/ip/smb", "enabled"),
     Section("ssh", "/ip/ssh", "strong-crypto,forwarding-enabled"),
