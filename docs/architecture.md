@@ -2504,6 +2504,39 @@ Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ov
    každé lince, značka spojení podle příchozí linky, FastTrack jen pro spojení bez značky). O přepnutí rozhoduje
    router sám, controller jen nastavuje a ukazuje. Jen RouterOS 7.25+, jen REST API. **Zkoušet jen na testovacím
    MikroTiku se dvěma linkami.**
+3b. **Nápady z TikManageru** (astukestarr/tikmanager, MIT; makety 29–31, pořadí odsouhlaseno 3. 12. 2026).
+   ~~Kontrola device-mode při adopci~~ (hotovo, viz Device-mode). Dál, každý krok až po „postav to“:
+   - **Blokování** (maketa 29, záložka Firewall → Blokování a výjimky), platí pro zákazníka s výjimkami lokality,
+     jen na řízených branách, přes plán s náhledem a samočinným návratem:
+     - *Země*: rozsahy z DB-IP Lite (country, CC BY 4.0, už je v `geoip.py`; nahrává / stahuje jen provozovatel).
+       Na bránu jako address-list `mtc-geo` s položkami s `timeout` – ty se neukládají do konfigurace, po
+       restartu zmizí a nezvětšují export ani zálohu. Nahrává se skriptem po dávkách s `:delay` a kontrolou
+       `cpu-load`; brány pod 128 MB RAM se přeskočí. Zahazuje se v `/ip firewall raw` (před sledováním
+       spojení, levné pro CPU), před ním `accept` pro `mtc-never`. Režim „povolit jen vybrané“ při prázdném
+       seznamu by zablokoval vše – pravidlo proto po startu vypne plánovač a zapne ho až nahrání seznamu.
+     - *Známé škodlivé sítě*: Spamhaus DROP, FireHOL Level 1, stejný mechanismus (`mtc-bad`, oba směry).
+       **Před stavbou ověřit licence obou seznamů** (FireHOL je složený z cizích zdrojů) a že se stahují jen
+       po zapnutí provozovatelem.
+     - *Hádání hesel*: řádky `login failure … from <adresa> via …` z logů zařízení (`devlog.py`, syslog přes
+       tunel) se sčítají napříč všemi branami; po N pokusech za M minut adresa do `mtc-block` s `timeout` na
+       všech řízených branách. Nastavuje provozovatel (data přes zákazníky), výchozí vypnuto.
+     - *Nikdy neblokovat* (`mtc-never`): controller, brány a zařízení, adresy, ze kterých se za 30 dní
+       přihlásili uživatelé controlleru, ruční seznam; neveřejné adresy se nikdy nepočítají.
+   - **WinBox přes controller** (maketa 30): technik klikne „Otevřít WinBox“ (s důvodem → audit); controller
+     založí na zařízení dočasného uživatele `mtc-<jméno>-<náhoda>` (skupina full pro správce, read pro
+     technika, `address=` jen adresa controlleru v tunelu, náhodné heslo v `SecretBox` jen po dobu relace)
+     a otevře TCP port z rozsahu (výchozí 40000–40049), který přijme spojení jen z veřejné adresy technika
+     a přeposílá ho tunelem na 8291 zařízení (asyncio, bez závislostí; WinBox je šifrovaný end-to-end,
+     controller vidí jen šifrovaný proud). Relace 30 min, prodloužení do 4 h, konec po 10 min nečinnosti; po
+     konci uživatel pryč, záloha + export → změny v historii konfigurace. Pojistka na zařízení: plánovač smaže
+     uživatele sám po max. délce relace, kdyby controller vypadl. WinBox na zařízení zůstává povolený jen pro
+     adresu controlleru (už dnes).
+   - **Výpadek poskytovatele a povinné cíle** (maketa 31): poskytovatel linky z veřejné adresy (DB-IP Lite ASN,
+     ruční přepis). Když u stejného ASN vypadnou aspoň 2 lokality do 5 minut, incidenty se spojí do „pravděpodobně
+     výpadek poskytovatele“. Provozovatel vidí lokality všech zákazníků, správce zákazníka jen své (cizí
+     zákazníky jen jako počet). Povinné cíle = tabulka zákazníka (RLS): název, adresa, lokality, ping z vnitřní
+     adresy brány; na zařízení jako Netwatch `mtc-req:<id>` se `src-address` (měří router každou minutu),
+     stav čte inventura (sekce `netwatch` už je) → alert / incident.
 4. **Incidenty, druhý krok** – zvýraznění příčiny a následků na mapě, další druhy příčin (smyčka, STP), kdo
    incident řeší.
 5. **Export pro podporu** se skrytím citlivých údajů – až bude, nesmí projít hesla a klíče, sériová čísla,
