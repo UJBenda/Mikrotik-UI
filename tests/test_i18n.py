@@ -54,12 +54,16 @@ def test_api_and_custom_dictionary(tmp_path):
         d.mkdir()
         (d / "de.json").write_text(json.dumps({"language": "Deutsch", "code": "de", "strings": {"Uložit": "Speichern", "x": ""}}))
         (d / "en.json").write_text(json.dumps({"strings": {"Lokalita": "Location"}}))
+        (d / "fy.json").write_text(json.dumps({"language": "Frysk", "code": "fy", "strings": {"Uložit": "Bewarje"}}))
         (d / "zz.json").write_text("{neplatné")
         langs = {x["code"]: x["language"] for x in c.get("/i18n/index.json").json()["languages"]}
-        assert langs.get("de") == "Deutsch" and "zz" not in langs
+        assert langs.get("de") == "Deutsch" and langs.get("fy") == "Frysk" and "zz" not in langs
+        # vlastní slovník přepíše jen své texty, zbytek zůstane z dodaného slovníku jazyka
         de = c.get("/i18n/de.json").json()
+        assert de["strings"]["Uložit"] == "Speichern" and de["strings"]["Zrušit"] == "Abbrechen"
         # co jazyk nemá, doplní angličtina (ne čeština)
-        assert de["strings"]["Uložit"] == "Speichern" and de["strings"]["Zrušit"] == "Cancel" and de["fallback"] > 100
+        fy = c.get("/i18n/fy.json").json()
+        assert fy["strings"]["Uložit"] == "Bewarje" and fy["strings"]["Zrušit"] == "Cancel" and fy["fallback"] > 100
         en = c.get("/i18n/en.json").json()
         assert en["strings"]["Lokalita"] == "Location" and en["strings"]["Uložit"] == "Save" and en["language"] == "English"
     finally:
