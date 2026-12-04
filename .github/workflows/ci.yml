@@ -31,7 +31,7 @@ jobs:
           for i in $(seq 1 20); do psql -U postgres -qXAt -c 'select 1' postgres >/dev/null 2>&1 && break; sleep 1; done
           psql -U postgres -qXAt -c 'select version()' postgres
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # build-deb.sh počítá verzi z historie
 
@@ -65,7 +65,7 @@ jobs:
       - name: Build .deb
         run: sh packaging/build-deb.sh dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mtcontroller-deb
           path: dist/*.deb
@@ -79,7 +79,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: mtcontroller-deb
           path: dist
