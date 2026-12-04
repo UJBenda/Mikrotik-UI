@@ -1347,6 +1347,9 @@ async def site_timeline(request: Request, p: Principal, tid: str) -> Response:
             raise ServiceError("until: čas ve tvaru ISO 8601") from None
         if until.tzinfo is None:
             until = until.replace(tzinfo=dt.timezone.utc)
+    elif qp.get("back"):
+        # úsek osy o `back` hodin zpět od teď (posuvná časová osa načítá po dnech)
+        until = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=_int(qp.get("back"), 0, 0, timeline.MAX_HOURS))
     minutes = _int(qp.get("minutes"), 0, 0, timeline.MAX_HOURS * 60)
     cats = {c for c in str(qp.get("cats") or "").split(",") if c} or None
     device = _uuid(qp["device"]) if qp.get("device") else None

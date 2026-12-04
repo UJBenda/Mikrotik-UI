@@ -3913,9 +3913,8 @@ function pwStepReview(body) {
 }
 
 // --- Klienti → Rozbor připojení (clientview.py): filtry, seznam, časová osa, cesta, klient / AP / lokalita ---
-const cv = { site: null, clients: [], sel: null, hours: 24, q: "", data: null, tab: "log", seq: 0, at: null, cursors: [], logRows: [], tl: null,
+const cv = { site: null, clients: [], sel: null, hours: 24, q: "", data: null, tab: "log", seq: 0, at: null, cursors: [], logRows: [], ax: null,
   f: { state: new Set(["online"]), conn: new Set(["wifi"]), ap: new Set(), ssid: new Set(), vlan: new Set(), vendor: new Set() } };
-const CV_HOURS = [[6, __("6 h")], [24, __("24 h")], [168, __("7 dní")]];
 const CV_GROUPS = [["state", __("Stav")], ["conn", __("Připojení")], ["ap", __("Přístupové body")], ["ssid", __("Wi-Fi sítě")], ["vlan", __("Sítě (VLAN)")], ["vendor", __("Výrobce")]];
 const cvName = (c) => c.label || c.hostname || c.mac;
 function cvKeys(c) {
@@ -4075,7 +4074,7 @@ function cvRender() {
   if (!d) return;
   const c = d.client, j = d.journey, from = new Date(j.from).getTime(), until = new Date(j.until).getTime();
   const evs = cvEvents(d), marks = cvMarks(evs, from, until), ms = (t) => new Date(t).getTime();
-  cvTimeline(evs, from, until);
+  cvTimeline(evs);
   // cesta k internetu
   const path = el("section", null, "cv-panel cv-path");
   d.path.forEach((h, i) => {
@@ -4159,63 +4158,27 @@ function cvRender() {
   main.appendChild(log);
   cvCursor(cv.at);
 }
-function cvTimeline(evs, from, until) {
-  const box = $("cv-tl"); box.textContent = "";
-  const seg = el("div", null, "seg");
-  for (const [h, lab] of CV_HOURS) { const b = el("button", lab, h === cv.hours ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { cv.hours = h; cv.at = null; if (cv.sel) cvSelect(cv.sel); }); seg.appendChild(b); }
-  box.append(el("div", __`${evs.length} událostí`, "muted small"), seg);
-  const H = 520, g = svgEl("svg", { viewBox: `0 0 110 ${H}`, class: "cv-tlsvg", role: "img", "aria-label": __("Časová osa událostí klienta"), preserveAspectRatio: "xMidYMin meet" });
-  const y = (t) => 26 + (H - 36) * (until - t) / (until - from || 1);
-  g.appendChild(svgEl("rect", { x: 52, y: 26, width: 8, height: H - 36, rx: 4, class: "bar" }));
-  const day = until - from > 36 * 3600000;
-  for (let k = 1; k <= 6; k++) {
-    const t = until - (until - from) * k / 6;
-    g.appendChild(svgEl("text", { x: 44, y: y(t) + 3, class: "lab" }, new Date(t).toLocaleString(LOCALE, day ? { day: "numeric", month: "numeric" } : { hour: "2-digit", minute: "2-digit" })));
-    g.appendChild(svgEl("line", { x1: 47, y1: y(t), x2: 52, y2: y(t), class: "tick" }));
-  }
-  // události blízko sebe sloučit do jedné tečky s počtem; barva podle nejhorší
-  const tol = (until - from) * 0.025, groups = [];
-  for (const e of [...evs].sort((a, b) => new Date(b.at) - new Date(a.at))) {
-    const t = new Date(e.at).getTime(), last = groups[groups.length - 1];
-    if (last && last.t - t <= tol) { last.n++; last.bad = last.bad || e.kind === "down" || e.kind === "fail"; }
-    else groups.push({ t, n: 1, bad: e.kind === "down" || e.kind === "fail" });
-  }
-  for (const gr of groups) {
-    g.appendChild(svgEl("circle", { cx: 56, cy: y(gr.t), r: 5, class: "ev" + (gr.bad ? " bad" : "") }));
-    if (gr.n > 1) g.appendChild(svgEl("text", { x: 70, y: y(gr.t) + 4, class: "cnt" }, String(gr.n)));
-  }
-  g.appendChild(svgEl("line", { x1: 0, y1: 26, x2: 110, y2: 26, class: "now" }));
-  const nowt = svgEl("text", { x: 6, y: 18, class: "nowt" }, __("TEĎ")); g.appendChild(nowt);
-  // tažení nahoru/dolů po ose = posun v čase; grafy ukážou kurzor, záznam zvýrazní nejbližší událost; klik na TEĎ = zpět
-  const cl = svgEl("line", { x1: 0, y1: 0, x2: 110, y2: 0, class: "cur" }), ct = svgEl("text", { x: 108, y: 0, class: "curt", "text-anchor": "end" }, "");
-  cl.setAttribute("display", "none"); ct.setAttribute("display", "none"); g.append(cl, ct);
-  cv.tl = { from, until, set: (t) => {
-    for (const e of [cl, ct]) e.setAttribute("display", t == null ? "none" : "inline"); if (t == null) return;
-    const yy = y(t); for (const a of ["y1", "y2"]) cl.setAttribute(a, yy.toFixed(1));
-    ct.setAttribute("y", (yy - 4).toFixed(1));
-    ct.textContent = new Date(t).toLocaleString(LOCALE, until - from > 36 * 3600000 ? { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
-  } };
-  const at = (ev) => {
-    const r = g.getBoundingClientRect ? g.getBoundingClientRect() : null;
-    const sy = r && r.height ? (ev.clientY - r.top) * H / r.height : Number(ev.svgY) || 26;
-    return Math.round(Math.min(until, Math.max(from, until - (sy - 26) / (H - 36) * (until - from))));
-  };
-  let drag = false;
-  g.addEventListener("pointerdown", (ev) => { drag = true; try { g.setPointerCapture(ev.pointerId); } catch (_e) { /* jen tažení */ } cvCursor(at(ev)); });
-  g.addEventListener("pointermove", (ev) => { if (drag) cvCursor(at(ev)); });
-  for (const k of ["pointerup", "pointercancel"]) g.addEventListener(k, () => { drag = false; });
-  nowt.addEventListener("pointerdown", (ev) => { if (ev.stopPropagation) ev.stopPropagation(); cvCursor(null); });
-  g.appendChild(svgEl("title", {}, __("Táhni nahoru a dolů – posun v čase; klik na TEĎ = zpět")));
-  box.appendChild(g);
+// časová osa klienta: společná komponenta; posun v čase ukáže kurzor v grafech a nejbližší událost v záznamu.
+// Grafy pokrývají 24 h; když se osa dostane dál do minulosti, rozšíří se samy na 48 h a pak na 7 dní.
+function cvTimeline(evs) {
+  if (!cv.ax) cv.ax = timeAxis($("cv-tl"), {
+    prefix: "cv-ax", maxHours: 168, title: __("Tažením, kolečkem nebo klikem se posuneš v čase; klik na čas nahoře = zpět na teď"),
+    text: (e) => e.text, sev: (e) => (e.kind === "down" || e.kind === "fail" ? "critical" : "info"),
+    onTime: (t) => {
+      const back = t ? (Date.now() - t) / 3600000 : 0, h = back < 22 ? 24 : back < 46 ? 48 : 168;
+      cv.at = t;
+      if (h !== cv.hours && cv.sel) { cv.hours = h; cvSelect(cv.sel); } else cvCursor(t);
+    },
+  });
+  cv.ax.setEvents(evs);
 }
 // kurzor času: časová osa, všechny grafy rozboru a nejbližší událost v záznamu
 function cvCursor(t) {
   cv.at = t;
-  if (cv.tl) cv.tl.set(t);
   for (const f of cv.cursors || []) f(t);
   let best = null;
   if (t != null) for (const r of cv.logRows || []) if (!best || Math.abs(r.t - t) < Math.abs(best.t - t)) best = r;
-  const tol = cv.tl ? (cv.tl.until - cv.tl.from) * 0.02 : 0;
+  const tol = cv.hours * 3600000 * 0.02;
   for (const r of cv.logRows || []) r.tr.className = r === best && Math.abs(r.t - t) <= tol ? "cur" : "";
 }
 // skrývání sloupců rozboru (filtry, seznam klientů): ouško na pravé hraně sloupce, volba se pamatuje
@@ -7493,7 +7456,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 
 // --- sekce Porty: schéma portů s připojenými zařízeními, filtry, přehled VLAN a provoz -------------------------
 // live = poslední stav ze serveru; data = co se kreslí (live, nebo stav v minulosti podle at)
-const pm = { data: null, live: null, at: null, dev: "", f: {}, sel: null, chartFor: null, tl: null, tlFor: null, tlHours: 24, tlScale: null, tab: "set", setFor: null, logFor: null, log: null };
+const pm = { data: null, live: null, at: null, dev: "", f: {}, sel: null, chartFor: null, ax: null, tlFor: null, tab: "set", setFor: null, logFor: null, log: null };
 const pmOpt = () => { prefs.pm = prefs.pm || { diagram: true, conn: true, vlan: false, stats: false }; if (prefs.pm.tl === undefined) prefs.pm.tl = true; return prefs.pm; };
 function pmSpeed(p) {
   if (p.disabled) return "off";
@@ -7613,7 +7576,11 @@ async function pmAtSet(ms) {
     mine.data = d; pmCompose(); renderPortMap();
   } catch (e) { msg(e.message, true); }
 }
-function pmAtClear() { pm.at = null; pmCompose(); renderPortMap(); }
+function pmAtClear() {
+  pm.at = null;
+  if (pm.ax && pm.ax.time() != null) pm.ax.live();      // osa zpět na teď (nahlásí to, ale pm.at už je pryč)
+  pmCompose(); renderPortMap();
+}
 
 // upozornění nad schématem: porty s chybami a porty, za kterými je spravované zařízení offline
 function pmBanners() {
@@ -7642,74 +7609,24 @@ function pmBanners() {
   if (rows.length > 4) box.appendChild(el("span", __`a dalších ${rows.length - 4}`, "muted"));
 }
 // časová osa vedle portů: události vybraného zařízení (porty, alerty, změny), shluknuté jako u mapy
-const PM_TL_H = 620;
+// časová osa portů: společná komponenta timeAxis; čas pod čarou = stav portů v tu chvíli (pmAtSet)
 function pmTimeline(o) {
   const box = $("pm-tl"), on = !!o.tl;
   box.hidden = !on; $("pm-tl-show").hidden = on;
   if (!on) { if (pm.at) { pm.at = null; pmCompose(); } return; }
-  const key = pm.dev + "|" + pm.tlHours;
-  if (pm.tlFor !== key) {
-    pm.tlFor = key; pm.tl = null;
-    api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=${pm.tlHours}&cats=alert,port,change${pm.dev ? "&device=" + pm.dev : ""}`)
-      .then((d) => { if (pm.tlFor === key) { pm.tl = d; pmTimeline(pmOpt()); } }).catch(() => { /* osa zůstane prázdná */ });
-  }
-  segmented($("pm-tl-range"), [[6, __("6 h")], [24, __("24 h")], [168, __("7 d")]], pm.tlHours, (h) => { pm.tlHours = h; pmTimeline(pmOpt()); });
-  const ax = $("pm-tl-axis"), fixed = [...ax.children].slice(0, 2);   // pruh osy a „TEĎ“ zůstávají, zbytek se kreslí znovu
-  ax.textContent = ""; for (const x of fixed) ax.appendChild(x);
-  ax.style.height = PM_TL_H + "px"; $("pm-tl-pop").hidden = true;
-  const d = pm.tl; $("pm-tl-sum").textContent = d ? __`${d.events.length} událostí` : "";
-  if (!d) return;
-  const t1 = new Date(d.until).getTime(), span = t1 - new Date(d.since).getTime();
-  const y = (t) => Math.round((t1 - t) / span * (PM_TL_H - 30)) + 24;
-  pm.tlScale = { t1, span };
-  // kurzor času: klik nebo tažení po ose ukáže porty v tom okamžiku; „TEĎ“ vrací zpět
-  if (pm.at && pm.at.t >= t1 - span) {
-    const cur = el("div", null, "pm-cursor"); cur.style.top = y(pm.at.t) + "px";
-    cur.appendChild(el("span", new Date(pm.at.t).toLocaleString(LOCALE, pm.tlHours > 24 ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" })));
-    ax.appendChild(cur);
-  }
-  const nowEl = ax.children[1];
-  if (nowEl) { nowEl.className = "itl-now" + (pm.at ? " back" : ""); nowEl.textContent = pm.at ? __("← TEĎ") : __("TEĎ"); nowEl.onclick = () => { if (pm.at) pmAtClear(); }; }
-  for (let i = 1; i <= 8; i++) {
-    const t = t1 - span * i / 8, lab = el("div", null, "itl-tick"); lab.style.top = y(t) + "px";
-    lab.textContent = new Date(t).toLocaleString(LOCALE, pm.tlHours > 24 ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
-    ax.appendChild(lab);
-  }
-  const groups = new Map(), rank = { critical: 3, warning: 2, ok: 1, info: 0 };
-  for (const e of d.events) { const k = Math.round(y(new Date(e.at).getTime()) / 14); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
-  const hm = (e) => new Date(e.at).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
-  for (const [k, evs] of groups) {
-    const sev = evs.reduce((a, e) => (rank[e.sev] > rank[a] ? e.sev : a), "info");
-    const b = el("button", evs.length > 1 ? String(evs.length) : "", "itl-ev tl-s-" + sev); b.type = "button";
-    b.style.top = (k * 14 - 9) + "px"; b.title = evs.slice(0, 6).map((e) => `${hm(e)} ${tlText(e)}`).join("\n"); b.setAttribute("aria-label", b.title);
-    b.addEventListener("click", () => {
-      const pop = $("pm-tl-pop"); pop.textContent = ""; pop.hidden = false; pop.style.top = Math.min(PM_TL_H - 120, k * 14 + 60) + "px";
-      for (const e of evs.slice(0, 8)) { const row = el("div", null, "itl-row tl-s-" + e.sev); row.append(el("time", hm(e)), el("span", tlText(e))); pop.appendChild(row); }
-      if (evs.length > 8) pop.appendChild(el("div", __`a dalších ${evs.length - 8}`, "muted"));
-      const port = (evs.find((e) => e.port) || {}).port;                 // událost portu ho rovnou vybere ve schématu
-      if (port) { pm.sel = pm.dev + "|" + port; renderPortMapKeepPop(); }
+  if (!pm.ax) {
+    pm.tlFor = siteId() + "|" + pm.dev;
+    pm.ax = timeAxis($("pm-tl-host"), {
+      prefix: "pm-tl", title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – porty ukážou tehdejší stav"),
+      load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&cats=alert,port,change${pm.dev ? "&device=" + pm.dev : ""}`),
+      text: (e) => tlText(e), sev: (e) => e.sev,
+      onTime: (t) => { if (t) pmAtSet(t); else if (pm.at) pmAtClear(); },
+      onEvent: (evs) => {
+        const port = (evs.find((e) => e.port) || {}).port;                 // událost portu ho rovnou vybere ve schématu
+        if (port) { pm.sel = (evs.find((e) => e.port).device_id || pm.dev) + "|" + port; renderPortMapKeepPop(); }
+      },
     });
-    ax.appendChild(b);
-  }
-}
-// myš na ose → čas (obrácený přepočet k y()); null mimo osu nebo bez načtené osy
-function pmAxisTime(ev) {
-  const ax = $("pm-tl-axis"), sc = pm.tlScale;
-  if (!sc || typeof ax.getBoundingClientRect !== "function") return null;
-  const yy = ev.clientY - ax.getBoundingClientRect().top;
-  return Math.round(sc.t1 - Math.max(0, Math.min(1, (yy - 24) / (PM_TL_H - 30))) * sc.span);
-}
-{
-  const ax = $("pm-tl-axis");
-  let drag = false;
-  ax.addEventListener("mousedown", (ev) => {
-    if (ev.target && ev.target.closest && (ev.target.closest(".itl-ev") || ev.target.closest(".itl-now"))) return;   // tečka události / TEĎ
-    const t = pmAxisTime(ev); if (t == null) return;
-    ev.preventDefault(); drag = true; pm.at = { t, data: pm.at && pm.at.data }; pmTimeline(pmOpt());
-  });
-  ax.addEventListener("mousemove", (ev) => { if (!drag) return; const t = pmAxisTime(ev); if (t != null) { pm.at = { t, data: pm.at && pm.at.data }; pmTimeline(pmOpt()); } });
-  const done = () => { if (!drag) return; drag = false; if (pm.at) pmAtSet(pm.at.t); };
-  ax.addEventListener("mouseup", done); ax.addEventListener("mouseleave", done);
+  } else if (pm.tlFor !== siteId() + "|" + pm.dev) { pm.tlFor = siteId() + "|" + pm.dev; pm.ax.reload(); }
 }
 // překreslí porty, ale nechá otevřený výpis událostí z osy
 function renderPortMapKeepPop() {
@@ -8153,11 +8070,140 @@ function setInfraList(show) {
 }
 try { if (localStorage.getItem("mtc.infraList") === "0") setInfraList(false); } catch (_e) { /* jen pohodlí */ }
 
+// --- jednotná časová osa (mapa, porty, rozbor klienta) -------------------------------------------------------
+// Jedno měřítko všude (TAX_PXH px na hodinu), žádné volby období: nahoře je teď, dolů minulost. Osu jde chytit
+// a táhnout, točit kolečkem nebo kliknout do ní – čas pod čarou nahoře je „kde v čase jsem“; klik na čas ji vrátí
+// na teď. Události se dočítají po dnech, jak se osa posouvá dál do minulosti (o.load), nebo je dodá volající
+// (setEvents). Změnu času hlásí o.onTime(ms | null) po krátké pauze v pohybu.
+const TAX_PXH = 24, TAX_TOP = 24, TAX_GROUP = 14;
+function timeAxis(host, o) {
+  const id = (k) => (o.prefix ? o.prefix + "-" + k : "");
+  const st = { now: Date.now(), off: 0, chunks: new Map(), totals: new Map(), stat: null, timer: null, dragged: false, t: null };
+  const maxOff = (o.maxHours || 720) * TAX_PXH;
+  host.textContent = "";
+  const head = el("div", null, "itl-head"), sum = el("span", "", "muted"); sum.id = id("sum"); head.appendChild(sum);
+  const ax = el("div", null, "itl-axis tax-axis"); ax.id = id("axis");
+  ax.title = o.title || __("Tažením, kolečkem nebo klikem se posuneš v čase; klik na čas nahoře = zpět na teď");
+  const clip = el("div", null, "itl-clip"), move = el("div", null, "itl-move"); move.id = id("move"); clip.appendChild(move);
+  const now = el("button", __("TEĎ"), "itl-now"); now.type = "button"; now.id = id("now");
+  ax.append(el("div", null, "itl-bar"), clip, now);
+  const pop = el("div", null, "itl-pop"); pop.id = id("pop"); pop.hidden = true;
+  host.append(head, ax, pop);
+  const y = (t) => TAX_TOP + (st.now - t) / 3600000 * TAX_PXH;
+  const view = () => Math.max(200, ax.clientHeight || 600);
+  const fmt = (t, full) => new Date(t).toLocaleString(LOCALE, full ? { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+  const evs = () => st.stat || [].concat(...st.chunks.values());
+  function draw() {
+    move.textContent = ""; pop.hidden = true;
+    // dílky po 3 hodinách místního času, o půlnoci den
+    const d = new Date(st.now); d.setMinutes(0, 0, 0); d.setHours(d.getHours() - d.getHours() % 3);
+    const limit = st.now - maxOff / TAX_PXH * 3600000;
+    for (let guard = 0; d.getTime() > limit && guard < 400; guard++) {
+      const t = d.getTime(), mid = d.getHours() === 0;
+      if (st.now - t > 20 * 60000) {
+        const lab = el("div", mid ? new Date(t).toLocaleDateString(LOCALE, { weekday: "short", day: "numeric", month: "numeric" }) : fmt(t), "itl-tick" + (mid ? " day" : ""));
+        lab.style.top = y(t) + "px"; move.appendChild(lab);
+      }
+      d.setHours(d.getHours() - 3);
+    }
+    const rank = { critical: 3, warning: 2, ok: 1, info: 0 }, groups = new Map();
+    for (const e of evs()) { const k = Math.round(y(new Date(e.at).getTime()) / TAX_GROUP); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+    const hm = (e) => new Date(e.at).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+    for (const [k, list] of groups) {
+      const sev = list.reduce((a, e) => (rank[o.sev(e)] > rank[a] ? o.sev(e) : a), "info");
+      const b = el("button", list.length > 1 ? String(list.length) : "", "itl-ev tl-s-" + sev); b.type = "button";
+      b.style.top = (k * TAX_GROUP - 9) + "px";
+      b.title = list.slice(0, 6).map((e) => `${hm(e)} ${o.text(e)}`).join("\n"); b.setAttribute("aria-label", b.title);
+      b.addEventListener("click", (ev) => {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        if (st.dragged) return;                     // konec tažení není klik na událost
+        pop.textContent = ""; pop.hidden = false;
+        pop.style.top = Math.max(30, Math.min(view() - 120, k * TAX_GROUP - st.off + 30)) + "px";
+        for (const e of list.slice(0, 8)) { const row = el("div", null, "itl-row tl-s-" + o.sev(e)); row.append(el("time", hm(e)), el("span", o.text(e))); pop.appendChild(row); }
+        if (list.length > 8) pop.appendChild(el("div", __`a dalších ${list.length - 8}`, "muted"));
+        const go = el("button", __("Posunout osu sem"), "ux-link"); go.type = "button";
+        go.addEventListener("click", () => scrub(y(new Date(list[0].at).getTime()) - TAX_TOP, true));
+        pop.appendChild(go);
+        if (o.onEvent) o.onEvent(list, pop);
+      });
+      move.appendChild(b);
+    }
+    const total = st.stat ? st.stat.length : [...st.totals.values()].reduce((a, n) => a + n, 0);
+    sum.textContent = total ? __`${total} událostí` : __("bez událostí");
+  }
+  function place() {
+    move.style.transform = `translateY(${-Math.round(st.off)}px)`;
+    const t = st.off < 1 ? null : st.now - st.off / TAX_PXH * 3600000;
+    now.textContent = t ? fmt(t, st.off > 20 * TAX_PXH) + "  ✕" : __("TEĎ");
+    now.className = "itl-now" + (t ? " past" : "");
+    now.title = t ? __("Zpět na současný stav") : "";
+  }
+  function ensure() {
+    if (!o.load) return;
+    const need = Math.min(maxOff, st.off + view()) / TAX_PXH;
+    for (let k = 0; k * 24 < need; k++) {
+      if (st.chunks.has(k)) continue;
+      st.chunks.set(k, []);
+      const mine = st.chunks;
+      o.load(k * 24).then((d) => {
+        if (st.chunks !== mine) return;
+        st.chunks.set(k, d.events || []); st.totals.set(k, d.total || (d.events || []).length); draw();
+      }).catch(() => { /* osa zůstane bez událostí */ });
+    }
+  }
+  function fire() {
+    const t = st.off < 1 ? null : Math.round((st.now - st.off / TAX_PXH * 3600000) / 60000) * 60000;
+    if (t === st.t) return;
+    st.t = t; if (o.onTime) o.onTime(t);
+  }
+  function scrub(off, now_) {
+    st.off = Math.max(0, Math.min(maxOff, off)); pop.hidden = true;
+    place(); ensure();
+    clearTimeout(st.timer);
+    if (now_) fire(); else st.timer = setTimeout(fire, 180);
+  }
+  function live() { clearTimeout(st.timer); st.off = 0; st.now = Date.now(); place(); draw(); st.t = undefined; fire(); }
+  now.addEventListener("click", (e) => { if (e && e.stopPropagation) e.stopPropagation(); if (st.off) live(); });
+  let y0 = null, off0 = 0;
+  ax.addEventListener("pointerdown", (e) => {
+    if (e.button || (e.target && e.target.closest && e.target.closest(".itl-ev, .itl-now"))) return;
+    y0 = e.clientY; off0 = st.off; st.dragged = false;
+  });
+  ax.addEventListener("pointermove", (e) => {
+    if (y0 == null) return;
+    const dy = e.clientY - y0;
+    if (!st.dragged && Math.abs(dy) < 4) return;
+    if (!st.dragged) { st.dragged = true; ax.classList.add("grabbing"); try { ax.setPointerCapture(e.pointerId); } catch (_e) { /* jen pohodlí */ } }
+    scrub(off0 - dy);                               // tah nahoru = do minulosti (obsah osy jede pod čarou nahoru)
+  });
+  const end = (e) => {
+    if (y0 == null) return;
+    // klik bez tažení: čas pod kurzorem se posune pod čáru
+    if (!st.dragged && e && e.type === "pointerup" && typeof ax.getBoundingClientRect === "function") {
+      const r = ax.getBoundingClientRect(); scrub(st.off + (e.clientY - r.top - TAX_TOP), true);
+    }
+    y0 = null; ax.classList.remove("grabbing"); setTimeout(() => { st.dragged = false; }, 0);
+  };
+  ax.addEventListener("pointerup", end); ax.addEventListener("pointercancel", end);
+  ax.addEventListener("wheel", (e) => { if (e.preventDefault) e.preventDefault(); scrub(st.off + (e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY) / 2); }, { passive: false });
+  place(); draw(); ensure();
+  return {
+    // nové události od volajícího (bez o.load)
+    setEvents(list) { st.stat = list || []; draw(); },
+    // znovu načíst (jiné zařízení, nové události); poloha na ose zůstává
+    reload() { if (!st.off) st.now = Date.now(); st.chunks = new Map(); st.totals = new Map(); draw(); place(); ensure(); },
+    live, time: () => (st.t == null ? null : st.t),
+    // čas pod čarou právě teď (i během pohybu, než se nahlásí)
+    at: () => (st.off < 1 ? null : Math.round((st.now - st.off / TAX_PXH * 3600000) / 60000) * 60000),
+    // posun na čas (ms) bez čekání – pro proklik „co se dělo tehdy“
+    go(t) { scrub((st.now - t) / 3600000 * TAX_PXH, true); },
+  };
+}
+
 // --- časová osa vedle mapy: události lokality na svislé ose (nahoře teď), klik zvýrazní zařízení v mapě ------
 // Osu jde chytit a posunout (nebo kolečkem): modrá čára zůstává, pod ní se posouvá čas. Mapa pak ukazuje tehdejší
 // stav – co bylo offline, jaké alerty byly otevřené, stav měřených spojů. Topologie a klienti zůstávají dnešní.
-const itl = { hours: 24, data: null, at: null, state: null, off: 0, timer: null, dragged: false };
-const ITL_H = 620;                     // výška osy v px
+const itl = { at: null, state: null, ax: null };
 function itlShow(on) {
   $("infra-tl").hidden = !on; $("infra-tl-on").checked = on;
   $("infra-tl").parentNode.classList.toggle("notl", !on);
@@ -8171,9 +8217,23 @@ try { if (localStorage.getItem("mtc.infraTl") === "0") itlShow(false); } catch (
 
 async function loadInfraTimeline() {
   if ($("infra-tl").hidden || !tenantId || !siteId()) return;
-  try { itl.data = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=${itl.hours}&cats=alert,port,change,audit`); }
-  catch (_e) { return; }
-  renderInfraTimeline();
+  if (itl.ax) return itl.ax.reload();
+  itl.ax = timeAxis($("itl-host"), {
+    prefix: "itl", title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – mapa ukáže tehdejší stav"),
+    load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&cats=alert,port,change,audit`),
+    text: (e) => (e.device ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,
+    onTime: (t) => (t ? itlLoadState(t) : itlLive()),
+    onEvent: (evs, pop) => {
+      itlHighlight(evs.map((e) => e.device_id).filter(Boolean));
+      const go = el("button", __("Co se dělo kolem (±5 min)"), "ux-link"); go.type = "button";
+      go.addEventListener("click", () => {
+        tl.device = ""; tl.mac = ""; tl.macName = ""; tl.cats = new Set(TL_CATS.map((c) => c[0]));
+        tl.until = new Date(new Date(evs[0].at).getTime() + 5 * 60000).toISOString(); tl.minutes = 10;
+        openSub("activity", "tl");
+      });
+      pop.appendChild(go);
+    },
+  });
 }
 
 function itlHighlight(ids) {
@@ -8184,87 +8244,14 @@ function itlHighlight(ids) {
   }
 }
 
-function renderInfraTimeline() {
-  const d = itl.data; if (!d) return;
-  segmented($("itl-range"), [[6, __("6 h")], [24, __("24 h")], [168, __("7 d")]], itl.hours, (h) => { itl.hours = h; loadInfraTimeline(); });
-  const ax = $("itl-move"); ax.textContent = ""; $("itl-pop").hidden = true;
-  $("itl-axis").style.height = ITL_H + "px";
-  const t1 = new Date(d.until).getTime(), t0 = new Date(d.since).getTime(), span = t1 - t0;
-  const y = (t) => Math.round((t1 - t) / span * (ITL_H - 30)) + 24;          // nahoře teď, dolů do minulosti
-  if (itl.at && (itl.at < t0 || itl.at >= t1)) itlLive(false);
-  itl.off = itl.at ? (t1 - itl.at) / span * (ITL_H - 30) : 0;
-  itlPlace();
-  // popisky času: 8 dílků
-  for (let i = 1; i <= 8; i++) {
-    const t = t1 - span * i / 8, lab = el("div", null, "itl-tick"); lab.style.top = y(t) + "px";
-    lab.textContent = new Date(t).toLocaleString(LOCALE, itl.hours > 24 ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
-    ax.appendChild(lab);
-  }
-  // události shluknout po 14 px, ať se značky nepřekrývají
-  const groups = new Map();
-  for (const e of d.events) {
-    const k = Math.round(y(new Date(e.at).getTime()) / 14);
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(e);
-  }
-  const rank = { critical: 3, warning: 2, ok: 1, info: 0 };
-  for (const [k, evs] of groups) {
-    const sev = evs.reduce((a, e) => (rank[e.sev] > rank[a] ? e.sev : a), "info");
-    const b = el("button", evs.length > 1 ? String(evs.length) : "", "itl-ev tl-s-" + sev); b.type = "button";
-    b.style.top = (k * 14 - 9) + "px";
-    b.title = evs.slice(0, 6).map((e) => `${new Date(e.at).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })} ${e.device ? e.device + ": " : ""}${tlText(e)}`).join("\n");
-    b.setAttribute("aria-label", b.title);
-    b.addEventListener("click", () => {
-      if (itl.dragged) return;                     // konec tažení není klik na událost
-      itlHighlight(evs.map((e) => e.device_id).filter(Boolean));
-      const pop = $("itl-pop"); pop.textContent = ""; pop.hidden = false; pop.style.top = Math.min(ITL_H - 120, k * 14 + 30) + "px";
-      for (const e of evs.slice(0, 8)) {
-        const row = el("div", null, "itl-row tl-s-" + e.sev);
-        row.append(el("time", new Date(e.at).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })), el("span", (e.device ? e.device + " · " : "") + tlText(e)));
-        pop.appendChild(row);
-      }
-      if (evs.length > 8) pop.appendChild(el("div", __`a dalších ${evs.length - 8}`, "muted"));
-      const go = el("button", __("Co se dělo kolem (±5 min)"), "ux-link"); go.type = "button";
-      go.addEventListener("click", () => {
-        tl.device = ""; tl.mac = ""; tl.macName = ""; tl.cats = new Set(TL_CATS.map((c) => c[0]));
-        tl.until = new Date(new Date(evs[0].at).getTime() + 5 * 60000).toISOString(); tl.minutes = 10;
-        openSub("activity", "tl");
-      });
-      pop.appendChild(go);
-    });
-    ax.appendChild(b);
-  }
-  $("itl-sum").textContent = d.total ? __`${d.total} událostí` : __("bez událostí");
+function itlLive() {
+  if (itl.ax && itl.ax.time() != null) return itl.ax.live();     // osa nahlásí návrat a zavolá itlLive znovu
+  itl.at = null; itl.state = null;
+  if (infraData) renderInfra();
 }
-
-// posun osy: itl.off px do minulosti → čas pod modrou čarou; mapa se překreslí, až se posun na chvíli zastaví
-function itlTime() {
-  const d = itl.data; if (!d || itl.off < 1) return null;
-  const t1 = new Date(d.until).getTime(), span = t1 - new Date(d.since).getTime();
-  return Math.round((t1 - itl.off / (ITL_H - 30) * span) / 60000) * 60000;
-}
-function itlPlace() {
-  $("itl-move").style.transform = `translateY(${-Math.round(itl.off)}px)`;
-  const t = itlTime(), now = $("itl-now");
-  now.textContent = t ? new Date(t).toLocaleString(LOCALE, itl.hours > 24 ? { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" }) + "  ✕" : __("TEĎ");
-  now.className = "itl-now" + (t ? " past" : "");
-  now.title = t ? __("Zpět na současný stav") : "";
-}
-function itlLive(redraw = true) {
-  itl.at = null; itl.state = null; itl.off = 0; clearTimeout(itl.timer);
-  itlPlace();
-  if (redraw && infraData) renderInfra();
-}
-function itlScrub(off) {
-  if (!itl.data) return;
-  itl.off = Math.max(0, Math.min(ITL_H - 30, off));
-  $("itl-pop").hidden = true;
-  itlPlace();
-  clearTimeout(itl.timer);
-  itl.timer = setTimeout(itlLoadState, 180);
-}
-async function itlLoadState() {
-  const t = itlTime();
+// mapa v čase t (ms): stav zařízení, alerty a měřené spoje z té doby; bez t = čas pod čarou osy
+async function itlLoadState(t) {
+  t = t || (itl.ax && itl.ax.at());
   if (!t) return itlLive();
   itl.at = t;
   let s;
@@ -8289,26 +8276,6 @@ function itlApply() {
   if (s && s.infra) for (const n of s.infra.nodes) if (s.offline.includes(n.id)) n.state = "offline";
   return s;
 }
-$("itl-now").addEventListener("click", () => { if (itl.at || itl.off) itlLive(); });
-{
-  const ax = $("itl-axis");
-  let y0 = null, off0 = 0;
-  ax.addEventListener("pointerdown", (e) => {
-    if (e.button || (e.target && e.target.id === "itl-now")) return;
-    y0 = e.clientY; off0 = itl.off; itl.dragged = false;
-  });
-  ax.addEventListener("pointermove", (e) => {
-    if (y0 == null) return;
-    const dy = e.clientY - y0;
-    if (!itl.dragged && Math.abs(dy) < 4) return;
-    if (!itl.dragged) { itl.dragged = true; ax.classList.add("grabbing"); try { ax.setPointerCapture(e.pointerId); } catch (_e) { /* jen pohodlí */ } }
-    itlScrub(off0 - dy);                           // tah nahoru = do minulosti (obsah osy jede pod čarou nahoru)
-  });
-  const end = () => { if (y0 == null) return; y0 = null; ax.classList.remove("grabbing"); setTimeout(() => { itl.dragged = false; }, 0); };
-  ax.addEventListener("pointerup", end); ax.addEventListener("pointercancel", end);
-  ax.addEventListener("wheel", (e) => { if (e.preventDefault) e.preventDefault(); itlScrub(itl.off + e.deltaY / 4); }, { passive: false });
-}
-
 let infraWl = {};
 // bezdrátové spoje lokality podle dvojice zařízení – pro mapu i topologii
 async function loadWlMap() {

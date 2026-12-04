@@ -52,7 +52,10 @@ const document = {
 
 function route(method, url, body) {
   requests.push(method + " " + url);
-  const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at");   // čas v dotazu se mění
+  const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at")   // čas v dotazu se mění
+    .replace(/\/infra-at\?at=.*$/, "/infra-at");
+  // posuvná časová osa dočítá starší dny (back=24, 48…): v zachycených datech jsou události jen v prvním dni
+  if (method === "GET" && /\/timeline\?.*[?&]back=\d+/.test(p)) return { ok: true, status: 200, json: async () => ({ events: [], total: 0 }) };
   if (method !== "GET" && api.responses[method + " " + p]) return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(api.responses[method + " " + p])) };
   if (method !== "GET" && !(/\/ext\/probe$/.test(p) && api.responses[p])) return { ok: true, status: 200, json: async () => ({ ok: true, detail: "ok", command_id: 1 }) };
   const r = api.responses[p];
@@ -73,7 +76,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
 
 (async () => {
   try {
-    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic };", ctx);
+    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { cv, itl, pm, cvCursor, openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic };", ctx);
     await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
@@ -280,7 +283,10 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       // posun osy do minulosti: čas místo „TEĎ“, mapa dostane tehdejší stav a pruh s návratem
       await byId["itl-axis"].fire("wheel", { deltaY: 400 });
       await ctx.itlLoadState(); await tlTick();      // časovač v testu neběží – načtení stavu se zavolá přímo
-      if (byId["itl-now"].textContent.includes("TEĎ") || !requests.some((r) => r.includes("/infra-at?at=2026-11-21T07%3A56%3A00.000Z"))) errors.push("mapa: posun osy " + byId["itl-now"].textContent + " " + requests.filter((r) => r.includes("infra-at")).join(","));
+      // jedno měřítko všude: kolečko 400 = 200 px = 8 h 20 min do minulosti
+      const atReq = requests.filter((r) => r.includes("/infra-at?at=")).pop() || "";
+      const atMs = atReq ? new Date(decodeURIComponent(atReq.split("at=")[1])).getTime() : 0;
+      if (byId["itl-now"].textContent.includes("TEĎ") || Math.abs(Date.now() - atMs - 500 * 60000) > 2 * 60000) errors.push("mapa: posun osy " + byId["itl-now"].textContent + " " + atReq);
       if (!byId["infra-warn"].textContent.includes("Stav k") || !byId["infra-warn"].textContent.includes("1 zařízení offline")) errors.push("mapa: stav v minulosti " + byId["infra-warn"].textContent);
       {
         // cestování v čase: mapa kreslí tehdejší snímek (ap-hala tam ještě nebyl), po návratu zase živý stav
@@ -1192,18 +1198,18 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (!main().includes("Přechod z ap-hala wifi1 (2,4 GHz) na ap-kancelar wifi2 (5 GHz)") || !main().includes("rychlý přechod (802.11r)") || !main().includes("Odpojeno od ap-hala wifi1") || !main().includes("connection lost")) errors.push("rozbor: záznam " + main().slice(-400));
         const charts = all(byId["cv-main"], (n) => n.tagName === "SVG" && (n.attrs.class || "") === "cv-chart");
         if (charts.length !== 3 || !all(charts[0], (n) => n.tagName === "CIRCLE").length) errors.push("rozbor: grafy a značky " + charts.length);
-        if (!all(byId["cv-tl"], (n) => n.tagName === "CIRCLE").length || !byId["cv-tl"].textContent.includes("TEĎ")) errors.push("rozbor: časová osa");
-        // tažení po časové ose: kurzor v ose i ve všech grafech; klik na TEĎ ho zruší
+        if (!all(byId["cv-tl"], (n) => n.tagName === "BUTTON" && /^itl-ev/.test(n.className)).length || byId["cv-ax-now"].textContent !== "TEĎ" || byId["cv-tl"].textContent.includes("7 dní")) errors.push("rozbor: časová osa");
+        // jednotná osa: posun v čase → čas nahoře místo TEĎ; kurzor v grafech; klik na čas = zpět na teď
         {
-          const tsvg = all(byId["cv-tl"], (n) => n.tagName === "SVG")[0];
-          await tsvg.fire("pointerdown", { svgY: 200, pointerId: 1 });
+          const cvs = ctx.__t.cv;
+          cvs.ax.go(Date.now() - 3 * 3600e3); await tlTick();
+          if (!cvs.at || byId["cv-ax-now"].textContent === "TEĎ" || !/\d:\d\d/.test(byId["cv-ax-now"].textContent)) errors.push("rozbor: posun osy " + byId["cv-ax-now"].textContent);
+          const d0 = cvs.data.journey, mid = (new Date(d0.from).getTime() + new Date(d0.until).getTime()) / 2;
+          ctx.__t.cvCursor(mid);
           const curs = all(byId["cv-main"], (n) => n.tagName === "LINE" && (n.attrs.class || "") === "cur" && n.attrs.display === "inline");
-          const tcur = all(tsvg, (n) => n.tagName === "TEXT" && (n.attrs.class || "") === "curt")[0];
-          if (curs.length !== 3 || !tcur || tcur.attrs.display !== "inline" || !/\d:\d\d/.test(tcur.textContent)) errors.push("rozbor: kurzor z časové osy " + curs.length);
-          await tsvg.fire("pointerup", {});
-          const nowt = all(tsvg, (n) => n.tagName === "TEXT" && n.textContent === "TEĎ")[0];
-          await nowt.fire("pointerdown", { stopPropagation() {} });
-          if (all(byId["cv-main"], (n) => n.tagName === "LINE" && (n.attrs.class || "") === "cur" && n.attrs.display === "inline").length) errors.push("rozbor: TEĎ kurzor nezrušilo");
+          if (curs.length !== 3) errors.push("rozbor: kurzor v grafech " + curs.length);
+          await byId["cv-ax-now"].fire("click", { stopPropagation() {} }); await tlTick();
+          if (cvs.at || byId["cv-ax-now"].textContent !== "TEĎ" || all(byId["cv-main"], (n) => n.tagName === "LINE" && (n.attrs.class || "") === "cur" && n.attrs.display === "inline").length) errors.push("rozbor: návrat na teď");
           // ouška: skrytí filtrů a seznamu
           await byId["cv-tog-side"].fire("click"); await byId["cv-tog-list"].fire("click");
           if (!/noside/.test(byId["clv-wrap"].className) || !/nolist/.test(byId["clv-wrap"].className) || byId["cv-tog-side"].textContent !== "›") errors.push("rozbor: ouška " + byId["clv-wrap"].className);

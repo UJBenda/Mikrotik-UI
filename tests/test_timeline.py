@@ -78,6 +78,9 @@ def test_timeline_api():
         assert [(e["cat"], e["kind"]) for e in r["events"]] == [("alert", "opened"), ("client", "disconnected"),
                                                                  ("port", "link"), ("change", "applied")], r["events"]
         assert r["minutes"] == 10
+        # posuvná osa: úsek o `back` hodin zpět – druhý den má jen starší události, ne ty z poslední hodiny
+        day1, day2 = c.get(url + "?hours=24").json(), c.get(url + "?hours=24&back=24").json()
+        assert day1["total"] > day2["total"] and dt.datetime.fromisoformat(day2["until"]) < ago(23 * 60)
         assert c.get(url + "?until=vcera").status_code == 400 and c.get(url + "?mac=xx").status_code == 400
         assert c.get(f"/api/admin/tenants/{tid}/sites/{tid}/timeline").status_code == 404
     finally:

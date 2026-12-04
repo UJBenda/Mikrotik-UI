@@ -2414,6 +2414,11 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
   (pohledy, tabulka, graf, editor) je skrytá – editor portu je společný se sekcí Porty; zbytek se odstraní,
   až se nový panel osvědčí. Proužek portů v panelu má stejné rozložení jako schéma v sekci Porty (`pmGrid`:
   sudé nahoře, liché dole, SFP zvlášť); dlaždice se zvětšují podle šířky (container query, `--pm-cols`).
+- **Jednotná časová osa (`timeAxis`):** mapa, Porty i Rozbor připojení mají stejnou svislou osu se stejným
+  měřítkem (24 px na hodinu) a bez voleb období. Nahoře je teď; tažením, kolečkem nebo klikem se posouvá do
+  minulosti (mapa a porty až 30 dní, rozbor klienta 7 dní) a čas pod čarou ukazuje tehdejší stav. Události se
+  dočítají po dnech (`/timeline?hours=24&back=N`), klik na čas nahoře vrací na teď. Grafy v rozboru se podle
+  polohy osy samy rozšíří z 24 h na 48 h a 7 dní.
 - **Klienti → Rozbor připojení:** filtry a seznam klientů jdou skrýt ouškem na pravé hraně sloupce (pamatuje se
   v prohlížeči). Tažení nahoru/dolů po časové ose posouvá kurzor času (`cvCursor`): svislá čára s časem a hodnotami
   ve všech grafech rozboru, zvýrazněná nejbližší událost v záznamu; klik na TEĎ kurzor zruší. Ouška pro skrytí

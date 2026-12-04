@@ -1838,7 +1838,6 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
 .cv-row:hover { background: var(--bg); } .cv-row.active { background: var(--accent-weak); }
 .cv-row span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .cv-row .cav { flex: none; }
 .cv-tl { padding: 10px 6px; display: flex; flex-direction: column; gap: 6px; align-items: center; }
-.cv-tl .seg button { padding: 0 7px; font-size: 11px; white-space: nowrap; }
 .cv-tlsvg { width: 110px; height: 520px; flex: none; }
 .cv-tlsvg .bar { fill: var(--accent-weak); } .cv-tlsvg .lab { font-size: 9px; fill: var(--muted); text-anchor: end; }
 .cv-tlsvg .tick { stroke: var(--line); } .cv-tlsvg .ev { fill: var(--accent); stroke: var(--card); stroke-width: 2; } .cv-tlsvg .ev.bad { fill: var(--bad); }
@@ -2375,3 +2374,13 @@ tr.fw-mark td { background: var(--accent-weak); }
 .cl-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .cl-chips .chip { padding: 1px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--accent); font-size: 12px; cursor: pointer; }
 .cl-chips .chip:hover { background: var(--accent-weak); }
+
+/* jednotná časová osa (timeAxis): mapa, porty, rozbor klienta – stejné měřítko, bez voleb období */
+.tax { display: flex; flex-direction: column; min-width: 0; }
+.tax .itl-axis { height: 620px; overflow: hidden; }
+.pm-tl .tax .itl-axis { height: calc(100vh - 120px); min-height: 360px; }
+.pm-tl .tax .itl-head { padding-right: 30px; }
+.pm-tl > .pm-tl-btn { position: absolute; right: 4px; top: 4px; z-index: 5; }
+.cv-tl { align-items: stretch; padding: 10px 0; }
+.cv-tl .itl-axis { height: 560px; }
+.itl-tick.day { color: var(--text); font-weight: 700; }
