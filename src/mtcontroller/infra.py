@@ -526,13 +526,52 @@ def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
 ROLE_ORDER = {"gateway": 0, "switch": 1, "ptp": 2, "ap": 3, "unknown": 4}
 
 
-def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None) -> int:
+def cable_pairs(devs: list[dict], invs: dict[str, dict]) -> set[tuple[str, str]]:
+    """Porty spojené přímo kabelem: dvě spravovaná zařízení se navzájem vidí v discovery (LLDP/MNDP) na fyzickém
+    portu a na žádném z těch dvou portů není vidět nikdo jiný. Hloupý switch mezi nimi by přenesl discovery
+    i dalších zařízení (MNDP je broadcast), proto vzájemný a jediný soused = kabel, ne nespravovaný switch.
+    Vrací {(zařízení, port)} pro obě strany."""
+    owner: dict[str, str] = {}
+    by_name: dict[str, str] = {}
+    for d in devs:
+        did = str(d["id"])
+        for n in (d.get("identity"), d.get("serial")):
+            if n:
+                by_name.setdefault(str(n), did)
+        for i in _rows(invs.get(did, {}), "interfaces"):
+            if i.get("mac-address"):
+                owner.setdefault(str(i["mac-address"]).upper(), did)
+    seen: dict[tuple[str, str], set[str]] = {}
+    for d in devs:
+        did = str(d["id"])
+        for n in _rows(invs.get(did, {}), "neighbors"):
+            peer = owner.get(str(n.get("mac-address") or "").upper()) or by_name.get(str(n.get("identity") or "")) or \
+                "?" + str(n.get("mac-address") or n.get("identity") or "")
+            for part in re.split(r"[,/]", str(n.get("interface") or "")):
+                if PHYS_RE.match(part):
+                    seen.setdefault((did, part), set()).add(peer)
+    out: set[tuple[str, str]] = set()
+    for (a, pa), peers in seen.items():
+        if len(peers) != 1:
+            continue
+        b = next(iter(peers))
+        if b == a or b.startswith("?"):
+            continue
+        back = [pb for (x, pb), ps in seen.items() if x == b and ps == {a}]
+        if len(back) == 1:
+            out |= {(a, pa), (b, back[0])}
+    return out
+
+
+def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None, cables: set[tuple[str, str]] | None = None) -> int:
     """Nespravovaný switch mezi zařízeními: když na portu, kterým rodič vede ke spravovanému potomkovi, visí
     zároveň drátoví klienti, musí mezi nimi být něco, co větví (hloupý switch, cizí bezdrátový spoj…).
     Do stromu se vloží uzel „hub“ s příznakem `guess`; potomci i klienti z toho portu se přesunou pod něj.
     Volá se až po doplnění klientů k uzlům. Vrací počet vložených uzlů.
     `wireless` = (zařízení, rozhraní) bezdrátových spojů mezi spravovanými zařízeními – ve vzduchu switch není,
-    tam se uzel nevkládá (ani u AP s více spravovanými stanicemi)."""
+    tam se uzel nevkládá (ani u AP s více spravovanými stanicemi).
+    `cables` = porty prokazatelně spojené kabelem (`cable_pairs`): mezi jediným potomkem a rodičem na takovém portu
+    switch není – klienti, kteří tam „visí“, jsou jen za potomkem, jehož MAC tabulka je zrovna nemá."""
     nodes = out.get("nodes") or []
     by_id = {n["id"]: n for n in nodes}
     groups: dict[tuple[str, str], list[dict]] = {}
@@ -543,6 +582,8 @@ def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None) ->
     added = 0
     for (a, p), kids in groups.items():
         if wireless and (a, p) in wireless:
+            continue
+        if cables and (a, p) in cables and len(kids) == 1:
             continue
         parent = by_id[a]
         wired = [c for c in parent.get("clients") or [] if c.get("port") == p and not c.get("ssid")]
@@ -823,7 +864,7 @@ def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
         by_dev.setdefault(c["device_id"], []).append(c)
     for n in out["nodes"]:
         n["clients"] = by_dev.get(n["id"], [])
-    insert_unmanaged(out, wl)
+    insert_unmanaged(out, wl, cable_pairs(devs, invs))
     from . import extdev
 
     place_ext(out, extdev.placements(tx, sid))

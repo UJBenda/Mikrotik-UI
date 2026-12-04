@@ -92,7 +92,7 @@ def site_hints(tx: Any, site_id: Any) -> dict:
                           FROM device WHERE site_id = %(s)s AND state IN ('adopted', 'offline', 'provisioning')""",
                        {"s": str(site_id)})
     if not devs:
-        return {"up": {}, "direct": {}, "hub": set()}
+        return {"up": {}, "direct": {}, "hub": set(), "cable": set()}
     invs = {str(d["id"]): inventory.load(tx, d["id"], infra.SECTIONS) for d in devs}
     tree = infra.site_infra(devs, invs, infra.load_state(tx, site_id))
     nodes = {n["id"]: n for n in tree["nodes"]}
@@ -109,7 +109,7 @@ def site_hints(tx: Any, site_id: Any) -> dict:
             up[str(n["id"])] = str(n["uplink_port"])
         if par and par.get("kind") != "hub" and n.get("parent_port"):
             direct[(str(par["id"]), str(n["parent_port"]))] = str(n["id"])
-    return {"up": up, "direct": direct, "hub": hub}
+    return {"up": up, "direct": direct, "hub": hub, "cable": infra.cable_pairs(devs, invs)}
 
 
 def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = None) -> list[dict]:
@@ -118,6 +118,7 @@ def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = N
     hint_up: dict[str, str] = hints.get("up") or {}
     direct: dict = hints.get("direct") or {}
     hubs: set = hints.get("hub") or set()
+    cables: set = hints.get("cable") or set()
     infra_macs: set[str] = set()
     owner: dict[str, str] = {}
     for d in devices:
@@ -230,7 +231,11 @@ def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = N
             # nejhlouběji = port, za kterým je nejméně spravovaných zařízení (a nejméně MAC)
             pick = min(shared, key=lambda p: (len(infra_seen.get((p[0], p[1]), ())), port_count[(p[0], p[1])]))
             child = direct.get((pick[0], pick[1]))
-            if child and (pick[0], pick[1]) not in hubs and not any(p[0] == child and p[3] == "up" for p in places):
+            if child and (pick[0], pick[1]) in cables:
+                # port je prokazatelně kabel k jedinému sousedovi (vzájemné LLDP/MNDP): switch tam není, klient je
+                # někde za dítětem, i když ho jeho tabulka zrovna ukazuje na portu nahoru nebo vůbec
+                c["uncertain"] = True
+            elif child and (pick[0], pick[1]) not in hubs and not any(p[0] == child and p[3] == "up" for p in places):
                 # mapa ví, že za portem je spravované zařízení připojené přímo, a to klienta vůbec nevidí: klient je
                 # někde za ním, jen ho jeho tabulka zrovna neukázala – to není nespravovaný switch. Kdyby ho dítě
                 # vidělo na svém portu nahoru, je klient mezi nimi (opravdový switch) a nález platí.

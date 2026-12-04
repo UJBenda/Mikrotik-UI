@@ -207,3 +207,38 @@ def test_map_hints_stop_false_unmanaged_switches():
     # mapa ví o nespravovaném switchi mezi CORE a LHG → nález zůstane
     hints["hub"] = {("core", "ether17")}
     assert ("core", "ether17") in unmanaged.detect(correlate(devs, invs, hints))
+
+
+def test_cable_pair_is_not_an_unmanaged_switch():
+    """GW ether4 ↔ CORE01 ether21: navzájem jediný soused v LLDP → kabel; klienti, kteří na GW ether4 „visí“
+    (MAC tabulka CORE01 je zrovna nemá), nejsou důvod kreslit mezi ně nespravovaný switch."""
+    from mtcontroller import infra
+    devs = [{"id": "gw", "identity": "GW"}, {"id": "core", "identity": "CORE01"}, {"id": "sw", "identity": "SW"}]
+    invs = {
+        "gw": {"interfaces": [{"name": "ether4", "mac-address": "D4:01:C3:E1:3B:4B"}],
+               "neighbors": [{"interface": "ether4", "mac-address": "38:32:7A:A0:6F:41", "identity": "CORE01"},
+                             {"interface": "vlan93-bridge", "mac-address": "38:32:7A:A0:6F:B9", "identity": "CORE02"}]},
+        "core": {"interfaces": [{"name": "ether21", "mac-address": "38:32:7A:A0:6F:41"}],
+                 "neighbors": [{"interface": "ether21,bridge", "mac-address": "D4:01:C3:E1:3B:4B", "identity": "GW"},
+                               {"interface": "ether18", "mac-address": "F4:1E:57:D1:79:D3", "identity": "SW"},
+                               {"interface": "ether18", "mac-address": "AA:00:00:00:00:01", "identity": "cizi-ap"}]},
+        "sw": {"interfaces": [{"name": "ether16", "mac-address": "F4:1E:57:D1:79:D3"}],
+               "neighbors": [{"interface": "ether16", "mac-address": "38:32:7A:A0:6F:44", "identity": "CORE01"}]},
+    }
+    # core ether18 vidí i cizí AP → tam kabel prokázaný není (může tam být switch)
+    assert infra.cable_pairs(devs, invs) == {("gw", "ether4"), ("core", "ether21")}
+    pc = lambda mac: {"mac": mac, "port": "ether4", "ssid": None}  # noqa: E731
+    out = {"nodes": [
+        {"id": "gw", "parent": None, "level": 0, "parent_port": None, "clients": [pc("50:00:00:00:00:01"), pc("50:00:00:00:00:02")]},
+        {"id": "core", "parent": "gw", "level": 1, "parent_port": "ether4", "clients": []}]}
+    assert infra.insert_unmanaged(out, None, infra.cable_pairs(devs, invs)) == 0
+    assert infra.insert_unmanaged(out) == 1                                    # bez důkazu kabelu odhad zůstává
+
+    # korelace: klient vidět jen na GW ether4 (dítě ho nemá) s nápovědou kabelu → nejistý, ne nespravovaný switch
+    hints = {"up": {"core": "ether21"}, "direct": {("gw", "ether4"): "core"}, "hub": set(), "cable": {("gw", "ether4"), ("core", "ether21")}}
+    invs["gw"]["bridge_hosts"] = [{"mac-address": "50:00:00:00:00:0%d" % i, "on-interface": "ether4", "vid": "90"} for i in (1, 2, 3)]
+    invs["core"]["bridge_hosts"] = [{"mac-address": "50:00:00:00:00:01", "on-interface": "ether21", "vid": "90"}]
+    cl = {c["mac"]: c for c in correlate(devs, invs, hints)}
+    assert all(cl["50:00:00:00:00:0%d" % i].get("uncertain") and not cl["50:00:00:00:00:0%d" % i].get("shared") for i in (1, 2, 3))
+    hints["cable"] = set()
+    assert correlate(devs, invs, hints)[0].get("shared")                       # bez důkazu: klient mezi nimi = switch

@@ -1553,6 +1553,10 @@ podle sousedů, takže port AP vyšel jako koncový a drátoví klienti „spadl
 - `infra.insert_unmanaged`: kde rodič vede jedním portem ke spravovanému potomkovi a zároveň na něm visí
   drátoví klienti (nebo víc potomků), vloží do mapy uzel `hub` s `guess: true` („nespravovaný switch (odhad)“)
   a potomky i klienty přesune pod něj.
+- Výjimka – prokázaný kabel (`infra.cable_pairs`): dvě spravovaná zařízení se navzájem vidí v LLDP/MNDP na
+  fyzickém portu a nikdo jiný na těch portech vidět není. Hloupý switch by přenesl discovery i dalších zařízení,
+  takže tam uzel nevzniká a `correlate` (nápověda `cable` ze `site_hints`) bere klienty „visící“ na takovém portu
+  jako nejisté – jsou za potomkem, jen je jeho MAC tabulka zrovna nemá. Seznam nespravovaných switchů je proto nehlásí.
 - Nejde zjistit, na kterém portu nespravovaného switche co je, ani kolik jich je za sebou.
 
 ## Hlídání nespravovaných switchů a cizích úseků
