@@ -2450,6 +2450,25 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
   vlastnost leasu na DHCP serveru (`leases.plan`, commit-confirm, audit jako u editoru leasu); listy na leasu
   RouterOS umí jen u statického leasu, proto bez „Fix“ nejdou.
 
+### Česání duplicit (makety 34–36)
+
+Pravidlo: každé nastavení má jedno místo; jinde smí být jen odkaz. Cílové menu
+Sledovat / Řešit / Chránit / Nastavit.
+
+- **Panel zařízení** má tři záložky jako UniFi: *Přehled* (stav, rychlé akce a
+  „chce pozornost“ – nálezy zabezpečení a chyby z logu za 24 h s odkazem),
+  *Statistiky a historie* (provoz uplinku 24 h, poslední chyby z logu, zálohy a
+  plány, historie změn), *Nastavení* (obecné, skupiny, správa zařízení, funkce,
+  akce). Převzetí do řízení a výjimky jsou v samostatném okně „Řízení zařízení“
+  – průvodce nepatří do bočního panelu. Akce v Nastavení jsou tytéž co v ⋯,
+  nebezpečné dole červeně.
+- **Nastavení** obsahuje jen věci lokality (sítě, Wi-Fi, internet, zálohy,
+  aktualizace, logy a data, čas a DNS), upozornění a controller. Odešly:
+  zabezpečení → Firewall (záložka Zabezpečení), profily portů → Porty (záložka
+  Profily portů), přidání a příprava zařízení → Zařízení → Přidat zařízení,
+  nálezy z Logů → Zabezpečení. Čtení dat a uchování dat jsou sloučené v
+  „Logy a data“, NTP sledovaných zařízení je karta v „Čas a DNS“.
+
 ## Firewall: úprava pravidel mezi zónami (řízená brána)
 
 Jen na bráně, kterou controller řídí (převzetí v roli Brána); jinde zůstává matice jen ke čtení.

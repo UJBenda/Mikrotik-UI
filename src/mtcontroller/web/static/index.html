@@ -182,7 +182,7 @@
           <button id="devlist-btn" type="button">Seznam</button>
           <button id="ext-btn" type="button" title="Cizí zařízení (Ubiquiti airOS) – jen čtení">Cizí</button>
           <button id="unm-btn" type="button">Nespravované</button>
-          <button id="prep-btn" type="button">Příprava</button>
+          <button id="prep-btn" type="button">Přidat zařízení</button>
         </div>
       </div>
       <button type="button" class="ux-toggle" data-ux="devs-ux" aria-expanded="true" title="Skrýt panel filtrů" aria-label="Skrýt panel filtrů">‹</button>
@@ -212,6 +212,45 @@
           <div id="dev-count" class="ux-count muted"></div>
         </div>
       </div>
+      <div id="devadd-hold" hidden>
+      <div class="card-lite" id="devadd-adopt">
+        <h3>Adopce zařízení</h3>
+        <button id="add-dev2" type="button" class="small">+ Přidat zařízení</button>
+        <span class="muted">příkaz pro terminál MikroTiku; funguje i na prázdném zařízení</span>
+      </div>
+      <details id="deploy-wrap" class="fold sub" open>
+        <summary>Příprava před montáží – výchozí konfigurace podle role, Netinstall, hesla ze štítků</summary>
+        <p class="muted">Nový kus připrav ještě před montáží: nahraj mu výchozí konfiguraci zvolené role. Po zapojení se
+          sám ohlásí controlleru a objeví se v Adopci jako čekající – schvaluješ ručně. Po adopci ho controller řídí
+          bez dalšího resetu (sítě a VLAN ze záměru lokality). Klíč lokality je v souborech i příkazech – nesdílej je.</p>
+        <p class="muted">Příkazy (i adopční) fungují i na <strong>prázdném zařízení</strong> se smazanou konfigurací: vlož je přes
+          Winbox (připojení přes MAC) nebo sériovou konzoli. Když zařízení nemá žádnou IP, nejdřív založí bridge se všemi
+          porty a DHCP klienta, počká na adresu a srovná čas (NTP) – pak teprve stáhne skript. Kabel musí vést do sítě
+          s DHCP serverem a cestou ke controlleru.</p>
+        <table class="deploy"><thead><tr><th>Role</th><th>Netinstall (vlastní výchozí konfigurace)</th><th>Běžící zařízení (smaže konfiguraci)</th></tr></thead>
+        <tbody id="deploy-roles"></tbody></table>
+        <p class="muted">Netinstall: <code>netinstall-cli -r -s mtc-default-ROLE.rsc -a 192.168.88.3 routeros-…npk</code> – konfigurace
+          zůstane jako výchozí i po resetu tlačítkem. Běžící zařízení: příkaz vlož do terminálu (Winbox/SSH); stáhne
+          konfiguraci, resetuje se a naběhne v ní (uživatelé zůstanou).</p>
+        <div class="intent-acts"><button id="deploy-rotate" type="button" class="small secondary">Vyměnit klíč lokality</button>
+          <span class="muted">staré soubory a příkazy pak přestanou fungovat</span></div>
+        <h3>Výchozí hesla ze štítků <span class="muted">(celý tenant)</span></h3>
+        <p class="muted">Evidence admin hesel z výroby podle sériového čísla – i pro kusy, které ještě nejsou adoptované.
+          Uložená jen šifrovaně, každé zobrazení se zapíše do auditu.</p>
+        <form id="fpw-form" class="inline">
+          <input id="fpw-serial" placeholder="sériové číslo" size="14" required>
+          <input id="fpw-pass" placeholder="heslo ze štítku" size="16" required autocomplete="off">
+          <input id="fpw-note" placeholder="poznámka (model, umístění)" size="24">
+          <button type="submit" class="small">Uložit</button>
+        </form>
+        <details class="fold"><summary>Import CSV</summary>
+          <textarea id="fpw-csv" rows="5" cols="60" placeholder="sériové číslo;heslo;poznámka"></textarea><br>
+          <button id="fpw-import" type="button" class="small secondary">Importovat</button> <span id="fpw-import-res" class="muted"></span>
+        </details>
+        <table><thead><tr><th>Sériové číslo</th><th>Poznámka</th><th>Zařízení</th><th>Heslo</th><th></th></tr></thead>
+        <tbody id="fpw-rows"></tbody></table>
+      </details>
+      </div>
       <div id="prep-wrap" class="pane" hidden><aside id="prep-side" class="ux-side pw-steps"></aside><div id="prep-body" class="ux-main pw"></div></div>
       <div id="ext-wrap" class="pane" hidden>
         <div class="ux-side" id="ext-list-side"></div>
@@ -235,6 +274,12 @@
       </div>
 
       <div id="view-ports" class="view" hidden>
+        <div id="pm-tabs" class="seg view-tabs"><button id="pmt-btn" type="button">Porty</button><button id="pmp-btn" type="button">Profily portů</button></div>
+        <div class="card pane" id="pmprof-wrap" hidden>
+      <div id="prof-wrap">
+        <div class="card-lite" id="sp-profiles"></div>
+      </div>
+        </div>
         <div class="card ux" id="pm-ux">
           <div class="site-head">
             <h2 class="sr-only">Porty</h2>
@@ -336,7 +381,6 @@
           <div class="site-head"><h2>Logy a diagnostika</h2>
             <div id="lg-tabs" class="seg">
               <button id="lgl-btn" type="button">Logy</button>
-              <button id="lgs-btn" type="button">Nálezy</button>
               <button id="lgi-btn" type="button">Rozhraní a VLAN</button>
               <button id="lgt-btn" type="button">Nástroje</button>
             </div>
@@ -362,7 +406,6 @@
               </div>
             </div>
           </div>
-          <div id="lgs-wrap" class="pane" hidden></div>
           <div id="lgi-wrap" class="pane" hidden><div id="lgi-body" class="so-body"></div></div>
           <div id="lgt-wrap" class="pane" hidden>
             <form id="lgt-form" class="lgt-form">
@@ -383,9 +426,11 @@
             <div id="fw-tabs" class="seg">
               <button id="fwz-btn" type="button">Pravidla mezi zónami</button>
               <button id="fwc-btn" type="button">Přehled a kontrola</button>
+              <button id="fws-btn" type="button">Zabezpečení</button>
             </div>
           </div>
           <div id="setfw-wrap" class="pane"><div id="setfw-body" class="so-body"></div></div>
+          <div id="setsec-wrap" class="pane" hidden><div id="setsec-body" class="so-body"></div></div>
           <div id="fwc-wrap" class="pane" hidden>
             <div id="fwc-sum" class="fwc-sum"></div>
             <div class="fwc-grid">
@@ -413,41 +458,74 @@
             <h2 class="sr-only">Nastavení</h2>
             <input id="set-search" type="search" placeholder="Hledat v nastavení…" aria-label="Hledat v nastavení">
             <div class="set-h" id="set-h-site">Lokalita</div>
-            <button id="setov-btn" type="button">Přehled</button>
             <button id="net-btn" type="button">Sítě a DHCP</button>
             <button id="wifi-btn" type="button">Wi-Fi</button>
             <button id="inet-btn" type="button">Internet</button>
-            <button id="prof-btn" type="button">Profily portů</button>
-            <div class="set-h" id="set-h-watch">Dohled</div>
-            <button id="setnt-btn" type="button">Upozornění a notifikace</button>
-            <button id="setsec-btn" type="button">Zabezpečení a hlídání provozu</button>
-            <button id="poll-btn" type="button">Čtení dat</button>
-            <button id="data-btn" type="button">Data a soukromí</button>
-            <div class="set-h" id="set-h-maint">Údržba</div>
             <button id="devbk-btn" type="button">Zálohy zařízení</button>
-            <button id="sys-btn" type="button">Aktualizace a nasazení</button>
+            <button id="upd-btn" type="button">Aktualizace</button>
+            <button id="logdata-btn" type="button">Logy a data</button>
+            <button id="settime-btn" type="button">Čas a DNS</button>
+            <div class="set-h" id="set-h-watch">Upozornění</div>
+            <button id="setnt-btn" type="button">Kam posílat a servisní okna</button>
             <div class="set-h" id="set-h-ctl">Controller</div>
             <button id="setusers-btn" type="button">Uživatelé a heslo</button>
             <button id="setsites-btn" type="button">Zákazníci a lokality</button>
             <button id="setcbk-btn" type="button">Zálohy controlleru</button>
             <button id="settls-btn" type="button">Certifikát HTTPS</button>
-            <button id="settime-btn" type="button">Čas a DNS</button>
             <button id="setwb-btn" type="button">Vzdálený přístup</button>
             <button id="setsnmp-btn" type="button">Šablony SNMP</button>
             <button id="setsys-btn" type="button">Stav systému</button>
+            <button id="setov-btn" type="button" hidden>Přehled</button>
           </nav>
           <div class="set-body">
       <div id="setov-wrap" class="pane" hidden><div id="setov-body" class="so-body"></div></div>
       <div id="inet-wrap" class="pane" hidden><div id="inet-body" class="so-body"></div></div>
-      <div id="setsec-wrap" class="pane" hidden><div id="setsec-body" class="so-body"></div></div>
-      <div id="poll-wrap" class="pane" hidden><div id="poll-body" class="so-body"></div></div>
-      <div id="data-wrap" class="pane" hidden><div id="data-body" class="so-body"></div></div>
+      <div id="upd-wrap" class="pane" hidden><div class="card">
+      <div id="upg-wrap" class="sub">
+        <h3>Aktualizace RouterOS a RouterBOOT</h3>
+        <p class="muted">Postupně po jednom zařízení, <b>od konce sítě</b>: nejdřív zařízení nejdál od brány (podle
+          sousedů MNDP/LLDP), gateway poslední – restart nikdy neodřízne cestu k ostatním. Po RouterOS se u zařízení
+          rovnou dotáhne i <b>RouterBOOT</b> (druhý krátký restart). Další zařízení až po návratu předchozího;
+          při chybě se zastaví. Pořadí i výběr můžeš upravit ručně.</p>
+        <table class="upg"><thead><tr><th></th><th>#</th><th>Zařízení</th><th>Role</th><th>Od brány</th><th>Verze</th><th>Pořadí</th></tr></thead>
+        <tbody id="upg-cands"></tbody></table>
+        <label class="check" title="Když první zařízení po aktualizaci vypadne, hlásí jinou verzi nebo se u něj objeví kritický problém, úloha se zastaví">
+          <input type="checkbox" id="upg-canary" checked> první zařízení po aktualizaci 10 min sledovat, teprve pak pokračovat</label>
+        <div class="intent-acts">
+          <button id="upg-start" type="button" class="small">Spustit postupnou aktualizaci</button>
+          <button id="upg-auto" type="button" class="small secondary">Automatické pořadí</button>
+          <span id="upg-mode" class="muted"></span>
+        </div>
+        <div id="upg-sched-row" class="upg-sched">
+          <label>Nebo naplánovat na <input type="datetime-local" id="upg-sched-at"></label>
+          <button id="upg-sched" type="button" class="small secondary">Naplánovat vybraná</button>
+          <span id="upg-sched-info" class="muted"></span>
+        </div>
+        <form id="upg-auto-form" class="upg-autoform">
+          <h4>Automatické aktualizace</h4>
+          <label class="check"><input type="checkbox" id="au-enabled"> aktualizovat lokalitu automaticky v servisním okně</label>
+          <div id="au-opts" class="au-opts">
+            <div id="au-days" class="au-days" role="group" aria-label="Dny"></div>
+            <label>od <input type="time" id="au-from" value="02:00"></label>
+            <label>do <input type="time" id="au-to" value="05:00"></label>
+            <label title="Nová verze se nasadí až po tolika dnech od chvíle, kdy ji zařízení začala nabízet – čerstvá vydání mívají chyby">
+              odklad nové verze
+              <select id="au-delay"><option value="0">hned</option><option value="3">3 dny</option><option value="7" selected>7 dní</option>
+                <option value="14">14 dní</option><option value="30">30 dní</option></select></label>
+          </div>
+          <div class="intent-acts"><button type="submit" class="small">Uložit</button> <span id="au-last" class="muted"></span></div>
+        </form>
+        <h4>Úlohy</h4>
+        <ul id="upg-jobs"></ul>
+      </div>
+      </div></div>
+      <div id="logdata-wrap" class="pane" hidden><div id="poll-body" class="so-body"></div><div id="data-body" class="so-body"></div></div>
       <div id="net-wrap" class="pane">
         <details id="intent-card" class="fold intent" open>
           <summary>Sítě lokality (VLAN) <span id="intent-state" class="muted"></span></summary>
           <p class="muted">Sítě, které na lokalitě chceš mít. Řízená zařízení z nich controller nastaví sám: porty ke switchům
             a AP jsou trunky se všemi sítěmi, ostatní porty jsou přístupové ve výchozí síti. Zařízení převezmeš v jeho
-            panelu (Zařízení → klik na zařízení → Řízení).</p>
+            panelu (Zařízení → klik na zařízení → Nastavení → Řízení zařízení).</p>
           <table class="intent-nets"><thead><tr><th>Jméno</th><th>VLAN</th><th>Účel</th><th>Podsíť</th><th>Brána</th><th>DNS</th><th></th></tr></thead>
           <tbody id="intent-rows"></tbody></table>
           <div class="intent-opts">
@@ -577,9 +655,6 @@
         <tbody id="wifi-caps"></tbody></table>
       </div>
       </div>
-      <div id="prof-wrap" class="pane" hidden>
-        <div class="card-lite" id="sp-profiles"></div>
-      </div>
       <div id="devbk-wrap" class="pane" hidden>
         <div class="card-lite">
           <h3>Pravidla zálohování <span class="muted small">platí pro všechna vybraná zařízení zákazníka</span></h3>
@@ -615,93 +690,6 @@
             <th>Zařízení</th><th>Režim</th><th>Poslední záloha</th><th>Verzí</th><th>Poslední změna</th><th>Stav</th><th></th></tr></thead>
             <tbody id="dbk-list"></tbody></table>
         </div>
-      </div>
-      <div id="sys-wrap" class="pane" hidden>
-      <div class="card-lite">
-        <h3>Adopce zařízení</h3>
-        <button id="add-dev2" type="button" class="small">+ Přidat zařízení</button>
-        <span class="muted">příkaz pro terminál MikroTiku; funguje i na prázdném zařízení</span>
-      </div>
-          <details id="ntp-wrap" class="fold sub">
-          <summary>NTP sledovaných zařízení <span class="muted small">– řízená berou čas z controlleru</span></summary>
-          <form id="ntp-form">
-            <label>Primární NTP (zařízení) <select name="primary_device_id" id="ntp-primary"></select></label>
-            <label>Upstream servery <input name="upstream" placeholder="tik.cesnet.cz, tak.cesnet.cz"></label>
-            <label>Časová zóna <input name="timezone" placeholder="Europe/Prague"></label>
-            <button>Uložit</button>
-            <button type="button" id="ntp-plan" class="secondary">Nasadit na zařízení</button>
-          </form>
-          <div id="ntp-result" class="muted"></div>
-          </details>
-      <div id="upg-wrap" class="sub">
-        <h3>Aktualizace RouterOS a RouterBOOT</h3>
-        <p class="muted">Postupně po jednom zařízení, <b>od konce sítě</b>: nejdřív zařízení nejdál od brány (podle
-          sousedů MNDP/LLDP), gateway poslední – restart nikdy neodřízne cestu k ostatním. Po RouterOS se u zařízení
-          rovnou dotáhne i <b>RouterBOOT</b> (druhý krátký restart). Další zařízení až po návratu předchozího;
-          při chybě se zastaví. Pořadí i výběr můžeš upravit ručně.</p>
-        <table class="upg"><thead><tr><th></th><th>#</th><th>Zařízení</th><th>Role</th><th>Od brány</th><th>Verze</th><th>Pořadí</th></tr></thead>
-        <tbody id="upg-cands"></tbody></table>
-        <label class="check" title="Když první zařízení po aktualizaci vypadne, hlásí jinou verzi nebo se u něj objeví kritický problém, úloha se zastaví">
-          <input type="checkbox" id="upg-canary" checked> první zařízení po aktualizaci 10 min sledovat, teprve pak pokračovat</label>
-        <div class="intent-acts">
-          <button id="upg-start" type="button" class="small">Spustit postupnou aktualizaci</button>
-          <button id="upg-auto" type="button" class="small secondary">Automatické pořadí</button>
-          <span id="upg-mode" class="muted"></span>
-        </div>
-        <div id="upg-sched-row" class="upg-sched">
-          <label>Nebo naplánovat na <input type="datetime-local" id="upg-sched-at"></label>
-          <button id="upg-sched" type="button" class="small secondary">Naplánovat vybraná</button>
-          <span id="upg-sched-info" class="muted"></span>
-        </div>
-        <form id="upg-auto-form" class="upg-autoform">
-          <h4>Automatické aktualizace</h4>
-          <label class="check"><input type="checkbox" id="au-enabled"> aktualizovat lokalitu automaticky v servisním okně</label>
-          <div id="au-opts" class="au-opts">
-            <div id="au-days" class="au-days" role="group" aria-label="Dny"></div>
-            <label>od <input type="time" id="au-from" value="02:00"></label>
-            <label>do <input type="time" id="au-to" value="05:00"></label>
-            <label title="Nová verze se nasadí až po tolika dnech od chvíle, kdy ji zařízení začala nabízet – čerstvá vydání mívají chyby">
-              odklad nové verze
-              <select id="au-delay"><option value="0">hned</option><option value="3">3 dny</option><option value="7" selected>7 dní</option>
-                <option value="14">14 dní</option><option value="30">30 dní</option></select></label>
-          </div>
-          <div class="intent-acts"><button type="submit" class="small">Uložit</button> <span id="au-last" class="muted"></span></div>
-        </form>
-        <h4>Úlohy</h4>
-        <ul id="upg-jobs"></ul>
-      </div>
-      <details id="deploy-wrap" class="fold sub">
-        <summary>Příprava před montáží – výchozí konfigurace podle role, Netinstall, hesla ze štítků</summary>
-        <p class="muted">Nový kus připrav ještě před montáží: nahraj mu výchozí konfiguraci zvolené role. Po zapojení se
-          sám ohlásí controlleru a objeví se v Adopci jako čekající – schvaluješ ručně. Po adopci ho controller řídí
-          bez dalšího resetu (sítě a VLAN ze záměru lokality). Klíč lokality je v souborech i příkazech – nesdílej je.</p>
-        <p class="muted">Příkazy (i adopční) fungují i na <strong>prázdném zařízení</strong> se smazanou konfigurací: vlož je přes
-          Winbox (připojení přes MAC) nebo sériovou konzoli. Když zařízení nemá žádnou IP, nejdřív založí bridge se všemi
-          porty a DHCP klienta, počká na adresu a srovná čas (NTP) – pak teprve stáhne skript. Kabel musí vést do sítě
-          s DHCP serverem a cestou ke controlleru.</p>
-        <table class="deploy"><thead><tr><th>Role</th><th>Netinstall (vlastní výchozí konfigurace)</th><th>Běžící zařízení (smaže konfiguraci)</th></tr></thead>
-        <tbody id="deploy-roles"></tbody></table>
-        <p class="muted">Netinstall: <code>netinstall-cli -r -s mtc-default-ROLE.rsc -a 192.168.88.3 routeros-…npk</code> – konfigurace
-          zůstane jako výchozí i po resetu tlačítkem. Běžící zařízení: příkaz vlož do terminálu (Winbox/SSH); stáhne
-          konfiguraci, resetuje se a naběhne v ní (uživatelé zůstanou).</p>
-        <div class="intent-acts"><button id="deploy-rotate" type="button" class="small secondary">Vyměnit klíč lokality</button>
-          <span class="muted">staré soubory a příkazy pak přestanou fungovat</span></div>
-        <h3>Výchozí hesla ze štítků <span class="muted">(celý tenant)</span></h3>
-        <p class="muted">Evidence admin hesel z výroby podle sériového čísla – i pro kusy, které ještě nejsou adoptované.
-          Uložená jen šifrovaně, každé zobrazení se zapíše do auditu.</p>
-        <form id="fpw-form" class="inline">
-          <input id="fpw-serial" placeholder="sériové číslo" size="14" required>
-          <input id="fpw-pass" placeholder="heslo ze štítku" size="16" required autocomplete="off">
-          <input id="fpw-note" placeholder="poznámka (model, umístění)" size="24">
-          <button type="submit" class="small">Uložit</button>
-        </form>
-        <details class="fold"><summary>Import CSV</summary>
-          <textarea id="fpw-csv" rows="5" cols="60" placeholder="sériové číslo;heslo;poznámka"></textarea><br>
-          <button id="fpw-import" type="button" class="small secondary">Importovat</button> <span id="fpw-import-res" class="muted"></span>
-        </details>
-        <table><thead><tr><th>Sériové číslo</th><th>Poznámka</th><th>Zařízení</th><th>Heslo</th><th></th></tr></thead>
-        <tbody id="fpw-rows"></tbody></table>
-      </details>
       </div>
       <div id="view-tenant" class="pane" hidden>
         <div class="row">
@@ -818,6 +806,18 @@
     </div>
       </div>
       <div id="timedns-wrap" class="pane" hidden>
+          <div id="ntp-wrap" class="card">
+          <h2>Čas sledovaných zařízení</h2><p class="muted">Řízená zařízení berou čas z controlleru. Sledovaným tady nastavíš primární NTP lokality.</p>
+          <form id="ntp-form">
+            <label>Primární NTP (zařízení) <select name="primary_device_id" id="ntp-primary"></select></label>
+            <label>Upstream servery <input name="upstream" placeholder="tik.cesnet.cz, tak.cesnet.cz"></label>
+            <label>Časová zóna <input name="timezone" placeholder="Europe/Prague"></label>
+            <button>Uložit</button>
+            <button type="button" id="ntp-plan" class="secondary">Nasadit na zařízení</button>
+          </form>
+          <div id="ntp-result" class="muted"></div>
+          </div>
+
     <div class="card" id="ns-card" hidden>
       <h2>Čas a DNS pro řízená zařízení</h2>
       <p class="muted">Řízené switche a AP berou čas <b>vždy z controlleru</b> (<span id="ns-ip" class="mono"></span>) –
@@ -988,8 +988,8 @@
       </div>
       <div id="d-tabs" class="seg dtabs">
         <button id="dt-over" type="button">Přehled</button>
-        <button id="dt-manage" type="button">Řízení</button>
-        <button id="dt-chg" type="button">Změny</button>
+        <button id="dt-chg" type="button">Statistiky a historie</button>
+        <button id="dt-manage" type="button">Nastavení</button>
         <button id="dt-ports" type="button" hidden>Porty</button>
         <button id="dt-wifi" type="button" hidden>Wi-Fi</button>
         <button id="dt-diag" type="button" hidden>Diagnostika a logy</button>
@@ -1010,7 +1010,7 @@
       </details>
       <div id="dp-over" class="dpane">
         <div id="d-quick" class="d-quick"></div>
-        <div class="grp-line"><span class="sd-label">Skupiny</span><div id="d-groups" class="grp-pick"></div></div>
+        <div id="d-attn" class="d-attn"></div>
         <div class="d-ov-h d-ov-ports"><button id="d-goports" type="button" class="small secondary">Porty – nastavení a podrobnosti →</button></div>
         <div id="d-ov-wifi" class="d-ov-wifi" hidden>
           <div class="d-ov-h"><h3>Wi-Fi</h3><button id="d-gowifi" type="button" class="small secondary">Nastavení Wi-Fi →</button></div>
@@ -1022,19 +1022,7 @@
       </div>
       </div>
       <div id="dp-manage" class="dpane">
-        <h3>Aktualizace a záloha</h3>
-        <div class="dd-acts">
-          <button id="d-upgrade" type="button" class="small primary" hidden></button>
-          <button id="d-firmware" type="button" class="small secondary" hidden></button>
-          <button id="d-backup" type="button" class="small secondary">Zálohovat teď</button>
-        </div>
-        <details class="fold"><summary>Zálohy a historie plánů</summary>
-      <h3>Zálohy</h3>
-      <table><thead><tr><th>Čas</th><th>Důvod</th><th>Velikost</th><th>Změna</th><th></th></tr></thead><tbody id="d-backups"></tbody></table>
-      <pre id="d-diff" hidden></pre>
-      <h3>Plány a příkazy</h3>
-      <table><thead><tr><th>Čas</th><th>Co</th><th>Stav</th></tr></thead><tbody id="d-history"></tbody></table>
-        </details>
+
         <h3>Obecné</h3>
         <form id="d-edit" class="inline">
           <input id="d-edit-name" maxlength="63" size="16" aria-label="Jméno zařízení">
@@ -1043,7 +1031,22 @@
           <input id="d-edit-note" maxlength="500" placeholder="Poznámka (umístění, kontakt…)">
           <button type="submit" class="small">Uložit</button>
         </form>
-        <div id="d-ctl-fold"><h3>Řízení zařízení <span id="ctl-badge" class="badge"></span></h3>
+        <div class="grp-line"><span class="sd-label">Skupiny</span><div id="d-groups" class="grp-pick"></div></div>
+        <h3>Správa zařízení <span id="ctl-badge" class="badge"></span></h3>
+        <p id="d-mode-txt" class="muted small"></p>
+        <button id="d-ctl-open" type="button" class="small secondary">Řízení zařízení…</button>
+        <h3>Funkce</h3>
+        <table class="kv"><tbody id="d-modules"></tbody></table>
+        <h3>Akce</h3>
+        <div class="dd-acts">
+          <button id="d-upgrade" type="button" class="small primary" hidden></button>
+          <button id="d-firmware" type="button" class="small secondary" hidden></button>
+          <button id="d-backup" type="button" class="small secondary">Zálohovat teď</button>
+        </div>
+        <div id="d-acts-list" class="d-acts-list"></div>
+      </div>
+      <div id="ctl-dlg-hold" hidden>
+        <div id="d-ctl-fold">
         <div id="dp-ctl">
       
       <p id="ctl-intro" class="muted"></p>
@@ -1097,8 +1100,6 @@
           <button id="ctl-go" type="button" class="small">Vytvořit plán převzetí</button>
         </div>
       </div>
-          <h4>Moduly (pokročilé)</h4>
-          <table class="kv"><tbody id="d-modules"></tbody></table>
         </div>
         </div>
       </div>
@@ -1138,6 +1139,15 @@
       </details>
       </div>
       <div id="dp-chg" class="dpane" hidden>
+        <div id="d-stats" class="d-stats"></div>
+        <details class="fold"><summary>Zálohy a plány</summary>
+      <h3>Zálohy</h3>
+      <table><thead><tr><th>Čas</th><th>Důvod</th><th>Velikost</th><th>Změna</th><th></th></tr></thead><tbody id="d-backups"></tbody></table>
+      <pre id="d-diff" hidden></pre>
+      <h3>Plány a příkazy</h3>
+      <table><thead><tr><th>Čas</th><th>Co</th><th>Stav</th></tr></thead><tbody id="d-history"></tbody></table>
+        </details>
+        <h3>Historie změn</h3>
         <div class="chg-bar">
           <span id="chg-src" class="seg"></span>
           <input id="chg-q" placeholder="Hledat v příkazech…" size="16" aria-label="Hledat v příkazech">
@@ -1239,6 +1249,12 @@
           <tbody id="dbv-list"></tbody></table></div>
         <pre id="dbv-diff" class="dbv-diff" hidden></pre>
       </div>
+    </div>
+  </div>
+  <div id="ctl-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="ctl-title">
+      <div class="sd-head"><h3 id="ctl-title">Řízení zařízení</h3><button id="ctl-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <div id="ctl-dlg-body"></div>
     </div>
   </div>
   <div id="wb-dlg" class="modal" hidden>

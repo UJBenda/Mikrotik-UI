@@ -763,7 +763,7 @@ async function hardeningFix(d, codes) {
       await api("POST", `/tenants/${tenantId}/plans/${r.plan_id}/approve`);
       msg(__`${devName(d)}: ${r.labels.join(", ")} – posílám na zařízení`); watchDevice(d.id, devName(d));
     } catch (e) { msg(__`Plán #${r.plan_id} vytvořen, čeká na schválení: ${e.message}`); }
-    loadPlans(); renderDrill(); if (prefs.view === "settings" && !$("setsec-wrap").hidden) loadSetSecurity();
+    loadPlans(); renderDrill(); if (prefs.view === "firewall" && !$("setsec-wrap").hidden) loadSetSecurity();
   } catch (e) { msg(e.message, true); }
 }
 
@@ -906,8 +906,8 @@ function deviceMenu(d) {
       hint: d.managed ? "" : __("CAPsMAN může běžet jen na řízeném zařízení"), act: () => setCapsmanHost(d.id, d.site_id) },
     { label: d.note ? __("Upravit poznámku…") : __("Přidat poznámku…"), disabled: !canOperate(), act: () => editNote(d) },
     { sep: true },
-    { label: __("Kopírovat sériové číslo"), act: () => copyText(d.serial, __("Sériové číslo")) },
-    d.tunnel_ip ? { label: isLocal() ? __("Kopírovat IP správy") : __("Kopírovat IP v tunelu"), act: () => copyText(d.tunnel_ip, "IP") } : null,
+    { label: __("Kopírovat sériové číslo"), copy: true, act: () => copyText(d.serial, __("Sériové číslo")) },
+    d.tunnel_ip ? { label: isLocal() ? __("Kopírovat IP správy") : __("Kopírovat IP v tunelu"), copy: true, act: () => copyText(d.tunnel_ip, "IP") } : null,
     { sep: true },
     { label: __("Znovu provisioning"), disabled: !live, act: () => sendCommand(d, "provision", __("Znovu provisioning")) },
     { label: __("Restart"), disabled: !live, act: () => sendCommand(d, "reboot", __("Restart")) },
@@ -2782,15 +2782,6 @@ function jumpLogs(devId) {
   lg.dev = new Set(devId ? [devId] : []); lg.lvl = new Set(["err", "warn", "info"]);
   openSub("logs", "logs");
 }
-// pane Nálezy (kontrola zabezpečení) je jen jeden: přesune se tam, kde je právě potřeba
-let secHome = null;
-function mountSec(where) {
-  const pane = $("setsec-wrap");
-  if (!secHome) secHome = pane.parentNode;
-  const to = where ? $(where) : secHome;
-  if (pane.parentNode !== to) to.appendChild(pane);
-  pane.hidden = false;
-}
 function lgQuery(extra) {
   const p = [];
   if (lg.dev.size) p.push("dev=" + [...lg.dev].join(","));
@@ -2975,7 +2966,7 @@ async function loadLgIfc() {
   }
   if (!bad.length) b1.appendChild(emptyRow(5, __("Všechny porty jsou v pořádku.")));
   t1.appendChild(b1); s1.appendChild(t1); box.appendChild(s1);
-  const s2 = el("section", null, "so-block"), h2 = el("div", null, "so-h"); h2.appendChild(el("b", __("VLAN a bridge – co nesedí"))); s2.appendChild(h2);
+  const s2 = el("div", null, "so-block"), h2 = el("div", null, "so-h"); h2.appendChild(el("b", __("VLAN a bridge – co nesedí"))); s2.appendChild(h2);
   const t2 = el("table", null, "ptable"), b2 = el("tbody");
   const vl = (dg.vlan || []).filter((f) => f.severity !== "info").concat((dg.vlan || []).filter((f) => f.severity === "info"));
   for (const f of vl) {
@@ -3016,6 +3007,90 @@ $("lgt-form").addEventListener("submit", async (ev) => {
   b.disabled = !canOperate();
 });
 $("lgt-more").addEventListener("click", () => { const id = $("lgt-dev").value; if (id) { openDetail(id).then(() => openDetailTab("tools")); } });
+
+// --- panel zařízení: Přehled → co chce pozornost; Statistiky a historie → provoz uplinku a poslední z logu ----------
+const devLog = { id: null, data: null, at: 0 };
+async function devLogs(id) {
+  if (devLog.id === id && Date.now() - devLog.at < 30000) return devLog.data;
+  const site = (detailData && detailData.device && detailData.device.site_id) || siteId();
+  try { devLog.data = await api("GET", `/tenants/${tenantId}/sites/${site}/logs?dev=${id}&lvl=err,warn&limit=5`); } catch (_e) { devLog.data = null; }
+  devLog.id = id; devLog.at = Date.now();
+  return devLog.data;
+}
+async function loadDevAttn(id) {
+  const box = $("d-attn"), d = detailData; box.textContent = "";
+  if (!d || d.device.id !== id) return;
+  const add = (cls, strong, text, link, go) => {
+    const a = el("button", null, "d-attn-i " + cls); a.type = "button";
+    a.append(el("b", strong), el("span", text), el("span", link, "d-attn-go"));
+    a.addEventListener("click", go); box.appendChild(a);
+  };
+  const sec = (d.security || []).filter((f) => f.severity === "critical" || f.severity === "warning");
+  if (sec.length) add(sec.some((f) => f.severity === "critical") ? "bad" : "warn", __`${sec.length} nálezů`, sec[0].text, __("Zabezpečení →"),
+    () => { closeDetail(); openSub("firewall", "sec"); });
+  const lg_ = await devLogs(id);
+  if (detailId !== id) return;
+  const f = (lg_ && lg_.facets && lg_.facets.level) || {}, nErr = f.err || 0, nWarn = f.warn || 0;
+  if (nErr || nWarn) add(nErr ? "bad" : "warn", nErr ? __`${nErr} chyb` : __`${nWarn} varování`, __("v logu za 24 h"), __("Logy →"), () => jumpLogs(id));
+}
+async function loadDevStats(id) {
+  const box = $("d-stats"), d = detailData; box.textContent = "";
+  if (!d || d.device.id !== id) return;
+  const up = (d.interfaces || []).find((i) => isUplink(i));
+  if (up) {
+    const s = el("div", null, "so-block"), h = el("div", null, "so-h"); h.appendChild(el("b", __`Provoz uplinku (${up.name}) – 24 h`));
+    const go = el("button", __("V Provozu →"), "ux-link"); go.type = "button"; go.addEventListener("click", () => { closeDetail(); showView("traffic", true); });
+    h.appendChild(go); s.appendChild(h); box.appendChild(s);
+    try {
+      const r = await api("GET", `/tenants/${tenantId}/devices/${id}/traffic?interface=${encodeURIComponent(up.name)}&hours=24`);
+      if (detailId !== id) return;
+      const pts = (r && r.points) || [], t = (p) => new Date(p.t).getTime(), until = Date.now(), from = until - 24 * 3600000;
+      const dn = pts.map((p) => [t(p), Number(p.tx) || 0]), upl = pts.map((p) => [t(p), Number(p.rx) || 0]);
+      const mx = Math.max(1, ...dn.map((p) => p[1]), ...upl.map((p) => p[1]));
+      s.appendChild(pts.length ? cvChart({ label: up.name, from, until, right: [fmtBps(mx), fmtBps(mx / 2), "0"],
+        series: [{ pts: dn, lo: 0, hi: mx, cls: "act", fill: true, gap: 4 * 3600000 }, { pts: upl, lo: 0, hi: mx, cls: "sig", gap: 4 * 3600000 }] })
+        : el("p", __("Zatím bez dat o provozu."), "muted small"));
+    } catch (_e) { s.appendChild(el("p", __("Provoz nejde načíst."), "muted small")); }
+  }
+  const lg_ = await devLogs(id);
+  if (detailId !== id) return;
+  const s2 = el("div", null, "so-block"), h2 = el("div", null, "so-h"); h2.appendChild(el("b", __("Z logu – chyby a varování")));
+  const go2 = el("button", __("Logy →"), "ux-link"); go2.type = "button"; go2.addEventListener("click", () => jumpLogs(id)); h2.appendChild(go2); s2.appendChild(h2);
+  const rows = (lg_ && lg_.logs) || [];
+  if (!rows.length) s2.appendChild(el("p", lg_ ? __("Žádné chyby ani varování.") : __("Logy nejde načíst."), "muted small"));
+  for (const r of rows) { const row = el("div", null, "d-logrow"); row.append(el("span", fmtClock(r.at), "muted"), el("span", r.message)); s2.appendChild(row); }
+  box.appendChild(s2);
+}
+function setDevMode(managed) {
+  $("d-mode-txt").textContent = managed ? __("Řízené – controller nastavuje porty, VLAN, NTP a Wi-Fi.")
+    : __("Sledované – controller jen čte. Převzetím do řízení začne controller nastavovat porty, VLAN, NTP a Wi-Fi.");
+  $("d-ctl-open").textContent = managed ? __("Řízení zařízení…") : __("Převzít do řízení…");
+}
+// Nastavení → Akce: stejné akce jako v ⋯ (bez „Otevřít detail“), nebezpečné dole červeně
+function renderDevActs() {
+  const box = $("d-acts-list"); box.textContent = "";
+  const d = detailData; if (!d) return;
+  const row = devicesCache.find((x) => x.id === d.device.id);
+  const items = [
+    canOperate() && { label: __("WinBox přes controller"), act: () => openWinbox(d.device.id) },
+    { label: __("Logy a diagnostika"), act: () => jumpLogs(d.device.id) },
+    ...(row ? deviceMenu(row).filter((x) => x && !x.sep && ![__("Otevřít detail"), __("Přejmenovat…"), __("Přidat poznámku…"), __("Upravit poznámku…")].includes(x.label) && !x.copy && !/^Aktualizovat/.test(x.label)) : []),
+  ].filter(Boolean);
+  items.sort((a, b) => (a.danger ? 1 : 0) - (b.danger ? 1 : 0));
+  for (const it of items) {
+    const b = el("button", it.label, "d-act" + (it.danger ? " danger" : "")); b.type = "button"; b.disabled = !!it.disabled;
+    if (it.hint) b.title = it.hint;
+    b.addEventListener("click", () => it.act()); box.appendChild(b);
+  }
+}
+// okno Řízení zařízení: převzetí do řízení a výjimky (průvodce mimo panel)
+$("d-ctl-open").addEventListener("click", () => {
+  $("ctl-dlg-body").appendChild($("d-ctl-fold"));
+  $("ctl-title").textContent = __`Řízení zařízení – ${detailData ? detailData.device.identity || detailData.device.serial : ""}`;
+  $("ctl-dlg").hidden = false;
+  if (detailId) loadControl(detailId);
+});
+$("ctl-x").addEventListener("click", () => { $("ctl-dlg").hidden = true; });
 
 // --- WinBox přes controller -------------------------------------------------------------------------
 function emptyRow(n, text) { const tr = el("tr"), td = el("td", text, "muted"); td.colSpan = n; tr.appendChild(td); return tr; }
@@ -3339,7 +3414,7 @@ function buildNav() {
   setMenuRoles();
 }
 // položky nastavení jen pro provozovatele (zálohy controlleru, certifikát, čas, šablony, stav systému)
-const SET_SUPER = ["setcbk-btn", "settls-btn", "settime-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"];
+const SET_SUPER = ["setcbk-btn", "settls-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"];
 function setMenuRoles() { for (const id of SET_SUPER) $(id).hidden = !(me && me.superadmin); }
 
 // rozbalovací nabídky v záhlaví (správa zákazníka, uživatel): jedna otevřená, zavře klik mimo nebo Esc
@@ -3361,17 +3436,19 @@ const SUBTABS = {
   dash: [["dash", null, null, () => loadDash()]],
   map: [["infra", "infra-btn", "infra-wrap", () => loadInfra()], ["topo", "topo-btn", "topo-wrap", () => loadTopology()],
         ["stp", "stp-btn", "stp-wrap", () => loadStp()]],
-  devices: [["list", "devlist-btn", "devlist-wrap", () => loadDevices()], ["ext", "ext-btn", "ext-wrap", () => loadExt()], ["unm", "unm-btn", "unm-wrap", () => loadUnm()], ["prep", "prep-btn", "prep-wrap", () => loadPrep()]],
+  devices: [["list", "devlist-btn", "devlist-wrap", () => loadDevices()], ["ext", "ext-btn", "ext-wrap", () => loadExt()], ["unm", "unm-btn", "unm-wrap", () => loadUnm()],
+            ["prep", "prep-btn", "prep-wrap", () => { $("token-site").value = siteId(); loadPrep(); loadDeploy(); }]],
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
-  ports: [["ports", null, null, () => loadPortMap()]],
-  logs: [["logs", "lgl-btn", "lgl-wrap", () => loadSiteLogs()], ["sec", "lgs-btn", "lgs-wrap", () => { mountSec("lgs-wrap"); loadSetSecurity(); }],
+  ports: [["ports", "pmt-btn", "pm-ux", () => loadPortMap()], ["prof", "pmp-btn", "pmprof-wrap", () => loadProfiles()]],
+  logs: [["logs", "lgl-btn", "lgl-wrap", () => loadSiteLogs()],
          ["ifc", "lgi-btn", "lgi-wrap", () => loadLgIfc()], ["tools", "lgt-btn", "lgt-wrap", () => loadLgTools()]],
-  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["sec", "setsec-btn", "setsec-wrap", () => { mountSec(null); loadSetSecurity(); }], ["poll", "poll-btn", "poll-wrap", () => loadPolling()], ["data", "data-btn", "data-wrap", () => loadDataCare()],
-             ["net", "net-btn", "net-wrap", () => loadNetworks()], ["wifi", "wifi-btn", "wifiset-wrap", () => { loadIntent(); loadWifi(); }],
-             ["prof", "prof-btn", "prof-wrap", () => loadProfiles()],
+  settings: [["net", "net-btn", "net-wrap", () => loadNetworks()], ["wifi", "wifi-btn", "wifiset-wrap", () => { loadIntent(); loadWifi(); }],
+             ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()],
              ["devbk", "devbk-btn", "devbk-wrap", () => loadDevBackups()],
-             ["sys", "sys-btn", "sys-wrap", () => { $("token-site").value = siteId(); loadNtpPolicy(); loadUpgrade(); loadDeploy(); }]],
+             ["upd", "upd-btn", "upd-wrap", () => loadUpgrade()],
+             ["logdata", "logdata-btn", "logdata-wrap", () => { loadPolling(); loadDataCare(); }],
+             ["ov", "setov-btn", "setov-wrap", () => loadSetOverview()]],
   activity: [["tl", "tl-btn", "tl-wrap", () => loadTimeline()], ["avail", "avail-btn", "avail-wrap", () => loadAvail()], ["flow", "flow-btn", "flow-wrap", () => loadFlow()], ["alerts", "alerts-btn", "alerts-wrap", () => loadAlerts()], ["plans", "plans-btn", "plans-wrap", () => loadPlans()],
              ["audit", "audit-btn", "audit-wrap", () => loadAudit()]],
 };
@@ -3381,14 +3458,15 @@ const SUBTABS = {
   const pick = (keys) => keys.map((k) => act.find((t) => t[0] === k));
   SUBTABS.traffic = pick(["flow", "avail"]);
   SUBTABS.alerts = pick(["alerts", "tl", "plans", "audit"]);
-  SUBTABS.firewall = [["fw", "fwz-btn", "setfw-wrap", () => loadSetFirewall()], ["check", "fwc-btn", "fwc-wrap", () => loadFwCheck()]];
+  SUBTABS.firewall = [["fw", "fwz-btn", "setfw-wrap", () => loadSetFirewall()], ["check", "fwc-btn", "fwc-wrap", () => loadFwCheck()],
+                      ["sec", "fws-btn", "setsec-wrap", () => loadSetSecurity()]];
   SUBTABS.settings = SUBTABS.settings.concat([
     ["setnt", "setnt-btn", "setnt-wrap", () => { loadNotifyTargets(); loadIncidentConf(); }],
     ["users", "setusers-btn", "view-users", () => loadUsers()],
     ["sites", "setsites-btn", "view-tenant", () => {}],
     ["cbk", "setcbk-btn", "view-backups", () => loadBackups()],
     ["tls", "settls-btn", "tlsset-wrap", () => loadTls()],
-    ["timedns", "settime-btn", "timedns-wrap", () => loadNetsvc()],
+    ["timedns", "settime-btn", "timedns-wrap", () => { loadNetsvc(); if (siteId()) loadNtpPolicy(); }],
     ["remote", "setwb-btn", "setwb-wrap", () => loadWinboxSettings()],
     ["snmpt", "setsnmp-btn", "snmpt-wrap", () => loadSnmpTpl()],
     ["sysst", "setsys-btn", "view-system", () => loadSystem()]]);
@@ -3443,8 +3521,8 @@ function showView(key, load) {
   if (key === "dash") renderOverview();
 }
 // hledání v bočním menu nastavení: nechá jen položky, které dotaz obsahují, a nadpisy skupin, které mají co ukázat
-const SET_GROUPS = [["set-h-site", ["setov-btn", "net-btn", "wifi-btn", "inet-btn", "prof-btn"]], ["set-h-watch", ["setnt-btn", "setsec-btn", "poll-btn", "data-btn"]],
-  ["set-h-maint", ["devbk-btn", "sys-btn"]], ["set-h-ctl", ["setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "settime-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"]]];
+const SET_GROUPS = [["set-h-site", ["net-btn", "wifi-btn", "inet-btn", "devbk-btn", "upd-btn", "logdata-btn", "settime-btn"]], ["set-h-watch", ["setnt-btn"]],
+  ["set-h-ctl", ["setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"]]];
 $("set-search").addEventListener("input", () => {
   const q = gsNorm($("set-search").value.trim());
   for (const [head, ids] of SET_GROUPS) {
@@ -3653,7 +3731,7 @@ const SET_ICON = {
   "setov-btn": "M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z",
   "wifi-btn": NAV_ICON.links, "net-btn": "M6 2h4v3H6zM8 5v3M3 13v-3h10v3M8 8v2", "prof-btn": NAV_ICON.ports,
   "inet-btn": "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12",
-  "devbk-btn": NAV_ICON.backups, "poll-btn": "M8 2.2a5.8 5.8 0 1 0 5.8 5.8M8 4.6V8l2.3 1.5M11.6 2.2h2.2v2.2", "data-btn": "M3 4.2c0-1 2.2-1.8 5-1.8s5 .8 5 1.8-2.2 1.8-5 1.8-5-.8-5-1.8zM3 4.2v7.6c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4.2M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8", "sys-btn": NAV_ICON.system,
+  "devbk-btn": NAV_ICON.backups, "upd-btn": "M8 2.5v7M5.2 6.8 8 9.6l2.8-2.8M3 12.5h10", "logdata-btn": "M3 4.2c0-1 2.2-1.8 5-1.8s5 .8 5 1.8-2.2 1.8-5 1.8-5-.8-5-1.8zM3 4.2v7.6c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4.2M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8", "poll-btn": "M8 2.2a5.8 5.8 0 1 0 5.8 5.8M8 4.6V8l2.3 1.5M11.6 2.2h2.2v2.2", "data-btn": "M3 4.2c0-1 2.2-1.8 5-1.8s5 .8 5 1.8-2.2 1.8-5 1.8-5-.8-5-1.8zM3 4.2v7.6c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4.2M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8", "sys-btn": NAV_ICON.system,
   "setfw-btn": "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
   "setsec-btn": "M8 1.8 13 3.6v4c0 3-2.1 5.3-5 6.6-2.9-1.3-5-3.6-5-6.6v-4zM5.8 8l1.6 1.6 2.9-3.2",
 };
@@ -3880,7 +3958,9 @@ function pwList() {
   const box = $("prep-body"), side = $("prep-side"); box.textContent = ""; side.textContent = ""; box.className = "ux-main pw";
   side.append(el("div", __("Připravená zařízení"), "pw-name"), el("p", __("Naklikej porty, VLAN a správu pro kus, který ještě není v síti. Po zapojení na lokalitě se ohlásí a čeká na schválení."), "muted small"));
   if (canManage()) side.appendChild(actBtn(__("Připravit zařízení"), () => pwNew(null), "pw-new"));
-  if (!pw.plans.length) { box.appendChild(el("p", __("Zatím nic připraveného."), "muted wl-note")); return; }
+  // pod seznamem: přidání běžícího zařízení (adopce), příprava před montáží a hesla ze štítků – jedno místo pro „přidat“
+  const extra = () => { for (const id of ["devadd-adopt", "deploy-wrap"]) box.appendChild($(id)); };
+  if (!pw.plans.length) { box.appendChild(el("p", __("Zatím nic připraveného."), "muted wl-note")); extra(); return; }
   const t = el("table", null, "so-t pw-table"), hr = el("tr");
   for (const c of [__("Jméno"), __("Model"), __("Sériové číslo"), __("Kde to je"), ""]) hr.appendChild(el("th", c));
   t.appendChild(hr);
@@ -3904,7 +3984,7 @@ function pwList() {
     }
     tr.appendChild(acts); t.append(tr, cmp);
   }
-  box.appendChild(t);
+  box.appendChild(t); extra();
 }
 // návrh × skutečnost: řádek pod návrhem s rozdíly (nebo s potvrzením, že sedí)
 async function pwCompare(p, row) {
@@ -5177,8 +5257,8 @@ const GS_PLACES = [
   [__("Mapa lokality"), __("Mapa"), "mapa infrastruktura wan map overview", "map", "infra"],
   [__("Topologie"), __("Mapa"), "topologie strom spoje topology links", "map", "topo"],
   ["STP", __("Mapa"), "stp rstp root smycka loop", "map", "stp"],
-  [__("Přehled nastavení: Wi-Fi, sítě a internet na jedné stránce"), __("Nastavení"), "nastaveni prehled wifi site dhcp internet settings overview", "settings", "ov"],
   [__("Firewall: zóny, matice a pravidla brány"), __("Firewall"), "firewall zony matice pravidla nat filter zone policy", "firewall", null],
+  [__("Zabezpečení: nálezy a skóre zařízení, hlídání provozu"), __("Firewall"), "zabezpeceni bezpecnost nalezy skore hardening security", "firewall", "sec"],
   [__("Internet: linky, dostupnost, porty brány"), __("Nastavení"), "internet wan linka zaloha poskytovatel isp brana porty", "settings", "inet"],
   [__("Přehled: internet, odezva, nejvytíženější AP a klienti"), __("Přehled"), "prehled internet wan odezva ztratovost dostupnost linka dashboard", "dash", null],
   [__("Seznam zařízení"), __("Zařízení"), "zarizeni adopce pridat switch ap devices adopt", "devices", "list"],
@@ -5191,9 +5271,10 @@ const GS_PLACES = [
   [__("Klienti"), __("Klienti"), "klienti wifi mac ip clients history historie", "clients", null],
   [__("Sítě (VLAN, podsítě)"), __("Nastavení"), "site vlan podsit dhcp subnet networks zamer", "settings", "net"],
   [__("Wi-Fi (SSID, hesla, kanály)"), __("Nastavení"), "wifi ssid heslo capsman kanaly channels password", "settings", "wifi"],
-  [__("Profily portů"), __("Nastavení"), "profily portu trunk access port profiles", "settings", "prof"],
-  [__("Aktualizace RouterOS a firmware"), __("Nastavení"), "aktualizace upgrade update routerboot firmware automaticke", "settings", "sys"],
-  [__("Přidat zařízení, výchozí konfigurace, NTP"), __("Nastavení"), "adopce pridat netinstall vychozi konfigurace ntp cas adopt defaults time", "settings", "sys"],
+  [__("Profily portů"), __("Porty"), "profily portu trunk access port profiles", "ports", "prof"],
+  [__("Aktualizace RouterOS a firmware"), __("Nastavení"), "aktualizace upgrade update routerboot firmware automaticke", "settings", "upd"],
+  [__("Přidat zařízení, příprava, výchozí konfigurace, hesla ze štítků"), __("Zařízení"), "adopce pridat netinstall vychozi konfigurace priprava hesla stitky adopt defaults", "devices", "prep"],
+  [__("Logy a data: čtení dat, uchování, soukromí"), __("Nastavení"), "logy data cteni polling uchovani soukromi retence", "settings", "logdata"],
   [__("Časová osa"), __("Upozornění"), "casova osa timeline udalosti historie co se stalo vypadek events", "activity", "tl"],
   [__("Dostupnost zařízení"), __("Provoz"), "dostupnost uptime vypadky sla availability outages", "activity", "avail"],
   [__("Alerty"), __("Upozornění"), "alerty upozorneni problemy alerts servisni okno maintenance", "activity", "alerts"],
@@ -5202,7 +5283,7 @@ const GS_PLACES = [
   [__("Všechny lokality"), __("Lokality"), "lokality sites tenant", "tenant", null],
   [__("Uživatelé a přístupy"), __("Uživatelé"), "uzivatele hesla mfa role users", "users", null],
   [__("Certifikát HTTPS"), __("Nastavení"), "system certifikat https tls lets encrypt ca", "settings", "tls"],
-  [__("Čas a DNS pro řízená zařízení"), __("Nastavení"), "system cas dns ntp", "settings", "timedns"],
+  [__("Čas a DNS (NTP sledovaných i řízených zařízení)"), __("Nastavení"), "system cas dns ntp time", "settings", "timedns"],
   [__("WinBox přes controller (vzdálený přístup)"), __("Nastavení"), "winbox vzdaleny pristup relay", "settings", "remote"],
   [__("Stav systému a workeru"), __("Nastavení"), "system stav worker verze databaze", "settings", "sysst"],
   [__("Šablony SNMP"), __("Nastavení"), "snmp sablony oid cizi zarizeni", "settings", "snmpt"],
@@ -5227,7 +5308,7 @@ function gsSearch(qs) {
     out.push({ label: __("Brána: internet (WAN), DHCP, firewall"), where: (gw.identity || gw.serial) + " → " + __("Řízení"),
                go: async () => { await openDetail(gw.id); openDetailTab("manage"); } });
   for (const [label, where, kw, view, sub] of GS_PLACES) {
-    if (["tls", "timedns", "remote", "sysst", "snmpt", "cbk"].includes(sub) && !(me && me.superadmin)) continue;
+    if (["tls", "remote", "sysst", "snmpt", "cbk"].includes(sub) && !(me && me.superadmin)) continue;
     if (hit(gsNorm(label + " " + where) + " " + kw))
       out.push({ label, where, go: () => { if ($("app").hidden) show("app"); if (sub) openSub(view, sub); else showView(view, true); } });
   }
@@ -5501,8 +5582,9 @@ function setBadge(key, n, cls) {
 // v menu ⋯ (přesunou se do vlastní sekce vlevo)
 const DETAIL_TABS = ["over", "ports", "manage", "wifi", "chg", "diag"];
 const DIAG_TABS = ["sec", "vlan", "tools", "logs"];
-const DETAIL_LOADERS = { over: (id) => { loadControl(id); if (detailData && hasWifi(detailData)) loadDevWifi(id); }, manage: (id) => loadControl(id),
-  chg: (id) => loadChanges(id), logs: (id) => loadLogs(id), tools: (id) => loadBw(id) };
+const DETAIL_LOADERS = { over: (id) => { loadControl(id); loadDevAttn(id); if (detailData && hasWifi(detailData)) loadDevWifi(id); },
+  manage: (id) => { loadControl(id); renderDevActs(); },
+  chg: (id) => { loadChanges(id); loadDevStats(id); }, logs: (id) => loadLogs(id), tools: (id) => loadBw(id) };
 function showDetailTab(key) {
   if (DIAG_TABS.includes(key)) { prefs.diagTab = key; key = "diag"; }
   if (key === "ports" || key === "wifi") key = "over";
@@ -9958,6 +10040,8 @@ async function openDetail(id) {
   $("d-edit-name").placeholder = dev.serial;
   $("d-edit-name").title = dev.identity_pending && dev.identity_pending !== dev.identity
     ? __`Nové jméno ${dev.identity_pending} čeká na potvrzení zařízením` : __("Jméno v RouterOS (/system identity)");
+  // Nastavení: řízené / sledované slovy, tlačítko na okno řízení
+  setDevMode(!!d.device.managed_at);
   const sec = $("d-security"); sec.textContent = "";
   if (!d.security) sec.appendChild(el("li", __("Zatím bez inventury"), "muted"));
   else if (!d.security.length) sec.appendChild(el("li", __("Bez nálezů ✓"), "muted"));
@@ -10856,6 +10940,7 @@ function layerList() {
     ["rfopt-dlg", () => { $("rfopt-dlg").hidden = true; loadRfopt(); }, true],
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
     ["wb-dlg", () => closeWinbox(), false],
+    ["ctl-dlg", () => { $("ctl-dlg").hidden = true; }, false],
     ["zc-dlg", zcClose, false],
     ["dbv-dlg", () => { $("dbv-dlg").hidden = true; }, true],
     ["port-edit", () => { $("port-edit").hidden = true; }, false],
@@ -11600,6 +11685,7 @@ function renderControl() {
   ctlOver = JSON.parse(JSON.stringify((c.device_intent && c.device_intent.ports) || {}));
   const b = $("ctl-badge");
   b.textContent = c.managed ? __("řízené") : __("sledované"); b.className = "badge " + (c.managed ? "managed" : "observed");
+  setDevMode(c.managed);
   const intro = c.managed
     ? __`Konfiguraci zařízení nastavuje controller podle záměru lokality (od ${fmtTime(c.managed_at)}). Změny sítí nebo výjimek se projeví sladěním.`
     : __("Převzetí smaže současnou konfiguraci a nasadí ji načisto podle záměru lokality. Předtím se udělá záloha; když se zařízení po převzetí do 12 minut neozve přes tunel, samo se z ní vrátí.");

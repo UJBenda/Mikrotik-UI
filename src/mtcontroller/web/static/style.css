@@ -2424,3 +2424,29 @@ tr.fw-mark td { background: var(--accent-weak); }
 .lgt-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 6px 0 10px; }
 .lgt-out { padding: 10px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); font-size: 12.5px; max-height: 420px; overflow: auto; }
 @media (max-width: 1100px) { .lg { grid-template-columns: 1fr; } .lg-tl { display: none; } .lg-side { border-right: 0; border-bottom: 1px solid var(--line); } }
+
+/* panel zařízení: co chce pozornost, statistiky, akce */
+.d-attn { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.d-attn:empty { display: none; }
+.d-attn-i { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; color: var(--text); }
+.d-attn-i.warn { background: var(--warn-weak); } .d-attn-i.warn b { color: var(--warn); }
+.d-attn-i.bad { background: var(--bad-weak); } .d-attn-i.bad b { color: var(--bad); }
+.d-attn-i span:nth-of-type(1) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.d-attn-go { color: var(--accent); white-space: nowrap; }
+.d-stats .so-block { margin-bottom: 12px; }
+.d-logrow { display: flex; gap: 10px; padding: 4px 0; font-size: 12.5px; border-bottom: 1px solid var(--line); }
+.d-logrow span:first-child { flex: none; width: 70px; }
+.d-acts-list { display: flex; flex-direction: column; margin-top: 6px; }
+.d-act { display: flex; width: 100%; padding: 8px 2px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--accent); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.d-act::after { content: "›"; margin-left: auto; color: var(--muted); }
+.d-act.danger { color: var(--bad); }
+.d-act:disabled { color: var(--muted); cursor: default; }
+#dp-manage h3 { margin-top: 18px; }
+/* Porty: záložky Porty / Profily portů */
+.view-tabs { margin: 0 0 10px; width: fit-content; }
+#upd-wrap .card, #timedns-wrap .card { margin-bottom: 14px; }
+.d-stats .so-h { height: auto; min-height: 30px; }
+.d-stats .so-h b { flex: 1 1 auto; }
+.d-stats .so-h .ux-link { flex: none; width: auto; }
+#ctl-dlg .modal-box { width: min(1040px, 94vw); max-height: 88vh; overflow: auto; }
+#ctl-dlg #ctl-title { text-transform: none; letter-spacing: 0; font-size: 15px; }

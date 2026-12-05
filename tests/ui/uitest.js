@@ -183,8 +183,10 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["umenu-list"].hidden) errors.push("záhlaví: nabídka uživatele se neotevřela");
       if (byId["umenu"].hidden || !byId["umenu-btn"].textContent.includes("@") || !byId["who"].textContent.includes("Odhlásit") || !byId["who"].textContent.includes("Změnit heslo")) errors.push("záhlaví: nabídka uživatele " + byId["who"].textContent);
       if (byId["tmenu-btn"] || byId["nav-users"] || byId["nav-system"]) errors.push("záhlaví: nabídka Správa už nemá existovat");
-      const SETIDS = ["set-h-site", "setov-btn", "net-btn", "wifi-btn", "inet-btn", "prof-btn", "set-h-watch", "setnt-btn", "setsec-btn", "poll-btn", "data-btn", "set-h-maint", "devbk-btn", "sys-btn",
-        "set-h-ctl", "setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "settime-btn", "setsnmp-btn", "setsys-btn"];
+      // jen nastavení: Lokalita · Upozornění · Controller (zabezpečení je ve Firewallu, profily v Portech, přidání v Zařízeních)
+      const SETIDS = ["set-h-site", "net-btn", "wifi-btn", "inet-btn", "devbk-btn", "upd-btn", "logdata-btn", "settime-btn", "set-h-watch", "setnt-btn",
+        "set-h-ctl", "setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"];
+      if (["setsec-btn", "prof-btn", "poll-btn", "data-btn", "sys-btn", "set-h-maint"].some((id) => byId[id])) errors.push("nastavení: staré položky zůstaly");
       if (SETIDS.some((id) => !byId[id])) errors.push("nastavení: v bočním menu chybí " + SETIDS.filter((id) => !byId[id]));
       // falešný DOM nezná texty z HTML – popisky pro zkoušku hledání doplníme ručně
       const LABELS = { "setusers-btn": "Uživatelé a heslo", "devbk-btn": "Zálohy zařízení", "setcbk-btn": "Zálohy controlleru", "net-btn": "Sítě a DHCP" };
@@ -195,7 +197,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       // hledání v menu: zůstanou jen odpovídající položky a nadpisy jejich skupin
       byId["set-search"].value = "záloh"; await byId["set-search"].fire("input");
       const vis = SETIDS.filter((id) => !byId[id].hidden).join("|");
-      if (vis !== "set-h-maint|devbk-btn|set-h-ctl|setcbk-btn") errors.push("nastavení: hledání v menu " + vis);
+      if (vis !== "set-h-site|devbk-btn|set-h-ctl|setcbk-btn") errors.push("nastavení: hledání v menu " + vis);
       byId["set-search"].value = ""; await byId["set-search"].fire("input");
       if (byId["setusers-btn"].hidden || byId["net-btn"].hidden) errors.push("nastavení: zrušení hledání");
       // Zálohy controlleru: panel nastavení – plán, stupňovaná retence, cíl Dropbox s vložením kódu
@@ -959,16 +961,17 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     }
     {
       // nastavení → zabezpečení: skóre lokality, oblasti, nálezy zařízení, filtr závažnosti a oprava jedním klikem
-      await byId["data-btn"].fire("click"); await tlTick(); await tlTick();
+      // Logy a data: čtení dat i uchování a soukromí na jedné stránce nastavení
+      await byId["logdata-btn"].fire("click"); await tlTick(); await tlTick();
       { const db = byId["data-body"].textContent, nets = [];
         (function walk(n) { if (n.tagName === "INPUT" && n.value === "192.168.40.0/24") nets.push(n); for (const x of n.children || []) if (x instanceof El) walk(x); })(byId["data-body"]);
         if (!db.includes("Sběr provozu: uchování a soukromí") || !db.includes("Čištění dat") || !db.includes("184") || !db.includes("nesledovat vůbec") || nets.length !== 1 || !db.includes("Smazat"))
           errors.push("data a soukromí: " + db.slice(0, 300)); }
-      await byId["poll-btn"].fire("click"); await tlTick(); await tlTick();
       const pb = byId["poll-body"].textContent;
       if (!pb.includes("KR-TELE-SW") || !pb.includes("zpomaleno: procesor zařízení je na 97 %") || !pb.includes("216 čtení za hodinu") || !pb.includes("140 ms"))
         errors.push("čtení dat: přehled zátěže " + pb.slice(0, 200));
-      await byId["setsec-btn"].fire("click"); await tlTick(); await tlTick();
+      // zabezpečení je teď záložka sekce Firewall
+      ctx.showView("firewall"); await byId["fws-btn"].fire("click"); await tlTick(); await tlTick();
       await tlTick();
       { const fw = byId["setsec-body"].textContent;
         if (!fw.includes("Hlídání provozu") || !fw.includes("Výchozí 100, rozsah 10–10000") || !fw.includes("Hádání hesla")) errors.push("zabezpečení: hlídání provozu " + fw.slice(-300)); }
@@ -1136,8 +1139,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     // nasazení: výchozí konfigurace podle role, výchozí hesla
     {
       const tick = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-      await byId["sys-btn"].fire("click"); await tick();
-      if (byId["sys-wrap"].hidden) errors.push("nastavení: Systém a nasazení");
+      // příprava, adopce a hesla ze štítků jsou v Zařízení → Přidat zařízení
+      ctx.showView("devices"); await byId["prep-btn"].fire("click"); await tick();
+      if (byId["prep-wrap"].hidden || !byId["prep-body"].children.includes(byId["deploy-wrap"])) errors.push("zařízení: přidat zařízení – příprava a hesla");
       if (byId["deploy-wrap"].hidden || byId["deploy-roles"].children.length !== 5) errors.push("nasazení: role " + byId["deploy-roles"].children.length);
       if (!byId["deploy-roles"].textContent.includes("reset-configuration no-defaults=yes")) errors.push("nasazení: příkaz");
       if (byId["fpw-rows"].children.length !== 2 || !byId["fpw-rows"].textContent.includes("zatím neadoptované")) errors.push("nasazení: hesla");
@@ -1148,7 +1152,10 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/factory-passwords/import"))) errors.push("nasazení: import");
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/reveal"))) errors.push("nasazení: zobrazení hesla");
     }
+    // aktualizace mají vlastní stránku v Nastavení
+    ctx.showView("settings"); await byId["upd-btn"].fire("click");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    if (byId["upd-wrap"].hidden) errors.push("nastavení: Aktualizace");
     if (byId["upg-jobs"].children.length !== 2) errors.push("aktualizace lokality: úlohy");
     if (!byId["upg-start"].hidden) errors.push("aktualizace lokality: spuštění musí být skryté, když úloha běží");
     if (!byId["net-wrap"].hidden) errors.push("záložky lokality: po přepnutí má být předchozí panel skrytý");
@@ -1537,6 +1544,22 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     {
       const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
       await ctx.__t.openDetail(api.gw); await tick();
+      // panel: tři záložky jako UniFi – Přehled (co chce pozornost), Statistiky a historie, Nastavení (funkce, akce, okno řízení)
+      {
+        const allP = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) allP(x, pred, out); return out; };
+        await byId["dt-over"].fire("click"); await tick();
+        if (!byId["d-attn"].textContent.includes("3 chyb") || !byId["d-attn"].textContent.includes("Logy →")) errors.push("panel: chce pozornost " + byId["d-attn"].textContent);
+        await byId["dt-chg"].fire("click"); await tick(); await tick();
+        if (byId["dp-chg"].hidden || !byId["d-stats"].textContent.includes("login failure")) errors.push("panel: statistiky a historie " + byId["d-stats"].textContent.slice(0, 80));
+        await byId["dt-manage"].fire("click"); await tick();
+        const acts = allP(byId["d-acts-list"], (n) => n.tagName === "BUTTON");
+        if (!acts.length || !acts[0].textContent.includes("WinBox") || !/danger/.test(acts[acts.length - 1].className) || !acts.some((b) => b.textContent === "Restart"))
+          errors.push("panel: akce v nastavení " + acts.map((b) => b.textContent));
+        await byId["d-ctl-open"].fire("click"); await tick();
+        if (byId["ctl-dlg"].hidden || !byId["ctl-dlg-body"].children.includes(byId["d-ctl-fold"])) errors.push("panel: okno řízení zařízení");
+        await byId["ctl-x"].fire("click");
+        await byId["dt-over"].fire("click"); await tick();
+      }
       await byId["d-more"].fire("click");
       const items = byId["ctx"].children.filter((c) => /^ctx-item/.test(c.className || ""));
       const diag = items.find((c) => c.textContent.includes("Diagnostika zařízení"));
@@ -1564,13 +1587,11 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
           await same.fire("click", { stopPropagation() {} }); await tick();
           if (!requests.slice(n0).some((r) => r.includes("/logs?lvl=err,warn&q=pppoe-out1"))) errors.push("logy: hledat stejný text " + requests.slice(n0));
         }
-        await byId["lgs-btn"].fire("click"); await tick();
-        if (!byId["lgs-wrap"].children.includes(byId["setsec-wrap"]) || byId["lgs-wrap"].hidden) errors.push("logy: nálezy v sekci");
+        if (byId["lgs-btn"]) errors.push("logy: nálezy patří do Firewallu");
         await byId["lgi-btn"].fire("click"); await tick(); await tick();
         if (!byId["lgi-body"].textContent.includes("VLAN rozhraní na fyzickém portu")) errors.push("logy: rozhraní a VLAN " + byId["lgi-body"].textContent.slice(0, 80));
         await byId["lgt-btn"].fire("click"); await tick();
         if (byId["lgt-dev"].children.length !== 2) errors.push("logy: nástroje – výběr zařízení");
-        ctx.__t.openSub("settings", "sec"); await tick();       // přesun zpět ověří jen skutečný prohlížeč (atrapa DOM nemá parentNode)
       }
       await ctx.__t.openDetail(api.gw); await tick();
       // WinBox přes controller: z ⋯ → dialog s důvodem → relace s adresou, uživatelem, heslem a koncem
