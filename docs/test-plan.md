@@ -485,3 +485,15 @@ Dvě čisté VM s Debianem 13 (nebo Raspberry Pi OS trixie), A a B, stejná IP p
 
 Logy: `journalctl -u mtc-web -u mtc-worker -f`, audit v UI nebo
 `sudo -u postgres psql mtcontroller -c "select at, action, target from audit_log order by id desc limit 30"`.
+
+## WinBox přes controller (ověřit na testovacím MikroTiku)
+
+1. Nastavení → Vzdálený přístup: zapnout, rozsah portů povolit na firewallu controlleru jen z kanceláře/VPN.
+2. U zařízení ⋯ → WinBox přes controller, důvod → zobrazí adresu:port, uživatele a heslo.
+3. Na zařízení: `/user print where name~"mtc-wbx"` (address = controller), `/system scheduler print` (pojistka
+   s časem = teď + nejdelší délka). Formát data v plánovači sedí s `/system clock print`.
+4. WinBox na adresu:port z téže veřejné adresy → přihlásí se; z jiné adresy spojení hned spadne.
+5. Technik (role technician) dostane skupinu read – změnu neuloží.
+6. Ukončit → WinBox se odpojí, uživatel i plánovač zmizí, za chvíli nová záloha a změny v historii konfigurace.
+7. Bez ukončení: po vypršení / 10 min po zavření WinBoxu relaci ukončí worker. Zastavit `mtc-worker` a nechat
+   doběhnout pojistku: plánovač uživatele smaže sám (a `/user active request-logout` odhlásí, pokud ho verze má).

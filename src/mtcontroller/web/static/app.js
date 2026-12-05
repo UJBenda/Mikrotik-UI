@@ -2771,6 +2771,120 @@ $("ns-form").addEventListener("submit", async (ev) => {
   } catch (e) { msg(e.message, true); }
 });
 
+// --- WinBox přes controller -------------------------------------------------------------------------
+function emptyRow(n, text) { const tr = el("tr"), td = el("td", text, "muted"); td.colSpan = n; tr.appendChild(td); return tr; }
+const wb = { dev: null, ses: null, timer: null, pwShown: false };
+// absolutní čas (konec relace je v budoucnu – fmtTime počítá „před“)
+const wbAt = (t) => (t ? new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }) : "–");
+const WB_END = { manual: __("ukončeno"), expired: __("vypršelo"), idle: __("nečinnost"), disabled: __("vypnuto") };
+function closeWinbox() { $("wb-dlg").hidden = true; clearInterval(wb.timer); wb.timer = null; wb.ses = null; }
+async function openWinbox(devId) {
+  wb.dev = devId; wb.ses = null; wb.pwShown = false;
+  $("wb-dlg").hidden = false; $("wb-reason").value = "";
+  let r;
+  try { r = await api("GET", `/tenants/${tenantId}/devices/${devId}/winbox`); } catch (e) { msg(e.message, true); return closeWinbox(); }
+  $("wb-off").hidden = r.enabled;
+  if (r.mine) { try { wb.ses = await api("GET", `/tenants/${tenantId}/winbox/${r.mine}`); } catch (_e) { wb.ses = null; } }
+  $("wb-ask").hidden = !r.enabled || !!wb.ses;
+  $("wb-reason").placeholder = r.require_reason ? __("např. kontrola VPN – tiket 4812") : __("nepovinné");
+  wbRender();
+  const h = $("wb-hist"); h.textContent = "";
+  const rows = (r.live || []).filter((x) => !wb.ses || x.id !== wb.ses.id).concat(r.past || []);
+  if (rows.length) {
+    h.appendChild(el("h4", __("Relace na tomto zařízení")));
+    const t = el("table", null, "ptable"), tb = el("tbody");
+    for (const x of rows.slice(0, 8)) {
+      const tr = el("tr");
+      tr.append(el("td", fmtTime(x.created_at)), el("td", x.user_email || "–"), el("td", x.grp === "read" ? __("čtení") : __("plná")),
+        el("td", x.status === "closed" ? (WB_END[x.close_reason] || x.close_reason || "–") : __`běží do ${wbAt(x.expires_at)}`), el("td", x.reason || "–", "muted"));
+      tb.appendChild(tr);
+    }
+    t.appendChild(tb); h.appendChild(t);
+  }
+}
+function wbRender() {
+  const s = wb.ses;
+  $("wb-ses").hidden = !s; $("wb-acts").hidden = !s;
+  clearInterval(wb.timer); wb.timer = null;
+  if (!s) return;
+  $("wb-connect").textContent = s.connect; $("wb-user").textContent = s.username;
+  $("wb-pass").textContent = wb.pwShown ? s.password : "••••••••••••";
+  $("wb-show").textContent = wb.pwShown ? __("Skrýt") : __("Ukázat");
+  $("wb-grp").textContent = s.grp === "read" ? __("jen čtení (skupina read)") : __("plná (skupina full)");
+  $("wb-from").textContent = s.allow_ip;
+  const tick = () => {
+    const left = Math.max(0, Math.round((new Date(s.expires_at).getTime() - Date.now()) / 60000));
+    $("wb-until").textContent = __`${wbAt(s.expires_at)} (zbývá ${left} min) · zavře se i po nečinnosti`;
+    $("wb-ext").disabled = new Date(s.expires_at).getTime() >= new Date(s.max_until).getTime() - 60000;
+  };
+  tick(); wb.timer = setInterval(tick, 30000);
+}
+$("wb-x").addEventListener("click", () => closeWinbox());
+$("wb-open").addEventListener("click", async () => {
+  const b = $("wb-open"); b.disabled = true; b.textContent = __("Připravuji…");
+  try {
+    wb.ses = await api("POST", `/tenants/${tenantId}/devices/${wb.dev}/winbox`, { reason: $("wb-reason").value.trim() });
+    $("wb-ask").hidden = true; wbRender();
+    msg(__("WinBox je připravený – připoj se na uvedenou adresu a port"));
+  } catch (e) { msg(e.message, true); }
+  b.disabled = false; b.textContent = __("Otevřít WinBox");
+});
+$("wb-show").addEventListener("click", () => { wb.pwShown = !wb.pwShown; wbRender(); });
+$("wb-c1").addEventListener("click", () => wb.ses && copyText(wb.ses.connect, __("Adresa")));
+$("wb-c2").addEventListener("click", () => wb.ses && copyText(wb.ses.username, __("Uživatel")));
+$("wb-c3").addEventListener("click", () => wb.ses && copyText(wb.ses.password, __("Heslo")));
+$("wb-ext").addEventListener("click", async () => {
+  try { const r = await api("POST", `/tenants/${tenantId}/winbox/${wb.ses.id}/extend`); wb.ses.expires_at = r.expires_at; wbRender(); msg(__("Relace prodloužena")); }
+  catch (e) { msg(e.message, true); }
+});
+$("wb-end").addEventListener("click", async () => {
+  if (!(await ask(__("Ukončit relaci? Uživatel se ze zařízení smaže a otevřený WinBox se odpojí."), __("Ukončit relaci")))) return;
+  try { await api("DELETE", `/tenants/${tenantId}/winbox/${wb.ses.id}`); msg(__("Relace ukončena")); openWinbox(wb.dev); }
+  catch (e) { msg(e.message, true); }
+});
+
+// nastavení a přehled relací všech zákazníků (provozovatel)
+async function loadWinboxSettings() {
+  let r;
+  try { r = await api("GET", "/system/winbox"); } catch (_e) { return; }
+  $("wbs-card").hidden = false;
+  const c = r.winbox;
+  $("wbs-on").checked = c.enabled; $("wbs-from").value = c.port_from; $("wbs-to").value = c.port_to;
+  $("wbs-len").value = c.session_min; $("wbs-max").value = c.max_hours; $("wbs-idle").value = c.idle_min;
+  $("wbs-reason").checked = c.require_reason; $("wbs-ro").checked = c.tech_read_only;
+  const live = $("wbs-live"); live.textContent = "";
+  for (const x of r.live || []) {
+    const tr = el("tr"), end = el("button", "×", "small secondary danger"); end.type = "button"; end.title = __("Ukončit relaci");
+    end.addEventListener("click", async () => {
+      if (!(await ask(__`Ukončit relaci ${x.user_email || ""} na ${x.device || ""}?`, __("Ukončit relaci")))) return;
+      try { await api("DELETE", `/tenants/${x.tenant_id}/winbox/${x.id}`); loadWinboxSettings(); } catch (e) { msg(e.message, true); }
+    });
+    const td = el("td"); td.appendChild(end);
+    tr.append(el("td", x.user_email || "–"), el("td", x.device || "–"), el("td", x.allow_ip, "mono"), el("td", String(x.port)),
+      el("td", wbAt(x.expires_at)), el("td", x.reason || "–", "muted"), td);
+    live.appendChild(tr);
+  }
+  if (!(r.live || []).length) live.appendChild(emptyRow(7, __("Žádná relace neběží.")));
+  const past = $("wbs-past"); past.textContent = "";
+  for (const x of r.past || []) {
+    const tr = el("tr");
+    tr.append(el("td", fmtTime(x.created_at)), el("td", x.user_email || "–"), el("td", x.device || "–"),
+      el("td", x.grp === "read" ? __("čtení") : __("plná")), el("td", WB_END[x.close_reason] || x.close_reason || "–"), el("td", x.reason || "–", "muted"));
+    past.appendChild(tr);
+  }
+  if (!(r.past || []).length) past.appendChild(emptyRow(6, __("Zatím žádná relace.")));
+}
+$("wbs-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const n = (id) => Number($(id).value);
+  try {
+    await api("PUT", "/system/winbox", { enabled: $("wbs-on").checked, port_from: n("wbs-from"), port_to: n("wbs-to"),
+      session_min: n("wbs-len"), max_hours: n("wbs-max"), idle_min: n("wbs-idle"),
+      require_reason: $("wbs-reason").checked, tech_read_only: $("wbs-ro").checked });
+    msg(__("Uloženo")); loadWinboxSettings();
+  } catch (e) { msg(e.message, true); }
+});
+
 const TLS_KIND = { own_ca: __("CA controlleru"), letsencrypt: "Let's Encrypt", custom: __("vlastní") };
 const TLS_SLOT = { admin: __("administrace"), checkin: "check-in" };
 let tlsLocal = false;
@@ -2978,7 +3092,7 @@ function buildNav() {
   setMenuRoles();
 }
 // položky nastavení jen pro provozovatele (zálohy controlleru, certifikát, čas, šablony, stav systému)
-const SET_SUPER = ["setcbk-btn", "settls-btn", "settime-btn", "setsnmp-btn", "setsys-btn"];
+const SET_SUPER = ["setcbk-btn", "settls-btn", "settime-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"];
 function setMenuRoles() { for (const id of SET_SUPER) $(id).hidden = !(me && me.superadmin); }
 
 // rozbalovací nabídky v záhlaví (správa zákazníka, uživatel): jedna otevřená, zavře klik mimo nebo Esc
@@ -3026,11 +3140,12 @@ const SUBTABS = {
     ["cbk", "setcbk-btn", "view-backups", () => loadBackups()],
     ["tls", "settls-btn", "tlsset-wrap", () => loadTls()],
     ["timedns", "settime-btn", "timedns-wrap", () => loadNetsvc()],
+    ["remote", "setwb-btn", "setwb-wrap", () => loadWinboxSettings()],
     ["snmpt", "setsnmp-btn", "snmpt-wrap", () => loadSnmpTpl()],
     ["sysst", "setsys-btn", "view-system", () => loadSystem()]]);
 }
 // záložky nastavení, které nepotřebují vybranou lokalitu (správa controlleru a zákazníka)
-const SUB_GLOBAL = new Set(["setnt", "users", "sites", "cbk", "tls", "timedns", "snmpt", "sysst"]);
+const SUB_GLOBAL = new Set(["setnt", "users", "sites", "cbk", "tls", "timedns", "remote", "snmpt", "sysst"]);
 const subAllowed = (t) => !SET_SUPER.includes(t[1]) || !!(me && me.superadmin);
 function subOf(view) {
   const tabs = SUBTABS[view]; if (!tabs) return null;
@@ -3080,7 +3195,7 @@ function showView(key, load) {
 }
 // hledání v bočním menu nastavení: nechá jen položky, které dotaz obsahují, a nadpisy skupin, které mají co ukázat
 const SET_GROUPS = [["set-h-site", ["setov-btn", "net-btn", "wifi-btn", "inet-btn", "prof-btn"]], ["set-h-watch", ["setnt-btn", "setsec-btn", "poll-btn", "data-btn"]],
-  ["set-h-maint", ["devbk-btn", "sys-btn"]], ["set-h-ctl", ["setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "settime-btn", "setsnmp-btn", "setsys-btn"]]];
+  ["set-h-maint", ["devbk-btn", "sys-btn"]], ["set-h-ctl", ["setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "settime-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"]]];
 $("set-search").addEventListener("input", () => {
   const q = gsNorm($("set-search").value.trim());
   for (const [head, ids] of SET_GROUPS) {
@@ -4839,6 +4954,7 @@ const GS_PLACES = [
   [__("Uživatelé a přístupy"), __("Uživatelé"), "uzivatele hesla mfa role users", "users", null],
   [__("Certifikát HTTPS"), __("Nastavení"), "system certifikat https tls lets encrypt ca", "settings", "tls"],
   [__("Čas a DNS pro řízená zařízení"), __("Nastavení"), "system cas dns ntp", "settings", "timedns"],
+  [__("WinBox přes controller (vzdálený přístup)"), __("Nastavení"), "winbox vzdaleny pristup relay", "settings", "remote"],
   [__("Stav systému a workeru"), __("Nastavení"), "system stav worker verze databaze", "settings", "sysst"],
   [__("Šablony SNMP"), __("Nastavení"), "snmp sablony oid cizi zarizeni", "settings", "snmpt"],
   [__("Notifikace: Telegram, Slack, e-mail, Nextcloud Talk, webhook"), __("Nastavení"), "notifikace upozorneni telegram slack email mail talk webhook kam posilat cile notify slucovani incidenty servisni okno", "settings", "setnt"],
@@ -4862,7 +4978,7 @@ function gsSearch(qs) {
     out.push({ label: __("Brána: internet (WAN), DHCP, firewall"), where: (gw.identity || gw.serial) + " → " + __("Řízení"),
                go: async () => { await openDetail(gw.id); openDetailTab("manage"); } });
   for (const [label, where, kw, view, sub] of GS_PLACES) {
-    if (["tls", "timedns", "sysst", "snmpt", "cbk"].includes(sub) && !(me && me.superadmin)) continue;
+    if (["tls", "timedns", "remote", "sysst", "snmpt", "cbk"].includes(sub) && !(me && me.superadmin)) continue;
     if (hit(gsNorm(label + " " + where) + " " + kw))
       out.push({ label, where, go: () => { if ($("app").hidden) show("app"); if (sub) openSub(view, sub); else showView(view, true); } });
   }
@@ -5034,6 +5150,7 @@ $("d-more").addEventListener("click", (ev) => {
   const base = row && row.id === detailId ? deviceMenu(row).filter((x) => !x || x.label !== __("Otevřít detail")) : [];
   ctxMenu(ev, d.device.identity || d.device.serial, [
     { label: __("Časová osa"), hint: __("Co se na zařízení dělo – události na časové ose"), act: () => openTimelineFor(detailId) },
+    canOperate() && { label: __("WinBox přes controller"), hint: __("Dočasný přístup jen z tvé adresy, po čase se sám zruší"), act: () => openWinbox(detailId) },
     { label: __("Zálohovat teď"), act: () => $("d-backup").click() },
     { label: __("Nástroje (ping, test rychlosti)"), act: () => openDetailTab("tools") },
     { label: __("Diagnostika a logy"), hint: __("Bezpečnost, VLAN a rozhraní, nástroje, logy"), act: () => openDetailTab("diag") },
@@ -10488,6 +10605,7 @@ function layerList() {
     ["lacp-dlg", () => { $("lacp-dlg").hidden = true; }, false],
     ["rfopt-dlg", () => { $("rfopt-dlg").hidden = true; loadRfopt(); }, true],
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
+    ["wb-dlg", () => closeWinbox(), false],
     ["zc-dlg", zcClose, false],
     ["dbv-dlg", () => { $("dbv-dlg").hidden = true; }, true],
     ["port-edit", () => { $("port-edit").hidden = true; }, false],

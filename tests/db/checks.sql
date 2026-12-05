@@ -1062,5 +1062,30 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 30) relace WinBoxu přes controller izolované mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO winbox_session (tenant_id, site_id, device_id, username, grp, port, allow_ip, connect_host, expires_at, max_until)
+SELECT d.tenant_id, d.site_id, d.id, 'mtc-wbx-test-0001', 'full', 40999, '192.0.2.1', 'c.test', now() + interval '30 minutes',
+       now() + interval '4 hours'
+FROM device d WHERE d.tenant_id = '00000000-0000-0000-0000-0000000000b1' LIMIT 1;
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM winbox_session) <> 0 THEN RAISE EXCEPTION 'FAIL: tenant A vidí relace WinBoxu tenanta B'; END IF;
+  UPDATE winbox_session SET status = 'closed';
+  RAISE NOTICE 'OK 30 relace WinBoxu izolované';
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM winbox_session WHERE status = 'open') <> 1 THEN RAISE EXCEPTION 'FAIL: tenant A ukončil relaci tenanta B'; END IF;
+  IF NOT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE relname = 'winbox_session') THEN
+    RAISE EXCEPTION 'FAIL: winbox_session bez FORCE RLS'; END IF;
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

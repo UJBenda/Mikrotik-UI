@@ -386,6 +386,7 @@
             <button id="setcbk-btn" type="button">Zálohy controlleru</button>
             <button id="settls-btn" type="button">Certifikát HTTPS</button>
             <button id="settime-btn" type="button">Čas a DNS</button>
+            <button id="setwb-btn" type="button">Vzdálený přístup</button>
             <button id="setsnmp-btn" type="button">Šablony SNMP</button>
             <button id="setsys-btn" type="button">Stav systému</button>
           </nav>
@@ -786,6 +787,35 @@
       </form>
     </div>
       </div>
+      <div id="setwb-wrap" class="pane" hidden>
+    <div class="card" id="wbs-card" hidden>
+      <h2>WinBox přes controller</h2>
+      <p class="muted">Technik nebo správce si u zařízení vyžádá WinBox (⋯ → WinBox přes controller) a napíše důvod.
+        Controller na zařízení založí dočasného uživatele (správce plná práva, technik jen čtení) a otevře port, který
+        přijme spojení jen z adresy žadatele a přepošle ho na WinBox zařízení. Po vypršení času, po nečinnosti nebo
+        tlačítkem Ukončit se uživatel ze zařízení smaže; pro jistotu ho smaže i plánovač na zařízení. Po relaci
+        se udělá záloha a změny se ukážou v historii konfigurace.</p>
+      <form id="wbs-form" class="pe-grid">
+        <label class="check"><input id="wbs-on" type="checkbox"> Povolit WinBox přes controller</label>
+        <label class="pe-field"><span>Porty na controlleru od</span><input id="wbs-from" type="number" min="1024" max="65000"></label>
+        <label class="pe-field"><span>do</span><input id="wbs-to" type="number" min="1024" max="65000"></label>
+        <label class="pe-field"><span>Délka relace (min)</span><input id="wbs-len" type="number" min="5" max="240"></label>
+        <label class="pe-field"><span>Nejdéle (h)</span><input id="wbs-max" type="number" min="1" max="24"></label>
+        <label class="pe-field"><span>Konec po nečinnosti (min)</span><input id="wbs-idle" type="number" min="2" max="120"></label>
+        <label class="check"><input id="wbs-reason" type="checkbox"> Chtít důvod relace</label>
+        <label class="check"><input id="wbs-ro" type="checkbox"> Technik smí jen číst (skupina read)</label>
+        <div class="pe-acts"><button type="submit" class="small">Uložit</button></div>
+      </form>
+      <p class="muted small">Porty musí být na controller dostupné z míst, odkud technici pracují – nejlépe jen z VPN nebo
+        kanceláře. Otevřené jsou jen po dobu relace (služba mtc-winbox).</p>
+      <h3>Probíhající relace</h3>
+      <div class="ptable-wrap"><table><thead><tr><th>Kdo</th><th>Zařízení</th><th>Odkud</th><th>Port</th><th>Do kdy</th><th>Důvod</th><th></th></tr></thead>
+        <tbody id="wbs-live"></tbody></table></div>
+      <h3>Poslední relace</h3>
+      <div class="ptable-wrap"><table><thead><tr><th>Kdy</th><th>Kdo</th><th>Zařízení</th><th>Práva</th><th>Konec</th><th>Důvod</th></tr></thead>
+        <tbody id="wbs-past"></tbody></table></div>
+    </div>
+      </div>
       <div id="snmpt-wrap" class="pane" hidden>
     <div class="card" id="snmpt-card" hidden>
       <h2>Šablony SNMP <button id="snmpt-new" type="button" class="small secondary">Nová šablona</button></h2>
@@ -1163,6 +1193,32 @@
           <tbody id="dbv-list"></tbody></table></div>
         <pre id="dbv-diff" class="dbv-diff" hidden></pre>
       </div>
+    </div>
+  </div>
+  <div id="wb-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="wb-title">
+      <div class="sd-head"><h3 id="wb-title">WinBox přes controller</h3><button id="wb-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <p id="wb-off" class="muted" hidden>WinBox přes controller je vypnutý. Zapne ho provozovatel v Nastavení → Vzdálený přístup.</p>
+      <div id="wb-ask" hidden>
+        <p class="muted small">Controller na zařízení založí dočasného uživatele a otevře port, který přijme spojení jen
+          z adresy, odkud se teď připojuješ. Po vypršení času, po nečinnosti nebo tlačítkem Ukončit se uživatel ze
+          zařízení smaže a udělá se záloha.</p>
+        <label class="pe-field"><span>Důvod relace (zapíše se do auditu)</span><input id="wb-reason" maxlength="200" placeholder="např. kontrola VPN – tiket 4812"></label>
+        <div class="modal-acts"><button id="wb-open" type="button" class="primary">Otevřít WinBox</button></div>
+      </div>
+      <div id="wb-ses" class="wb-ses" hidden>
+        <span class="muted">Připojit na</span><span><code id="wb-connect" class="mono"></code> <button id="wb-c1" type="button" class="small secondary">Kopírovat</button></span>
+        <span class="muted">Uživatel</span><span><code id="wb-user" class="mono"></code> <button id="wb-c2" type="button" class="small secondary">Kopírovat</button></span>
+        <span class="muted">Heslo</span><span><code id="wb-pass" class="mono">••••••••••••</code> <button id="wb-show" type="button" class="small secondary">Ukázat</button> <button id="wb-c3" type="button" class="small secondary">Kopírovat</button></span>
+        <span class="muted">Práva</span><span id="wb-grp"></span>
+        <span class="muted">Jen z adresy</span><span id="wb-from" class="mono"></span>
+        <span class="muted">Platí do</span><span id="wb-until"></span>
+      </div>
+      <div id="wb-acts" class="modal-acts" hidden>
+        <button id="wb-end" type="button" class="secondary danger">Ukončit relaci</button>
+        <button id="wb-ext" type="button" class="secondary">Prodloužit</button>
+      </div>
+      <div id="wb-hist"></div>
     </div>
   </div>
   <div id="maint-dlg" class="modal" hidden>

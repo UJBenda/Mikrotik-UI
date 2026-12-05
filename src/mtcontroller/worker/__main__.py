@@ -323,6 +323,7 @@ def reconcile_tunnels(db: Database, box: SecretBox, providers: list[TunnelProvid
 
 def run(settings: Settings, db: Database, box: SecretBox, providers: list[TunnelProvider],
         stop: threading.Event) -> None:
+    from .. import winbox
     from .. import (autoupdate, adoptflow, alerts, baseline, extdev, wlink, wanprobe, timemachine, clients, cloudbackup, heartbeat, incidents, inventory, notify, releases, rogue, routes,
                     pkgmirror, sysalerts, takeover, upgrades)
 
@@ -349,6 +350,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                            ("baseline", lambda: baseline.sample(db)),
                            ("links", lambda: wlink.sample(db, box)),
                            ("extdev", lambda: extdev.poll(db, box)),
+                           ("winbox", lambda: winbox.reap(db, box)),
                            ("wanprobe", lambda: wanprobe.sample(db, box)),
                            ("snapshots", lambda: timemachine.snapshot(db)),
                            ("rogue", lambda: rogue.nightly(db, box)),

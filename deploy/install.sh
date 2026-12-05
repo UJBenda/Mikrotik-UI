@@ -111,7 +111,7 @@ say "Migrace"
 mtc-admin migrate
 
 say "systemd"
-install -m 0644 "$SRC/deploy/systemd/mtc-web.service" "$SRC/deploy/systemd/mtc-worker.service" "$SRC/deploy/systemd/mtc-syslog.service" \
+install -m 0644 "$SRC/deploy/systemd/mtc-web.service" "$SRC/deploy/systemd/mtc-worker.service" "$SRC/deploy/systemd/mtc-syslog.service" "$SRC/deploy/systemd/mtc-winbox.service" \
   "$SRC/deploy/systemd/mtc-backup.service" "$SRC/deploy/systemd/mtc-backup.timer" "$SRC/deploy/systemd/mtc-backup.path" \
   "$SRC/deploy/systemd/mtc-tls.service" "$SRC/deploy/systemd/mtc-tls.path" \
   "$SRC/deploy/systemd/mtc-netsvc.service" "$SRC/deploy/systemd/mtc-netsvc.path" /etc/systemd/system/
@@ -131,13 +131,13 @@ else
   rm -f /etc/systemd/system/mtc-worker.service.d/routes.conf
 fi
 systemctl daemon-reload
-systemctl enable mtc-web mtc-worker mtc-syslog mtc-backup.timer mtc-backup.path mtc-tls.path mtc-netsvc.path >/dev/null
+systemctl enable mtc-web mtc-worker mtc-syslog mtc-winbox mtc-backup.timer mtc-backup.path mtc-tls.path mtc-netsvc.path >/dev/null
 systemctl start mtc-backup.path mtc-tls.path mtc-netsvc.path
 mtc-admin netsvc-apply || echo "!! NTP: mtc-admin netsvc-apply selhal" >&2
 systemctl restart mtc-backup.timer
-systemctl restart mtc-web mtc-worker mtc-syslog
+systemctl restart mtc-web mtc-worker mtc-syslog mtc-winbox
 sleep 2
-systemctl --no-pager --lines=5 status mtc-web mtc-worker mtc-syslog || true
+systemctl --no-pager --lines=5 status mtc-web mtc-worker mtc-syslog mtc-winbox || true
 
 say "nginx"
 NGX=/etc/nginx/sites-available/mtcontroller.conf
@@ -179,7 +179,7 @@ mtc-admin tls status
 say "Hotovo"
 cat <<EOF
 Další kroky (viz docs/test-plan.md):
-  1. doplň [[tunnel.concentrators]] v $ETC/config.toml a restartuj: systemctl restart mtc-web mtc-worker mtc-syslog
+  1. doplň [[tunnel.concentrators]] v $ETC/config.toml a restartuj: systemctl restart mtc-web mtc-worker mtc-syslog mtc-winbox
   2. první admin:            mtc-admin create-superadmin admin@...
   3. skript pro koncentrátor: mtc-admin concentrator-script vpn1
   4. kontrola celé instalace: mtc-admin doctor

@@ -2592,6 +2592,54 @@ async def factory_password_delete(request: Request, p: Principal, tid: str) -> R
     return json_response({"ok": True})
 
 
+# --- WinBox přes controller -------------------------------------------------------------------------
+
+
+def _connect_host(request: Request) -> str:
+    h = (request.headers.get("host") or "").strip()
+    return h[: h.rindex(":")] if h.count(":") == 1 or (h.startswith("[") and "]:" in h) else h
+
+
+@endpoint(OPERATE)
+async def device_winbox(request: Request, p: Principal, tid: str) -> Response:
+    """GET = stav (zapnuto, relace zařízení), POST = otevřít relaci (důvod → audit)."""
+    from .. import winbox
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    if request.method == "POST":
+        data = await _json(request)
+        return json_response(await run_in_threadpool(
+            winbox.open_session, st.db, st.box, st.settings, tid, did, user_id=p.user_id, email=p.email,
+            manage=p.can(tid, MANAGE), allow_ip=client_ip(request), connect_host=_connect_host(request),
+            reason=str(data.get("reason") or "")))
+    cfg = await run_in_threadpool(winbox.load_settings, st.db)
+    ses = await run_in_threadpool(winbox.list_sessions, st.db, tid, did, 10)
+    return json_response({"enabled": cfg["enabled"], "require_reason": cfg["require_reason"],
+                          "read_only": not p.can(tid, MANAGE) and cfg["tech_read_only"], **ses,
+                          "mine": next((s["id"] for s in ses["live"] if s["user_id"] == str(p.user_id) and s["status"] == "open"), None)})
+
+
+@endpoint(OPERATE)
+async def winbox_session(request: Request, p: Principal, tid: str) -> Response:
+    """GET = relace (heslo jen jejímu autorovi, dokud běží), POST …/extend = prodloužit, DELETE = ukončit."""
+    from .. import winbox
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["session_id"])
+    if request.method == "DELETE":
+        def q():
+            r = winbox.get_session(st.db, st.box, tid, sid, p.user_id)
+            if r["user_id"] != str(p.user_id) and not p.can(tid, MANAGE):
+                raise ServiceError("ukončit může jen ten, kdo relaci otevřel, nebo správce")
+            return winbox.close(st.db, st.box, tid, sid, "manual", p.user_id, client_ip(request))
+        return json_response({"ok": await run_in_threadpool(q)})
+    if request.method == "POST":
+        return json_response(await run_in_threadpool(winbox.extend, st.db, tid, sid, p.user_id, p.can(tid, MANAGE),
+                                                     client_ip(request)))
+    return json_response(await run_in_threadpool(winbox.get_session, st.db, st.box, tid, sid, p.user_id))
+
+
 def routes() -> list[Route]:
     d = T + "/devices/{device_id}"
     s = T + "/sites/{site_id}"
@@ -2697,6 +2745,9 @@ def routes() -> list[Route]:
         Route(T + "/port-profiles/{profile_id}", port_profile_delete, methods=["DELETE"]),
         Route(T + "/port-profiles/{profile_id}", port_profile_update, methods=["PUT"]),
         Route(d + "/tools/{tool}", device_tool, methods=["POST"]),
+        Route(d + "/winbox", device_winbox, methods=["GET", "POST"]),
+        Route("/api/admin/tenants/{tenant_id}/winbox/{session_id}", winbox_session, methods=["GET", "DELETE"]),
+        Route("/api/admin/tenants/{tenant_id}/winbox/{session_id}/extend", winbox_session, methods=["POST"]),
         Route(d + "/bonds", device_bond, methods=["POST"]),
         Route(T + "/ports/bulk", ports_bulk, methods=["POST"]),
         Route(T + "/mlag", mlag_create, methods=["POST"]),

@@ -1542,6 +1542,24 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const diag = items.find((c) => c.textContent.includes("Diagnostika a logy"));
       if (byId["ctx"].hidden || !diag || !items.some((c) => c.textContent.includes("Časová osa"))) errors.push("panel: menu ⋯ " + byId["ctx"].textContent.slice(0, 120));
       else { await diag.fire("click"); if (byId["dp-diag"].hidden) errors.push("panel: diagnostika z menu ⋯"); }
+      // WinBox přes controller: z ⋯ → dialog s důvodem → relace s adresou, uživatelem, heslem a koncem
+      {
+        await byId["d-more"].fire("click");
+        const wbi = byId["ctx"].children.find((c) => /^ctx-item/.test(c.className || "") && c.textContent.includes("WinBox přes controller"));
+        if (!wbi) errors.push("winbox: položka v menu ⋯");
+        else {
+          await wbi.fire("click"); await tick();
+          if (byId["wb-dlg"].hidden || byId["wb-ask"].hidden) errors.push("winbox: dialog s důvodem");
+          byId["wb-reason"].value = "kontrola VPN";
+          const n0 = requests.length;
+          await byId["wb-open"].fire("click"); await tick();
+          if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/winbox")) || byId["wb-ses"].hidden
+              || byId["wb-connect"].textContent !== "admin.test:40000" || byId["wb-pass"].textContent.includes("Pw")) errors.push("winbox: relace " + byId["wb-connect"].textContent);
+          await byId["wb-show"].fire("click");
+          if (byId["wb-pass"].textContent !== "Pw1234567890abcdefgh") errors.push("winbox: ukázat heslo");
+          byId["wb-x"].fire("click");
+        }
+      }
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const tile = all(byId["d-quick"], (n) => n.tagName === "BUTTON" && /^pm-tile( |$)/.test(n.className))[0];
       if (!tile) errors.push("panel: přehled portů v rychlých údajích");

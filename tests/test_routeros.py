@@ -70,6 +70,7 @@ def test_all_scripts_are_balanced():
         "{\n" + routeros.trust_ca_body(OPTS_CA) + "}\n",
         routeros.adopt_one_liner("https://c.example", "T", OPTS_CA),
         "{\n" + routeros.net_bootstrap_body(["tik.cesnet.cz"]) + "}\n",
+        routeros.winbox_cleanup("mtc-wbx-martin-7f3a"),
     ]
     for s in scripts:
         assert _balanced(s), s
@@ -395,3 +396,12 @@ def test_q_rejects_trailing_newline():
     assert routeros.q("abc") == '"abc"' and routeros.q("") == '""'
     with pytest.raises(ValueError):
         routeros.q_source("ok\r")
+
+
+def test_winbox_cleanup_script():
+    s = routeros.winbox_cleanup("mtc-wbx-martin-7f3a")
+    assert s.startswith("{") and s.endswith("}") and _balanced(s) and s.isascii()
+    assert s.count('name="mtc-wbx-martin-7f3a"') == 3 and "/system scheduler remove" in s
+    # jméno mimo vzor (vložení příkazu) neprojde
+    with pytest.raises(ValueError):
+        routeros.winbox_cleanup('mtc-wbx-a-0000"]; /user remove [find')

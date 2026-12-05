@@ -34,8 +34,8 @@ if [ -f "$ETC/config.toml" ]; then
   # certifikáty HTTPS ve slotech (starší verze je měly jinde); nginx musí naběhnout vždy
   mtc_tls_hook
   "$MTC_ADMIN" tls bootstrap || echo "!! certifikáty: mtc-admin tls bootstrap selhal" >&2
-  systemctl enable mtc-web mtc-worker mtc-syslog mtc-backup.timer mtc-backup.path mtc-tls.path mtc-netsvc.path >/dev/null
-  systemctl restart mtc-web mtc-worker mtc-syslog
+  systemctl enable mtc-web mtc-worker mtc-syslog mtc-winbox mtc-backup.timer mtc-backup.path mtc-tls.path mtc-netsvc.path >/dev/null
+  systemctl restart mtc-web mtc-worker mtc-syslog mtc-winbox
   systemctl start mtc-backup.path mtc-tls.path mtc-netsvc.path
   # NTP server pro řízená zařízení (chrony podle Systém → Čas a DNS)
   "$MTC_ADMIN" netsvc-apply || echo "!! NTP: mtc-admin netsvc-apply selhal" >&2

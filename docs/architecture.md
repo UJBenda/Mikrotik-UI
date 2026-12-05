@@ -2604,7 +2604,12 @@ Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ov
        všech řízených branách. Nastavuje provozovatel (data přes zákazníky), výchozí vypnuto.
      - *Nikdy neblokovat* (`mtc-never`): controller, brány a zařízení, adresy, ze kterých se za 30 dní
        přihlásili uživatelé controlleru, ruční seznam; neveřejné adresy se nikdy nepočítají.
-   - **WinBox přes controller** (maketa 30): technik klikne „Otevřít WinBox“ (s důvodem → audit); controller
+   - **WinBox přes controller** (maketa 30) – *postaveno 12/2026*: `winbox.py` (relace, uživatel a pojistka na
+     zařízení, `reap` ve workeru), `wbrelay.py` (služba `mtc-winbox`, asyncio relay), tabulka `winbox_session`
+     (migrace 0063, RLS), nastavení Nastavení → Vzdálený přístup (výchozí vypnuto), u zařízení ⋯ → WinBox přes
+     controller. Uživatel `mtc-wbx-<jméno>-<hex>`, pojistka = jednorázový plánovač se stejným jménem na čas
+     zařízení + nejdelší délka relace. Nečinnost = žádné otevřené spojení přes relay po `idle_min`.
+     Původní návrh: technik klikne „Otevřít WinBox“ (s důvodem → audit); controller
      založí na zařízení dočasného uživatele `mtc-<jméno>-<náhoda>` (skupina full pro správce, read pro
      technika, `address=` jen adresa controlleru v tunelu, náhodné heslo v `SecretBox` jen po dobu relace)
      a otevře TCP port z rozsahu (výchozí 40000–40049), který přijme spojení jen z veřejné adresy technika

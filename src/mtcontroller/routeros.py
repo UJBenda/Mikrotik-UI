@@ -557,3 +557,18 @@ def safe_apply_body(body: str, revert: str, reverted_url: str, key: str, opts: F
 
 CONFIRM_BODY = (':global mtcConfirmTicks\n:set mtcConfirmTicks 0\n' + _cleanup_safe()
                 + ':log info "mtc: zmena potvrzena controllerem"\n')
+
+
+WINBOX_USER_RE = re.compile(r"^mtc-wbx-[a-z0-9]{1,12}-[0-9a-f]{4}$")
+
+
+def winbox_cleanup(user: str) -> str:
+    """Pojistka dočasného uživatele relace WinBoxu přes controller (plánovač na zařízení): odhlásí ho,
+    smaže a smaže i sebe – kdyby controller relaci neukončil sám (výpadek, restart).
+    `request-logout` v některých verzích RouterOS chybí, proto v `:do … on-error`."""
+    if not WINBOX_USER_RE.match(user):
+        raise ValueError("neplatné jméno dočasného uživatele")
+    u = q(user)
+    return ("{ :do { /user active request-logout [find where name=" + u + "] } on-error={}; "
+            ":do { /user remove [find where name=" + u + "] } on-error={}; "
+            "/system scheduler remove [find where name=" + u + "] }")
