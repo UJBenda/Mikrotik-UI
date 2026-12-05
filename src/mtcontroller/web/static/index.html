@@ -331,6 +331,52 @@
         </div>
       </div>
 
+      <div id="view-logs" class="view" hidden>
+        <div class="card lg-card">
+          <div class="site-head"><h2>Logy a diagnostika</h2>
+            <div id="lg-tabs" class="seg">
+              <button id="lgl-btn" type="button">Logy</button>
+              <button id="lgs-btn" type="button">Nálezy</button>
+              <button id="lgi-btn" type="button">Rozhraní a VLAN</button>
+              <button id="lgt-btn" type="button">Nástroje</button>
+            </div>
+            <span class="muted small">všechna zařízení lokality</span>
+          </div>
+          <div id="lgl-wrap" class="pane">
+            <div class="lg">
+              <aside class="lg-side">
+                <input id="lg-q" type="search" maxlength="100" placeholder="Hledat v textu, adresu, MAC…" aria-label="Hledat v logu">
+                <div id="lg-facets"></div>
+                <button id="lg-clear" type="button" class="ux-link">Zrušit filtry</button>
+              </aside>
+              <div id="lg-tl" class="tax lg-tl"></div>
+              <div class="lg-main">
+                <div class="lg-bar"><span id="lg-sum" class="muted small"></span>
+                  <label class="check small"><input id="lg-live" type="checkbox" checked> Živě</label>
+                  <label class="check small"><input id="lg-merge" type="checkbox" checked> Sloučit opakované</label>
+                  <button id="lg-csv" type="button" class="small secondary">Export CSV</button></div>
+                <div id="lg-nolog"></div>
+                <div class="ptable-wrap"><table class="lg-table"><thead><tr><th>Čas</th><th>Zařízení</th><th>Úroveň</th><th>Téma</th><th>Zpráva</th></tr></thead>
+                  <tbody id="lg-body"></tbody></table></div>
+                <button id="lg-more" type="button" class="small secondary" hidden>Starší záznamy</button>
+              </div>
+            </div>
+          </div>
+          <div id="lgs-wrap" class="pane" hidden></div>
+          <div id="lgi-wrap" class="pane" hidden><div id="lgi-body" class="so-body"></div></div>
+          <div id="lgt-wrap" class="pane" hidden>
+            <form id="lgt-form" class="lgt-form">
+              <label class="pe-field"><span>Ze zařízení</span><select id="lgt-dev"></select></label>
+              <label class="pe-field"><span>Nástroj</span><select id="lgt-tool"><option value="ping">Ping</option><option value="traceroute">Traceroute</option></select></label>
+              <label class="pe-field"><span>Cíl</span><input id="lgt-addr" maxlength="100" placeholder="8.8.8.8 nebo název" required></label>
+              <button id="lgt-run" type="submit" class="small">Spustit</button>
+            </form>
+            <pre id="lgt-out" class="lgt-out" hidden></pre>
+            <p class="muted small">Každé spuštění jde do auditu. Test kabelu, Wake-on-LAN, blikání LED a test rychlosti jsou u zařízení.</p>
+            <button id="lgt-more" type="button" class="small secondary">Nástroje vybraného zařízení →</button>
+          </div>
+        </div>
+      </div>
       <div id="view-firewall" class="view" hidden>
         <div class="card">
           <div class="site-head"><h2>Firewall</h2>

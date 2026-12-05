@@ -2592,6 +2592,71 @@ async def factory_password_delete(request: Request, p: Principal, tid: str) -> R
     return json_response({"ok": True})
 
 
+# --- Logy a diagnostika (celá lokalita) ----------------------------------------------------------------
+
+
+@endpoint(READ)
+async def site_logs(request: Request, p: Principal, tid: str) -> Response:
+    """Logy všech zařízení lokality s filtry a počty; `axis=1` = chyby a varování pro časovou osu (po dnech)."""
+    import datetime as _dt
+
+    from .. import devlog
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    qp = request.query_params
+    until = None
+    if qp.get("until"):
+        try:
+            until = _dt.datetime.fromisoformat(str(qp["until"]).replace("Z", "+00:00"))
+        except ValueError:
+            return _err(400, "neplatný čas")
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=_dt.timezone.utc)
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            if qp.get("axis"):
+                return devlog.site_axis(tx, sid, _int(qp.get("hours"), 24, 1, 48), _int(qp.get("back"), 0, 0, 24 * 60))
+            out = devlog.site_query(tx, sid, devices=qp.get("dev"), text=str(qp.get("q") or "")[:100], levels=qp.get("lvl"),
+                                    groups=qp.get("grp"), until=until, before_id=_int(qp.get("before"), 0, 0, 2 ** 62) or None,
+                                    limit=_int(qp.get("limit"), 300, 1, 1000))
+            out["devices"] = tx.fetchall(
+                """SELECT id::text AS id, coalesce(identity, serial) AS name, syslog_level AS level, state::text AS state
+                   FROM device WHERE site_id = %(s)s AND state IN ('adopted', 'offline') ORDER BY 2""", {"s": sid})
+            out["retention_days"] = st.settings.syslog.retention_days
+            return out
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
+async def site_diag(request: Request, p: Principal, tid: str) -> Response:
+    """Diagnostika lokality: nálezy VLAN a bridge ze všech spravovaných zařízení (jako v detailu zařízení)."""
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            devs = tx.fetchall("""SELECT id, coalesce(identity, serial) AS name FROM device
+                                  WHERE site_id = %(s)s AND state IN ('adopted', 'offline') ORDER BY 2""", {"s": sid})
+            out = []
+            for d in devs:
+                inv = inventory.load(tx, d["id"], ["interfaces", "bridges", "bridge_ports", "bridge_vlans", "vlans"])
+                if not inv:
+                    continue
+                rep = analysis.analyze_vlan(inv).as_dict()
+                for f in rep.get("findings") or []:
+                    if f.get("code") == "no_data":
+                        continue
+                    out.append({"device_id": str(d["id"]), "device": d["name"], **f})
+            return {"vlan": out}
+
+    return json_response(await run_in_threadpool(q))
+
+
 # --- WinBox přes controller -------------------------------------------------------------------------
 
 
@@ -2654,6 +2719,8 @@ def routes() -> list[Route]:
         Route(d + "/syslog", device_syslog, methods=["POST"]),
         Route(d + "/flow", device_flow, methods=["POST"]),
         Route(s + "/syslog", site_syslog, methods=["POST"]),
+        Route(s + "/logs", site_logs, methods=["GET"]),
+        Route(s + "/diag", site_diag, methods=["GET"]),
         Route(s + "/wifi/journey", site_wifi_journey, methods=["GET"]),
         Route(s + "/client-insight", site_client_insight, methods=["GET"]),
         Route(s + "/wifi/roaming", site_wifi_roaming, methods=["GET"]),

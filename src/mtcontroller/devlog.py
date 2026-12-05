@@ -128,6 +128,75 @@ def query(tx: Tx, device_id: Any, text: str = "", min_severity: int = 7, limit: 
         {"d": str(device_id), "s": int(min_severity), "b": before_id, "l": like, "n": int(limit)})
 
 
+# --- logy celé lokality (sekce Logy a diagnostika) -------------------------------------------------------------
+
+# téma z témat RouterOS a textu: přihlášení, rozhraní a linky, DHCP, Wi-Fi, firewall, systém
+GROUP_SQL = """CASE
+  WHEN l.topics ~ '(^|,)account(,|$)' OR l.message ~* '(login failure|logged in|logged out)' THEN 'login'
+  WHEN l.topics ~ '(^|,)(wireless|wifi|caps|capsman)(,|$)' THEN 'wifi'
+  WHEN l.topics ~ '(^|,)dhcp(,|$)' THEN 'dhcp'
+  WHEN l.topics ~ '(^|,)firewall(,|$)' THEN 'firewall'
+  WHEN l.topics ~ '(^|,)(interface|pppoe|ppp|l2tp|sstp|ovpn|pptp|bridge|stp|lte|bonding|vrrp|ospf|bgp|route)(,|$)'
+       OR l.message ~* 'link (up|down)' THEN 'iface'
+  ELSE 'system' END"""
+LEVEL_SQL = "CASE WHEN l.severity <= 3 THEN 'err' WHEN l.severity = 4 THEN 'warn' ELSE 'info' END"
+GROUPS = ("login", "iface", "dhcp", "wifi", "firewall", "system")
+LEVEL_NAMES = ("err", "warn", "info")
+
+
+def _csv(v: Any, allowed: tuple | None = None, limit: int = 50) -> str | None:
+    items = [x.strip() for x in str(v or "").split(",") if x.strip()][:limit]
+    if allowed is not None:
+        items = [x for x in items if x in allowed]
+    return ",".join(items) or None
+
+
+def site_query(tx: Tx, site_id: Any, *, devices: Any = None, text: str = "", levels: Any = None, groups: Any = None,
+               until: datetime | None = None, before_id: int | None = None, limit: int = 300, facet_hours: int = 24) -> dict:
+    """Logy všech zařízení lokality od nejnovějších (do `until`) s filtry; počty pro filtry za `facet_hours`
+    před `until` (jen s textovým filtrem, ať je vidět, kolik čeho je)."""
+    like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" if text else None
+    args = {"s": str(site_id), "dev": _csv(devices), "lv": _csv(levels, LEVEL_NAMES), "gr": _csv(groups, GROUPS),
+            "l": like, "u": until, "b": before_id, "n": int(limit), "fh": int(facet_hours)}
+    base = f"""FROM device_log l JOIN device d ON d.id = l.device_id
+               WHERE d.site_id = %(s)s AND (%(u)s::timestamptz IS NULL OR l.at <= %(u)s::timestamptz)
+                 AND (%(l)s::text IS NULL OR l.message ILIKE %(l)s::text OR l.topics ILIKE %(l)s::text)"""
+    rows = tx.fetchall(
+        f"""SELECT l.id, l.at, l.severity, l.topics, l.message, l.device_id, coalesce(d.identity, d.serial) AS device,
+                   {LEVEL_SQL} AS level, {GROUP_SQL} AS grp
+            {base}
+              AND (%(dev)s::text IS NULL OR l.device_id::text = ANY(string_to_array(%(dev)s::text, ',')))
+              AND (%(lv)s::text IS NULL OR ({LEVEL_SQL}) = ANY(string_to_array(%(lv)s::text, ',')))
+              AND (%(gr)s::text IS NULL OR ({GROUP_SQL}) = ANY(string_to_array(%(gr)s::text, ',')))
+              AND (%(b)s::bigint IS NULL OR (l.at, l.id) < (SELECT x.at, x.id FROM device_log x WHERE x.id = %(b)s::bigint))
+            ORDER BY l.at DESC, l.id DESC LIMIT %(n)s""", args)
+    facets = tx.fetchall(
+        f"""SELECT l.device_id::text AS device_id, {LEVEL_SQL} AS level, {GROUP_SQL} AS grp, count(*) AS n
+            {base} AND l.at > coalesce(%(u)s::timestamptz, now()) - make_interval(hours => %(fh)s)
+            GROUP BY 1, 2, 3""", args)
+    out: dict[str, dict[str, int]] = {"device": {}, "level": {}, "grp": {}}
+    for f in facets:
+        for k, col in (("device", "device_id"), ("level", "level"), ("grp", "grp")):
+            out[k][f[col]] = out[k].get(f[col], 0) + int(f["n"])
+    return {"logs": rows, "facets": out}
+
+
+def site_axis(tx: Tx, site_id: Any, hours: int = 24, back: int = 0, limit: int = 500) -> dict:
+    """Události pro časovou osu: chyby a varování za `hours` hodin, `back` hodin zpět od teď."""
+    rows = tx.fetchall(
+        f"""SELECT l.at, l.severity, l.message, coalesce(d.identity, d.serial) AS device
+            FROM device_log l JOIN device d ON d.id = l.device_id
+            WHERE d.site_id = %(s)s AND l.severity <= 4
+              AND l.at <= now() - make_interval(hours => %(b)s) AND l.at > now() - make_interval(hours => %(b)s + %(h)s)
+            ORDER BY l.at DESC LIMIT %(n)s""", {"s": str(site_id), "b": int(back), "h": int(hours), "n": int(limit)})
+    total = tx.fetchone(
+        """SELECT count(*) AS n FROM device_log l JOIN device d ON d.id = l.device_id
+           WHERE d.site_id = %(s)s AND l.at <= now() - make_interval(hours => %(b)s)
+             AND l.at > now() - make_interval(hours => %(b)s + %(h)s)""", {"s": str(site_id), "b": int(back), "h": int(hours)})
+    return {"events": [{"at": r["at"].isoformat(), "sev": "critical" if r["severity"] <= 3 else "warning",
+                        "device": r["device"], "text": r["message"][:200]} for r in rows], "total": int(total["n"])}
+
+
 def volume(tx: Tx, device_id: Any, days: int = 7) -> dict:
     rows = tx.fetchall(
         """SELECT day::text AS day, lines, bytes, dropped FROM device_log_day WHERE device_id = %(d)s

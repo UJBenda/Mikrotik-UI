@@ -2425,6 +2425,16 @@ provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
   (pohledy, tabulka, graf, editor) je skrytá – editor portu je společný se sekcí Porty; zbytek se odstraní,
   až se nový panel osvědčí. Proužek portů v panelu má stejné rozložení jako schéma v sekci Porty (`pmGrid`:
   sudé nahoře, liché dole, SFP zvlášť); dlaždice se zvětšují podle šířky (container query, `--pm-cols`).
+- **Logy a diagnostika (levá sekce, makety 32–33):** záložky Logy, Nálezy, Rozhraní a VLAN, Nástroje pro všechna
+  zařízení lokality. Logy: `GET /sites/{s}/logs` (filtry zařízení, úroveň err/warn/info ze syslog severity,
+  téma odvozené z témat RouterOS a textu – přihlášení, rozhraní a linky, DHCP, Wi-Fi, firewall, systém;
+  text, `until` z časové osy, stránkování `before`), počty pro filtry za 24 h, `axis=1` = chyby a varování
+  pro jednotnou osu. Opakované řádky (stejné zařízení a text za sebou) se v UI slučují, „Živě“ obnovuje
+  po 15 s, export CSV z načtených řádků, zařízení bez logů jdou jedním tlačítkem zapnout (chyby a varování).
+  Nálezy = stejný panel jako Nastavení → Zabezpečení (přesouvá se mezi sekcemi). Rozhraní a VLAN = porty se
+  zdravím ≠ ok z `/sites/{s}/ports` a nálezy `analysis.analyze_vlan` všech zařízení (`GET /sites/{s}/diag`).
+  Nástroje = ping a traceroute z vybraného zařízení (stejný endpoint jako v panelu). Panel zařízení: ⋯ →
+  Logy a diagnostika otevře sekci s předvybraným zařízením; „Diagnostika zařízení“ zůstává v panelu.
 - **Jednotná časová osa (`timeAxis`):** mapa, Porty i Rozbor připojení mají stejnou svislou osu se stejným
   měřítkem (24 px na hodinu) a bez voleb období. Nahoře je teď; tažením, kolečkem nebo klikem se posouvá do
   minulosti (mapa a porty až 30 dní, rozbor klienta 7 dní) a čas pod čarou ukazuje tehdejší stav. Události se

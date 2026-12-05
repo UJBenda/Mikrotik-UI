@@ -55,7 +55,7 @@ function route(method, url, body) {
   const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at")   // čas v dotazu se mění
     .replace(/\/infra-at\?at=.*$/, "/infra-at");
   // posuvná časová osa dočítá starší dny (back=24, 48…): v zachycených datech jsou události jen v prvním dni
-  if (method === "GET" && /\/timeline\?.*[?&]back=\d+/.test(p)) return { ok: true, status: 200, json: async () => ({ events: [], total: 0 }) };
+  if (method === "GET" && /\/(timeline|logs)\?.*[?&]back=\d+/.test(p)) return { ok: true, status: 200, json: async () => ({ events: [], total: 0 }) };
   if (method !== "GET" && api.responses[method + " " + p]) return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(api.responses[method + " " + p])) };
   if (method !== "GET" && !(/\/ext\/probe$/.test(p) && api.responses[p])) return { ok: true, status: 200, json: async () => ({ ok: true, detail: "ok", command_id: 1 }) };
   const r = api.responses[p];
@@ -76,7 +76,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
 
 (async () => {
   try {
-    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { cv, itl, pm, cvCursor, openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic };", ctx);
+    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { cv, itl, pm, cvCursor, showView, openSub, openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic };", ctx);
     await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
@@ -172,10 +172,10 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (/setAttribute\(\s*["']style["']/.test(src) || /[{,]\s*style:\s*[`"']/.test(src) || /style\s*=\s*["'`][^"'`]*:/.test(src.replace(/\.style\.[a-zA-Z]+ = /g, ""))) errors.push("app.js nastavuje atribut style – v produkci ho zablokuje CSP");
       if (/\sstyle="/.test(require("fs").readFileSync(process.argv[3], "utf8"))) errors.push("index.html obsahuje atribut style – zablokuje ho CSP");
     }
-    // levá navigace: 10 sekcí s popisky (Provoz, Firewall a Upozornění jsou vlastní sekce), odznaky, přepínání
+    // levá navigace: 11 sekcí s popisky (Provoz, Firewall a Upozornění jsou vlastní sekce), odznaky, přepínání
     const navBtns = byId["nav-items"].children.filter((b) => b.tagName === "BUTTON");
-    if (navBtns.map((b) => b.id).join(",") !== "nav-dash,nav-map,nav-devices,nav-ports,nav-links,nav-clients,nav-traffic,nav-firewall,nav-alerts,nav-settings") errors.push("navigace: pořadí " + navBtns.map((b) => b.id));
-    if (navBtns.length !== 10 || navBtns[0].textContent !== "Přehled" || navBtns[0].title !== "Přehled lokality" || navBtns[1].textContent !== "Mapa") errors.push("navigace: sekce " + navBtns.map((b) => b.textContent));
+    if (navBtns.map((b) => b.id).join(",") !== "nav-dash,nav-map,nav-devices,nav-ports,nav-links,nav-clients,nav-traffic,nav-logs,nav-firewall,nav-alerts,nav-settings") errors.push("navigace: pořadí " + navBtns.map((b) => b.id));
+    if (navBtns.length !== 11 || navBtns[0].textContent !== "Přehled" || navBtns[0].title !== "Přehled lokality" || navBtns[1].textContent !== "Mapa") errors.push("navigace: sekce " + navBtns.map((b) => b.textContent));
     // správa zákazníka a controlleru je v Nastavení (boční menu se skupinami a hledáním); zvonek nese počet k řešení
     {
       byId["umenu-list"].hidden = true;  // falešný DOM nečte atribut hidden z HTML
@@ -1539,9 +1539,40 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await ctx.__t.openDetail(api.gw); await tick();
       await byId["d-more"].fire("click");
       const items = byId["ctx"].children.filter((c) => /^ctx-item/.test(c.className || ""));
-      const diag = items.find((c) => c.textContent.includes("Diagnostika a logy"));
+      const diag = items.find((c) => c.textContent.includes("Diagnostika zařízení"));
       if (byId["ctx"].hidden || !diag || !items.some((c) => c.textContent.includes("Časová osa"))) errors.push("panel: menu ⋯ " + byId["ctx"].textContent.slice(0, 120));
       else { await diag.fire("click"); if (byId["dp-diag"].hidden) errors.push("panel: diagnostika z menu ⋯"); }
+      const allN = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) allN(x, pred, out); return out; };
+      // Logy a diagnostika: z ⋯ přeskok do sekce s předvybraným zařízením
+      {
+        await byId["d-more"].fire("click");
+        const li = byId["ctx"].children.find((c) => /^ctx-item/.test(c.className || "") && c.textContent.includes("Logy a diagnostika"));
+        if (!li) errors.push("logy: položka v menu ⋯");
+      }
+      ctx.__t.showView("logs", true); await tick(); await tick();
+      {
+        const rows = allN(byId["lg-body"], (n) => n.tagName === "TR" && /lg-row/.test(n.className));
+        if (rows.length !== 2 || !rows[0].textContent.includes("×2") || !rows[1].textContent.includes("pppoe-out1"))
+          errors.push("logy: řádky a sloučení " + rows.map((r) => r.textContent.slice(0, 40)));
+        if (!byId["lg-facets"].textContent.includes("Přihlášení") || !byId["lg-nolog"].textContent.includes("sw")) errors.push("logy: filtry a zařízení bez logů");
+        if (!allN(byId["lg-tl"], (n) => n.tagName === "BUTTON" && /^itl-ev/.test(n.className)).length) errors.push("logy: časová osa");
+        await rows[1].fire("click");
+        const same = allN(byId["lg-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Hledat stejný text")[0];
+        if (!same) errors.push("logy: akce u řádku");
+        else {
+          const n0 = requests.length;
+          await same.fire("click", { stopPropagation() {} }); await tick();
+          if (!requests.slice(n0).some((r) => r.includes("/logs?lvl=err,warn&q=pppoe-out1"))) errors.push("logy: hledat stejný text " + requests.slice(n0));
+        }
+        await byId["lgs-btn"].fire("click"); await tick();
+        if (!byId["lgs-wrap"].children.includes(byId["setsec-wrap"]) || byId["lgs-wrap"].hidden) errors.push("logy: nálezy v sekci");
+        await byId["lgi-btn"].fire("click"); await tick(); await tick();
+        if (!byId["lgi-body"].textContent.includes("VLAN rozhraní na fyzickém portu")) errors.push("logy: rozhraní a VLAN " + byId["lgi-body"].textContent.slice(0, 80));
+        await byId["lgt-btn"].fire("click"); await tick();
+        if (byId["lgt-dev"].children.length !== 2) errors.push("logy: nástroje – výběr zařízení");
+        ctx.__t.openSub("settings", "sec"); await tick();       // přesun zpět ověří jen skutečný prohlížeč (atrapa DOM nemá parentNode)
+      }
+      await ctx.__t.openDetail(api.gw); await tick();
       // WinBox přes controller: z ⋯ → dialog s důvodem → relace s adresou, uživatelem, heslem a koncem
       {
         await byId["d-more"].fire("click");

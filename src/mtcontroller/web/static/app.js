@@ -2771,6 +2771,252 @@ $("ns-form").addEventListener("submit", async (ev) => {
   } catch (e) { msg(e.message, true); }
 });
 
+// --- Logy a diagnostika: celá lokalita (logy s filtry a časovou osou, nálezy, rozhraní a VLAN, nástroje) ------
+const LG_LEVEL = { err: __("chyba"), warn: __("varování"), info: __("info") };
+const LG_GRP = { login: __("Přihlášení"), iface: __("Rozhraní a linky"), dhcp: "DHCP", wifi: "Wi-Fi", firewall: __("Firewall"), system: __("Systém a skripty") };
+const lg = { dev: new Set(), lvl: new Set(["err", "warn"]), grp: new Set(), q: "", until: null, rows: [], data: null, sel: null, ax: null,
+             axSite: null, timer: null, seq: 0, more: false, merge: true, live: true };
+// přeskok z panelu zařízení: sekce Logy s předvybraným zařízením
+function jumpLogs(devId) {
+  closeDetail();
+  lg.dev = new Set(devId ? [devId] : []); lg.lvl = new Set(["err", "warn", "info"]);
+  openSub("logs", "logs");
+}
+// pane Nálezy (kontrola zabezpečení) je jen jeden: přesune se tam, kde je právě potřeba
+let secHome = null;
+function mountSec(where) {
+  const pane = $("setsec-wrap");
+  if (!secHome) secHome = pane.parentNode;
+  const to = where ? $(where) : secHome;
+  if (pane.parentNode !== to) to.appendChild(pane);
+  pane.hidden = false;
+}
+function lgQuery(extra) {
+  const p = [];
+  if (lg.dev.size) p.push("dev=" + [...lg.dev].join(","));
+  if (lg.lvl.size && lg.lvl.size < 3) p.push("lvl=" + [...lg.lvl].join(","));
+  if (lg.grp.size) p.push("grp=" + [...lg.grp].join(","));
+  if (lg.q) p.push("q=" + encodeURIComponent(lg.q));
+  if (lg.until) p.push("until=" + encodeURIComponent(new Date(lg.until).toISOString()));
+  if (extra) p.push(extra);
+  return p.length ? "?" + p.join("&") : "";
+}
+async function loadSiteLogs(quiet) {
+  if (!tenantId || !siteId()) return;
+  const site = siteId(), seq = ++lg.seq;
+  if (!lg.ax || lg.axSite !== site) {
+    lg.axSite = site;
+    lg.ax = timeAxis($("lg-tl"), {
+      prefix: "lg-ax", maxHours: 24 * 30, title: __("Tažením, kolečkem nebo klikem se posuneš v čase – tabulka ukáže logy do té chvíle"),
+      load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/logs?axis=1&hours=24${back ? "&back=" + back : ""}`),
+      text: (e) => `${e.device}: ${e.text}`, sev: (e) => e.sev,
+      onTime: (t) => { lg.until = t; loadSiteLogs(); },
+    });
+  } else if (!quiet && !lg.until) lg.ax.reload();
+  let d;
+  try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/logs${lgQuery()}`); } catch (e) { if (!quiet) msg(e.message, true); return; }
+  if (seq !== lg.seq || site !== siteId()) return;
+  lg.data = d; lg.rows = d.logs || []; lg.more = lg.rows.length >= 300;
+  renderLgFacets(); lgRender();
+  clearTimeout(lg.timer);
+  // živě: nové záznamy každých 15 s, jen když je sekce vidět a osa je na „teď“
+  lg.timer = setTimeout(() => {
+    if (prefs.view === "logs" && !$("lgl-wrap").hidden && lg.live && !lg.until) loadSiteLogs(true);
+  }, 15000);
+}
+function renderLgFacets() {
+  const box = $("lg-facets"), d = lg.data || {}, f = d.facets || { device: {}, level: {}, grp: {} };
+  box.textContent = "";
+  const group = (title, items, set) => {
+    const g = el("div", null, "lg-facet"); g.appendChild(el("div", title, "lg-fh"));
+    for (const [k, label, n, dot] of items) {
+      const row = el("label", null, "lg-fi"), cb = el("input"); cb.type = "checkbox"; cb.checked = set.has(k);
+      cb.addEventListener("change", () => { if (cb.checked) set.add(k); else set.delete(k); lg.sel = null; loadSiteLogs(); });
+      row.appendChild(cb);
+      if (dot) row.appendChild(el("i", null, "lg-dot " + dot));
+      row.append(el("span", label), el("span", n ? fmtCount(n) : "–", "muted"));
+      g.appendChild(row);
+    }
+    box.appendChild(g);
+  };
+  group(__("Zařízení"), (d.devices || []).map((x) => [x.id, x.name, f.device[x.id] || 0]), lg.dev);
+  group(__("Úroveň"), Object.entries(LG_LEVEL).map(([k, v]) => [k, v, f.level[k] || 0, "lv-" + k]), lg.lvl);
+  group(__("Téma"), Object.entries(LG_GRP).map(([k, v]) => [k, v, f.grp[k] || 0]), lg.grp);
+  box.appendChild(el("p", __("Počty za 24 h"), "muted small"));
+}
+// sloučení opakovaných: stejné zařízení a stejný text za sebou → jeden řádek „×N za …“
+function lgMerged() {
+  const out = [];
+  for (const r of lg.rows) {
+    const last = out[out.length - 1];
+    if (lg.merge && last && last.device_id === r.device_id && last.message === r.message) { last.n += 1; last.first = r.at; continue; }
+    out.push({ ...r, n: 1, first: r.at });
+  }
+  return out;
+}
+function lgSpan(a, b) {
+  const m = Math.max(1, Math.round((new Date(a).getTime() - new Date(b).getTime()) / 60000));
+  return m < 120 ? __`${m} min` : __`${Math.round(m / 60)} h`;
+}
+function lgRender() {
+  const tb = $("lg-body"), d = lg.data || {}, rows = lgMerged();
+  tb.textContent = "";
+  const off = (d.devices || []).filter((x) => x.level === "off");
+  const nl = $("lg-nolog"); nl.textContent = "";
+  if (off.length) {
+    const n = el("div", null, "lg-note");
+    const names = off.slice(0, 4).map((x) => x.name).join(", ") + (off.length > 4 ? "…" : "");
+    n.appendChild(el("span", __`Logy neposílá ${off.length} z ${(d.devices || []).length} zařízení (${names}) – controller od nich vidí jen to, co přečte při inventuře.`));
+    if (canManage()) {
+      const b = el("button", __("Zapnout posílání chyb a varování"), "small"); b.type = "button";
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        let ok = 0;
+        for (const x of off) { try { await api("POST", `/tenants/${tenantId}/devices/${x.id}/syslog`, { level: "errors" }); ok++; } catch (e) { msg(e.message, true); } }
+        msg(__`Posílání logů se zapíná na ${ok} zařízeních`); loadSiteLogs();
+      });
+      n.appendChild(b);
+    }
+    nl.appendChild(n);
+  }
+  const n = fmtCount(lg.rows.length), keep = d.retention_days || 30;
+  $("lg-sum").textContent = lg.until
+    ? __`Logy do ${fmtClock(lg.until)}: ${n} záznamů, ${rows.length} řádků po sloučení · uchovává se ${keep} dní`
+    : __`${n} záznamů, ${rows.length} řádků po sloučení · uchovává se ${keep} dní`;
+  if (!rows.length) tb.appendChild(emptyRow(5, lg.q || lg.dev.size || lg.grp.size ? __("Filtru nic neodpovídá.") : __("Žádné záznamy.")));
+  for (const r of rows) {
+    const tr = el("tr", null, "lg-row" + (lg.sel === r.id ? " sel" : ""));
+    const msgTd = el("td", null, "lg-msg"); msgTd.appendChild(el("span", r.message));
+    if (r.n > 1) msgTd.appendChild(el("span", __`×${r.n} za ${lgSpan(r.at, r.first)}`, "lg-rep"));
+    const dev = el("a", r.device); dev.href = "#";
+    dev.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openDetail(r.device_id); });
+    const devTd = el("td"); devTd.appendChild(dev);
+    tr.append(el("td", fmtClock(r.at), "muted lg-when"), devTd, el("td", null), el("td", LG_GRP[r.grp] || r.grp, "muted"), msgTd);
+    tr.children[2].appendChild(el("span", LG_LEVEL[r.level] || r.level, "lg-lv lv-" + r.level));
+    tr.addEventListener("click", () => { lg.sel = lg.sel === r.id ? null : r.id; lgRender(); });
+    tb.appendChild(tr);
+    if (lg.sel === r.id) tb.appendChild(lgDetail(r));
+  }
+  $("lg-more").hidden = !lg.more;
+}
+function fmtClock(t) {
+  const d = new Date(t), today = new Date().toDateString() === d.toDateString();
+  return d.toLocaleString(LOCALE, today ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+function lgDetail(r) {
+  const tr = el("tr", null, "lg-detail"), td = el("td"); td.colSpan = 5;
+  td.appendChild(el("div", r.n > 1 ? __`${r.topics || "–"} · ${new Date(r.at).toLocaleString(LOCALE)} · ${r.n}× od ${fmtClock(r.first)}`
+    : `${r.topics || "–"} · ${new Date(r.at).toLocaleString(LOCALE)}`, "muted small"));
+  const acts = el("div", null, "lg-acts");
+  const add = (label, fn) => { const b = el("button", label, "small secondary"); b.type = "button"; b.addEventListener("click", (e) => { e.stopPropagation(); fn(); }); acts.appendChild(b); };
+  add(__("Co se dělo ±5 min na všech zařízeních"), () => {
+    lg.dev.clear(); lg.grp.clear(); lg.lvl = new Set(["err", "warn", "info"]); lg.q = ""; $("lg-q").value = ""; lg.sel = null;
+    lg.ax.go(new Date(r.at).getTime() + 5 * 60000);
+  });
+  add(__("Hledat stejný text"), () => { lg.q = r.message.slice(0, 60); $("lg-q").value = lg.q; lg.sel = null; loadSiteLogs(); });
+  add(__("Jen toto zařízení"), () => { lg.dev = new Set([r.device_id]); lg.sel = null; loadSiteLogs(); });
+  add(__("Otevřít zařízení"), () => openDetail(r.device_id));
+  add(__("Kopírovat"), () => copyText(`${new Date(r.at).toISOString()} ${r.device} ${r.topics} ${r.message}`, __("Řádek")));
+  td.appendChild(acts); tr.appendChild(td);
+  return tr;
+}
+$("lg-q").addEventListener("input", () => {
+  clearTimeout(lg.qt);
+  lg.qt = setTimeout(() => { lg.q = $("lg-q").value.trim(); lg.sel = null; loadSiteLogs(); }, 300);
+});
+$("lg-clear").addEventListener("click", () => {
+  lg.dev.clear(); lg.grp.clear(); lg.lvl = new Set(["err", "warn"]); lg.q = ""; $("lg-q").value = ""; lg.sel = null;
+  if (lg.ax && lg.ax.time() != null) lg.ax.live(); else loadSiteLogs();
+});
+$("lg-merge").addEventListener("change", () => { lg.merge = $("lg-merge").checked; lgRender(); });
+$("lg-live").addEventListener("change", () => { lg.live = $("lg-live").checked; if (lg.live) loadSiteLogs(true); });
+$("lg-more").addEventListener("click", async () => {
+  const last = lg.rows[lg.rows.length - 1]; if (!last) return;
+  let d;
+  try { d = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/logs${lgQuery("before=" + last.id)}`); } catch (e) { return msg(e.message, true); }
+  lg.rows = lg.rows.concat(d.logs || []); lg.more = (d.logs || []).length >= 300;
+  $("lg-live").checked = false; lg.live = false; lgRender();
+});
+$("lg-csv").addEventListener("click", () => {
+  const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+  const lines = [[__("Čas"), __("Zařízení"), __("Úroveň"), __("Téma"), __("Témata RouterOS"), __("Zpráva")].map(q).join(",")]
+    .concat(lg.rows.map((r) => [new Date(r.at).toISOString(), r.device, LG_LEVEL[r.level], LG_GRP[r.grp], r.topics, r.message].map(q).join(",")));
+  const a = el("a"); a.href = URL.createObjectURL(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  a.download = `logy-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.csv`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+
+// Rozhraní a VLAN: porty, které potřebují pozornost, a nálezy VLAN/bridge ze všech zařízení
+async function loadLgIfc() {
+  if (!tenantId || !siteId()) return;
+  const site = siteId(), box = $("lgi-body");
+  box.textContent = ""; box.appendChild(el("p", __("Načítám…"), "muted"));
+  let pr, dg;
+  try { [pr, dg] = await Promise.all([api("GET", `/tenants/${tenantId}/sites/${site}/ports`), api("GET", `/tenants/${tenantId}/sites/${site}/diag`)]); }
+  catch (e) { box.textContent = ""; box.appendChild(el("p", e.message, "muted")); return; }
+  if (site !== siteId()) return;
+  box.textContent = "";
+  const why = (w) => (Array.isArray(w) ? w : []).map((x) => (typeof x === "string" ? x : x.text || "")).filter(Boolean).join(", ");
+  const bad = [];
+  for (const d of pr.devices || []) for (const p of d.ports || []) {
+    const h = p.health || {};
+    if (h.level && h.level !== "ok") bad.push({ d, p, h });
+  }
+  bad.sort((a, b) => (a.h.level === "critical" ? 0 : 1) - (b.h.level === "critical" ? 0 : 1));
+  const s1 = el("section", null, "so-block"), h1 = el("div", null, "so-h"); h1.appendChild(el("b", __("Porty, které potřebují pozornost"))); s1.appendChild(h1);
+  const t1 = el("table", null, "ptable"), b1 = el("tbody");
+  for (const { d, p, h } of bad) {
+    const tr = el("tr"), go = el("a", __("Porty →")); go.href = "#";
+    go.addEventListener("click", (e) => { e.preventDefault(); jumpPorts(d.device_id, p.port); });
+    const td = el("td"); td.appendChild(go);
+    tr.append(el("td", d.device), el("td", p.port, "mono"), el("td", null), el("td", why(h.why) || "–"), td);
+    tr.children[2].appendChild(el("span", h.level === "critical" ? __("vážné") : __("varování"), "lg-lv " + (h.level === "critical" ? "lv-err" : "lv-warn")));
+    b1.appendChild(tr);
+  }
+  if (!bad.length) b1.appendChild(emptyRow(5, __("Všechny porty jsou v pořádku.")));
+  t1.appendChild(b1); s1.appendChild(t1); box.appendChild(s1);
+  const s2 = el("section", null, "so-block"), h2 = el("div", null, "so-h"); h2.appendChild(el("b", __("VLAN a bridge – co nesedí"))); s2.appendChild(h2);
+  const t2 = el("table", null, "ptable"), b2 = el("tbody");
+  const vl = (dg.vlan || []).filter((f) => f.severity !== "info").concat((dg.vlan || []).filter((f) => f.severity === "info"));
+  for (const f of vl) {
+    const tr = el("tr"), go = el("a", __("Zařízení →")); go.href = "#";
+    go.addEventListener("click", (e) => { e.preventDefault(); openDetail(f.device_id); });
+    const td = el("td"); td.appendChild(go);
+    tr.append(el("td", f.device), el("td", null), el("td", f.text), td);
+    tr.children[1].appendChild(el("span", f.severity === "error" ? __("chyba") : f.severity === "warning" ? __("varování") : __("info"),
+      "lg-lv " + (f.severity === "error" ? "lv-err" : f.severity === "warning" ? "lv-warn" : "lv-info")));
+    b2.appendChild(tr);
+  }
+  if (!vl.length) b2.appendChild(emptyRow(4, __("Žádné nálezy VLAN ani bridge.")));
+  t2.appendChild(b2); s2.appendChild(t2); box.appendChild(s2);
+}
+
+// Nástroje: ping a traceroute z libovolného zařízení lokality
+async function loadLgTools() {
+  if (!tenantId || !siteId()) return;
+  let d;
+  try { d = lg.data && lg.axSite === siteId() ? lg.data : await api("GET", `/tenants/${tenantId}/sites/${siteId()}/logs?limit=1`); } catch (e) { return msg(e.message, true); }
+  const sel = $("lgt-dev"), cur = sel.value; sel.textContent = "";
+  for (const x of d.devices || []) { const o = el("option", x.name); o.value = x.id; sel.appendChild(o); }
+  if (cur) sel.value = cur;
+  $("lgt-run").disabled = !canOperate();
+}
+$("lgt-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const tool = $("lgt-tool").value, out = $("lgt-out"), b = $("lgt-run");
+  out.hidden = false; out.textContent = __("Běží…"); b.disabled = true;
+  try {
+    const r = await api("POST", `/tenants/${tenantId}/devices/${$("lgt-dev").value}/tools/${tool}`, { address: $("lgt-addr").value.trim() });
+    const ms = (v) => (v == null ? "*" : `${v} ms`);
+    out.textContent = tool === "ping"
+      ? (r.replies || []).map((x) => `${x.host || ""}  ${x.ttl ? "ttl " + x.ttl + "  " : ""}${x.time_ms == null ? (x.status || "timeout") : ms(x.time_ms)}`).join("\n")
+        + "\n" + __`odesláno ${r.sent}, přijato ${r.received}, ztráta ${r.loss_pct ?? "?"} %, průměr ${ms(r.avg_ms)}`
+      : (r.hops || []).map((h) => `${String(h.hop).padStart(2)}  ${(h.address || "*").padEnd(40)}  ${ms(h.avg_ms)}  ${h.status || ""}`).join("\n") || __("Bez odpovědi.");
+  } catch (e) { out.textContent = e.message; }
+  b.disabled = !canOperate();
+});
+$("lgt-more").addEventListener("click", () => { const id = $("lgt-dev").value; if (id) { openDetail(id).then(() => openDetailTab("tools")); } });
+
 // --- WinBox přes controller -------------------------------------------------------------------------
 function emptyRow(n, text) { const tr = el("tr"), td = el("td", text, "muted"); td.colSpan = n; tr.appendChild(td); return tr; }
 const wb = { dev: null, ses: null, timer: null, pwShown: false };
@@ -3044,9 +3290,9 @@ function savePrefs() { try { localStorage.setItem("mtc-view", JSON.stringify(pre
 // lokalita: pět sekcí jako v UniFi; dole celý tenant (lokality, uživatelé, systém)
 // [klíč, popisek v ikonové liště, celý název (tooltip)]
 const VIEWS = [["dash", __("Přehled"), __("Přehled lokality")], ["map", __("Mapa"), __("Mapa lokality")], ["devices", __("Zařízení")], ["ports", __("Porty")], ["links", __("Spoje"), __("Bezdrátové spoje")], ["clients", __("Klienti")],
-  ["traffic", __("Provoz"), __("Provoz a dostupnost")], ["firewall", __("Firewall")],
+  ["traffic", __("Provoz"), __("Provoz a dostupnost")], ["logs", __("Logy"), __("Logy a diagnostika")], ["firewall", __("Firewall")],
   ["alerts", __("Upozornění"), __("Upozornění, změny a audit")], ["settings", __("Nastavení")]];
-const SITE_VIEWS = ["dash", "map", "devices", "ports", "links", "clients", "traffic", "firewall", "alerts", "settings"];
+const SITE_VIEWS = ["dash", "map", "devices", "ports", "links", "clients", "traffic", "logs", "firewall", "alerts", "settings"];
 // Provoz a Upozornění sdílejí jeden blok stránky (dřívější Aktivita), každá sekce z něj ukazuje své záložky
 const VIEW_DOM = { traffic: "activity", alerts: "activity" };
 const VIEW_TITLE = { traffic: __("Provoz"), alerts: __("Upozornění") };
@@ -3059,6 +3305,7 @@ const navBadges = {};
 const NAV_ICON = {
   dash: "M2 9l6-6 6 6M4 8v5h8V8", map: "M8 2.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM3.3 10.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM12.7 10.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM8 5.4v2.8M8 8.2 3.9 10.8M8 8.2l4.1 2.6", devices: "M2 4h12v5H2zM2 11h12M5 6.5h.01M8 6.5h.01", clients: "M3 3h10v7H3zM1.5 13h13",
   ports: "M2 4h12v8H2zM5 7v3M8 7v3M11 7v3",
+  logs: "M3.5 1.8h6.5l2.5 2.5v9.9h-9zM5.5 6.5h5M5.5 9h5M5.5 11.5h3",
   links: "M1.8 6.6a9 9 0 0 1 12.4 0M4.2 9.1a5.6 5.6 0 0 1 7.6 0M6.5 11.5a2.3 2.3 0 0 1 3 0M8 13.6h.01",
   settings: "M3 4h10M3 8h10M3 12h10M6 2.5v3M10 6.5v3M5 10.5v3", activity: "M1.5 8h3l2-5 3 10 2-5h3", traffic: "M1.5 8h3l2-5 3 10 2-5h3",
   firewall: "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
@@ -3118,7 +3365,9 @@ const SUBTABS = {
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
   ports: [["ports", null, null, () => loadPortMap()]],
-  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["sec", "setsec-btn", "setsec-wrap", () => loadSetSecurity()], ["poll", "poll-btn", "poll-wrap", () => loadPolling()], ["data", "data-btn", "data-wrap", () => loadDataCare()],
+  logs: [["logs", "lgl-btn", "lgl-wrap", () => loadSiteLogs()], ["sec", "lgs-btn", "lgs-wrap", () => { mountSec("lgs-wrap"); loadSetSecurity(); }],
+         ["ifc", "lgi-btn", "lgi-wrap", () => loadLgIfc()], ["tools", "lgt-btn", "lgt-wrap", () => loadLgTools()]],
+  settings: [["ov", "setov-btn", "setov-wrap", () => loadSetOverview()], ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()], ["sec", "setsec-btn", "setsec-wrap", () => { mountSec(null); loadSetSecurity(); }], ["poll", "poll-btn", "poll-wrap", () => loadPolling()], ["data", "data-btn", "data-wrap", () => loadDataCare()],
              ["net", "net-btn", "net-wrap", () => loadNetworks()], ["wifi", "wifi-btn", "wifiset-wrap", () => { loadIntent(); loadWifi(); }],
              ["prof", "prof-btn", "prof-wrap", () => loadProfiles()],
              ["devbk", "devbk-btn", "devbk-wrap", () => loadDevBackups()],
@@ -3409,7 +3658,7 @@ const SET_ICON = {
   "setsec-btn": "M8 1.8 13 3.6v4c0 3-2.1 5.3-5 6.6-2.9-1.3-5-3.6-5-6.6v-4zM5.8 8l1.6 1.6 2.9-3.2",
 };
 Object.assign(SET_ICON, { "setnt-btn": NAV_ICON.alerts, "sys-btn": "M8 2.5v7M5.2 6.8 8 9.6l2.8-2.8M3 12.5h10", "setusers-btn": NAV_ICON.users, "setsites-btn": NAV_ICON.tenant,
-  "setcbk-btn": NAV_ICON.backups, "settls-btn": "M4 7.5V5.5a4 4 0 0 1 8 0v2M3 7.5h10v6H3z", "settime-btn": "M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 0 0 8 2.2zM8 4.8V8l2.2 1.4",
+  "setcbk-btn": NAV_ICON.backups, "settls-btn": "M4 7.5V5.5a4 4 0 0 1 8 0v2M3 7.5h10v6H3z", "settime-btn": "M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 0 0 8 2.2zM8 4.8V8l2.2 1.4", "setwb-btn": "M2 3h12v8H2zM5.5 14h5M8 11v3M5 6l2 1.5L5 9M8.5 9H11",
   "setsnmp-btn": NAV_ICON.ports, "setsys-btn": NAV_ICON.system });
 for (const [id, d] of Object.entries(SET_ICON)) {
   const b = $(id), NS = "http://www.w3.org/2000/svg";
@@ -5153,7 +5402,8 @@ $("d-more").addEventListener("click", (ev) => {
     canOperate() && { label: __("WinBox přes controller"), hint: __("Dočasný přístup jen z tvé adresy, po čase se sám zruší"), act: () => openWinbox(detailId) },
     { label: __("Zálohovat teď"), act: () => $("d-backup").click() },
     { label: __("Nástroje (ping, test rychlosti)"), act: () => openDetailTab("tools") },
-    { label: __("Diagnostika a logy"), hint: __("Bezpečnost, VLAN a rozhraní, nástroje, logy"), act: () => openDetailTab("diag") },
+    { label: __("Logy a diagnostika"), hint: __("Logy, nálezy, rozhraní a nástroje – sekce pro celou lokalitu s tímto zařízením"), act: () => jumpLogs(detailId) },
+    { label: __("Diagnostika zařízení"), hint: __("Bezpečnost, VLAN a rozhraní, logy jen tohoto zařízení"), act: () => openDetailTab("diag") },
     { sep: true },
     { label: __("Porty – nastavení a podrobnosti"), act: () => jumpPorts(detailId) },
     hasWifi(d) && { label: __("Nastavení Wi-Fi"), act: () => jumpWifi() },
