@@ -242,3 +242,31 @@ def test_cable_pair_is_not_an_unmanaged_switch():
     assert all(cl["50:00:00:00:00:0%d" % i].get("uncertain") and not cl["50:00:00:00:00:0%d" % i].get("shared") for i in (1, 2, 3))
     hints["cable"] = set()
     assert correlate(devs, invs, hints)[0].get("shared")                       # bez důkazu: klient mezi nimi = switch
+
+
+def test_unmanaged_guess_needs_lasting_shared_clients():
+    """Odhad switche jen z klientů, které vidí rodič na portu i potomek nahoru (shared), několik inventur po sobě."""
+    from mtcontroller import infra
+
+    def tree(clients):
+        return {"nodes": [{"id": "gw", "label": "GW", "parent": None, "level": 0, "parent_port": None, "clients": clients},
+                          {"id": "sw", "parent": "gw", "level": 1, "parent_port": "ether4", "clients": []}]}
+    c = lambda mac, loc, runs: {"mac": mac, "port": "ether4", "ssid": None, "loc": loc, "loc_runs": runs}  # noqa: E731
+    # jen „visící“ klienti (potomek je nemá) nebo shared teprve chvíli → žádný switch
+    assert infra.insert_unmanaged(tree([c("50:00:00:00:00:01", "uncertain", 9), c("50:00:00:00:00:02", "edge", 9)])) == 0
+    assert infra.insert_unmanaged(tree([c("50:00:00:00:00:01", "shared", 2)])) == 0
+    out = tree([c("50:00:00:00:00:01", "shared", 3), c("50:00:00:00:00:02", "uncertain", 9)])
+    assert infra.insert_unmanaged(out) == 1
+    hub = next(n for n in out["nodes"] if n.get("guess"))
+    assert hub["why"] == {"shared": 1, "kids": 1, "port": "ether4"}
+
+
+def test_unmanaged_detect_counts_vm_host_once():
+    from mtcontroller import unmanaged
+    cl = lambda mac, port: {"mac": mac, "device_id": "sw", "port": port}  # noqa: E731
+    # Hyper-V hostitel se třemi virtuály na jednom portu = jeden klient, ne switch
+    vm = [cl("00:15:5D:01:A6:0%d" % i, "ether5") for i in range(3)] + [cl("AC:B4:80:2B:7D:A3", "ether5")]
+    assert unmanaged.detect(vm) == {}
+    # tři různé fyzické počítače na portu = něco větví
+    pcs = [cl("AC:B4:80:2B:7D:A%d" % i, "ether6") for i in range(3)]
+    assert unmanaged.detect(pcs) == {("sw", "ether6"): {"clients": 3, "shared": False}}

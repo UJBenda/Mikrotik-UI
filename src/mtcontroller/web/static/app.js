@@ -8584,8 +8584,12 @@ function drawInfra() {
       // nespravovaný switch / síť: zařízení se na něm vidí navzájem (MNDP), přímé spoje nejdou určit
       const hub = g("hub");
       const ncl = (n.clients || []).length;
+      // proč odhad vznikl: důkaz z MAC tabulek (klienti mezi zařízeními po několik inventur) nebo víc zařízení za portem
+      const why = n.why || {}, whyTxt = [
+        why.shared ? __`Důkaz: ${why.shared} klientů vidí rodič na portu ${why.port} a zároveň spravované zařízení na svém portu nahoru – několik inventur po sobě.` : "",
+        why.kids > 1 ? __`Za portem ${why.port} je ${why.kids} spravovaných zařízení vedle sebe.` : ""].filter(Boolean).join("\n");
       hub.appendChild(svgEl("title", {}, n.guess
-        ? __("Na tomto portu visí spravované zařízení i drátoví klienti zároveň – mezi nimi je něco, co větví\n(nespravovaný switch, cizí bezdrátový spoj). Controller ho nevidí, jen odvodil z tabulek MAC adres.")
+        ? __("Na tomto portu visí spravované zařízení i drátoví klienti zároveň – mezi nimi je něco, co větví\n(nespravovaný switch, cizí bezdrátový spoj). Controller ho nevidí, jen odvodil z tabulek MAC adres.") + (whyTxt ? "\n\n" + whyTxt : "")
         : __("Zařízení se vidí na stejném portu – je mezi nimi nespravovaný switch nebo síť.\nPro přesnou mapu zapni LLDP.")));
       hub.appendChild(svgEl("rect", { x: x - NW / 2, y: top + 8, width: NW, height: NH - 16, rx: 10, class: "card" }));
       if (n.guess && n.parent && n.parent_port) {

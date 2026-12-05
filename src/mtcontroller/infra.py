@@ -563,6 +563,9 @@ def cable_pairs(devs: list[dict], invs: dict[str, dict]) -> set[tuple[str, str]]
     return out
 
 
+SHARED_RUNS = 3   # kolik inventur klientů po sobě musí klient „mezi“ zařízeními vydržet, než je to důkaz switche
+
+
 def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None, cables: set[tuple[str, str]] | None = None) -> int:
     """Nespravovaný switch mezi zařízeními: když na portu, kterým rodič vede ke spravovanému potomkovi, visí
     zároveň drátoví klienti, musí mezi nimi být něco, co větví (hloupý switch, cizí bezdrátový spoj…).
@@ -587,14 +590,21 @@ def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None, ca
             continue
         parent = by_id[a]
         wired = [c for c in parent.get("clients") or [] if c.get("port") == p and not c.get("ssid")]
-        if not wired and len(kids) < 2:
+        # důkaz větvení: klient, kterého vidí rodič na tomhle portu a zároveň potomek na svém portu nahoru
+        # (loc = shared), a to několik inventur po sobě. Klient jen „visící“ na portu (potomek ho v tabulce
+        # zrovna nemá, roaming, stará položka) důkaz není – patří za potomka. Bez údaje o jistotě (starší data)
+        # se bere každý drátový klient jako dřív.
+        proof = [c for c in wired if "loc" not in c or (c.get("loc") == "shared" and (c.get("loc_runs") or 0) >= SHARED_RUNS)]
+        if not proof and len(kids) < 2:
             continue
+        hub_why = {"shared": len(proof), "kids": len(kids), "port": p}
         added += 1
         hid = f"usw-{a}-{p}"
         hub = {"id": hid, "kind": "hub", "guess": True, "label": "Nespravovaný switch (odhad)", "model": None, "role": "hub",
                "state": "adopted", "version": None, "cpu": None, "mem": None, "poe_w": 0, "stp_root": False,
                "stp_priority": None, "ports": [], "wans": [], "members": [a] + [k["id"] for k in kids],
-               "parent": a, "level": parent.get("level", 0) + 1, "uplink_port": None, "parent_port": p, "clients": wired}
+               "parent": a, "level": parent.get("level", 0) + 1, "uplink_port": None, "parent_port": p, "clients": wired,
+               "why": hub_why}
         parent["clients"] = [c for c in parent.get("clients") or [] if c not in wired]
         for k in kids:
             k["parent"], k["parent_port"] = hid, None
@@ -848,7 +858,7 @@ def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
     invs = {str(d["id"]): inventory.load(tx, d["id"], SECTIONS) for d in devs}
     # připojení klienti (poslední inventura klientů do 10 min) s MAC, popiskem a logem
     cl = [dict(r) for r in tx.fetchall(
-        """SELECT mac, ip, hostname, device_id, port, vlan, ssid, signal FROM client
+        """SELECT mac, ip, hostname, device_id, port, vlan, ssid, signal, loc, loc_runs FROM client
            WHERE site_id = %(s)s AND last_seen > now() - interval '10 minutes' AND device_id IS NOT NULL
            ORDER BY port, mac""", {"s": sid})]
     clientmeta.annotate(tx, cl)

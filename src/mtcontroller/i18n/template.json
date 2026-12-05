@@ -2668,6 +2668,8 @@
 "Brána lokality · mimo správu": "",
 "výchozí brána {0}": "",
 "+ {0} dalších klientů": "",
+"Důkaz: {0} klientů vidí rodič na portu {1} a zároveň spravované zařízení na svém portu nahoru – několik inventur po sobě.": "",
+"Za portem {0} je {1} spravovaných zařízení vedle sebe.": "",
 "Na tomto portu visí spravované zařízení i drátoví klienti zároveň – mezi nimi je něco, co větví\n(nespravovaný switch, cizí bezdrátový spoj). Controller ho nevidí, jen odvodil z tabulek MAC adres.": "",
 "Zařízení se vidí na stejném portu – je mezi nimi nespravovaný switch nebo síť.\nPro přesnou mapu zapni LLDP.": "",
 "⇄ nespravovaný switch": "",

@@ -73,6 +73,12 @@ def test_unmanaged_record_alert_approve_and_foreign_link(monkeypatch):
         inventory.store(db, tid, ap, _ap(), [])
         clients.record(db)
         with tenant_scope(db, tid) as tx:
+            # poloha klientů vydržela jen jednu inventuru: mapa zatím switch neodhaduje
+            assert tx.fetchone("SELECT max(loc_runs) AS r FROM client")["r"] == 1
+        clients.record(db)
+        clients.record(db)
+        with tenant_scope(db, tid) as tx:
+            assert tx.fetchone("SELECT max(loc_runs) AS r FROM client WHERE loc = 'shared'")["r"] == 3
             assert ("ether7", False, False) in key(tx)
             assert unmanaged.alerts(tx) == []                                   # ještě nevydržel 10 minut
             tx.execute("UPDATE unmanaged_port SET first_seen = now() - interval '20 minutes' WHERE port = 'ether7'")

@@ -2668,6 +2668,8 @@
 "Brána lokality · mimo správu": "Brama lokalizacji · niezarządzana",
 "výchozí brána {0}": "brama domyślna {0}",
 "+ {0} dalších klientů": "+ {0} kolejnych klientów",
+"Důkaz: {0} klientů vidí rodič na portu {1} a zároveň spravované zařízení na svém portu nahoru – několik inventur po sobě.": "Dowód: {0} klientów widzi urządzenie nadrzędne na porcie {1} i jednocześnie zarządzane urządzenie na swoim porcie w górę – przez kilka inwentaryzacji z rzędu.",
+"Za portem {0} je {1} spravovaných zařízení vedle sebe.": "Za portem {0} jest {1} zarządzanych urządzeń obok siebie.",
 "Na tomto portu visí spravované zařízení i drátoví klienti zároveň – mezi nimi je něco, co větví\n(nespravovaný switch, cizí bezdrátový spoj). Controller ho nevidí, jen odvodil z tabulek MAC adres.": "Na tym porcie wiszą jednocześnie urządzenie zarządzane i klienci przewodowi – coś się między nimi rozgałęzia\n(niezarządzany switch, obce łącze bezprzewodowe). Kontroler tego nie widzi; wynika to z tablic MAC.",
 "Zařízení se vidí na stejném portu – je mezi nimi nespravovaný switch nebo síť.\nPro přesnou mapu zapni LLDP.": "Urządzenia widzą się na tym samym porcie – między nimi jest niezarządzany switch lub sieć.\nWłącz LLDP, aby mapa była dokładna.",
 "⇄ nespravovaný switch": "⇄ niezarządzany switch",

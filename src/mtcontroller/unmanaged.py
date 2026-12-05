@@ -1,6 +1,7 @@
 """Nespravované switche a cizí úseky: evidence portů, za kterými něco větví, a upozornění na nové.
 
-Port spravovaného zařízení je „nespravovaný“, když za ním visí aspoň `MIN_CLIENTS` drátových klientů, nebo
+Port spravovaného zařízení je „nespravovaný“, když za ním visí aspoň `MIN_CLIENTS` drátových klientů (virtuály
+jednoho hostitele – Hyper-V, VMware, KVM… – se počítají jako jeden), nebo
 drátový klient spolu se spravovaným zařízením (`shared`). Dva klienti na portu se nepočítají – bývá to
 IP telefon s počítačem za ním.
 
@@ -21,18 +22,32 @@ FORGET_HOURS = 24      # neschválený nález, který zmizel, se po této době 
 BASELINE_HOURS = 24    # jak dlouho po prvním průchodu lokality se nálezy berou jako výchozí stav
 
 
+# virtuální síťovky (Hyper-V, VMware, KVM/QEMU, VirtualBox, Xen, Docker): víc takových MAC na portu je jeden
+# hostitel s virtuály, ne switch – počítají se dohromady jako jeden klient
+VIRTUAL_OUI = ("00:15:5D", "00:50:56", "00:0C:29", "00:05:69", "00:1C:14", "52:54:00", "08:00:27", "00:16:3E", "02:42:")
+
+
+def _hosts(macs: list[str]) -> int:
+    """Kolik fyzických koncových zařízení odpovídá MAC adresám na portu (virtuály jednoho hostitele = 1)."""
+    virt = [m for m in macs if m.upper().startswith(VIRTUAL_OUI)]
+    return len(macs) - len(virt) + (1 if virt else 0)
+
+
 def detect(clients: list[dict]) -> dict[tuple[str, str], dict]:
     """Z výstupu clients.correlate: {(zařízení, port): {clients, shared}}."""
     out: dict[tuple[str, str], dict] = {}
+    macs: dict[tuple[str, str], list[str]] = {}
     for c in clients:
         # nejistá poloha (MAC jen na portu nahoru, za přímo připojeným spravovaným zařízením, na dvou místech
         # zároveň) není důkaz větvení – počítají se jen klienti s jistou polohou
         if not c.get("device_id") or c.get("wifi") or not c.get("port") or c.get("via_link") or c.get("uncertain"):
             continue
-        e = out.setdefault((str(c["device_id"]), str(c["port"])), {"clients": 0, "shared": False})
+        k = (str(c["device_id"]), str(c["port"]))
+        e = out.setdefault(k, {"clients": 0, "shared": False})
         e["clients"] += 1
         e["shared"] = e["shared"] or bool(c.get("shared"))
-    return {k: v for k, v in out.items() if v["shared"] or v["clients"] >= MIN_CLIENTS}
+        macs.setdefault(k, []).append(str(c.get("mac") or ""))
+    return {k: v for k, v in out.items() if v["shared"] or _hosts(macs[k]) >= MIN_CLIENTS}
 
 
 def record(tx: Tx, tenant_id: Any, site_id: Any, found: dict[tuple[str, str], dict], have_clients: bool = True) -> int:

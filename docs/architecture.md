@@ -1553,6 +1553,17 @@ podle sousedů, takže port AP vyšel jako koncový a drátoví klienti „spadl
 - `infra.insert_unmanaged`: kde rodič vede jedním portem ke spravovanému potomkovi a zároveň na něm visí
   drátoví klienti (nebo víc potomků), vloží do mapy uzel `hub` s `guess: true` („nespravovaný switch (odhad)“)
   a potomky i klienty přesune pod něj.
+- Důkaz místo dojmu (12/2026): klient se počítá jen s polohou `shared` (rodič ho vidí na portu k potomkovi
+  a potomek zároveň na svém portu nahoru) a jen když ji drží `SHARED_RUNS` inventur po sobě (`client.loc`,
+  `client.loc_runs`, migrace 0062). Klient, který na portu jen „visí“ (tabulka potomka ho zrovna nemá,
+  roaming, stará položka), je za potomkem. Uzel nese `why` (počet klientů-důkazů, počet potomků, port)
+  a mapa ho ukáže v popisku. V seznamu nespravovaných switchů se virtuální síťovky jednoho hostitele
+  (Hyper-V, VMware, KVM, VirtualBox, Xen, Docker) počítají jako jeden klient.
+- Plán – důkazní model topologie: místo vrstvených heuristik jeden graf důkazů. (1) LLDP/CDP/MNDP na fyzickém
+  portu, vzájemné = kabel; (2) průchozí množiny z MAC tabulek všech VLAN (port A vede k B, když MAC B jsou na
+  A.P a MAC A na B.Q a ostatní zařízení se rozdělí bez překryvu – klasický algoritmus kostry z FDB);
+  (3) bond jako jeden logický port; (4) switch mezi zařízeními jen tam, kde se tři a víc konců nedají
+  spojit párově; (5) diagnostický export důkazů lokality (s anonymizací) pro ladění na skutečných datech.
 - Výjimka – prokázaný kabel (`infra.cable_pairs`): dvě spravovaná zařízení se navzájem vidí v LLDP/MNDP na
   fyzickém portu a nikdo jiný na těch portech vidět není. Hloupý switch by přenesl discovery i dalších zařízení,
   takže tam uzel nevzniká a `correlate` (nápověda `cable` ze `site_hints`) bere klienty „visící“ na takovém portu

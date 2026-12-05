@@ -274,12 +274,17 @@ def present(c: dict) -> bool:
 
 
 _UPSERT = """
-INSERT INTO client (tenant_id, site_id, mac, ip, hostname, device_id, device, port, vlan, ssid, signal)
-SELECT %(t)s, %(s)s, x.mac, x.ip, x.hostname, x.device_id::uuid, x.device, x.port, x.vlan, x.ssid, x.signal
+INSERT INTO client (tenant_id, site_id, mac, ip, hostname, device_id, device, port, vlan, ssid, signal, loc, loc_runs)
+SELECT %(t)s, %(s)s, x.mac, x.ip, x.hostname, x.device_id::uuid, x.device, x.port, x.vlan, x.ssid, x.signal, x.loc, 1
 FROM jsonb_to_recordset(%(rows)s) AS x(mac text, ip text, hostname text, device_id text, device text,
-                                       port text, vlan text, ssid text, signal text)
+                                       port text, vlan text, ssid text, signal text, loc text)
 ON CONFLICT (site_id, mac) DO UPDATE SET
   last_seen = now(),
+  -- kolik inventur po sobě stejné místo a stejný druh místa (počítá se před přepsáním polohy níže)
+  loc_runs = CASE WHEN client.loc IS NOT DISTINCT FROM EXCLUDED.loc AND client.device_id IS NOT DISTINCT FROM EXCLUDED.device_id
+                       AND client.port IS NOT DISTINCT FROM EXCLUDED.port AND client.last_seen > now() - interval '20 minutes'
+                  THEN least(client.loc_runs + 1, 1000) ELSE 1 END,
+  loc = EXCLUDED.loc,
   ip = coalesce(EXCLUDED.ip, client.ip), hostname = coalesce(EXCLUDED.hostname, client.hostname),
   device_id = coalesce(EXCLUDED.device_id, client.device_id), device = coalesce(EXCLUDED.device, client.device),
   port = coalesce(EXCLUDED.port, client.port), vlan = coalesce(EXCLUDED.vlan, client.vlan),
@@ -296,7 +301,8 @@ def _row(c: dict) -> dict:
             "device_id": c.get("device_id"), "device": t(c.get("device"), 200), "port": t(c.get("port"), 100),
             "vlan": t(c.get("vlan"), 20), "ssid": t(w.get("ssid"), 64), "signal": t(w.get("signal"), 20),
             # jistá poloha = koncový port; odhad na sdíleném / páteřním portu se do přeskakování MAC nepočítá
-            "firm": not (c.get("shared") or c.get("uncertain") or c.get("via_link"))}
+            "firm": not (c.get("shared") or c.get("uncertain") or c.get("via_link")),
+            "loc": "link" if c.get("via_link") else "uncertain" if c.get("uncertain") else "shared" if c.get("shared") else "edge"}
 
 
 def record(db: Database) -> int:

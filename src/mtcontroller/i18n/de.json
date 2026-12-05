@@ -2668,6 +2668,8 @@
 "Brána lokality · mimo správu": "Gateway des Standorts · nicht verwaltet",
 "výchozí brána {0}": "Standard-Gateway {0}",
 "+ {0} dalších klientů": "+ {0} weitere Clients",
+"Důkaz: {0} klientů vidí rodič na portu {1} a zároveň spravované zařízení na svém portu nahoru – několik inventur po sobě.": "Beleg: {0} Clients sieht das übergeordnete Gerät an Port {1} und zugleich ein verwaltetes Gerät an seinem Uplink-Port – über mehrere Inventuren hintereinander.",
+"Za portem {0} je {1} spravovaných zařízení vedle sebe.": "Hinter Port {0} liegen {1} verwaltete Geräte nebeneinander.",
 "Na tomto portu visí spravované zařízení i drátoví klienti zároveň – mezi nimi je něco, co větví\n(nespravovaný switch, cizí bezdrátový spoj). Controller ho nevidí, jen odvodil z tabulek MAC adres.": "An diesem Port hängen gleichzeitig ein verwaltetes Gerät und Kabel-Clients – dazwischen verzweigt sich etwas\n(ein nicht verwalteter Switch, eine fremde Funkstrecke). Der Controller sieht es nicht; es wird aus den MAC-Tabellen abgeleitet.",
 "Zařízení se vidí na stejném portu – je mezi nimi nespravovaný switch nebo síť.\nPro přesnou mapu zapni LLDP.": "Die Geräte sehen sich am selben Port – dazwischen ist ein nicht verwalteter Switch oder ein Netzwerk.\nAktiviere LLDP für eine genaue Karte.",
 "⇄ nespravovaný switch": "⇄ nicht verwalteter Switch",

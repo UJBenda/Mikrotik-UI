@@ -2668,6 +2668,8 @@
 "Brána lokality · mimo správu": "Site gateway · not managed",
 "výchozí brána {0}": "default gateway {0}",
 "+ {0} dalších klientů": "+ {0} more clients",
+"Důkaz: {0} klientů vidí rodič na portu {1} a zároveň spravované zařízení na svém portu nahoru – několik inventur po sobě.": "Evidence: {0} clients are seen by the parent on port {1} and at the same time by a managed device on its uplink port – over several inventories in a row.",
+"Za portem {0} je {1} spravovaných zařízení vedle sebe.": "Behind port {0} there are {1} managed devices side by side.",
 "Na tomto portu visí spravované zařízení i drátoví klienti zároveň – mezi nimi je něco, co větví\n(nespravovaný switch, cizí bezdrátový spoj). Controller ho nevidí, jen odvodil z tabulek MAC adres.": "A managed device and wired clients hang off this port at the same time – something branches between them\n(an unmanaged switch, a foreign wireless link). The controller cannot see it; it is inferred from the MAC tables.",
 "Zařízení se vidí na stejném portu – je mezi nimi nespravovaný switch nebo síť.\nPro přesnou mapu zapni LLDP.": "The devices see each other on the same port – there is an unmanaged switch or network between them.\nEnable LLDP for an accurate map.",
 "⇄ nespravovaný switch": "⇄ unmanaged switch",
