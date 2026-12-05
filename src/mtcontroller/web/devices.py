@@ -1384,6 +1384,7 @@ async def site_traffic(request: Request, p: Principal, tid: str) -> Response:
             qp = request.query_params
             out = flow.site_traffic(tx, sid, hours, client, start=qp.get("from") or None, end=qp.get("to") or None,
                                     group=_uuid(qp["group"]) if qp.get("group") else None,
+                                    devices=[_uuid(x) for x in qp["dev"].split(",")[:50] if x] if qp.get("dev") else None,
                                     names=p.can(tid, MANAGE))        # jména cílů jsou citlivější než adresy: jen správce
             row = tx.fetchone("SELECT flow_conf FROM site WHERE id = %(s)s", {"s": sid})
             out["retention_days"] = flow.conf(row["flow_conf"], st.settings.flow.retention_days)["keep_days"]
@@ -1392,6 +1393,45 @@ async def site_traffic(request: Request, p: Principal, tid: str) -> Response:
                 audit(tx, "flow.view_client", tenant_id=tid, user_id=p.user_id, target=f"site:{sid}",
                       after={"client": out["client"], "hours": hours}, ip=client_ip(request))
         return out
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
+async def site_port_traffic(request: Request, p: Principal, tid: str) -> Response:
+    """Provoz na portech vybraných zařízení lokality za úsek časové osy (sekce Provoz)."""
+    from .. import portstats
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    qp = request.query_params
+    devs = [_uuid(x) for x in qp["dev"].split(",")[:50] if x] if qp.get("dev") else None
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            return portstats.site_ports(tx, sid, qp.get("from") or None, qp.get("to") or None, devs)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
+async def site_port_detail(request: Request, p: Principal, tid: str) -> Response:
+    """Jeden port z tabulky Provozu: řada v úseku a klienti na portu s objemem z toků."""
+    from .. import portstats
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    qp = request.query_params
+    did = _uuid(qp.get("device"))
+    port = str(qp.get("port") or "")[:100]
+    if not port:
+        raise ServiceError("chybí port")
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return portstats.port_detail(tx, sid, did, port, qp.get("from") or None, qp.get("to") or None)
 
     return json_response(await run_in_threadpool(q))
 
@@ -2788,6 +2828,8 @@ def routes() -> list[Route]:
         Route(s + "/zone-policy", site_zone_policy_put, methods=["PUT"]),
         Route(s + "/security", site_security, methods=["GET"]),
         Route(s + "/traffic", site_traffic, methods=["GET"]),
+        Route(s + "/port-traffic", site_port_traffic, methods=["GET"]),
+        Route(s + "/port-traffic/port", site_port_detail, methods=["GET"]),
         Route(s + "/availability", site_availability, methods=["GET"]),
         Route(s + "/links", site_links, methods=["GET", "POST"]),
         Route(s + "/ext", site_ext, methods=["GET", "POST"]),

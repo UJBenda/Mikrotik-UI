@@ -690,7 +690,8 @@ def _when(v: Any) -> datetime | None:
 
 
 def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = None, top: int = 15,
-                 start: Any = None, end: Any = None, group: Any = None, names: bool = False) -> dict:
+                 start: Any = None, end: Any = None, group: Any = None, names: bool = False,
+                 devices: list[str] | None = None) -> dict:
     """Provoz lokality za posledních `hours` hodin: brány a stav sběru, součty, časová řada, nejaktivnější klienti,
     protistrany a služby. S `client` (IP) jen pro jednoho klienta, s `group` (id skupiny) jen pro její klienty.
 
@@ -724,6 +725,15 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
             """SELECT DISTINCT c.ip FROM grp g JOIN grp_member m ON m.grp_id = g.id AND m.kind = 'client'
                     JOIN client c ON c.mac = m.ref AND c.site_id = %(s)s AND c.ip IS NOT NULL
                WHERE g.id = %(g)s AND (g.site_id IS NULL OR g.site_id = %(s)s)""", {"s": str(site_id), "g": str(group)})]
+    if devices and not tx.fetchone(
+            """SELECT 1 FROM device WHERE site_id = %(s)s AND role = 'gateway'
+                 AND id = ANY(string_to_array(%(ds)s, ',')::uuid[])""", {"s": str(site_id), "ds": ",".join(devices)}):
+        # klienti připojení k vybraným zařízením (sekce Provoz s výběrem zařízení); s bránou ve výběru
+        # jde přes ni všechno, tak se nefiltruje
+        dev_ips = {r["ip"] for r in tx.fetchall(
+            """SELECT DISTINCT ip FROM client WHERE site_id = %(s)s AND ip IS NOT NULL
+                 AND device_id = ANY(string_to_array(%(ds)s, ',')::uuid[])""", {"s": str(site_id), "ds": ",".join(devices)})}
+        ips = sorted(dev_ips if ips is None else dev_ips & set(ips))
     p = {"s": str(site_id), "h": int(hours), "c": client, "n": int(top), "a": start, "b": end,
          "ips": ",".join(ips) if ips is not None else None}
     scope = """f.site_id = %(s)s AND (%(c)s::text IS NULL OR f.client = %(c)s::inet)

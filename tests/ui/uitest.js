@@ -53,7 +53,7 @@ const document = {
 function route(method, url, body) {
   requests.push(method + " " + url);
   const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at")   // čas v dotazu se mění
-    .replace(/\/infra-at\?at=.*$/, "/infra-at");
+    .replace(/\/infra-at\?at=.*$/, "/infra-at").replace(/\/port-traffic\/port\?.*$/, "/port-traffic/port");
   // posuvná časová osa dočítá starší dny (back=24, 48…): v zachycených datech jsou události jen v prvním dni
   if (method === "GET" && /\/(timeline|logs)\?.*[?&]back=\d+/.test(p)) return { ok: true, status: 200, json: async () => ({ events: [], total: 0 }) };
   if (method !== "GET" && api.responses[method + " " + p]) return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(api.responses[method + " " + p])) };
@@ -944,7 +944,29 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       ctx.openSub("activity", "flow"); await tlTick(); await tlTick();
       const txt = () => byId["flow-body"].textContent;
       if (byId["flow-wrap"].hidden || !txt().includes("Nejaktivnější klienti") || !txt().includes("pc-martina") || !txt().includes("QUIC") || !txt().includes("gw-hala · sbírá")) errors.push("provoz: přehled " + txt().slice(0, 200));
-      if (all(byId["flow-body"], (n) => (n.attrs.class || "").startsWith("fl-line")).length !== 2 || !txt().includes("Kam provoz směřuje") || !txt().includes("uchovávají se 30 dní") || !txt().includes("po hodinách")) errors.push("provoz: graf / protistrany");
+      if (!all(byId["flow-body"], (n) => n.className === "pt-chart").length || !txt().includes("Kam provoz směřuje") || !txt().includes("uchovávají se 30 dní") || !txt().includes("Provoz na portech"))
+        errors.push("provoz: graf / protistrany");
+      // provoz na portech: řazení podle využití, filtry vlevo, port vpravo, výběr zařízení jde na server
+      {
+        const rows = () => all(byId["flow-body"], (n) => n.tagName === "TR" && /^lg-row/.test(n.className || ""));
+        if (rows().length !== 4 || !rows()[0].textContent.includes("ether5") || !rows()[0].textContent.includes("80 %") || !rows()[0].textContent.includes("18 chyb"))
+          errors.push("provoz: tabulka portů " + rows().map((r) => r.textContent.slice(0, 30)));
+        if (!byId["pt-facets"].textContent.includes("ke klientům") || !byId["pt-facets"].textContent.includes("VLAN 20") || !byId["pt-tl"].children.length) errors.push("provoz: filtry a osa " + byId["pt-facets"].textContent.slice(0, 200));
+        const cb = (label) => all(byId["pt-facets"], (n) => n.className === "lg-fi" && n.textContent.startsWith(label))[0].children[0];
+        const c1 = cb("ke klientům"); c1.checked = true; await c1.fire("change");
+        if (rows().length !== 1 || !txt().includes("ke klientům×")) errors.push("provoz: filtr typu portu " + rows().length);
+        c1.checked = false; await c1.fire("change");
+        const c2 = cb("využití nad 70 %"); c2.checked = true; await c2.fire("change");
+        if (rows().length !== 2) errors.push("provoz: filtr stavu " + rows().length);
+        c2.checked = false; await c2.fire("change");
+        await rows()[0].fire("click"); await tlTick(); await tlTick();
+        const pp = byId["pt-port"].textContent;
+        if (byId["pt-port"].hidden || !pp.includes("Kdo port vytěžuje") || !pp.includes("tiskarna") || !pp.includes("Port v Portech")) errors.push("provoz: panel portu " + pp.slice(0, 200));
+        const n1 = requests.length, c3 = cb("sw"); c3.checked = true; await c3.fire("change"); await tlTick(); await tlTick();
+        if (!requests.slice(n1).some((r) => r.includes("/port-traffic?dev=c98a55a0")) || !requests.slice(n1).some((r) => r.includes("/traffic?hours=24&dev=c98a55a0")) || rows().length !== 2)
+          errors.push("provoz: výběr zařízení " + requests.slice(n1));
+        await byId["pt-clear"].fire("click"); await tlTick(); await tlTick();
+      }
       if (!txt().includes("Zjištění z provozu") || !txt().includes("Pc-sklad (192.168.10.57) zkouší 412 různých portů")) errors.push("provoz: zjištění");
       if (all(byId["flow-body"], (n) => n.className === "dz-card fl-card").length !== 3 || !txt().includes("Všechny skupiny")) errors.push("provoz: karty kdo / kam / co a výběr skupiny");
       await all(byId["flow-body"], (n) => n.tagName === "BUTTON" && n.className === "dz-bar" && n.textContent.startsWith("pc-martina"))[0].fire("click"); await tlTick(); await tlTick();

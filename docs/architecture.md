@@ -2469,6 +2469,27 @@ Sledovat / Řešit / Chránit / Nastavit.
   nálezy z Logů → Zabezpečení. Čtení dat a uchování dat jsou sloučené v
   „Logy a data“, NTP sledovaných zařízení je karta v „Čas a DNS“.
 
+### Provoz: zařízení, porty a filtry (maketa 37)
+
+Sekce Provoz má rozložení jako Logy: vlevo filtry, vedle jednotná časová osa, uprostřed
+graf, tabulka portů a karty z toků, vpravo vybraný port. Volby 1 h / 24 h / 7 d / 30 d
+zmizely – úsek je 24 h končících časem osy (živě = teď), tažením v grafu se vybere užší.
+
+- **Data portů** (`portstats.py`, `GET /sites/{s}/port-traffic`, `…/port-traffic/port`)
+  jsou z čítačů rozhraní, které se čtou s inventurou: do 48 h z 5min vzorků
+  (`interface_sample`), starší úsek z hodinových agregací. Nic nového se neukládá.
+- **Role portu**: `wan` (DHCP klient / výchozí routa / seznam WAN), `uplink` (STP root
+  port nebo soused = řízený router), `infra` (soused switch/router z MNDP/LLDP), `ap`,
+  `client`, `none`. Stažení je směr k připojenému zařízení; u WAN a uplinku dovnitř (rx).
+- **Hrany** pro graf a součty: WAN brány; zařízení bez vybrané brány svým uplinkem, a to
+  jen když jeho nadřazené zařízení není také vybrané – provoz přes dva switche se tak
+  nepočítá dvakrát. Řada je průměr dílu z bajtů (součet špiček by lhal).
+- **Výběr zařízení** jde na server (porty i toky); typ portu, VLAN, stav a směr filtrují
+  tabulku v prohlížeči. Toky (`/traffic?dev=`) se filtrují na klienty vybraných zařízení,
+  dokud ve výběru není brána (přes ni jde všechno).
+- **Kdo port vytěžuje**: klienti viděni na portu v úseku, objem z `flow_5min` brány podle
+  IP; bez sběru toků jen seznam klientů.
+
 ## Firewall: úprava pravidel mezi zónami (řízená brána)
 
 Jen na bráně, kterou controller řídí (převzetí v roli Brána); jinde zůstává matice jen ke čtení.
