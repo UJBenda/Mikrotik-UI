@@ -526,18 +526,28 @@
           <p class="muted">Sítě, které na lokalitě chceš mít. Řízená zařízení z nich controller nastaví sám: porty ke switchům
             a AP jsou trunky se všemi sítěmi, ostatní porty jsou přístupové ve výchozí síti. Zařízení převezmeš v jeho
             panelu (Zařízení → klik na zařízení → Nastavení → Řízení zařízení).</p>
-          <table class="intent-nets"><thead><tr><th>Jméno</th><th>VLAN</th><th>Účel</th><th>Podsíť</th><th>Brána</th><th>DNS</th><th></th></tr></thead>
-          <tbody id="intent-rows"></tbody></table>
-          <div class="intent-opts">
-            <button id="intent-add" type="button" class="small secondary">+ Síť</button>
-            <label>Výchozí síť portů <select id="intent-access"></select></label>
-            <label><input type="checkbox" id="intent-native"> Management bez tagu na trunkách</label>
-            <label><input type="checkbox" id="intent-auto"> Trunky rozšiřovat automaticky</label>
+          <div class="intent-grid">
+            <div class="intent-list">
+              <table class="intent-nets"><thead><tr><th>Síť</th><th>VLAN</th><th>Podsíť</th><th>Brána</th><th>DNS</th><th></th></tr></thead>
+              <tbody id="intent-rows"></tbody></table>
+              <p class="muted small">Klik na síť otevře úpravu vpravo. Změny se sbírají a na zařízení jdou najednou tlačítkem Použít v liště dole.</p>
+              <div class="intent-opts">
+                <button id="intent-add" type="button" class="small secondary">+ Síť</button>
+                <label>Výchozí síť portů <select id="intent-access"></select></label>
+                <label><input type="checkbox" id="intent-native"> Management bez tagu na trunkách</label>
+                <label><input type="checkbox" id="intent-auto"> Trunky rozšiřovat automaticky</label>
+              </div>
+              <div class="intent-acts">
+                <button id="intent-suggest" type="button" class="small secondary" hidden>Načíst ze stávající sítě</button>
+                <button id="intent-sync" type="button" class="small secondary" hidden>Sladit řízená zařízení</button>
+              </div>
+            </div>
+            <aside id="intent-ed" class="intent-ed" hidden></aside>
           </div>
-          <div class="intent-acts">
-            <button id="intent-save" type="button" class="small primary">Uložit a nasadit</button>
-            <button id="intent-suggest" type="button" class="small secondary" hidden>Načíst ze stávající sítě</button>
-            <button id="intent-sync" type="button" class="small secondary" hidden>Sladit řízená zařízení</button>
+          <div id="intent-bar" class="intent-bar" hidden>
+            <b id="intent-bar-n"></b><span id="intent-bar-t"></span>
+            <button id="intent-discard" type="button" class="small secondary">Zahodit</button>
+            <button id="intent-save" type="button" class="small primary">Použít</button>
           </div>
           <ul id="intent-devs" class="intent-devs"></ul>
           <ul id="intent-result"></ul>

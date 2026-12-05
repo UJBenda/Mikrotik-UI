@@ -1024,9 +1024,26 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (byId["intent-access"].value !== "10" || !byId["intent-native"].checked) errors.push("záměr: volby");
     if (byId["intent-devs"].children.length !== 4 || !byId["intent-devs"].textContent.includes("řízené")) errors.push("záměr: zařízení");
     {
+      // seznam → úprava vpravo → lišta neuložených změn
+      const allI = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) allI(x, pred, out); return out; };
+      if (!byId["intent-bar"].hidden || !byId["intent-ed"].hidden) errors.push("sítě: lišta/editor bez změn");
+      await byId["intent-rows"].children[1].fire("click");
+      const inp = allI(byId["intent-ed"], (n) => n.tagName === "INPUT");
+      if (byId["intent-ed"].hidden || inp.length !== 5) errors.push("sítě: editor " + inp.length);
+      inp[0].value = "Hosté 2"; await inp[0].fire("input");
+      if (byId["intent-bar"].hidden || !byId["intent-bar-t"].textContent.includes("Hosté 2") || !byId["intent-rows"].textContent.includes("upraveno")) errors.push("sítě: změna v liště " + byId["intent-bar-t"].textContent);
+      await allI(byId["intent-ed"], (n) => n.tagName === "BUTTON" && n.textContent === "Smazat síť")[0].fire("click");
+      if (!byId["intent-rows"].textContent.includes("smaže se") || byId["intent-access"].children.length !== 2) errors.push("sítě: smazání " + byId["intent-access"].children.length);
+      await allI(byId["intent-ed"], (n) => n.tagName === "BUTTON" && n.textContent === "Nemazat")[0].fire("click");
+      await allI(byId["intent-ed"], (n) => n.tagName === "BUTTON" && n.textContent === "Vrátit změny sítě")[0].fire("click");
+      if (!byId["intent-bar"].hidden) errors.push("sítě: vrácení změn " + byId["intent-bar-t"].textContent);
+      await allI(byId["intent-ed"], (n) => n.tagName === "BUTTON" && n.textContent === "Hotovo")[0].fire("click");
+      if (!byId["intent-ed"].hidden) errors.push("sítě: zavření editoru");
+    }
+    {
       const n0 = requests.length;
       await byId["intent-add"].fire("click");
-      if (byId["intent-rows"].children.length !== 4) errors.push("záměr: přidání sítě");
+      if (byId["intent-rows"].children.length !== 4 || byId["intent-ed"].hidden || byId["intent-bar"].hidden) errors.push("záměr: přidání sítě");
       await byId["intent-save"].fire("click");
       await byId["intent-sync"].fire("click");
       const rq = requests.slice(n0);

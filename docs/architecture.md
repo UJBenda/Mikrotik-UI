@@ -2468,6 +2468,10 @@ Sledovat / Řešit / Chránit / Nastavit.
   Profily portů), přidání a příprava zařízení → Zařízení → Přidat zařízení,
   nálezy z Logů → Zabezpečení. Čtení dat a uchování dat jsou sloučené v
   „Logy a data“, NTP sledovaných zařízení je karta v „Čas a DNS“.
+- **Sítě** jsou seznam s úpravou vpravo (jméno, VLAN, účel, podsíť, brána, DNS). Změny
+  sítí i voleb trunků se sbírají v prohlížeči (stav nová / upraveno / smaže se) a na
+  zařízení jdou najednou lištou „Použít“ – jedním `PUT /intent`, stejně jako dřív
+  „Uložit a nasadit“. Zahodit = znovu načíst záměr ze serveru.
 
 ### Provoz: zařízení, porty a filtry (maketa 37)
 

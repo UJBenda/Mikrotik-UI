@@ -11388,7 +11388,8 @@ async function loadIntent() {
   try { intentData = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/intent`); }
   catch (e) { return msg(e.message, true); }
   const cur = intentData.intent;
-  intentNets = cur ? cur.networks.map((n) => ({ ...n })) : [];
+  intentNets = cur ? cur.networks.map((n, i) => ({ ...n, _id: i })) : [];
+  intentEd = null;
   $("intent-native").checked = cur ? cur.mgmt_native : true;
   $("intent-auto").checked = cur ? cur.auto_trunk : true;
   $("intent-suggest").hidden = !intentData.suggested || !intentData.suggested.networks.length;
@@ -11805,56 +11806,125 @@ $("wifi-deploy").addEventListener("click", async () => {
   } catch (e) { msg(e.message, true); }
 });
 
-function intentInput(n, key, cls, ph) {
-  const i = el("input", null, cls);
-  i.value = key === "dns" ? (n.dns || []).join(", ") : (n[key] == null ? "" : String(n[key]));
-  if (ph) i.placeholder = ph;
-  i.addEventListener("input", () => { n[key] = key === "vlan_id" ? i.value.trim() : i.value; if (key === "vlan_id" || key === "name") renderAccess(); });
-  const td = el("td"); td.appendChild(i);
-  return td;
+// Sítě lokality: seznam → klik → úprava vpravo; změny se sbírají a jdou na zařízení najednou lištou „Použít“
+let intentEd = null;          // síť otevřená v editoru (objekt z intentNets)
+const NET_KEYS = ["name", "vlan_id", "purpose", "subnet", "gateway", "dns"];
+const netOrig = (n) => (n._id != null && intentData && intentData.intent ? intentData.intent.networks[n._id] : null);
+const netVal = (n, k) => (k === "dns" ? (typeof n.dns === "string" ? n.dns.split(/[,\s]+/).filter(Boolean) : n.dns || []).join(",") : String(n[k] == null ? "" : n[k]).trim());
+function netState(n) {
+  if (n._del) return "del";
+  const o = netOrig(n);
+  if (!o) return "new";
+  return NET_KEYS.some((k) => netVal(n, k) !== netVal(o, k)) ? "chg" : "";
 }
-
-function renderIntent(access) {
-  const tb = $("intent-rows"); tb.textContent = "";
+function intentChanges() {
+  const out = [];
   for (const n of intentNets) {
-    const tr = el("tr");
-    const pu = el("select");
-    for (const [k, label] of Object.entries(intentData.purposes)) { const o = el("option", label); o.value = k; pu.appendChild(o); }
-    pu.value = n.purpose || "lan";
-    pu.addEventListener("change", () => { n.purpose = pu.value; });
-    const tdp = el("td"); tdp.appendChild(pu);
-    const rm = el("button", "×", "small secondary"); rm.type = "button"; rm.title = __("Odebrat síť");
-    rm.addEventListener("click", () => { intentNets.splice(intentNets.indexOf(n), 1); renderIntent($("intent-access").value); });
-    const tdr = el("td"); tdr.appendChild(rm);
-    tr.append(intentInput(n, "name", "", __("např. Kancelář")), intentInput(n, "vlan_id", "vid", "10"), tdp,
-              intentInput(n, "subnet", "", "192.168.10.0/24"), intentInput(n, "gateway", "", "192.168.10.1"),
-              intentInput(n, "dns", "", __("volitelné")), tdr);
-    tb.appendChild(tr);
+    const st = netState(n);
+    if (st) out.push(n.name || __("nová síť"));
   }
+  const cur = intentData && intentData.intent;
+  const opt = cur ? [String(cur.access_vlan) !== $("intent-access").value && __("výchozí síť portů"), cur.mgmt_native !== $("intent-native").checked && __("management na trunkách"),
+    cur.auto_trunk !== $("intent-auto").checked && __("rozšiřování trunků")].filter(Boolean) : [];
+  return out.concat(opt);
+}
+function intentBar() {
+  const ch = intentChanges(), bar = $("intent-bar");
+  bar.hidden = !ch.length;
+  $("intent-bar-n").textContent = ch.length === 1 ? __("1 neuložená změna") : ch.length < 5 ? __`${ch.length} neuložené změny` : __`${ch.length} neuložených změn`;
+  $("intent-bar-t").textContent = ch.join(" · ");
+}
+function renderIntent(access) {
+  renderIntentRows();
   if (!intentNets.length) {
-    const tr = el("tr"); const td = el("td", __("Žádné sítě – přidej je nebo je načti ze stávající sítě."), "muted"); td.colSpan = 7;
-    tr.appendChild(td); tb.appendChild(tr);
+    const tr = el("tr"); const td = el("td", __("Žádné sítě – přidej je nebo je načti ze stávající sítě."), "muted"); td.colSpan = 6;
+    tr.appendChild(td); $("intent-rows").appendChild(tr);
   }
   renderAccess(access);
+  renderIntentEd();
+  intentBar();
+}
+function intentEdit(n) { intentEd = n; renderIntent($("intent-access").value); }
+function renderIntentEd() {
+  const box = $("intent-ed"), n = intentEd; box.textContent = "";
+  box.hidden = !n; if (!n) return;
+  const can = canManage();
+  const h = el("div", null, "intent-ed-h"), x = el("button", "×", "icon-btn"); x.type = "button"; x.title = __("Zavřít");
+  x.addEventListener("click", () => { intentEd = null; renderIntent($("intent-access").value); });
+  const st = netState(n);
+  h.append(el("b", n.name || __("Nová síť")), st ? el("span", st === "new" ? __("nová") : st === "del" ? __("smaže se") : __("upraveno"), "pill " + (st === "del" ? "bad" : "warn")) : el("span"), x);
+  box.appendChild(h);
+  const field = (label, key, ph, hint) => {
+    const l = el("label", null, "pe-field"), i = el("input"); i.value = netVal(n, key).replace(/,/g, ", "); i.placeholder = ph || ""; i.disabled = !can || !!n._del;
+    i.addEventListener("input", () => { n[key] = key === "vlan_id" ? i.value.trim() : i.value; renderAccess(); intentRow(); intentBar(); });
+    l.append(el("span", label), i); if (hint) l.appendChild(el("small", hint, "muted"));
+    return l;
+  };
+  const two = (a, b) => { const d = el("div", null, "intent-two"); d.append(a, b); return d; };
+  box.appendChild(two(field(__("Jméno"), "name", __("např. Kancelář")), field("VLAN", "vlan_id", "10")));
+  const pl = el("label", null, "pe-field"), pu = el("select"); pu.disabled = !can || !!n._del;
+  for (const [k, label] of Object.entries(intentData.purposes)) { const o = el("option", label); o.value = k; pu.appendChild(o); }
+  pu.value = n.purpose || "lan";
+  pu.addEventListener("change", () => { n.purpose = pu.value; intentRow(); intentBar(); });
+  pl.append(el("span", __("Účel")), pu, el("small", __("Podle účelu ji řízená brána zařadí do zóny firewallu (hosté, IoT a kamery mají vlastní zóny)."), "muted"));
+  box.appendChild(pl);
+  box.appendChild(two(field(__("Podsíť"), "subnet", "192.168.10.0/24"), field(__("Brána"), "gateway", "192.168.10.1")));
+  box.appendChild(field(__("DNS pro klienty"), "dns", __("volitelné, až 3 adresy"), __("Prázdné = brána.")));
+  const devs = (intentData.devices || []).length;
+  if (n.vlan_id && devs) box.appendChild(el("p", __`Síť nesou řízená zařízení lokality na trunkách (${devs} zařízení v lokalitě).`, "muted small"));
+  const acts = el("div", null, "intent-ed-acts");
+  if (can) {
+    if (n._del) acts.appendChild(actBtn(__("Nemazat"), () => { delete n._del; intentEdit(n); }, "small secondary"));
+    else if (netOrig(n)) acts.appendChild(actBtn(__("Smazat síť"), () => { n._del = true; intentEdit(n); }, "small danger"));
+    else acts.appendChild(actBtn(__("Zahodit novou síť"), () => { intentNets.splice(intentNets.indexOf(n), 1); intentEd = null; renderIntent($("intent-access").value); }, "small danger"));
+    if (st === "chg") acts.appendChild(actBtn(__("Vrátit změny sítě"), () => { Object.assign(n, { ...netOrig(n) }); intentEdit(n); }, "small secondary"));
+  }
+  acts.appendChild(el("span", "", "grow"));
+  acts.appendChild(actBtn(__("Hotovo"), () => { intentEd = null; renderIntent($("intent-access").value); }, "small"));
+  box.appendChild(acts);
+}
+// při psaní v editoru se překreslí jen tabulka a lišta, ať pole neztratí kurzor
+function intentRow() { renderIntentRows(); }
+function renderIntentRows() {
+  const ed = intentEd;
+  const tb = $("intent-rows"); tb.textContent = "";
+  const ST = { new: __("nová"), chg: __("upraveno"), del: __("smaže se") };
+  for (const n of intentNets) {
+    const st = netState(n), tr = el("tr", null, "intent-row" + (ed === n ? " sel" : "") + (st === "del" ? " del" : ""));
+    tr.addEventListener("click", () => intentEdit(n));
+    const nm = el("td"); nm.append(el("i", "", "net-dot p-" + (n.purpose || "lan")), el("b", n.name || __("(bez jména)")),
+      el("span", " " + ((intentData.purposes || {})[n.purpose] || ""), "muted"));
+    const tdst = el("td"); if (st) tdst.appendChild(el("span", ST[st], "pill " + (st === "del" ? "bad" : "warn")));
+    tr.append(nm, el("td", String(n.vlan_id || "–")), el("td", n.subnet || "–", n.subnet ? "" : "muted"), el("td", n.gateway || "–", n.gateway ? "" : "muted"),
+      el("td", netVal(n, "dns").replace(/,/g, ", ") || "–", netVal(n, "dns") ? "" : "muted"), tdst);
+    tb.appendChild(tr);
+  }
 }
 
 function renderAccess(keep) {
   const sel = $("intent-access");
   const prev = keep != null ? String(keep) : sel.value;
   sel.textContent = "";
-  for (const n of intentNets) {
+  for (const n of intentNets.filter((x) => !x._del)) {
     const o = el("option", `${n.name || "?"} (VLAN ${n.vlan_id || "?"})`); o.value = String(n.vlan_id); sel.appendChild(o);
   }
   if ([...sel.children].some((o) => o.value === prev)) sel.value = prev;
 }
 
 $("intent-add").addEventListener("click", () => {
-  intentNets.push({ name: "", vlan_id: "", purpose: intentNets.some((n) => n.purpose === "mgmt") ? "lan" : "mgmt", subnet: "", gateway: "", dns: [] });
+  const n = { name: "", vlan_id: "", purpose: intentNets.some((x) => x.purpose === "mgmt") ? "lan" : "mgmt", subnet: "", gateway: "", dns: [] };
+  intentNets.push(n); intentEd = n;
   renderIntent($("intent-access").value);
+});
+for (const id of ["intent-access", "intent-native", "intent-auto"]) $(id).addEventListener("change", () => intentBar());
+$("intent-discard").addEventListener("click", async () => {
+  if (!(await ask(__("Zahodit neuložené změny sítí?"), __("Zahodit")))) return;
+  loadIntent();
 });
 $("intent-suggest").addEventListener("click", () => {
   const sg = intentData.suggested;
   intentNets = sg.networks.map((n) => ({ ...n }));
+  intentEd = null;
   $("intent-native").checked = sg.mgmt_native; $("intent-auto").checked = sg.auto_trunk;
   renderIntent(sg.access_vlan);
   msg(__("Návrh načten ze sítí na zařízeních – zkontroluj jména a účely a ulož."));
@@ -11863,7 +11933,7 @@ $("intent-save").addEventListener("click", () => saveIntent());
 $("wifi-save").addEventListener("click", () => saveIntent());
 async function saveIntent() {
   const body = {
-    networks: intentNets.map((n) => ({ ...n, dns: typeof n.dns === "string" ? n.dns : (n.dns || []).join(",") })),
+    networks: intentNets.filter((n) => !n._del).map(({ _id, _del, ...n }) => ({ ...n, dns: typeof n.dns === "string" ? n.dns : (n.dns || []).join(",") })),
     access_vlan: $("intent-access").value, mgmt_native: $("intent-native").checked, auto_trunk: $("intent-auto").checked,
     wifi: { capsman_device_id: $("wifi-host").value || null, max_width: Number($("wifi-width").value),
             dfs: $("wifi-dfs").checked, country: $("wifi-country").value.trim(), groups: wifiGroups,

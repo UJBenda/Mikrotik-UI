@@ -2496,3 +2496,25 @@ tr.fw-mark td { background: var(--accent-weak); }
 .pt-port h4 { text-align: left; }
 .pt-ph b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-ph .icon-btn { margin-left: 0; }
+
+/* Nastavení → Sítě: seznam, úprava vpravo, lišta neuložených změn */
+.intent-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+.intent-grid:has(.intent-ed:not([hidden])) { grid-template-columns: minmax(0, 1fr) 320px; }
+.intent-list { min-width: 0; padding-right: 12px; }
+.intent-row { cursor: pointer; } .intent-row:hover td, .intent-row.sel td { background: var(--hover); }
+.intent-row.del td { text-decoration: line-through; color: var(--muted); }
+.intent-row td { white-space: nowrap; }
+.net-dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px; margin-right: 7px; background: var(--accent); }
+.net-dot.p-mgmt { background: #7a52d6; } .net-dot.p-hoste { background: var(--ok); } .net-dot.p-iot, .net-dot.p-kamery { background: var(--warn); }
+.net-dot.p-voip { background: var(--muted); } .net-dot.p-jine { background: var(--line); }
+.intent-ed { border-left: 1px solid var(--line); padding: 4px 0 4px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.intent-ed-h { display: flex; align-items: center; gap: 8px; } .intent-ed-h b { font-size: 15px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.intent-ed .pe-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.intent-ed .pe-field input, .intent-ed .pe-field select { width: 100%; box-sizing: border-box; }
+.intent-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.intent-ed-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; } .intent-ed-acts .grow { flex: 1; }
+.intent-bar { position: sticky; bottom: 8px; z-index: 5; display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: var(--text); color: var(--card); font-size: 13px; }
+.intent-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
+@media (max-width: 900px) { .intent-grid:has(.intent-ed:not([hidden])) { grid-template-columns: minmax(0, 1fr); } .intent-ed { border-left: 0; padding-left: 0; } }
+.pill.bad { background: var(--bad-weak); color: var(--bad); margin-left: 6px; padding: 1px 7px; border-radius: 9px; font-size: 11.5px; font-weight: 600; }
+.intent-bar button.secondary { background: transparent; color: var(--card); border-color: var(--muted); }
