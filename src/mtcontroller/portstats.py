@@ -201,8 +201,13 @@ def site_ports(tx, site_id: Any, start: Any = None, end: Any = None, only: list[
     ports.sort(key=lambda p: (-(p["util"] or 0), -(p["down_bytes"] + p["up_bytes"]), p["device"], p["port"]))
     edges = edge_series(tx, devs, meta, a, b)
     sel = [p for p in ports if (p["device_id"], p["port"]) in edges["ports"]]
+    from . import flowwatch
+
+    site = tx.fetchone("SELECT flow_watch FROM site WHERE id = %(s)s", {"s": str(site_id)})
+    rule = flowwatch.settings(site["flow_watch"] if site else None)
     return {
         "from": a, "to": b, "resolution": res,
+        "util_rule": {"enabled": rule["port_util"], "pct": rule["port_util_pct"], "minutes": rule["port_util_min"]},
         "devices": [{**d, "selected": not only or d["id"] in set(only)} for d in all_devs],
         "ports": ports,
         "edges": [{"device_id": dv, "port": pt} for dv, pt in sorted(edges["ports"])],
@@ -299,3 +304,84 @@ def port_detail(tx, site_id: Any, device_id: str, port: str, start: Any = None, 
             "stp_role": p.get("stp_role"), "full_duplex": p.get("full_duplex"), **_vlans(p),
             "connected": conn, "from": a, "to": b, "resolution": res, "series": series,
             "clients": clients, "flows": bool(usage)}
+
+
+# --- vytížený port: využití linky nad práh lokality déle než N minut (alert + Firewall → Zabezpečení) -----------
+
+UTIL_FLOOR_BPS = 5_000_000       # porty pod 5 Mb/s se ani nezkoumají (10M linka by jinak potřebovala inventuru vždy)
+UTIL_FRESH = timedelta(minutes=15)
+
+
+def _fmt_rate(bps: int) -> str:
+    return f"{bps / 1e9:g} Gb/s" if bps >= 1e9 else f"{bps / 1e6:g} Mb/s"
+
+
+def util_rows(tx, site_id: Any = None) -> list[dict]:
+    """Porty, které jsou souvisle nad `port_util_pct` % rychlosti linky aspoň `port_util_min` minut
+    (nastavení Hlídání provozu lokality). Bere se průměr každého 5min vzorku, ne krátké špičky."""
+    from . import flowwatch
+
+    sites = tx.fetchall("""SELECT id::text AS id, flow_watch FROM site
+                           WHERE (%(s)s::uuid IS NULL OR id = %(s)s::uuid)""", {"s": str(site_id) if site_id else None})
+    conf = {r["id"]: c for r in sites if (c := flowwatch.settings(r["flow_watch"]))["port_util"]}
+    if not conf:
+        return []
+    span = max(c["port_util_min"] for c in conf.values()) + 20
+    rows = tx.fetchall(
+        """WITH s AS (
+             SELECT i.tenant_id, d.site_id::text AS site_id, i.device_id::text AS dev, coalesce(nullif(d.identity, ''), d.serial) AS label,
+                    i.name, i.at,
+                    greatest(i.rx_bytes - lag(i.rx_bytes) OVER w, i.tx_bytes - lag(i.tx_bytes) OVER w) * 8
+                      / nullif(extract(epoch FROM i.at - lag(i.at) OVER w), 0) AS bps,
+                    lag(i.at) OVER w AS prev
+             FROM interface_sample i JOIN device d ON d.id = i.device_id
+             WHERE d.state = 'adopted' AND d.site_id = ANY(string_to_array(%(ss)s, ',')::uuid[])
+               AND i.name ~ %(re)s AND i.at > now() - make_interval(mins => %(m)s::int)
+             WINDOW w AS (PARTITION BY i.device_id, i.name ORDER BY i.at))
+           SELECT tenant_id, site_id, dev, label, name, at, prev, bps::bigint AS bps FROM s
+           WHERE prev IS NOT NULL AND bps >= 0 ORDER BY dev, name, at""",
+        {"ss": ",".join(conf), "re": PHYS_RE.pattern, "m": span})
+    by: dict[tuple[str, str], list[dict]] = {}
+    for r in rows:
+        by.setdefault((r["dev"], r["name"]), []).append(r)
+    now = datetime.now(timezone.utc)
+    hot = {k: v for k, v in by.items() if v[-1]["bps"] >= UTIL_FLOOR_BPS and now - v[-1]["at"] <= UTIL_FRESH}
+    speeds: dict[str, dict] = {}
+    out = []
+    for (dev, name), samples in sorted(hot.items()):
+        if dev not in speeds:
+            speeds[dev] = port_info(inventory.load(tx, dev, ["ethernet_monitor", "interfaces"]))
+        speed = _rate_bps((speeds[dev].get(name) or {}).get("rate"))
+        c = conf.get(samples[-1]["site_id"])
+        if not speed or not c:
+            continue
+        thr = speed * c["port_util_pct"] / 100
+        start = None
+        for r in reversed(samples):          # souvislý úsek nad prahem od posledního vzorku zpět
+            if r["bps"] < thr:
+                break
+            start = r["prev"]
+        if start is None or samples[-1]["at"] - start < timedelta(minutes=c["port_util_min"]):
+            continue
+        last = samples[-1]
+        mins = int((last["at"] - start).total_seconds() // 60)
+        pct = min(100, round(100 * last["bps"] / speed))
+        out.append({"tenant_id": last["tenant_id"], "site_id": last["site_id"], "device_id": dev, "port": name,
+                    "kind": "port_util_high", "severity": "warning", "subject": name, "pct": pct, "minutes": mins,
+                    "text": f"{last['label']}: port {name} vytížený na {pct} % linky {_fmt_rate(speed)} už {mins} min "
+                            f"(práh {c['port_util_pct']} % déle než {c['port_util_min']} min)"})
+    return out
+
+
+_util_cache: tuple[float, list[dict]] = (0.0, [])
+UTIL_CACHE_S = 120
+
+
+def util_alerts(tx) -> list[dict]:
+    """util_rows všech lokalit pro alerty; přepočet nejvýš jednou za 2 minuty (vzorky jsou po 5 minutách)."""
+    import time
+
+    global _util_cache
+    if not _util_cache[0] or time.monotonic() - _util_cache[0] > UTIL_CACHE_S:
+        _util_cache = (time.monotonic(), util_rows(tx))
+    return _util_cache[1]

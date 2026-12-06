@@ -952,15 +952,26 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const c2 = cb("využití nad 70 %"); c2.checked = true; await c2.fire("change");
         if (rows().length !== 2) errors.push("provoz: filtr stavu " + rows().length);
         c2.checked = false; await c2.fire("change");
+        // sloupce: skrytí Průběhu přes menu, zapamatuje se; zpět ukázat
+        const colBtn = () => all(byId["flow-body"], (n) => n.tagName === "BUTTON" && /^Sloupce/.test(n.textContent))[0];
+        const nTh = () => all(byId["flow-body"], (n) => n.tagName === "TH").length;
+        const th0 = nTh(); await colBtn().fire("click");
+        await byId["ctx"].children.filter((c) => /^ctx-item/.test(c.className || "") && c.textContent.includes("Průběh"))[0].fire("click");
+        if (nTh() !== th0 - 1 || !colBtn().textContent.includes("5/6")) errors.push("provoz: skrytí sloupce " + nTh() + "/" + th0);
+        await colBtn().fire("click");
+        await byId["ctx"].children.filter((c) => /^ctx-item/.test(c.className || "") && c.textContent.includes("Průběh"))[0].fire("click");
+        if (nTh() !== th0) errors.push("provoz: návrat sloupce");
         await rows()[0].fire("click"); await tlTick(); await tlTick();
         const pp = byId["pt-port"].textContent;
         if (byId["pt-port"].hidden || !pp.includes("Kdo port vytěžuje") || !pp.includes("tiskarna") || !pp.includes("Port v Portech")) errors.push("provoz: panel portu " + pp.slice(0, 200));
+        if (!pp.includes("Upozorní, když je port nad 80 % déle než 10 min")) errors.push("provoz: pravidlo vytíženého portu v panelu");
         const n1 = requests.length, c3 = cb("sw"); c3.checked = true; await c3.fire("change"); await tlTick(); await tlTick();
         if (!requests.slice(n1).some((r) => r.includes("/port-traffic?dev=c98a55a0")) || !requests.slice(n1).some((r) => r.includes("/traffic?hours=24&dev=c98a55a0")) || rows().length !== 2)
           errors.push("provoz: výběr zařízení " + requests.slice(n1));
         await byId["pt-clear"].fire("click"); await tlTick(); await tlTick();
       }
-      if (!txt().includes("Zjištění z provozu") || !txt().includes("Pc-sklad (192.168.10.57) zkouší 412 různých portů")) errors.push("provoz: zjištění");
+      // zjištění mají jedno místo (Firewall → Zabezpečení); v Provozu jen počet s odkazem
+      if (!txt().includes("zjištění z provozu") || txt().includes("zkouší 412 různých portů")) errors.push("provoz: odkaz na zjištění");
       if (all(byId["flow-body"], (n) => n.className === "dz-card fl-card").length !== 3 || !txt().includes("Všechny skupiny")) errors.push("provoz: karty kdo / kam / co a výběr skupiny");
       await all(byId["flow-body"], (n) => n.tagName === "BUTTON" && n.className === "dz-bar" && n.textContent.startsWith("pc-martina"))[0].fire("click"); await tlTick(); await tlTick();
       if (!txt().includes("Klient 192.168.10.21") || txt().includes("Nejaktivnější klienti") || txt().includes("SSH")) errors.push("provoz: filtr klienta " + txt().slice(0, 200));
@@ -989,7 +1000,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       ctx.showView("firewall"); await byId["fws-btn"].fire("click"); await tlTick(); await tlTick();
       await tlTick();
       { const fw = byId["setsec-body"].textContent;
-        if (!fw.includes("Hlídání provozu") || !fw.includes("Výchozí 100, rozsah 10–10000") || !fw.includes("Hádání hesla")) errors.push("zabezpečení: hlídání provozu " + fw.slice(-300)); }
+        if (!fw.includes("Hlídání provozu") || !fw.includes("Výchozí 100, rozsah 10–10000") || !fw.includes("Hádání hesla")) errors.push("zabezpečení: hlídání provozu " + fw.slice(-300));
+        if (!fw.includes("Vytížený port") || !fw.includes("Výchozí 80, rozsah 50–100")) errors.push("zabezpečení: práh vytíženého portu");
+        if (!fw.includes("Zjištění z provozu (2)") || !fw.includes("zkouší 412 různých portů") || !fw.includes("port ether5 vytížený")) errors.push("zabezpečení: zjištění z provozu " + fw.slice(0, 300)); }
       const sb = byId["setsec-body"], all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const txt = () => byId["setsec-body"].textContent;
       const score = all(sb, (n) => (n.className || "").startsWith("sec-score"))[0];
@@ -1197,6 +1210,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     // Zařízení → Aktualizace: souhrn, tabulka, úlohy; v Nastavení jen pravidla s odkazem sem
     ctx.showView("devices"); await byId["devupd-btn"].fire("click");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    if (!byId["upg-cands"].textContent.includes("long-term")) errors.push("aktualizace: kanál long-term");
     if (byId["devupd-wrap"].hidden || byId["upg-stats"].children.length !== 4 || !byId["upg-pol"].textContent) errors.push("zařízení: aktualizace " + byId["upg-stats"].textContent);
     if (byId["devupd-wrap"].children.includes(byId["upg-auto-form"]) || !byId["upd-go"]) errors.push("aktualizace: pravidla zůstala v Zařízení");
     // aktualizace mají vlastní stránku v Nastavení

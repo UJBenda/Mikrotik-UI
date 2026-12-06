@@ -34,9 +34,11 @@ VOLUME_CACHE_S = 600
 # Nastavení hlídání lokality (site.flow_watch): klíč → (výchozí, nejmenší, největší); True/False = vypínač
 DEFAULTS: dict[str, Any] = {"scan": True, "scan_ports": SCAN_PORTS, "sweep_peers": SWEEP_PEERS,
                             "brute": True, "brute_flows": BRUTE_FLOWS,
-                            "volume": True, "volume_times": VOLUME_TIMES, "volume_extra_mb": VOLUME_MIN_EXTRA // 1_000_000}
+                            "volume": True, "volume_times": VOLUME_TIMES, "volume_extra_mb": VOLUME_MIN_EXTRA // 1_000_000,
+                            # vytížený port (portstats.util_rows): využití linky nad % déle než minut
+                            "port_util": True, "port_util_pct": 80, "port_util_min": 10}
 LIMITS = {"scan_ports": (20, 5000), "sweep_peers": (20, 5000), "brute_flows": (10, 10000), "volume_times": (2, 20),
-          "volume_extra_mb": (100, 100000)}
+          "volume_extra_mb": (100, 100000), "port_util_pct": (50, 100), "port_util_min": (5, 240)}
 
 
 def settings(raw: Any) -> dict:

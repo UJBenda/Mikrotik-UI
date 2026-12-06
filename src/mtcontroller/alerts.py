@@ -148,6 +148,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in flowwatch.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # vytížený port: využití linky nad práh lokality déle než N minut (Hlídání provozu)
+    from . import portstats
+
+    for r in portstats.util_alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["text"]))
     # nově přibylé nespravované switche (něco, co větví síť bez vědomí správce)
     from . import unmanaged
 

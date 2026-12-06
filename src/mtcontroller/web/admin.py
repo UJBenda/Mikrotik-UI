@@ -657,6 +657,26 @@ async def site_flow_watch(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_flow_findings(request: Request, p: Principal, tid: str) -> Response:
+    """Aktuální zjištění Hlídání provozu (Firewall → Zabezpečení): skenování, hádání hesel, pravidla skupin,
+    nezvyklý objem a vytížené porty. Jen čte."""
+    from .. import flowwatch, portstats
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            ports = [{"kind": r["kind"], "severity": r["severity"], "client": None, "text": r["text"], "at": None,
+                      "device_id": r["device_id"], "port": r["port"]} for r in portstats.util_rows(tx, sid)]
+            return {"findings": flowwatch.site_findings(tx, sid) + ports}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def site_incident_conf(request: Request, p: Principal, tid: str) -> Response:
     """Slučování výpadků do incidentů: zapnutí, čekání na souvislosti, následky zvlášť, připomenutí. PUT {klíč: hodnota}."""
     from .. import incidents
@@ -1039,6 +1059,7 @@ def routes() -> list[Route]:
         Route(t + "/sites/{site_id}/auto-adopt", site_auto_adopt, methods=["PUT"]),
         Route(t + "/sites/{site_id}/polling", site_polling, methods=["GET", "PUT"]),
         Route(t + "/sites/{site_id}/flow-watch", site_flow_watch, methods=["GET", "PUT"]),
+        Route(t + "/sites/{site_id}/flow-findings", site_flow_findings, methods=["GET"]),
         Route(t + "/sites/{site_id}/incident-conf", site_incident_conf, methods=["GET", "PUT"]),
         Route(t + "/sites/{site_id}/flow-conf", site_flow_conf, methods=["GET", "PUT"]),
         Route(t + "/sites/{site_id}/data", site_data, methods=["GET"]),

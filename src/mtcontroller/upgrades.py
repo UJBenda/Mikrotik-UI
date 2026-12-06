@@ -33,6 +33,7 @@ STEP_TIMEOUT = dt.timedelta(minutes=30)
 CANARY_DEFAULT = 10   # minut sledování prvního zařízení (API); 0 = bez kanárka
 CANARY_MAX = 120
 CHECKIN_STALE = dt.timedelta(minutes=5)
+BACKUP_TIMEOUT = dt.timedelta(minutes=10)   # záloha konfigurace před aktualizací zařízení
 
 
 def _now() -> dt.datetime:
@@ -43,7 +44,7 @@ def candidates(tx, site_id: Any) -> list[dict]:
     """Zařízení lokality s dostupnou aktualizací, v pořadí aktualizace."""
     rows = tx.fetchall(
         """SELECT d.id, d.identity, d.serial, d.role::text AS role, d.ros_version,
-                  i.data->>'latest-version' AS latest
+                  i.data->>'latest-version' AS latest, i.data->>'channel' AS channel
            FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'update'
            WHERE d.site_id = %(s)s AND d.state = 'adopted' AND i.data->>'latest-version' IS NOT NULL""",
         {"s": str(site_id)})
@@ -63,7 +64,7 @@ def candidates(tx, site_id: Any) -> list[dict]:
                FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'routerboard'
                WHERE d.site_id = %(s)s AND d.state = 'adopted'""", {"s": str(site_id)}):
         if r["fw_from"] and r["fw_to"] and r["fw_from"] != r["fw_to"] and str(r["id"]) not in have:
-            r.update(kind="firmware", latest=(r["ros_version"] or "").split(" ")[0])
+            r.update(kind="firmware", latest=(r["ros_version"] or "").split(" ")[0], channel=ros_versions.channel(r["ros_version"] or ""))
             out.append(r)
     depth = depths(tx, site_id)
     for r in out:
@@ -98,9 +99,10 @@ def depths(tx, site_id: Any) -> dict[str, int]:
 
 
 def start(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: str | None = None,
-          order: list[str] | None = None, canary: int = 0) -> dict:
+          order: list[str] | None = None, canary: int = 0, backup: bool = True) -> dict:
     """order = ruční výběr a pořadí (id zařízení); None = automaticky od konce sítě.
-    canary = kolik minut sledovat první zařízení, než se pokračuje (0 = hned dál)."""
+    canary = kolik minut sledovat první zařízení, než se pokračuje (0 = hned dál).
+    backup = před každou aktualizací RouterOS stáhnout zálohu konfigurace (u zařízení se zapnutými zálohami)."""
     try:
         canary = max(0, min(CANARY_MAX, int(canary or 0)))
     except (TypeError, ValueError):
@@ -125,6 +127,7 @@ def start(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: s
         steps = [{"device_id": str(d["id"]), "label": d["identity"] or d["serial"], "role": d["role"],
                   "from": (d["ros_version"] or "").split(" ")[0], "version": d["latest"], "kind": d.get("kind", "upgrade"),
                   **({"fw": f"{d['fw_from']} → {d['fw_to']}"} if d.get("kind") == "firmware" else {}),
+                  **({"backup": True} if backup and d.get("kind", "upgrade") == "upgrade" else {}),
                   "status": "pending", "command_id": None, "started_at": None, "message": None} for d in devs]
         if canary and len(steps) > 1:
             steps[0]["canary"] = canary
@@ -135,7 +138,7 @@ def start(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: s
         audit(tx, "site.upgrade_start", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
               after={"job_id": job["id"], "devices": [(s["label"], s["version"]) for s in steps],
                      "order": "manual" if order is not None else "auto",
-                     "canary_minutes": steps[0].get("canary", 0)}, ip=ip)
+                     "canary_minutes": steps[0].get("canary", 0), "backup": bool(backup)}, ip=ip)
         return {"job_id": job["id"], "steps": steps}
 
 
@@ -203,8 +206,24 @@ def advance(db: Database, now: dt.datetime | None = None) -> int:
 def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
     steps: list[dict] = list(job["steps"])
     tid = job["tenant_id"]
-    cur = next((s for s in steps if s["status"] in ("running", "soak")), None)
+    cur = next((s for s in steps if s["status"] in ("running", "soak", "backup")), None)
     with tenant_scope(db, tid) as tx:
+        if cur and cur["status"] == "backup":
+            # záloha konfigurace před aktualizací: čeká se, až ji worker stáhne (run_backups); bez ní se nepokračuje
+            dev = tx.fetchone("SELECT backup_at, backup_error, backup_retry_at FROM device WHERE id = %(d)s",
+                              {"d": cur["device_id"]})
+            req = _ts(cur.get("backup_req")) or now
+            if dev and dev["backup_at"] and dev["backup_at"] >= req:
+                cur.update(status="pending", backup_done=dev["backup_at"].isoformat(), message=None)
+                tx.execute("UPDATE upgrade_job SET steps = %(st)s WHERE id = %(j)s", {"st": steps, "j": job["id"]})
+                return True
+            failed = dev and dev["backup_error"] and dev["backup_retry_at"] and dev["backup_retry_at"] > req
+            if not dev or failed or now - req > BACKUP_TIMEOUT:
+                why = (dev or {}).get("backup_error") or f"do {int(BACKUP_TIMEOUT.total_seconds() // 60)} min se nestáhla"
+                cur.update(status="failed", message=f"záloha konfigurace před aktualizací se nepovedla: {why}")
+                _finish(tx, job, steps, "stopped", f"{cur['label']}: {cur['message']} – zařízení se neaktualizovalo")
+                return True
+            return False
         if cur and cur["status"] == "soak":
             # kanárek: po aktualizaci musí zůstat v pořádku, než se pokračuje
             dev = tx.fetchone("SELECT state, ros_version, last_checkin_at FROM device WHERE id = %(d)s",
@@ -276,6 +295,16 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
             nxt.update(status="failed", message=f"zařízení není online ({dev['state'] if dev else 'odebráno'})")
             _finish(tx, job, steps, "stopped", f"{nxt['label']}: {nxt['message']}")
             return True
+        if nxt.get("backup") and not nxt.get("backup_done") and not fw_only:
+            on = tx.fetchone("SELECT backup_enabled FROM device WHERE id = %(d)s", {"d": nxt["device_id"]})
+            if on and on["backup_enabled"]:
+                # vyžádaná záloha (backup_at NULL) jde ve workeru hned; krok počká ve stavu „backup“
+                tx.execute("""UPDATE device SET backup_at = NULL, backup_retry_at = NULL, backup_error = NULL
+                              WHERE id = %(d)s""", {"d": nxt["device_id"]})
+                nxt.update(status="backup", backup_req=now.isoformat(), message="stahuje se záloha konfigurace")
+                tx.execute("UPDATE upgrade_job SET steps = %(st)s WHERE id = %(j)s", {"st": steps, "j": job["id"]})
+                return True
+            nxt["backup_done"] = "off"   # zálohy zařízení jsou vypnuté – nic se nestahuje, jen se to ukáže
     # příkaz mimo transakci výše – request_command si otevře vlastní (se stejnými kontrolami jako v UI)
     try:
         if fw_only:

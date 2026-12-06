@@ -1667,7 +1667,10 @@ async def site_upgrade(request: Request, p: Principal, tid: str) -> Response:
         data = await _json(request)
         order = data.get("order") if isinstance(data, dict) else None
         canary = data.get("canary", upgrades.CANARY_DEFAULT) if isinstance(data, dict) else upgrades.CANARY_DEFAULT
-        res = await run_in_threadpool(upgrades.start, st.db, tid, sid, p.user_id, client_ip(request), order, canary)
+        backup = data.get("backup", True) if isinstance(data, dict) else True
+        if not isinstance(backup, bool):
+            raise ServiceError("backup: ano nebo ne")
+        res = await run_in_threadpool(upgrades.start, st.db, tid, sid, p.user_id, client_ip(request), order, canary, backup)
         return json_response(res, 201)
 
     def q():
@@ -1675,7 +1678,7 @@ async def site_upgrade(request: Request, p: Principal, tid: str) -> Response:
             cands = upgrades.candidates(tx, sid)
             return {"candidates": [{"device_id": str(c["id"]), "label": c["identity"] or c["serial"],
                                     "role": c["role"], "from": (c["ros_version"] or "").split(" ")[0],
-                                    "version": c["latest"], "depth": c.get("depth"), "kind": c["kind"],
+                                    "version": c["latest"], "depth": c.get("depth"), "kind": c["kind"], "channel": c.get("channel") or "",
                                     "fw": f"{c['fw_from']} → {c['fw_to']}" if c["kind"] == "firmware" else None}
                                    for c in cands],
                     "jobs": upgrades.jobs(tx, sid), "auto": _auto_view(autoupdate.get(tx, sid))}

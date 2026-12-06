@@ -649,6 +649,8 @@ function alertReactions(a) {
     port_flapping: [__("Port často padá – zkontroluj kabel a protějšek."), []],
     port_errors: [__("Chyby na portu – kabel, konektor nebo duplex."), []],
     port_half_duplex: [__("Port jede v half-duplexu – zkontroluj autonegociaci."), []],
+    port_util_high: [__("Port je dlouho vytížený skoro na maximum linky – kdo ho vytěžuje, ukáže Provoz. Práh se nastavuje ve Firewall → Zabezpečení → Hlídání provozu."),
+      [actBtn(__("Provoz"), () => openSub("traffic", "flow"), "small")]],
     flow_scan: [__("Klient zkouší spoustu portů nebo adres – tak vypadá skenování sítě. Bývá to napadený počítač, nebo někdo, kdo síť zkoumá schválně (i správce s nástrojem na audit). Zjisti, kdo to je, a když to nečekáš, odpoj ho."), [actBtn(__("Provoz"), () => openSub("activity", "flow"), "small")]],
     flow_brute: [__("Někdo se v krátké době mnohokrát připojuje na službu vzdálené správy – tak vypadá hádání hesla. Služby správy nemají být dostupné z internetu; omez je na VPN nebo vybrané adresy."), [actBtn(__("Provoz"), () => openSub("activity", "flow"), "small")]],
     flow_group: [__("Klient ze skupiny, která nemá mluvit do internetu, tam mluví. U kamer a strojů to bývá cloud výrobce nebo aktualizace – rozhodni, jestli to chceš, a případně to zakaž ve firewallu. Pravidlo skupiny změníš ve Skupiny…"), [actBtn(__("Provoz"), () => openSub("activity", "flow"), "small")]],
@@ -1366,7 +1368,7 @@ const ALERT_KIND = {
   offline: __("Zařízení offline"), tunnel_down: __("Tunel nespojen"), rest_unreachable: __("REST nedostupné"), rest_pin_mismatch: __("Nesouhlasí certifikát REST"),
   wifi_package: __("Wi-Fi ovladač"), package_version: __("Verze balíčků"), cpu_high: __("Vytížení CPU"), memory_high: __("Obsazená paměť"),
   backup_stale: __("Stará záloha"), ros_issue: __("Známá chyba RouterOS"), port_flapping: __("Kmitající port"), port_errors: __("Chyby na portu"),
-  port_half_duplex: __("Poloviční duplex"), vlan_conflict: __("Rozpor v nastavení VLAN"), group_client_offline: __("Klient ze skupiny se neozývá"), flow_scan: __("Provoz: skenování sítě"), flow_brute: __("Provoz: hádání hesla"), flow_group: __("Provoz: porušené pravidlo skupiny"), flow_volume: __("Provoz: nezvyklý objem"), port_loop: __("Smyčka na portu"), cert_changed: __("Změna certifikátu"), config_drift: __("Změna konfigurace mimo controller"),
+  port_half_duplex: __("Poloviční duplex"), port_util_high: __("Vytížený port"), vlan_conflict: __("Rozpor v nastavení VLAN"), group_client_offline: __("Klient ze skupiny se neozývá"), flow_scan: __("Provoz: skenování sítě"), flow_brute: __("Provoz: hádání hesla"), flow_group: __("Provoz: porušené pravidlo skupiny"), flow_volume: __("Provoz: nezvyklý objem"), port_loop: __("Smyčka na portu"), cert_changed: __("Změna certifikátu"), config_drift: __("Změna konfigurace mimo controller"),
   change_rolled_back: __("Změna vrácena"), change_unconfirmed: __("Nepotvrzená změna"), dhcp_pool_full: __("Plný DHCP rozsah"), security_exposed: __("Bezpečnostní nález"),
   ext_down: __("Cizí zařízení neodpovídá"), ext_link_down: __("Cizí spoj je dole"), ext_signal: __("Signál pod očekávaným"), ext_channel: __("Spoje na stejném kanálu"),
   ext_firmware: __("Různý firmware na spoji"), ext_memory: __("Málo paměti v cizím zařízení"), ext_value: __("Hodnota mimo meze"),
@@ -4827,15 +4829,34 @@ function ptChart(pt) {
   return wrap;
 }
 // tabulka portů: řazení podle využití (nebo zvoleného sloupce), klik → port vpravo, klik na připojené → klient/zařízení
+// volitelné sloupce tabulky portů (Port, Připojeno a Využití zůstávají vždy); volba se pamatuje v prohlížeči
+const PTT_COLS = [["dev", __("Zařízení")], ["net", __("Síť")], ["down", __("↓ špička")], ["up", __("↑ špička")], ["spark", __("Průběh")], ["err", __("Chyby")]];
+function ptHidden() {
+  if (!flowv.hide) { let v = []; try { v = JSON.parse(localStorage.getItem("mtc.pt.hide") || "[]"); } catch (_e) { v = []; } flowv.hide = new Set(Array.isArray(v) ? v : []); }
+  return flowv.hide;
+}
+function ptColsMenu(ev) {
+  const hid = ptHidden();
+  ctxMenu(ev, __("Sloupce tabulky portů"), PTT_COLS.map(([k, lab]) => ({ label: lab, checked: !hid.has(k), act: () => {
+    if (hid.has(k)) hid.delete(k); else hid.add(k);
+    try { localStorage.setItem("mtc.pt.hide", JSON.stringify([...hid])); } catch (_e) { /* jen pro toto okno */ }
+    renderFlow();
+  } })));
+}
 function ptTable(rows) {
   const sec = el("section", null, "so-block pt-ports"), h = el("div", null, "so-h");
-  h.append(el("b", __("Provoz na portech")), el("span", __`${rows.length} portů`, "muted"));
+  const hid = ptHidden(), show = (k) => !hid.has(k) && !(k === "down" && flowv.dir === "up") && !(k === "up" && flowv.dir === "down");
+  const cb = el("button", hid.size ? __`Sloupce (${PTT_COLS.length - hid.size}/${PTT_COLS.length})` : __("Sloupce"), "ux-link pt-colbtn"); cb.type = "button";
+  cb.title = __("Skrýt nebo ukázat sloupce"); cb.setAttribute("aria-haspopup", "menu");
+  cb.addEventListener("click", (ev) => ptColsMenu(ev));
+  h.append(el("b", __("Provoz na portech")), el("span", __`${rows.length} portů`, "muted"), cb);
   sec.appendChild(h);
   if (!rows.length) { sec.appendChild(el("p", flowv.pt && flowv.pt.ports.length ? __("Filtrům neodpovídá žádný port.") : __("Pro vybraná zařízení zatím nejsou čítače portů – přibudou s další inventurou."), "muted small")); return sec; }
   const wrap = el("div", null, "ptable-wrap"), t = el("table", null, "pt-table"), thead = el("thead"), hr = el("tr");
-  const cols = [["", __("Zařízení")], ["port", __("Port")], ["", __("Připojeno")], ["", __("Síť")], ["down", __("↓ špička")], ["up", __("↑ špička")], ["util", __("Využití")], ["", __("Průběh")], ["err", __("Chyby")]];
-  for (const [k, lab] of cols) {
-    if ((k === "down" && flowv.dir === "up") || (k === "up" && flowv.dir === "down")) continue;
+  // [klíč sloupce, řazení, popisek]
+  const cols = [["dev", "", __("Zařízení")], ["port", "port", __("Port")], ["who", "", __("Připojeno")], ["net", "", __("Síť")], ["down", "down", __("↓ špička")],
+    ["up", "up", __("↑ špička")], ["util", "util", __("Využití")], ["spark", "", __("Průběh")], ["err", "err", __("Chyby")]].filter(([k]) => show(k));
+  for (const [, k, lab] of cols) {
     const th = el("th", lab);
     if (k) {
       th.className = "sortable" + (flowv.sort === k ? " sorted" : ""); th.title = __("Seřadit");
@@ -4851,27 +4872,30 @@ function ptTable(rows) {
   for (const p of shown) {
     const key = p.device_id + "|" + p.port, tr = el("tr", null, "lg-row" + (flowv.port === key ? " sel" : ""));
     tr.addEventListener("click", () => { flowv.port = key; renderFlow(); loadPtPort(); });
-    const name = el("td"); name.append(el("b", p.port), el("span", p.rate ? " · " + p.rate.replace("bps", "") : "", "muted"));
-    if (p.comment) name.title = p.comment;
-    const who = el("td"), c = p.connected;
-    if (c) {
-      const a = el("button", (p.role === "uplink" || p.role === "infra" ? "→ " : "") + c.name, "ux-link"); a.type = "button";
-      a.addEventListener("click", (ev) => {
-        if (ev && ev.stopPropagation) ev.stopPropagation();
-        const dv = c.managed && devicesCache.find((x) => x.identity === c.name);
-        if (dv) openDetail(dv.id); else if (c.mac) jumpClient(c.mac, { mac: c.mac, ip: c.ip, hostname: c.name });
-      });
-      who.appendChild(a);
-    } else who.appendChild(el("span", p.role === "wan" ? PT_ROLE.wan : "–", "muted"));
-    const vl = el("td", p.tagged && p.tagged.length ? __("trunk") : p.pvid != null ? "VLAN " + p.pvid : "–");
-    const err = el("td", p.errors || p.drops ? [p.errors ? __`${fmtCount(p.errors)} chyb` : "", p.drops ? __`${fmtCount(p.drops)} dropů` : ""].filter(Boolean).join(" · ") : "–", p.errors ? "pt-bad" : p.drops ? "pt-warn" : "muted");
-    const cells = [el("td", p.device, "muted"), name, who, vl];
-    if (flowv.dir !== "up") cells.push(el("td", fmtBps(p.down_peak)));
-    if (flowv.dir !== "down") cells.push(el("td", fmtBps(p.up_peak)));
-    const u = el("td"); u.appendChild(ptUtil(p.util));
-    const sp = el("td"); sp.appendChild(ptSpark(p.spark || []));
-    cells.push(u, sp, err);
-    tr.append(...cells); tb.appendChild(tr);
+    const cell = {};
+    cell.dev = () => el("td", p.device, "muted");
+    cell.port = () => { const td = el("td"); td.append(el("b", p.port), el("span", p.rate ? " · " + p.rate.replace("bps", "") : "", "muted")); if (p.comment) td.title = p.comment; return td; };
+    cell.who = () => {
+      const td = el("td"), c = p.connected;
+      if (c) {
+        const a = el("button", (p.role === "uplink" || p.role === "infra" ? "→ " : "") + c.name, "ux-link"); a.type = "button";
+        a.addEventListener("click", (ev) => {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          const dv = c.managed && devicesCache.find((x) => x.identity === c.name);
+          if (dv) openDetail(dv.id); else if (c.mac) jumpClient(c.mac, { mac: c.mac, ip: c.ip, hostname: c.name });
+        });
+        td.appendChild(a);
+      } else td.appendChild(el("span", p.role === "wan" ? PT_ROLE.wan : "–", "muted"));
+      return td;
+    };
+    cell.net = () => el("td", p.tagged && p.tagged.length ? __("trunk") : p.pvid != null ? "VLAN " + p.pvid : "–");
+    cell.down = () => el("td", fmtBps(p.down_peak));
+    cell.up = () => el("td", fmtBps(p.up_peak));
+    cell.util = () => { const td = el("td"); td.appendChild(ptUtil(p.util)); return td; };
+    cell.spark = () => { const td = el("td"); td.appendChild(ptSpark(p.spark || [])); return td; };
+    cell.err = () => el("td", p.errors || p.drops ? [p.errors ? __`${fmtCount(p.errors)} chyb` : "", p.drops ? __`${fmtCount(p.drops)} dropů` : ""].filter(Boolean).join(" · ") : "–", p.errors ? "pt-bad" : p.drops ? "pt-warn" : "muted");
+    tr.append(...cols.map(([k]) => cell[k]()));
+    tb.appendChild(tr);
   }
   t.appendChild(tb); wrap.appendChild(t); sec.appendChild(wrap);
   if (sorted.length > shown.length) {
@@ -4909,18 +4933,13 @@ function renderFlow() {
   for (const k of flowv.state) chip(PT_STATE[k], () => { flowv.state.delete(k); renderPtFacets(); renderFlow(); });
   for (const v of flowv.vlan) chip("VLAN " + v, () => { flowv.vlan.delete(v); renderPtFacets(); renderFlow(); });
   if (chips.children.length) box.appendChild(chips);
-  // zjištění z provozu: skenování, hádání hesel, pravidla skupin, nezvyklý objem
+  // zjištění z provozu mají jedno místo: Firewall → Zabezpečení; tady jen počet s odkazem
   if (d && (d.findings || []).length) {
-    const fb = el("section", null, "fl-find");
-    fb.appendChild(el("b", __("Zjištění z provozu")));
-    for (const f of d.findings) {
-      const r = el("button", null, "fl-finding " + f.severity); r.type = "button";
-      r.append(el("i", "", "dz-dot " + (f.severity === "critical" ? "bad" : "warn")), el("span", f.text[0].toUpperCase() + f.text.slice(1)));
-      r.title = __("Zobrazit provoz klienta");
-      r.addEventListener("click", () => { flowv.client = f.client; loadFlow(); });
-      fb.appendChild(r);
-    }
-    box.appendChild(fb);
+    const crit = d.findings.some((f) => f.severity === "critical");
+    const b = el("button", null, "fl-findlink " + (crit ? "critical" : "warning")); b.type = "button";
+    b.append(el("i", "", "dz-dot " + (crit ? "bad" : "warn")), el("b", __`${d.findings.length} zjištění z provozu`), el("span", __("Firewall → Zabezpečení →"), "muted"));
+    b.addEventListener("click", () => openSub("firewall", "sec"));
+    box.appendChild(b);
   }
   // souhrn: z čítačů hran (vždy), klienti z toků (když se sbírají)
   const t = pt && pt.totals, kpi = el("div", null, "pt-kpi");
@@ -5034,6 +5053,9 @@ function renderPtPort() {
   if (d.clients.length && !d.flows) box.appendChild(el("p", __("Objem po klientech se ukáže, když brána sbírá toky (NetFlow)."), "muted small"));
   const links = el("div", null, "pt-links");
   const go = (lab, fn) => { const b = el("button", lab, "ux-link"); b.type = "button"; b.addEventListener("click", fn); links.appendChild(b); };
+  const ur = flowv.pt && flowv.pt.util_rule;
+  if (ur) go(ur.enabled ? __`Upozorní, když je port nad ${ur.pct} % déle než ${ur.minutes} min – změnit…` : __("Upozornění na vytížený port je vypnuté – zapnout…"),
+    () => openSub("firewall", "sec"));
   go(__("Port v Portech (nastavení, historie) →"), () => jumpPorts(d.device_id, d.port));
   const dv = devicesCache.find((x) => x.id === d.device_id);
   if (dv) go(__("Panel zařízení →"), () => openDetail(dv.id));
@@ -5081,7 +5103,7 @@ async function loadFlowWatch(box) {
   if (site !== siteId()) return;
   box.textContent = "";
   box.appendChild(el("div", __("Hlídání provozu"), "so-h"));
-  box.appendChild(el("p", __("Zjištění z toků brány (Aktivita → Provoz). Vidí jen kdo s kým a kolik, ne obsah. Nic neblokuje – jen hlásí."), "muted"));
+  box.appendChild(el("p", __("Zjištění z toků brány (kdo s kým a kolik, ne obsah) a z čítačů portů. Nic neblokuje – jen hlásí."), "muted"));
   const v = Object.assign({}, d.settings), edit = canManage();
   const sw = (key, label, hint) => {
     const row = el("label", null, "poll-row"), c = el("input"); c.type = "checkbox"; c.checked = v[key]; c.disabled = !edit;
@@ -5101,6 +5123,9 @@ async function loadFlowWatch(box) {
   sw("volume", __("Nezvyklý objem"), __("klient odeslal mnohem víc než obvykle"));
   num("volume_times", __("Kolikrát víc než obvyklý den"), "");
   num("volume_extra_mb", __("A zároveň aspoň o tolik MB víc"), __("Aby se nehlásily malé rozdíly u klientů, kteří skoro nic neposílají."));
+  sw("port_util", __("Vytížený port"), __("port dlouho jede skoro na maximum linky (z čítačů portů, funguje i bez sběru toků)"));
+  num("port_util_pct", __("Využití linky aspoň (%)"), __("Počítá se průměr každého 5minutového vzorku, ne krátké špičky."));
+  num("port_util_min", __("Déle než (minut)"), "");
   if (!edit) return;
   const acts = el("div", null, "poll-acts");
   acts.append(actBtn(__("Uložit"), async () => {
@@ -5169,8 +5194,28 @@ function renderSetSecurity() {
   const clean = d.devices.filter((x) => x.checked && !x.findings.length).length;
   if (clean && setsec.sev === "all") box.appendChild(el("p", __`${clean} zařízení bez nálezů ✓`, "muted wl-note"));
   if (!shown && !site.length && setsec.sev !== "all") box.appendChild(el("p", __("Žádné nálezy této závažnosti."), "muted wl-note"));
+  const ff = el("section", null, "so-block"); ff.id = "fw-findings"; box.appendChild(ff);
+  loadFlowFindings(ff);
   const fw = el("section", null, "so-block"); fw.id = "fw-watch"; box.appendChild(fw);
   loadFlowWatch(fw);
+}
+// Zjištění z provozu (dřív nahoře v Provozu): skenování, hádání hesel, pravidla skupin, objem, vytížené porty
+async function loadFlowFindings(box) {
+  const site = siteId();
+  let d;
+  try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/flow-findings`); } catch (e) { box.appendChild(el("p", e.message, "muted")); return; }
+  if (site !== siteId()) return;
+  box.textContent = "";
+  box.appendChild(el("div", __`Zjištění z provozu (${d.findings.length})`, "so-h"));
+  if (!d.findings.length) { box.appendChild(el("p", __("Teď nic – žádné skenování, hádání hesel, porušené pravidlo skupiny, nezvyklý objem ani dlouho vytížený port."), "muted small")); return; }
+  for (const f of d.findings) {
+    const r = el("button", null, "fl-finding " + f.severity); r.type = "button";
+    r.append(el("i", "", "dz-dot " + (f.severity === "critical" ? "bad" : "warn")), el("span", f.text[0].toUpperCase() + f.text.slice(1)));
+    // flowv.site nastavit předem, jinak by první načtení Provozu výběr portu/klienta vynulovalo
+    if (f.port) { r.title = __("Port v Provozu"); r.addEventListener("click", () => { flowv.site = site; flowv.port = f.device_id + "|" + f.port; flowv.portData = null; openSub("traffic", "flow"); }); }
+    else { r.title = __("Zobrazit provoz klienta"); r.addEventListener("click", () => { flowv.site = site; flowv.client = f.client; openSub("traffic", "flow"); }); }
+    box.appendChild(r);
+  }
 }
 
 async function loadSetFirewall() {
@@ -6977,7 +7022,7 @@ async function loadReleaseNotes(id) {
 
 // --- postupná aktualizace lokality -----------------------------------------------------------
 
-const UPG_STEP = { pending: __("čeká"), running: __("probíhá"), soak: __("sleduje se"), done: __("hotovo"), skipped: __("přeskočeno"), failed: __("chyba") };
+const UPG_STEP = { pending: __("čeká"), backup: __("záloha konfigurace"), running: __("probíhá"), soak: __("sleduje se"), done: __("hotovo"), skipped: __("přeskočeno"), failed: __("chyba") };
 const UPG_JOB = { running: __("běží"), done: __("dokončeno"), stopped: __("zastaveno"), cancelled: __("zrušeno") };
 
 let upgList = [];      // [{c, on}] v aktuálním pořadí
@@ -7009,7 +7054,8 @@ async function loadUpgrade() {
     const steps = el("ol");
     for (const st of j.steps) {
       steps.appendChild(el("li", `${st.label}: ${st.kind === "firmware" ? "RouterBOOT " + (st.fw || "") : `${st.from || "?"} → ${st.version}`} – ${UPG_STEP[st.status] || st.status}` +
-                                 (st.message ? ` (${st.message})` : ""), st.status === "failed" ? "sev-error" : ""));
+                                 (st.message ? ` (${st.message})` : "") + (st.backup_done && st.backup_done !== "off" ? " · " + __("záloha OK") : st.backup_done === "off" ? " · " + __("bez zálohy (zálohy zařízení vypnuté)") : ""),
+                                 st.status === "failed" ? "sev-error" : ""));
     }
     li.appendChild(steps);
     ul.appendChild(li);
@@ -7092,6 +7138,12 @@ function renderUpgStats(u) {
   const a = u.auto || {};
   $("upg-pol").textContent = a.enabled ? __`Automaticky v servisním okně ${a.from}–${a.to}, nová verze po ${a.delay_days} dnech.` : __("Automatické aktualizace jsou vypnuté.");
 }
+// verze s kanálem: long-term zvýrazněný (pomalejší, ale stabilnější řada), jiné kanály jen šedě
+function upgVer(c) {
+  const td = el("td", c.kind === "firmware" ? __`jen RouterBOOT ${c.fw}` : `${c.from} → ${c.version}`);
+  if (c.channel) td.appendChild(el("span", c.channel, c.channel === "long-term" ? "pill warn upg-ch" : "muted upg-ch"));
+  return td;
+}
 function renderUpgCands() {
   const tb = $("upg-cands"); tb.textContent = "";
   let n = 0;
@@ -7113,7 +7165,7 @@ function renderUpgCands() {
     nm.appendChild(document.createTextNode(c.label));
     tr.append(tdc, el("td", x.on ? String(++n) : "–"), nm, el("td", c.role),
               el("td", c.depth == null ? "?" : c.depth === 0 ? __("brána") : `${c.depth} ${c.depth === 1 ? __("skok") : c.depth < 5 ? __("skoky") : __("skoků")}`),
-              el("td", c.kind === "firmware" ? __`jen RouterBOOT ${c.fw}` : `${c.from} → ${c.version}`), tdm);
+              upgVer(c), tdm);
     tb.appendChild(tr);
   });
   if (!upgList.length) {
@@ -7136,11 +7188,12 @@ $("upg-start").addEventListener("click", async () => {
   if (!(await ask(__`Spustit postupnou aktualizaci ${chosen.length} zařízení (${manual ? __("ruční pořadí") : __("od konce sítě")})?\n` +
                   chosen.map((x, i) => `${i + 1}. ${x.c.label}`).join("\n") +
                   __("\n\nKaždé se restartuje (výpadek ~2–5 min na zařízení).") +
-                  (canary && chosen.length > 1 ? __`\nPrvní zařízení se po aktualizaci ${canary} min sleduje; když nebude v pořádku, zbytek zůstane beze změny.` : ""),
+                  (canary && chosen.length > 1 ? __`\nPrvní zařízení se po aktualizaci ${canary} min sleduje; když nebude v pořádku, zbytek zůstane beze změny.` : "") +
+                  ($("upg-backup").checked ? __("\nPřed každým zařízením se stáhne záloha konfigurace; bez ní se nepokračuje.") : ""),
                   __("Spustit")))) return;
   try {
     await api("POST", `/tenants/${tenantId}/sites/${siteId()}/upgrade`,
-              { ...(manual ? { order: chosen.map((x) => x.c.device_id) } : {}), canary });
+              { ...(manual ? { order: chosen.map((x) => x.c.device_id) } : {}), canary, backup: $("upg-backup").checked });
     msg(__("Postupná aktualizace spuštěna")); loadUpgrade();
   } catch (e) { msg(e.message, true); }
 });

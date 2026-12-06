@@ -2489,6 +2489,11 @@ záložkách = čekající na schválení a zařízení s dostupnou aktualizací
 - **Aktualizace**: souhrn (k aktualizaci, aktuální, různé verze, poslední úloha), postupná
   aktualizace od konce sítě, plán a úlohy. Nastavení → Aktualizace drží jen pravidla
   (automaticky v servisním okně, odklad nové verze) s odkazem sem.
+- **Záloha před aktualizací** (výchozí zapnuto, i u automatických a plánovaných): krok
+  nejdřív vyžádá zálohu konfigurace (`backup_at = NULL`, stáhne ji worker) a čeká ve stavu
+  `backup`; když se do 10 min nestáhne nebo worker zapíše chybu, úloha se zastaví a zařízení
+  se neaktualizuje. Zařízení s vypnutými zálohami se nezálohuje (v úloze „bez zálohy“).
+- U kandidátů je kanál RouterOS (`update.channel`); long-term je zvýrazněný.
 
 ### Karta klienta jen s informacemi
 
@@ -2519,6 +2524,12 @@ zmizely – úsek je 24 h končících časem osy (živě = teď), tažením v g
   dokud ve výběru není brána (přes ni jde všechno).
 - **Kdo port vytěžuje**: klienti viděni na portu v úseku, objem z `flow_5min` brány podle
   IP; bez sběru toků jen seznam klientů.
+- **Vytížený port** (`portstats.util_rows`, alert `port_util_high`): port souvisle nad
+  `port_util_pct` % rychlosti linky (průměr každého 5min vzorku) déle než `port_util_min`
+  minut. Prahy jsou v Hlídání provozu lokality (`site.flow_watch`, výchozí 80 % / 10 min),
+  přepočet pro alerty nejvýš jednou za 2 minuty. Funguje i bez sběru toků.
+- **Zjištění z provozu** mají jedno místo: Firewall → Zabezpečení (`GET /flow-findings`);
+  Provoz ukazuje jen počet s odkazem. Sloupce tabulky portů jdou skrýt (pamatuje prohlížeč).
 
 ## Firewall: úprava pravidel mezi zónami (řízená brána)
 

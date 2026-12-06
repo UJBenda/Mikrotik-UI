@@ -113,5 +113,20 @@ def test_site_ports_and_api():
         assert j["port"] == "ether5" and j["clients"][0]["ip"] == "192.168.10.5"
         assert c.get(f"{base}/port-traffic/port?device={gw}").status_code == 400
         assert c.get(f"{base}/traffic?dev={sw}").status_code == 200
+        # vytížený port: tiskárna 80 Mb/s na 100M lince 30 min → nad výchozím prahem 80 % déle než 10 min
+        with tenant_scope(db, tid) as tx:
+            u = portstats.util_rows(tx, sid)
+        assert [(x["port"], x["pct"]) for x in u] == [("ether5", 80)] and u[0]["minutes"] >= 25 and "sw: port ether5" in u[0]["text"]
+        f = c.get(f"{base}/flow-findings").json()["findings"]
+        assert any(x["kind"] == "port_util_high" and x["port"] == "ether5" for x in f)
+        assert c.get(f"{base}/port-traffic").json()["util_rule"] == {"enabled": True, "pct": 80, "minutes": 10}
+        # práh 90 % nebo vypnuté hlídání → nic
+        assert c.put(f"{base}/flow-watch", json_body={"port_util_pct": 90}).status_code == 200
+        with tenant_scope(db, tid) as tx:
+            assert portstats.util_rows(tx, sid) == []
+        assert c.put(f"{base}/flow-watch", json_body={"port_util": False}).status_code == 200
+        assert c.put(f"{base}/flow-watch", json_body={"port_util_min": 1}).status_code == 400
+        with tenant_scope(db, tid) as tx:
+            assert portstats.util_rows(tx, sid) == []
     finally:
         drop_db(name)

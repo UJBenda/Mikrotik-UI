@@ -11,10 +11,11 @@ from mtcontroller import inventory, services, upgrades
 from mtcontroller.db import operator_scope, tenant_scope
 
 
-def _dev(db, box, tid, sid, serial, ip, ident, role, latest="7.20.5"):
+def _dev(db, box, tid, sid, serial, ip, ident, role, latest="7.20.5", backup=False):
     did = _adopted(db, box, tid, sid, serial, ip, ident)
     with tenant_scope(db, tid) as tx:
-        tx.execute("UPDATE device SET role = %(r)s WHERE id = %(d)s", {"r": role, "d": did})
+        # zálohy vypnuté = krok zálohy před aktualizací se přeskočí (testuje se zvlášť v test_backup_before_upgrade)
+        tx.execute("UPDATE device SET role = %(r)s, backup_enabled = %(b)s WHERE id = %(d)s", {"r": role, "d": did, "b": backup})
     inventory.store(db, tid, did, {"update": {"channel": "stable", "latest-version": latest}}, [])
     return did
 
@@ -361,5 +362,47 @@ def test_autoupdate_window_delay_and_schedule():
         with tenant_scope(db, tid) as tx:
             pol = autoupdate.get(tx, sid)
         assert pol["scheduled"] is None and "propadla" in pol["last"]["result"]
+    finally:
+        drop_db(name)
+
+
+def test_backup_before_upgrade():
+    """Před aktualizací RouterOS se stáhne záloha konfigurace; když se nepovede, úloha se zastaví a zařízení zůstane."""
+    db, name, settings, box, app, tid, sid = _env()
+    try:
+        ap = _dev(db, box, tid, sid, "AP1", "10.200.1.3", "ap", "ap", backup=True)
+        sw = _dev(db, box, tid, sid, "SW1", "10.200.1.2", "sw", "switch", backup=True)
+        res = upgrades.start(db, tid, sid)
+        jid = res["job_id"]
+        assert all(s.get("backup") for s in res["steps"])
+        assert upgrades.advance(db) == 1
+        j = _job(db, jid)
+        assert j["steps"][0]["status"] == "backup" and _cmd(db, ap) is None   # bez zálohy žádný upgrade
+        with operator_scope(db) as tx:
+            assert tx.fetchone("SELECT backup_at FROM device WHERE id = %(d)s", {"d": ap})["backup_at"] is None
+        assert upgrades.advance(db) == 0                                        # čeká na zálohu
+        with operator_scope(db) as tx:                                          # worker zálohu stáhl
+            tx.execute("UPDATE device SET backup_at = now() + interval '1 second' WHERE id = %(d)s", {"d": ap})
+        assert upgrades.advance(db) == 1
+        assert upgrades.advance(db) == 1
+        assert _cmd(db, ap)["params"]["version"] == "7.20.5" and _job(db, jid)["steps"][0].get("backup_done")
+        _finish_cmd(db, ap)
+        upgrades.advance(db)
+        upgrades.advance(db)
+        assert _job(db, jid)["steps"][1]["status"] == "backup"
+        # záloha switche selže (worker zapíše chybu a odklad) → stop, switch se neaktualizuje
+        with operator_scope(db) as tx:
+            tx.execute("""UPDATE device SET backup_error = 'REST timeout', backup_retry_at = now() + interval '1 hour'
+                          WHERE id = %(d)s""", {"d": sw})
+        upgrades.advance(db)
+        j = _job(db, jid)
+        assert j["status"] == "stopped" and "záloha" in j["message"] and "REST timeout" in j["message"] and _cmd(db, sw) is None
+        # bez zálohy (volba vypnutá) jde rovnou na příkaz
+        jid2 = upgrades.start(db, tid, sid, backup=False)["job_id"]
+        upgrades.advance(db)
+        assert _cmd(db, sw)["status"] in ("queued", "sent") and _job(db, jid2)["steps"][0]["status"] == "running"
+        c = _login(app)
+        assert c.post(f"/api/admin/tenants/{tid}/sites/{sid}/upgrade", json_body={"backup": "ano"}).status_code == 400
+        assert c.get(f"/api/admin/tenants/{tid}/sites/{sid}/upgrade").json()["candidates"][0]["channel"] == "stable"
     finally:
         drop_db(name)
