@@ -2392,7 +2392,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 #wb-hist table { width: 100%; font-size: 12.5px; }
 
 /* Logy a diagnostika: filtry | časová osa | tabulka */
-.lg { display: grid; grid-template-columns: 230px 140px minmax(0, 1fr); border-top: 1px solid var(--line); margin: 0 -16px -16px; min-height: 640px; }
+.lg-grid { display: grid; grid-template-columns: 230px 140px minmax(0, 1fr); border-top: 1px solid var(--line); margin: 0 -16px -16px; min-height: 640px; }
 .lg-side { padding: 12px 14px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .lg-side input[type=search] { width: 100%; box-sizing: border-box; }
 .lg-facet { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
@@ -2423,7 +2423,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 #lgi-body .so-block { margin-bottom: 14px; }
 .lgt-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 6px 0 10px; }
 .lgt-out { padding: 10px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); font-size: 12.5px; max-height: 420px; overflow: auto; }
-@media (max-width: 1100px) { .lg { grid-template-columns: 1fr; } .lg-tl { display: none; } .lg-side { border-right: 0; border-bottom: 1px solid var(--line); } }
+@media (max-width: 1100px) { .lg-grid { grid-template-columns: 1fr; } .lg-tl { display: none; } .lg-side { border-right: 0; border-bottom: 1px solid var(--line); } }
 
 /* panel zařízení: co chce pozornost, statistiky, akce */
 .d-attn { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
@@ -2452,9 +2452,9 @@ tr.fw-mark td { background: var(--accent-weak); }
 #ctl-dlg #ctl-title { text-transform: none; letter-spacing: 0; font-size: 15px; }
 
 /* Provoz: filtry | časová osa | graf, porty a toky | vybraný port */
-.pt { display: grid; grid-template-columns: 230px 140px minmax(0, 1fr); border-top: 1px solid var(--line); margin: 0 -16px -16px; min-height: 640px; }
-.pt:has(.pt-port:not([hidden])) { grid-template-columns: 230px 140px minmax(0, 1fr) 320px; }
-.pt .lg-tl .itl-axis { height: 720px; }
+.pt-grid { display: grid; grid-template-columns: 230px 140px minmax(0, 1fr); border-top: 1px solid var(--line); margin: 0 -16px -16px; min-height: 640px; }
+.pt-grid:has(.pt-port:not([hidden])) { grid-template-columns: 230px 140px minmax(0, 1fr) 320px; }
+.pt-grid .lg-tl .itl-axis { height: 720px; }
 .pt-main { padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .pt-main .fl-head { margin: 0; }
 .pt-dir { display: flex; } .pt-dir button { flex: 1; font-size: 12px; padding: 4px 6px; }
@@ -2486,7 +2486,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .pt-cl { display: flex; gap: 8px; width: 100%; padding: 5px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; color: var(--text); }
 .pt-cl span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pt-links { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; } .pt-links .ux-link { text-align: left; padding: 0; }
-@media (max-width: 1100px) { .pt, .pt:has(.pt-port:not([hidden])) { grid-template-columns: minmax(0, 1fr); } .pt .lg-tl { display: none; } .pt-port { border-left: 0; border-top: 1px solid var(--line); } }
+@media (max-width: 1100px) { .pt-grid, .pt-grid:has(.pt-port:not([hidden])) { grid-template-columns: minmax(0, 1fr); } .pt-grid .lg-tl { display: none; } .pt-port { border-left: 0; border-top: 1px solid var(--line); } }
 .cv-chart .fill.cli { fill: var(--accent); }
 .pt-chart .cv-chart { height: 130px; }
 .pt-sel { height: 110px; }
