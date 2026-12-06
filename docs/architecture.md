@@ -2476,11 +2476,14 @@ Sledovat / Řešit / Chránit / Nastavit.
   zařízení jdou najednou lištou „Použít“ – jedním `PUT /intent`, stejně jako dřív
   „Uložit a nasadit“. Zahodit = znovu načíst záměr ze serveru.
 
-### Wi-Fi časová osa klienta
+### Karta klienta jen s informacemi
 
-Volby 1 h / 6 h / 24 h / 3 dny / 7 dní nahradila stejná posuvná osa jako v mapě a Logech
-(události klienta: Wi-Fi a připojení). Úsek je 24 h končících časem osy;
-`/wifi/journey?until=` (budoucnost se ořízne na teď), osa sahá 7 dní zpět.
+Boční karta klienta drží jen údaje a nastavení klienta (jméno, ikona, skupiny, pevná IP,
+address-listy). Grafy a časové osy mají jedno místo jako v UniFi: **Klienti → Rozbor
+připojení** (signál, roaming, AP, cesta do internetu, záznam připojení a toky na posuvné ose)
+a **Provoz** s filtrem na klienta. Karta na ně vede dvěma tlačítky; Přehled, roaming a porty
+otevírají rovnou Rozbor. Dřívější záložky karty Provoz a Wi-Fi časová osa zmizely
+(API `/wifi/journey` zůstává).
 
 ### Provoz: zařízení, porty a filtry (maketa 37)
 

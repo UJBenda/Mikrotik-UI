@@ -1581,10 +1581,9 @@
     <div class="sd-head"><div class="cl-headl"><span id="cl-avatar"></span><div><h3 id="cl-title">Klient</h3>
       <div id="cl-sub" class="muted small mono"></div></div></div>
       <button id="cl-close" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
-    <div id="cl-tabs" class="seg cl-tabs">
-      <button id="clt-edit" type="button" class="active">Klient</button>
-      <button id="clt-tr" type="button">Provoz</button>
-      <button id="clt-jr" type="button">Wi-Fi časová osa</button>
+    <div class="cl-links">
+      <button id="cl-insight" type="button" class="small" title="Signál, roaming, AP, cesta do internetu a záznam připojení na časové ose">Rozbor připojení →</button>
+      <button id="cl-flow" type="button" class="small secondary" title="Kolik přenesl a kam – sekce Provoz s filtrem na klienta">Provoz klienta →</button>
     </div>
     <div id="clp-edit">
       <div class="sd-sec"><span class="sd-label">Adresa</span>
@@ -1597,7 +1596,6 @@
         </div>
         <div class="intent-acts">
           <button id="cl-fix" type="button" class="small">Uložit na DHCP server</button>
-          <button id="cl-timeline" type="button" class="small secondary" title="Připojení, odpojení a roaming klienta na časové ose">Časová osa</button>
           <button id="cl-dhcp" type="button" class="small secondary">DHCP options a další…</button>
         </div>
         <p id="cl-fix-res" class="muted small"></p>
@@ -1622,21 +1620,6 @@
       <div class="modal-acts"><span class="grow"></span>
         <button id="cl-cancel" type="button" class="secondary">Zavřít</button>
         <button id="cl-save" type="button" class="primary">Uložit</button></div>
-    </div>
-    <div id="clp-tr" hidden><div id="cl-tr" class="so-body"></div></div>
-    <div id="clp-jr" hidden>
-      <div class="jr-grid">
-        <div id="jr-tl" class="tax jr-tl"></div>
-        <div class="jr-body">
-          <div class="jr-bar"><span id="jr-span" class="muted small"></span></div>
-          <ul id="jr-findings" class="jr-findings"></ul>
-          <div id="jr-legend" class="jr-legend"></div>
-          <div class="jr-canvas"><svg id="jr-svg" role="img" aria-label="Wi-Fi časová osa klienta"></svg></div>
-          <details class="fold"><summary>Události <span id="jr-evn" class="muted"></span></summary>
-            <table class="ptable"><thead><tr><th>Čas</th><th>Co</th><th>AP</th><th>Signál</th><th>Důvod</th></tr></thead>
-            <tbody id="jr-events"></tbody></table></details>
-        </div>
-      </div>
     </div>
   </aside>
   <div id="ctx" class="ctx" role="menu" hidden></div>

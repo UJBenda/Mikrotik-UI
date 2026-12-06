@@ -1766,7 +1766,7 @@ function clientMenu(c) {
     c.ip ? { label: __("Kopírovat IP"), act: () => copyText(c.ip, "IP") } : null,
     c.device_id ? { label: __`Otevřít ${c.device || __("zařízení")}`, act: () => openDetail(c.device_id) } : null,
     { sep: true },
-    { label: __("Wi-Fi časová osa"), act: () => openJourney(c.mac) },
+    { label: __("Rozbor připojení"), act: () => openInsight(c.mac) },
   ];
 }
 
@@ -1857,8 +1857,7 @@ function openClient(c) {
   $("cl-fix").hidden = true; $("cl-fw").hidden = true; $("cl-fix-res").textContent = ""; $("cl-fix-res").className = "muted small";
   if (c.ip && siteId()) clLeaseLoad(c);
   clIcons();
-  $("clt-jr").hidden = !(c.wifi || c.ssid || c.signal);
-  clTab("edit");
+  $("cl-flow").disabled = !c.ip;
   $("cl-dlg").hidden = false;
   try { $("cl-label").focus(); } catch (_e) { /* fokus není podstatný */ }
 }
@@ -1875,90 +1874,22 @@ function clIcons() {
   }
 }
 function clClose() { $("cl-dlg").hidden = true; clEdit = null; }
-// panel klienta: nastavení / Wi-Fi časová osa
-function clTab(key) {
-  for (const k of ["edit", "tr", "jr"]) { $("clp-" + k).hidden = key !== k; $("clt-" + k).className = key === k ? "active" : ""; }
+// --- z karty klienta do sekcí: Rozbor připojení (signál, roaming, cesta, záznam) a Provoz (kolik a kam) -------
+// Panel klienta drží jen informace a nastavení klienta; grafy a časové osy mají jedno místo.
+async function openInsight(mac) {
+  if (!mac) return;
+  $("cl-dlg").hidden = true; clEdit = null; closeDetail();
+  cv.want = mac;
+  openSub("clients", "insight");
 }
-// --- klient → Provoz: kdy kolik přenesl (port, na kterém je sám) a kam (NetFlow z brány, je-li zapnutý) ---
-const clTr = { hours: 24, mac: null };
-const CL_TR_RANGES = [[24, __("24 hodin"), 3600], [168, __("7 dní"), 6 * 3600], [720, __("30 dní"), 86400]];
-function clTrBuckets(points, step) {
-  // vzorky v bit/s → součty bajtů po krocích (hodina / 6 hodin / den); z pohledu portu je tx směr ke klientovi
-  const m = new Map();
-  for (const pt of points) {
-    const t = Math.floor(new Date(pt.t).getTime() / (step * 1000)) * step * 1000;
-    const b = m.get(t) || { n: 0, rx: 0, tx: 0 }; b.n++; b.rx += Number(pt.rx) || 0; b.tx += Number(pt.tx) || 0; m.set(t, b);
-  }
-  return [...m.entries()].sort((a, b) => a[0] - b[0]).map(([t, b]) => ({ hour: new Date(t).toISOString(), down: Math.round(b.tx / b.n * step / 8), up: Math.round(b.rx / b.n * step / 8) }));
+function openClientFlow(c) {
+  if (!c || !c.ip) { msg(__("Klient nemá známou IP – provoz z toků brány nejde dohledat."), true); return; }
+  $("cl-dlg").hidden = true; clEdit = null; closeDetail();
+  flowv.client = c.ip; flowv.from = flowv.to = null;
+  openSub("traffic", "flow");
 }
-async function loadClientTraffic() {
-  const c = clEdit && clEdit.c; if (!c) return;
-  clTab("tr"); clTr.mac = c.mac;
-  const box = $("cl-tr"); box.textContent = "";
-  const seg = el("div", null, "seg");
-  for (const [h, lab] of CL_TR_RANGES) { const b = el("button", lab, h === clTr.hours ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { clTr.hours = h; loadClientTraffic(); }); seg.appendChild(b); }
-  box.appendChild(seg);
-  const step = CL_TR_RANGES.find((r) => r[0] === clTr.hours)[2];
-  const wired = c.device_id && c.port && c.port !== "?" && !(c.wifi || c.ssid);
-  const [port, flow] = await Promise.all([
-    wired ? api("GET", `/tenants/${tenantId}/devices/${c.device_id}/traffic?interface=${encodeURIComponent(c.port)}&hours=${clTr.hours}`).catch(() => null) : null,
-    c.ip && siteId() ? api("GET", `/tenants/${tenantId}/sites/${siteId()}/traffic?hours=${clTr.hours}&client=${encodeURIComponent(c.ip)}`).catch(() => null) : null]);
-  if (!clEdit || clEdit.c.mac !== c.mac || clTr.mac !== c.mac) return;
-  // stejný čárový graf jako v Klienti → Rozbor připojení: fialová = ke klientovi (staženo), zelená = od klienta
-  const until = Date.now(), from = until - clTr.hours * 3600000;
-  const sumBlock = (title, series, note, rates) => {
-    const s = el("section", null, "so-block fl-sum"), h = el("div", null, "so-h"); h.appendChild(el("b", title)); s.appendChild(h);
-    const kpi = el("div", null, "fl-kpi");
-    for (const [lab, val] of [[__("Staženo"), fmtBytes(series.reduce((a, r) => a + r.down, 0))], [__("Odesláno"), fmtBytes(series.reduce((a, r) => a + r.up, 0))]]) { const k = el("div"); k.append(el("span", lab, "muted"), el("b", val)); kpi.appendChild(k); }
-    s.appendChild(kpi);
-    if (rates.dn.length) {
-      const mx = Math.max(1, ...rates.dn.map((p) => p[1]), ...rates.up.map((p) => p[1]));
-      const keys = el("div", null, "cv-stats");
-      keys.append(cvStat("act", "↓", __("staženo")), cvStat("sig", "↑", __("odesláno")));
-      s.append(keys, cvChart({ label: title, from, until, right: [fmtBps(mx), fmtBps(mx / 2), "0"],
-        series: [{ pts: rates.dn, lo: 0, hi: mx, cls: "act", fill: true, gap: rates.gap }, { pts: rates.up, lo: 0, hi: mx, cls: "sig", gap: rates.gap }] }));
-    }
-    s.append(el("p", note, "muted small wl-note")); box.appendChild(s);
-  };
-  let shown = false;
-  if (port && port.points && port.points.length) {
-    const alone = !(c.port_clients > 1);
-    const t = (p) => new Date(p.t).getTime();
-    sumBlock(__`Port ${c.port} na ${c.device || "?"}`, clTrBuckets(port.points, step),
-      alone ? __("Provoz portu, na kterém je klient připojený sám.") : __`Pozor: port sdílí ${c.port_clients} klientů – graf je součet za všechny.`,
-      { dn: port.points.map((p) => [t(p), Number(p.tx) || 0]), up: port.points.map((p) => [t(p), Number(p.rx) || 0]), gap: 4 * 3600000 });
-    shown = true;
-  }
-  if (flow && flow.total && flow.total.flows) {
-    // NetFlow je po hodinách v bajtech → průměrná rychlost v hodině; hodiny bez provozu = 0 (čára nespadne do mezery)
-    const fs = (flow.step || 3600) * 1000, byH = new Map(flow.series.map((r) => [Math.floor(new Date(r.hour).getTime() / fs), r]));
-    const dn = [], up = [];
-    for (let k = Math.floor(from / fs); k <= Math.floor(until / fs); k++) {
-      const r = byH.get(k) || { up: 0, down: 0 }, at = Math.min(until, k * fs + fs / 2);
-      dn.push([at, r.down * 8 / (fs / 1000)]); up.push([at, r.up * 8 / (fs / 1000)]);
-    }
-    sumBlock(__`Přes bránu (NetFlow) · ${c.ip}`, flow.series.map((r) => ({ hour: r.hour, up: r.up, down: r.down })), __("Jen provoz, který prošel bránou – průměr po hodinách."),
-      { dn, up, gap: 2 * fs });
-    const tot = (r) => r.up + r.down, bar = (r, max) => { const b = el("span", null, "dz-track fl-track"), f = el("i", "", "rx"); f.style.width = Math.max(2, Math.round(tot(r) / max * 100)) + "%"; b.appendChild(f); return b; };
-    const ms = Math.max(1, ...flow.services.map(tot)), mp = Math.max(1, ...flow.peers.map(tot));
-    setBlock(box, __("Služby"), "rules", [__("Služba"), "", __("Staženo"), __("Odesláno")], flow.services.map((x) => [x.name === "ostatní" ? __("ostatní") : x.name, bar(x, ms), fmtBytes(x.down), fmtBytes(x.up)]), [], "");
-    setBlock(box, __("Kam provoz směřuje"), "globe", [__("Adresa"), __("Služba"), "", __("Staženo"), __("Odesláno")], flow.peers.map((x) => [x.ip, x.service, bar(x, mp), fmtBytes(x.down), fmtBytes(x.up)]), [], "");
-    shown = true;
-  }
-  if (!shown) box.appendChild(el("p", wired
-    ? __("Za zvolené období není u portu žádný provoz.")
-    : __("U Wi-Fi klienta a klienta s neznámým portem se provoz bere z brány (NetFlow). Sběr zapneš v Aktivita → Provoz."), "muted wl-note"));
-}
-async function openClientTraffic(mac) {
-  // z Přehledu máme jen MAC – úplný záznam klienta je v seznamu klientů lokality
-  let c = clView.site === siteId() && !clView.at ? clientsCache.find((x) => x.mac === mac) : null;
-  if (!c) { try { c = (await api("GET", `/tenants/${tenantId}/sites/${siteId()}/clients`)).find((x) => x.mac === mac); } catch (e) { msg(e.message, true); return; } }
-  if (!c) { msg(__("Klient už v seznamu není."), true); return; }
-  openClient(c); loadClientTraffic();
-}
-$("clt-tr").addEventListener("click", () => loadClientTraffic());
-$("clt-edit").addEventListener("click", () => clTab("edit"));
-$("clt-jr").addEventListener("click", () => { if (clEdit) openJourney(clEdit.c.mac); });
+$("cl-insight").addEventListener("click", () => { if (clEdit) openInsight(clEdit.c.mac); });
+$("cl-flow").addEventListener("click", () => { if (clEdit) openClientFlow(clEdit.c); });
 // pevná IP (fix) a address-listy pro firewall: obojí je vlastnost leasu na DHCP serveru, který klienta obsluhuje
 async function clLeaseLoad(c) {
   const res = $("cl-fix-res"); res.textContent = __("Hledám DHCP server…");
@@ -3694,7 +3625,7 @@ function renderDash() {
   else empty($("dash-aps"), __("Žádné AP s provozem."));
   if ((d.top_switches || []).length) dashBars($("dash-switches"), d.top_switches.map((a) => ({ name: a.name, value: a.bytes, text: fmtBytes(a.bytes), title: __`provoz po kabelu · ${a.ports} portů s provozem`, act: () => openDetail(a.device_id) })), "tx");
   else empty($("dash-switches"), __("Žádný provoz na kabelových portech."));
-  if (d.top_clients.length) dashBars($("dash-clients"), d.top_clients.map((c) => ({ name: c.name, value: c.bytes, text: fmtBytes(c.bytes), title: `${c.device} · ${c.port}`, act: () => openClientTraffic(c.mac) })), "tx");
+  if (d.top_clients.length) dashBars($("dash-clients"), d.top_clients.map((c) => ({ name: c.name, value: c.bytes, text: fmtBytes(c.bytes), title: `${c.device} · ${c.port}`, act: () => openInsight(c.mac) })), "tx");
   else empty($("dash-clients"), __("Zatím nic – počítají se drátoví klienti, kteří jsou na portu sami."));
   const w = $("dash-watch"); w.textContent = "";
   const row = (cls, name, val, act) => { const b = el("button", null, "dz-watch"); b.type = "button"; b.append(el("i", "", "dz-dot " + cls), el("span", name, "dz-name"), el("span", val, "muted")); b.addEventListener("click", act); w.appendChild(b); };
@@ -4396,6 +4327,11 @@ function cvRenderList() {
     }
     fb.appendChild(box);
   }
+  // klient z odkazu (karta, Přehled, roaming), kterého filtry skrývají: filtry se zruší, ať je vidět
+  if (cv.want && cv.clients.some((c) => c.mac === cv.want) && !cv.clients.some((c) => c.mac === cv.want && cvMatch(c))) {
+    cv.q = ""; for (const g of Object.keys(cv.f)) cv.f[g].clear();
+    return cvRenderList();
+  }
   const list = $("cv-list"); list.textContent = "";
   const rows = cv.clients.filter((c) => cvMatch(c)).sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || cvName(a).localeCompare(cvName(b), LOCALE));
   $("cv-count").textContent = __`${rows.length} klientů`;
@@ -4406,7 +4342,8 @@ function cvRenderList() {
     list.appendChild(b);
   }
   if (!rows.length) list.appendChild(el("p", __("Filtrům neodpovídá žádný klient."), "muted wl-note"));
-  if ((!cv.sel || !rows.some((c) => c.mac === cv.sel)) && rows.length) cvSelect(rows[0].mac);
+  if (cv.want && rows.some((c) => c.mac === cv.want)) { const w = cv.want; cv.want = null; if (w !== cv.sel || !cv.data) cvSelect(w); }
+  else if ((!cv.sel || !rows.some((c) => c.mac === cv.sel)) && rows.length) cvSelect(rows[0].mac);
   else if (!rows.length) { cv.sel = null; cv.data = null; $("cv-main").textContent = ""; $("cv-tl").textContent = ""; }
 }
 async function cvSelect(mac) {
@@ -5745,13 +5682,6 @@ function jumpWifi() {
 }
 $("d-goports").addEventListener("click", () => jumpPorts(detailId));
 $("d-gowifi").addEventListener("click", jumpWifi);
-$("cl-timeline").addEventListener("click", () => {
-  const c = clEdit && clEdit.c; if (!c) return;
-  $("cl-dlg").hidden = true;
-  openTimelineFor("");
-  tl.mac = c.mac; tl.macName = clientName(c); tl.hours = Math.max(tl.hours, 168);
-  loadTimeline();
-});
 
 // --- dostupnost zařízení (Aktivita → Dostupnost): proužek dnů, procenta, výpadky ---------------------------
 
@@ -8555,7 +8485,7 @@ async function pmPortDetail() {
         const tr = el("tr"), nm = el("button", x.name || x.hostname || x.mac, "ux-link"); nm.type = "button";
         nm.title = [x.ip, x.mac].filter(Boolean).join(" · "); nm.addEventListener("click", () => openClient(pmClient(d, p, x)));
         const c1 = el("td"); c1.append(nm, el("small", [x.ip, x.name || x.hostname ? x.mac : ""].filter(Boolean).join(" · "), "muted"));
-        const act = el("td", null, "pm-mac-a"); act.appendChild(actBtn(__("Provoz"), () => { openClient(pmClient(d, p, x)); loadClientTraffic(); }, "small secondary"));
+        const act = el("td", null, "pm-mac-a"); act.appendChild(actBtn(__("Rozbor"), () => openInsight(x.mac), "small secondary"));
         tr.append(c1, el("td", x.vlan ? String(x.vlan) : p.pvid ? String(p.pvid) : "–"), el("td", x.since && !pm.at ? fmtUptime(Math.max(0, (Date.now() - new Date(x.since).getTime()) / 1000)) : "–"), act);
         t.appendChild(tr);
       }
@@ -10685,8 +10615,8 @@ function renderRoaming() {
     const fs = el("div", null, "roam-f");
     for (const f of c.findings.slice(0, 3)) fs.appendChild(el("span", `${FIND_ICON[f.severity] || ""} ${f.text}`, "rf " + f.severity));
     row.append(nm, st, fs);
-    row.addEventListener("click", () => openJourney(c.mac));
-    withCtx(row, clientName(c), () => [{ label: __("Wi-Fi časová osa"), act: () => openJourney(c.mac) },
+    row.addEventListener("click", () => openInsight(c.mac));
+    withCtx(row, clientName(c), () => [{ label: __("Rozbor připojení"), act: () => openInsight(c.mac) },
       { label: __("Upravit klienta…"), act: () => openClient(c) }, { label: __("Kopírovat MAC"), act: () => copyText(c.mac, "MAC") }]);
     box.appendChild(row);
   }
@@ -10704,141 +10634,6 @@ function renderRoaming() {
     t.appendChild(tr);
   }
   mx.appendChild(t);
-}
-
-// --- časová osa klienta ---
-const jrState = { mac: null, hours: 24, data: null, at: null };
-// úsek je 24 h končících časem na ose (živě = teď); osu sdílí s mapou, porty, logy i provozem
-async function openJourney(mac, at) {
-  if (jrState.mac !== mac) jrState.at = null;
-  jrState.mac = mac; if (at !== undefined) jrState.at = at;
-  jrState.hours = 24;
-  const seq = jrState.seq = (jrState.seq || 0) + 1;
-  let j;
-  try {
-    j = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/wifi/journey?mac=${encodeURIComponent(mac)}&hours=24`
-      + (jrState.at ? `&until=${encodeURIComponent(new Date(jrState.at).toISOString())}` : ""));
-  } catch (e) { return msg(e.message, true); }
-  if (seq !== jrState.seq) return;
-  jrState.data = j;
-  // časová osa je záložka panelu klienta
-  if ($("cl-dlg").hidden || !clEdit || clEdit.c.mac !== mac) openClient({ ...j.client, mac });
-  $("clt-jr").hidden = false;
-  clTab("jr");
-  renderJourney();
-}
-
-function jrAxis() {
-  const site = siteId(), mac = jrState.mac;
-  if (jrState.ax && jrState.axFor === site + mac) return;
-  jrState.axFor = site + mac;
-  jrState.ax = timeAxis($("jr-tl"), {
-    prefix: "jr-ax", maxHours: 168, title: __("Tažením, kolečkem nebo klikem se posuneš v čase – osa ukáže 24 h do té chvíle"),
-    load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/timeline?hours=24${back ? "&back=" + back : ""}&cats=wifi,client&mac=${encodeURIComponent(mac)}`),
-    text: (e) => tlText(e), sev: (e) => e.sev,
-    onTime: (t) => openJourney(mac, t),
-  });
-}
-function renderJourney() {
-  const j = jrState.data, c = j.client;
-  jrAxis();
-  const f = (t) => new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
-  $("jr-span").textContent = jrState.at ? __`24 h do ${f(j.until)}` : __("posledních 24 h – živě");
-  const ul = $("jr-findings"); ul.textContent = "";
-  for (const f of j.findings) {
-    const li = el("li", null, "jf " + f.severity);
-    li.append(el("b", `${FIND_ICON[f.severity] || ""} ${f.text}`));
-    if (f.fix) li.appendChild(el("div", f.fix, "muted small"));
-    ul.appendChild(li);
-  }
-  const lg = $("jr-legend"); lg.textContent = "";
-  for (const [cls, t] of [["sig-good", __("signál ≥ −60")], ["sig-mid", __("−60 až −72")], ["sig-bad", __("slabý < −72")], ["mk-ft", __("FT přechod")],
-                          ["mk-re", __("plné přihlášení")], ["mk-inf", __("odvozený")], ["mk-dis", __("odpojení")], ["mk-fail", __("chyba přihlášení")]]) {
-    const s = el("span"); s.append(el("i", null, "lg " + cls), document.createTextNode(t)); lg.appendChild(s);
-  }
-  drawJourney(j);
-  const tb = $("jr-events"); tb.textContent = "";
-  const KIND = { connected: __("připojení"), disconnected: __("odpojení"), roamed: __("přechod"), reassoc: __("reasociace"), auth_fail: __("chyba přihlášení"), other: __("jiné") };
-  for (const e of [...j.events].reverse()) {
-    const tr = el("tr", null, e.kind === "disconnected" || e.kind === "auth_fail" ? "lg-err" : "");
-    tr.append(el("td", new Date(e.at).toLocaleString(LOCALE), "mono small"), el("td", KIND[e.kind] + (e.ft ? " (FT)" : "")),
-              el("td", laneName(j.lanes, e.lane), "small"), el("td", e.signal != null ? `${e.signal} dBm` : "–"), el("td", e.reason || "", "muted"));
-    tb.appendChild(tr);
-  }
-  $("jr-evn").textContent = `(${j.events.length})`;
-}
-
-// plavecké dráhy: řádek = AP/rádio, pruh = připojení (barva podle signálu), značky = přechody a odpojení;
-// pod tím průběh signálu s hranicí −75 dBm
-function drawJourney(j) {
-  const svg = $("jr-svg"); svg.textContent = "";
-  const t0 = new Date(j.from).getTime(), t1 = new Date(j.until).getTime();
-  const lanes = j.lanes, LW = 170, W = 980, RH = 30, top = 22, sigH = 90;
-  const H = top + lanes.length * RH + 24 + sigH + 22;
-  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("width", W); svg.setAttribute("height", H);
-  const x = (t) => LW + ((new Date(t).getTime() - t0) / Math.max(1, t1 - t0)) * (W - LW - 10);
-  const yl = (key) => top + lanes.findIndex((l) => l.key === key) * RH;
-  // časová osa
-  const ticks = 6;
-  for (let i = 0; i <= ticks; i++) {
-    const t = t0 + ((t1 - t0) * i) / ticks, xx = x(t);
-    svg.appendChild(svgEl("line", { x1: xx, x2: xx, y1: top - 4, y2: H - 18, class: "jr-grid" }));
-    const d = new Date(t);
-    svg.appendChild(svgEl("text", { x: xx, y: 12, class: "jr-ax" },
-      (t1 - t0 > 36e5 * 30 ? d.toLocaleDateString(LOCALE, { day: "numeric", month: "numeric" }) + " " : "") +
-      d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })));
-  }
-  lanes.forEach((l, i) => {
-    const y = top + i * RH;
-    svg.appendChild(svgEl("rect", { x: 0, y, width: W, height: RH, class: i % 2 ? "jr-row alt" : "jr-row" }));
-    svg.appendChild(svgEl("text", { x: 8, y: y + 13, class: "jr-lane" }, shortName(l.ap, 18)));
-    svg.appendChild(svgEl("text", { x: 8, y: y + 25, class: "jr-lane2" }, `${l.radio}${l.band ? " · " + l.band + " GHz" : ""}`));
-  });
-  const sigCls = (s) => (s == null ? "sig-none" : s >= -60 ? "sig-good" : s >= -72 ? "sig-mid" : "sig-bad");
-  for (const s of j.segments) {
-    const y = yl(s.lane) + 7, x1 = x(s.start), x2 = Math.max(x1 + 3, x(s.end));
-    const sig = s.signals.map((p) => p.signal).filter((v) => v != null);
-    const avg = sig.length ? Math.round(sig.reduce((a, b) => a + b, 0) / sig.length) : null;
-    const r = svgEl("rect", { x: x1, y, width: x2 - x1, height: RH - 14, rx: 4, class: "jr-seg " + sigCls(avg) });
-    r.appendChild(svgEl("title", {}, `${laneName(lanes, s.lane)}\n${new Date(s.start).toLocaleTimeString(LOCALE)} – ${new Date(s.end).toLocaleTimeString(LOCALE)}` +
-      (avg != null ? __`\nprůměrný signál ${avg} dBm, nejhorší ${Math.min(...sig)} dBm` : "")));
-    svg.appendChild(r);
-  }
-  // přechody mezi AP: svislá spojnice
-  for (const r of j.roams) {
-    const xx = x(r.at), y1 = yl(r.from) + RH / 2, y2 = yl(r.to) + RH / 2;
-    const cls = r.how === "ft" ? "mk-ft" : r.how === "inferred" ? "mk-inf" : "mk-re";
-    const g = svgEl("g", { class: "jr-roam " + cls });
-    g.appendChild(svgEl("line", { x1: xx, x2: xx, y1, y2 }));
-    g.appendChild(svgEl("circle", { cx: xx, cy: y2, r: 4 }));
-    g.appendChild(svgEl("title", {}, `${new Date(r.at).toLocaleTimeString(LOCALE)} ${ROAM_HOW[r.how]}\n${laneName(lanes, r.from)} → ${laneName(lanes, r.to)}`));
-    svg.appendChild(g);
-  }
-  for (const e of j.events.filter((e) => e.kind === "disconnected" || e.kind === "auth_fail")) {
-    const xx = x(e.at), yy = yl(e.lane) + RH / 2;
-    const g = svgEl("g", { class: "jr-mark " + (e.kind === "auth_fail" ? "mk-fail" : "mk-dis") });
-    g.appendChild(svgEl("text", { x: xx, y: yy + 5 }, e.kind === "auth_fail" ? "!" : "✕"));
-    g.appendChild(svgEl("title", {}, `${new Date(e.at).toLocaleTimeString(LOCALE)} ${e.kind === "auth_fail" ? __("chyba přihlášení") : __("odpojení")}` +
-      `${e.reason ? ": " + e.reason : ""}${e.signal != null ? __`\nsignál ${e.signal} dBm` : ""}`));
-    svg.appendChild(g);
-  }
-  // průběh signálu (vzorky + události se signálem)
-  const sy0 = top + lanes.length * RH + 24;
-  const sy = (s) => sy0 + ((-30 - s) / 60) * sigH;   // −30 nahoře, −90 dole
-  svg.appendChild(svgEl("text", { x: 8, y: sy0 + 10, class: "jr-lane" }, __("Signál")));
-  for (const v of [-50, -75]) {
-    svg.appendChild(svgEl("line", { x1: LW, x2: W - 10, y1: sy(v), y2: sy(v), class: v === -75 ? "jr-thr" : "jr-grid" }));
-    svg.appendChild(svgEl("text", { x: LW - 6, y: sy(v) + 4, class: "jr-ax end" }, `${v}`));
-  }
-  const pts = [...j.samples.map((s) => ({ at: s.at, s: s.signal })), ...j.events.map((e) => ({ at: e.at, s: e.signal }))]
-    .filter((p) => p.s != null).sort((a, b) => new Date(a.at) - new Date(b.at));
-  if (pts.length > 1) svg.appendChild(svgEl("polyline", { points: pts.map((p) => `${x(p.at).toFixed(1)},${sy(Math.max(-90, Math.min(-30, p.s))).toFixed(1)}`).join(" "), class: "jr-sig" }));
-  for (const p of pts) {
-    const c = svgEl("circle", { cx: x(p.at), cy: sy(Math.max(-90, Math.min(-30, p.s))), r: 2.5, class: "jr-pt " + sigCls(p.s) });
-    c.appendChild(svgEl("title", {}, `${new Date(p.at).toLocaleTimeString(LOCALE)} ${p.s} dBm`));
-    svg.appendChild(c);
-  }
-  if (!lanes.length) svg.appendChild(svgEl("text", { x: 20, y: 40, class: "jr-lane" }, __("V tomto období klient na Wi-Fi nebyl.")));
 }
 
 // --- přehled zařízení: volitelné sloupce, třídění, filtr ---------------------------------------------

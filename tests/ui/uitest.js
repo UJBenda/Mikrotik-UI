@@ -732,10 +732,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         else {
           byId["cl-dlg"].hidden = true; await who[1].fire("click");
           if (byId["cl-dlg"].hidden || !byId["cl-title"].textContent.includes("tiskarna")) errors.push("porty: proklik na klienta");
-          // karta klienta z portu zná místo připojení → záložka Provoz se ptá na provoz jeho portu (dřív zůstala prázdná)
+          // karta klienta z portu zná místo připojení; grafy a časové osy už v kartě nejsou (Rozbor připojení, Provoz)
           if (!byId["cl-addr"].textContent.includes("sw · ether3")) errors.push("porty: klient bez místa připojení " + byId["cl-addr"].textContent);
-          const n0 = requests.length; await byId["clt-tr"].fire("click"); await tlTick();
-          if (!requests.slice(n0).some((r) => r.includes("/devices/06813aef-ac70-438a-a7d6-7859862f16ed/traffic?interface=ether3"))) errors.push("porty: provoz klienta se neptá na port " + requests.slice(n0));
+          if (byId["clt-tr"] || byId["clp-jr"] || !byId["cl-insight"] || byId["cl-flow"].disabled) errors.push("klient: karta jen s informacemi a odkazy");
           byId["cl-dlg"].hidden = true;
         }
       }
@@ -813,17 +812,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["roam-matrix"].children[0].children.length !== 2 || !byId["roam-matrix"].textContent.includes("AP-chodba wifi1"))
         errors.push("roaming: matice " + byId["roam-matrix"].textContent.slice(0, 120));
       if (!find(byId["roam-banner"], (n) => n.tagName === "BUTTON" && n.textContent.includes("Zapnout Wi-Fi události"))) errors.push("roaming: zapnutí událostí");
-      await rows[0].fire("click"); await tick();
-      if (byId["cl-dlg"].hidden || byId["clp-jr"].hidden || byId["cl-title"].textContent !== "ntb-novak") errors.push("časová osa: panel klienta " + byId["cl-title"].textContent);
-      if (byId["jr-findings"].children.length < 3) errors.push("časová osa: nálezy " + byId["jr-findings"].textContent.slice(0, 120));
-      const segs = []; find(byId["jr-svg"], (n) => { if (n.attrs && /^jr-seg/.test(n.attrs.class || "")) segs.push(n); return false; });
-      if (segs.length < 4 || !find(byId["jr-svg"], (n) => n.attrs && /jr-roam mk-ft/.test(n.attrs.class || "")) ||
-          !find(byId["jr-svg"], (n) => n.attrs && /mk-dis/.test(n.attrs.class || ""))) errors.push("časová osa: graf " + segs.length);
-      if (byId["jr-events"].children.length < 5) errors.push("časová osa: události");
-      if (!byId["jr-tl"].children.length || !byId["jr-span"].textContent.includes("24 h") || byId["jr-range"]) errors.push("časová osa: jednotná posuvná osa místo voleb");
-      await byId["clt-edit"].fire("click");
-      if (byId["clp-edit"].hidden || !byId["clp-jr"].hidden) errors.push("panel klienta: záložka nastavení");
-      byId["cl-dlg"].hidden = true;
+      // klik na klienta v roamingu otevře Rozbor připojení s tímto klientem (ne boční panel)
+      await rows[0].fire("click"); await tlTick(); await tlTick();
+      if (byId["clv-wrap"].hidden || !byId["cl-dlg"].hidden) errors.push("roaming: klik vede do Rozboru připojení");
     }
     await byId["nav-dash"].fire("click");
     await byId["stp-btn"].fire("click");
@@ -913,19 +904,18 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["setfw-wrap"].hidden || all(byId["setfw-body"], (n) => n.tagName === "TR" && n.className.includes("fw-mark")).length !== 1) errors.push("firewall kontrola: zvýraznění pravidla");
     }
     {
-      // přehled → nejvytíženější klient: otevře kartu klienta na záložce Provoz s grafem portu
+      // přehled → nejvytíženější klient: otevře Rozbor připojení (graf portu, toky, cesta)
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       ctx.showView("dash"); await tlTick(); await tlTick();
       const b = all(byId["dash-clients"], (n) => n.tagName === "BUTTON")[0];
       if (!b) errors.push("přehled: klient není klikací");
       else {
+        const n0 = requests.length;
         await b.fire("click"); await tlTick(); await tlTick(); await tlTick();
-        const t = byId["cl-tr"].textContent;
-        if (byId["cl-dlg"].hidden || byId["clp-tr"].hidden || !byId["clp-edit"].hidden || !t.includes("Port ether2") || !t.includes("Staženo")) errors.push("klient: provoz " + t.slice(0, 200));
-        // čárový graf jako v Rozboru připojení (žádné sloupce)
-        const lines = all(byId["cl-tr"], (n) => /^ln (act|sig)$/.test(n.attrs && n.attrs.class || ""));
-        if (!all(byId["cl-tr"], (n) => n.tagName === "svg" || n.tagName === "SVG").length || lines.length < 2) errors.push("klient: čárový graf provozu " + lines.length);
-        byId["cl-dlg"].hidden = true;
+        if (byId["clv-wrap"].hidden || !requests.slice(n0).some((r) => r.includes("/client-insight?mac="))) errors.push("přehled: klient → Rozbor připojení " + requests.slice(n0));
+        // NAS je na kabelu – výchozí filtr Wi-Fi se kvůli němu zrušil; další testy Rozboru čekají výchozí stav
+        const cvs = ctx.__t.cv; if (!cvs.f.conn.size && cvs.sel === "11:11:11:11:11:11") { cvs.f.state.add("online"); cvs.f.conn.add("wifi"); cvs.sel = null; cvs.data = null; }
+        else errors.push("přehled: Rozbor nezrušil filtr kvůli klientovi na kabelu " + cvs.sel);
       }
     }
     {
