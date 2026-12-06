@@ -1022,7 +1022,13 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
     if (byId["intent-rows"].children.length !== 3) errors.push("záměr: řádky " + byId["intent-rows"].children.length);
     if (byId["intent-access"].value !== "10" || !byId["intent-native"].checked) errors.push("záměr: volby");
-    if (byId["intent-devs"].children.length !== 4 || !byId["intent-devs"].textContent.includes("řízené")) errors.push("záměr: zařízení");
+    if (!byId["intent-devs"].textContent.includes("3 řízených") || !byId["intent-devs"].textContent.includes("1 jen sledovaných")) errors.push("záměr: zařízení " + byId["intent-devs"].textContent);
+    if (!byId["sp-profiles"].children.length) errors.push("sítě: profily portů v Nastavení → Sítě a DHCP");
+    {
+      const allD = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) allD(x, pred, out); return out; };
+      const dots = allD(byId["devices"], (n) => /^mg-dot/.test(n.className || ""));
+      if (!dots.length || !dots.every((d) => /full|watch/.test(d.className))) errors.push("zařízení: puntík řízené/sledované " + dots.length);
+    }
     {
       // seznam → úprava vpravo → lišta neuložených změn
       const allI = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) allI(x, pred, out); return out; };

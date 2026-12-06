@@ -274,12 +274,6 @@
       </div>
 
       <div id="view-ports" class="view" hidden>
-        <div id="pm-tabs" class="seg view-tabs"><button id="pmt-btn" type="button">Porty</button><button id="pmp-btn" type="button">Profily portů</button></div>
-        <div class="card pane" id="pmprof-wrap" hidden>
-      <div id="prof-wrap">
-        <div class="card-lite" id="sp-profiles"></div>
-      </div>
-        </div>
         <div class="card ux" id="pm-ux">
           <div class="site-head">
             <h2 class="sr-only">Porty</h2>
@@ -549,8 +543,12 @@
             <button id="intent-discard" type="button" class="small secondary">Zahodit</button>
             <button id="intent-save" type="button" class="small primary">Použít</button>
           </div>
-          <ul id="intent-devs" class="intent-devs"></ul>
+          <div id="intent-devs" class="intent-devs"></div>
           <ul id="intent-result"></ul>
+        </details>
+        <details id="prof-fold" class="fold" open>
+          <summary>Profily portů</summary>
+          <div id="prof-wrap"><div class="card-lite" id="sp-profiles"></div></div>
         </details>
         <ul id="net-warn"></ul>
         <table class="nets"><thead><tr><th>Název</th><th>VLAN ID</th><th>Router</th><th>Podsíť</th><th>DHCP</th><th>IP leases</th><th>Volné</th><th>VLAN na zařízeních</th></tr></thead>

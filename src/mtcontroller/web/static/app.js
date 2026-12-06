@@ -3440,10 +3440,10 @@ const SUBTABS = {
             ["prep", "prep-btn", "prep-wrap", () => { $("token-site").value = siteId(); loadPrep(); loadDeploy(); }]],
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
-  ports: [["ports", "pmt-btn", "pm-ux", () => loadPortMap()], ["prof", "pmp-btn", "pmprof-wrap", () => loadProfiles()]],
+  ports: [["ports", null, null, () => loadPortMap()]],
   logs: [["logs", "lgl-btn", "lgl-wrap", () => loadSiteLogs()],
          ["ifc", "lgi-btn", "lgi-wrap", () => loadLgIfc()], ["tools", "lgt-btn", "lgt-wrap", () => loadLgTools()]],
-  settings: [["net", "net-btn", "net-wrap", () => loadNetworks()], ["wifi", "wifi-btn", "wifiset-wrap", () => { loadIntent(); loadWifi(); }],
+  settings: [["net", "net-btn", "net-wrap", () => { loadNetworks(); loadProfiles(); }], ["wifi", "wifi-btn", "wifiset-wrap", () => { loadIntent(); loadWifi(); }],
              ["inet", "inet-btn", "inet-wrap", () => loadSetInternet()],
              ["devbk", "devbk-btn", "devbk-wrap", () => loadDevBackups()],
              ["upd", "upd-btn", "upd-wrap", () => loadUpgrade()],
@@ -5500,7 +5500,7 @@ const GS_PLACES = [
   [__("Klienti"), __("Klienti"), "klienti wifi mac ip clients history historie", "clients", null],
   [__("Sítě (VLAN, podsítě)"), __("Nastavení"), "site vlan podsit dhcp subnet networks zamer", "settings", "net"],
   [__("Wi-Fi (SSID, hesla, kanály)"), __("Nastavení"), "wifi ssid heslo capsman kanaly channels password", "settings", "wifi"],
-  [__("Profily portů"), __("Porty"), "profily portu trunk access port profiles", "ports", "prof"],
+  [__("Profily portů"), __("Nastavení → Sítě a DHCP"), "profily portu trunk access port profiles", "settings", "net"],
   [__("Aktualizace RouterOS a firmware"), __("Nastavení"), "aktualizace upgrade update routerboot firmware automaticke", "settings", "upd"],
   [__("Přidat zařízení, příprava, výchozí konfigurace, hesla ze štítků"), __("Zařízení"), "adopce pridat netinstall vychozi konfigurace priprava hesla stitky adopt defaults", "devices", "prep"],
   [__("Logy a data: čtení dat, uchování, soukromí"), __("Nastavení"), "logy data cteni polling uchovani soukromi retence", "settings", "logdata"],
@@ -7140,8 +7140,7 @@ async function loadProfiles() {
 
 function drawProfiles() {
   const box = $("sp-profiles"); box.textContent = "";
-  box.appendChild(el("h3", __("Profily portů")));
-  box.appendChild(el("p", __("Jako v UniFi: PoE, native VLAN, tagované VLAN, STP edge a PoE hlídač. Použij na vybrané porty výš, nebo v editoru portu."), "muted small"));
+  box.appendChild(el("p", __("Jako v UniFi: PoE, native VLAN, tagované VLAN, STP edge a PoE hlídač. Na porty se profil použije v sekci Porty (výběr portů nebo editor portu) a při přípravě zařízení."), "muted small"));
   const tbl = el("table", null, "mini");
   const th = el("tr"); for (const h of [__("Jméno"), __("Native"), __("Tagované"), "PoE", __("Hlídač"), ""]) th.appendChild(el("th", h));
   tbl.appendChild(th);
@@ -10901,7 +10900,7 @@ const STATE_NAME = { adopted: "online", offline: "offline", pending: __("čeká 
 const TODO_NAME = { alert: __("Upozornění"), update: __("Dostupná aktualizace"), security: __("Bezpečnostní nález") };
 const DEV_FACETS = [
   ["role", __("Typ zařízení"), (d) => d.role || "unknown", (v) => ROLE_NAME[v] || v, true],
-  ["manage", __("Správa"), (d) => d.state === "pending" ? null : d.managed_at ? "full" : "watch", (v) => v === "full" ? __("Plná správa") : __("Jen sledování")],
+  ["manage", __("Správa"), (d) => d.state === "pending" ? null : d.managed_at ? "full" : "watch", (v) => v === "full" ? __("Řízené") : __("Jen sledované"), true],
   ["todo", __("K řešení"), (d) => [Number(d.alerts) > 0 && "alert", d.update_available && "update", Number(d.security_issues) > 0 && "security"].filter(Boolean),
     (v) => TODO_NAME[v] || v],
   ["ros", "RouterOS", (d) => d.ros_version ? String(d.ros_version).split(" ")[0] : null],
@@ -10965,6 +10964,11 @@ function fmtUptime(s) {
 }
 function devNameCell(d) {
   const who = el("td", null, "dev-who");
+  if (d.state !== "pending" && d.state !== "removed") {
+    const dot = el("i", "", "mg-dot " + (d.managed_at ? "full" : "watch"));
+    dot.title = d.managed_at ? __("Řízené – controller nastavuje porty, VLAN, NTP a Wi-Fi") : __("Sledované – controller jen čte");
+    who.appendChild(dot);
+  }
   who.appendChild(el("b", d.identity || d.serial));
   if (d.identity_pending && d.identity_pending !== d.identity) {
     const pend = el("span", ` → ${d.identity_pending}`, "id-pending"); pend.title = __("nové jméno čeká na potvrzení zařízením");
@@ -11395,12 +11399,19 @@ async function loadIntent() {
   $("intent-suggest").hidden = !intentData.suggested || !intentData.suggested.networks.length;
   $("intent-state").textContent = cur ? __`– ${cur.networks.length} sítí` : __("– zatím nenastaven");
   renderIntent(cur ? cur.access_vlan : null);
+  // souhrn místo štítku za každé zařízení (100+ zařízení by byla stěna); seznam je v Zařízeních s filtrem Správa
   const ul = $("intent-devs"); ul.textContent = "";
-  for (const d of intentData.devices) {
-    const li = el("li", `${d.name} · ${d.managed ? __("řízené") : __("sledované")}`, d.managed ? "managed" : "");
-    li.title = d.model || "";
-    ul.appendChild(li);
-  }
+  const nM = intentData.devices.filter((d) => d.managed).length, nW = intentData.devices.length - nM;
+  const go = (v, label, cls) => {
+    const b = el("button", null, "mg-sum"); b.type = "button";
+    b.append(el("i", "", "mg-dot " + cls), el("b", label));
+    b.title = __("Ukázat v Zařízeních");
+    b.addEventListener("click", () => { devView.f = { ...(devView.f || {}), manage: [v] }; saveDevView(); openSub("devices", "list"); });
+    ul.appendChild(b);
+  };
+  go("full", __`${nM} řízených`, "full");
+  go("watch", __`${nW} jen sledovaných`, "watch");
+  ul.appendChild(el("span", __("Řízená zařízení nastavuje controller podle těchto sítí; sledovaná jen čte."), "muted small"));
   $("intent-result").textContent = "";
   const can = canManage();
   for (const id of ["intent-save", "intent-add", "intent-sync", "intent-suggest", "ssid-add", "wifi-deploy", "wifi-save"]) $(id).disabled = !can;
