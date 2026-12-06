@@ -251,20 +251,24 @@ def _site_inputs(tx: Tx, site_id: Any):
     return iface_map(devs, invs), {str(d["id"]): d["identity"] or d["serial"] for d in devs}
 
 
-def client_journey(tx: Tx, site_id: Any, mac: str, hours: int) -> dict:
+def client_journey(tx: Tx, site_id: Any, mac: str, hours: int, until: datetime | None = None) -> dict:
+    """Úsek `hours` hodin končící `until` (posuvná časová osa; bez něj teď)."""
     m, names = _site_inputs(tx, site_id)
-    p = {"s": str(site_id), "m": mac, "h": int(hours)}
+    now = tx.fetchone("SELECT now() AS n")["n"]
+    end = min(until, now) if until else now
+    p = {"s": str(site_id), "m": mac, "h": int(hours), "u": end}
     events = tx.fetchall("""SELECT at, device_id, iface, kind, signal, ft, reason FROM wifi_event
-                            WHERE site_id = %(s)s AND mac = %(m)s AND at > now() - make_interval(hours => %(h)s::int)
+                            WHERE site_id = %(s)s AND mac = %(m)s AND at <= %(u)s::timestamptz
+                              AND at > %(u)s::timestamptz - make_interval(hours => %(h)s::int)
                             ORDER BY at LIMIT 5000""", p)
     samples = tx.fetchall("""SELECT at, device_id, iface, ssid, signal, tx_rate, rx_rate FROM wifi_sample
-                             WHERE site_id = %(s)s AND mac = %(m)s AND at > now() - make_interval(hours => %(h)s::int)
+                             WHERE site_id = %(s)s AND mac = %(m)s AND at <= %(u)s::timestamptz
+                               AND at > %(u)s::timestamptz - make_interval(hours => %(h)s::int)
                              ORDER BY at LIMIT 20000""", p)
-    now = tx.fetchone("SELECT now() AS n")["n"]
-    j = journey(events, samples, m, names, now)
+    j = journey(events, samples, m, names, end)
     j["findings"] = diagnose(j)
-    j["from"] = now - timedelta(hours=int(hours))
-    j["until"] = now
+    j["from"] = end - timedelta(hours=int(hours))
+    j["until"] = end
     return j
 
 

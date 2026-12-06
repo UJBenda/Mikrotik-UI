@@ -298,6 +298,8 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (!byId["infra-list"].textContent.includes("core-gw") || byId["infra-list"].textContent.includes("ap-hala")) errors.push("mapa: seznam zařízení v minulosti");
         await byId["itl-now"].fire("click"); await tlTick();
         if (devs() !== "ap,gw,lost,sw") errors.push("mapa: návrat živé topologie " + devs());
+        const mg = all(byId["infra-svg"], (n) => n.attrs && /^mg (full|watch)$/.test(n.attrs.class || "")).map((n) => n.attrs.class).sort().join(",");
+        if (mg !== "mg full,mg watch") errors.push("mapa: puntík řízené/sledované " + mg);
       }
       if (!byId["itl-now"].textContent.includes("TEĎ") || byId["infra-warn"].textContent.includes("Stav k")) errors.push("mapa: návrat na teď");
     }
@@ -818,6 +820,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (segs.length < 4 || !find(byId["jr-svg"], (n) => n.attrs && /jr-roam mk-ft/.test(n.attrs.class || "")) ||
           !find(byId["jr-svg"], (n) => n.attrs && /mk-dis/.test(n.attrs.class || ""))) errors.push("časová osa: graf " + segs.length);
       if (byId["jr-events"].children.length < 5) errors.push("časová osa: události");
+      if (!byId["jr-tl"].children.length || !byId["jr-span"].textContent.includes("24 h") || byId["jr-range"]) errors.push("časová osa: jednotná posuvná osa místo voleb");
       await byId["clt-edit"].fire("click");
       if (byId["clp-edit"].hidden || !byId["clp-jr"].hidden) errors.push("panel klienta: záložka nastavení");
       byId["cl-dlg"].hidden = true;

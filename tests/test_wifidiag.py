@@ -110,5 +110,11 @@ def test_flow_events_samples_journey():
         assert r["clients"][0]["mac"] == MAC and r["clients"][0]["disconnects"] == 1 and r["has_events"]
         assert r["logging"]["on_"] == 1
         assert c.get(T + f"/sites/{sid}/wifi/journey?mac=xx").status_code == 400
+        # posuvná osa: úsek končící dřív než události je prázdný, budoucí konec se ořízne na teď
+        old = c.get(T + f"/sites/{sid}/wifi/journey?mac=aa-bb-cc-00-00-01&hours=6&until=2020-01-01T00:00:00Z").json()
+        assert old["events"] == [] and old["until"].startswith("2020-01-01")
+        fut = c.get(T + f"/sites/{sid}/wifi/journey?mac=aa-bb-cc-00-00-01&hours=6&until=2999-01-01T00:00:00Z").json()
+        assert len(fut["events"]) == 2 and not fut["until"].startswith("2999")
+        assert c.get(T + f"/sites/{sid}/wifi/journey?mac=aa-bb-cc-00-00-01&until=x").status_code == 400
     finally:
         drop_db(name)

@@ -2327,10 +2327,20 @@ async def site_wifi_journey(request: Request, p: Principal, tid: str) -> Respons
     if not mac:
         raise ServiceError("neplatná MAC adresa")
     hours = _int(request.query_params.get("hours"), 24, 1, 168)
+    import datetime as dt
+
+    until = None
+    if request.query_params.get("until"):
+        try:
+            until = dt.datetime.fromisoformat(request.query_params["until"].replace("Z", "+00:00"))
+        except ValueError:
+            raise ServiceError("until: neplatný čas") from None
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=dt.timezone.utc)
 
     def q():
         with tenant_scope(st.db, tid) as tx:
-            j = wifidiag.client_journey(tx, sid, mac, hours)
+            j = wifidiag.client_journey(tx, sid, mac, hours, until)
             j["client"] = clientmeta.annotate(tx, [{"mac": mac}])[0]
             c = tx.fetchone("SELECT hostname, ip FROM client WHERE site_id = %(s)s AND mac = %(m)s", {"s": sid, "m": mac})
             j["client"].update(c or {})

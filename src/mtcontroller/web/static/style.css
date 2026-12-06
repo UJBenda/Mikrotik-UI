@@ -2523,3 +2523,15 @@ tr.fw-mark td { background: var(--accent-weak); }
 .mg-dot.watch { border: 2px solid var(--muted); background: transparent; }
 .mg-sum { display: inline-flex; align-items: center; padding: 3px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); font: inherit; font-size: 12.5px; color: var(--text); cursor: pointer; }
 .mg-sum:hover { background: var(--hover); }
+
+/* Wi-Fi časová osa klienta: vlevo jednotná posuvná osa, vpravo 24 h do zvoleného času */
+.jr-grid { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; }
+.jr-tl { min-width: 0; }
+.jr-tl .itl-axis { height: 560px; }
+.jr-body { min-width: 0; }
+.jr-bar { justify-content: flex-start; }
+@media (max-width: 700px) { .jr-grid { grid-template-columns: minmax(0, 1fr); } .jr-tl { display: none; } }
+#infra-svg .mg.full { fill: var(--accent); }
+#infra-svg .mg.watch { fill: var(--card); stroke: var(--muted); stroke-width: 1.8; }
+#d-title .mg-dot { width: 10px; height: 10px; vertical-align: 2px; }
+.mg-legend { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0; } .mg-legend span { display: inline-flex; align-items: center; }

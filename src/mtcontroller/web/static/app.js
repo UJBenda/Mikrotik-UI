@@ -9288,6 +9288,12 @@ function drawInfra() {
                                            : n.uncertain === "held" ? __("Zapojení se možná změnilo – mapa ho potvrdí, až vyjde několikrát po sobě stejně") : ""].filter(Boolean).join("\n")));
     card.appendChild(svgEl("rect", { x: x - NW / 2, y: top, width: NW, height: NH, rx: 10, class: "card" }));
     card.appendChild(svgEl("circle", { cx: x - NW / 2 + 16, cy: top + 22, r: 5, class: "dot " + (n.state || "") }));
+    // pod stavem: plný puntík = řízené (controller nastavuje), kroužek = jen sledované
+    if (n.controlled !== undefined && n.role !== "hub") {
+      const m = svgEl("circle", { cx: x - NW / 2 + 16, cy: top + 43, r: 4, class: "mg " + (n.controlled ? "full" : "watch") });
+      m.appendChild(svgEl("title", {}, n.controlled ? __("Řízené – controller nastavuje porty, VLAN, NTP a Wi-Fi") : __("Sledované – controller jen čte")));
+      card.appendChild(m);
+    }
     card.appendChild(svgEl("text", { x: x - NW / 2 + 28, y: top + 27, class: "title" }, shortName(n.label, 18)));
     card.appendChild(svgEl("text", { x: x - NW / 2 + 28, y: top + 48, class: "sub" }, shortName(n.model || n.role || "", 20)));
     card.appendChild(svgEl("text", { x: x + NW / 2 - 12, y: top + 27, class: "stat" }, n.cpu != null ? `${n.cpu} % CPU` : ""));
@@ -10211,7 +10217,12 @@ async function openDetail(id) {
   renderDevices();
   if (!watch || watch.id !== id) { $("d-live").hidden = true; watchDevice(id, null, true); }
   const dev = d.device, sm = d.summary;
-  $("d-title").textContent = dev.identity || dev.serial;
+  $("d-title").textContent = "";
+  {
+    const dot = el("i", "", "mg-dot " + (dev.managed_at ? "full" : "watch"));
+    dot.title = dev.managed_at ? __("Řízené – controller nastavuje porty, VLAN, NTP a Wi-Fi") : __("Sledované – controller jen čte");
+    $("d-title").append(dot, document.createTextNode(dev.identity || dev.serial));
+  }
   {
     // podtitul: model · role · stav; nejdůležitější upozornění rovnou jako pruhy nad záložkami
     const sub = $("d-sub"); sub.textContent = "";
@@ -10696,12 +10707,19 @@ function renderRoaming() {
 }
 
 // --- časová osa klienta ---
-const jrState = { mac: null, hours: 6, data: null };
-async function openJourney(mac, hours) {
-  jrState.mac = mac; if (hours) jrState.hours = hours;
+const jrState = { mac: null, hours: 24, data: null, at: null };
+// úsek je 24 h končících časem na ose (živě = teď); osu sdílí s mapou, porty, logy i provozem
+async function openJourney(mac, at) {
+  if (jrState.mac !== mac) jrState.at = null;
+  jrState.mac = mac; if (at !== undefined) jrState.at = at;
+  jrState.hours = 24;
+  const seq = jrState.seq = (jrState.seq || 0) + 1;
   let j;
-  try { j = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/wifi/journey?mac=${encodeURIComponent(mac)}&hours=${jrState.hours}`); }
-  catch (e) { return msg(e.message, true); }
+  try {
+    j = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/wifi/journey?mac=${encodeURIComponent(mac)}&hours=24`
+      + (jrState.at ? `&until=${encodeURIComponent(new Date(jrState.at).toISOString())}` : ""));
+  } catch (e) { return msg(e.message, true); }
+  if (seq !== jrState.seq) return;
   jrState.data = j;
   // časová osa je záložka panelu klienta
   if ($("cl-dlg").hidden || !clEdit || clEdit.c.mac !== mac) openClient({ ...j.client, mac });
@@ -10710,9 +10728,22 @@ async function openJourney(mac, hours) {
   renderJourney();
 }
 
+function jrAxis() {
+  const site = siteId(), mac = jrState.mac;
+  if (jrState.ax && jrState.axFor === site + mac) return;
+  jrState.axFor = site + mac;
+  jrState.ax = timeAxis($("jr-tl"), {
+    prefix: "jr-ax", maxHours: 168, title: __("Tažením, kolečkem nebo klikem se posuneš v čase – osa ukáže 24 h do té chvíle"),
+    load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/timeline?hours=24${back ? "&back=" + back : ""}&cats=wifi,client&mac=${encodeURIComponent(mac)}`),
+    text: (e) => tlText(e), sev: (e) => e.sev,
+    onTime: (t) => openJourney(mac, t),
+  });
+}
 function renderJourney() {
   const j = jrState.data, c = j.client;
-  segmented($("jr-range"), RANGES, jrState.hours, (h) => openJourney(jrState.mac, h));
+  jrAxis();
+  const f = (t) => new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+  $("jr-span").textContent = jrState.at ? __`24 h do ${f(j.until)}` : __("posledních 24 h – živě");
   const ul = $("jr-findings"); ul.textContent = "";
   for (const f of j.findings) {
     const li = el("li", null, "jf " + f.severity);

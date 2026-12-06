@@ -328,6 +328,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
         infos[did] = {
             "id": did, "label": dev[did].get("identity") or dev[did].get("serial"), "model": dev[did].get("model"),
             "role": dev[did].get("role"), "state": dev[did].get("state"), "version": dev[did].get("ros_version"),
+            "controlled": bool(dev[did].get("controlled")),   # řízené (controller nastavuje) – puntík v mapě
             "cpu": int(res["cpu-load"]) if str(res.get("cpu-load", "")).isdigit() else None,
             "mem": _pct(res.get("free-memory"), res.get("total-memory")),
             "poe_w": round(sum(float(p.get("poe-out-power") or 0) for p in _rows(inv, "poe_monitor")), 1),
@@ -852,7 +853,8 @@ def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
     from . import clientmeta, inventory
 
     sid = str(site_id)
-    devs = tx.fetchall("""SELECT id, serial, identity, model, role::text AS role, state::text AS state, ros_version
+    devs = tx.fetchall("""SELECT id, serial, identity, model, role::text AS role, state::text AS state, ros_version,
+                                 (managed_at IS NOT NULL) AS controlled
                           FROM device WHERE site_id = %(s)s AND state IN ('adopted', 'offline', 'provisioning')""",
                        {"s": sid})
     invs = {str(d["id"]): inventory.load(tx, d["id"], SECTIONS) for d in devs}

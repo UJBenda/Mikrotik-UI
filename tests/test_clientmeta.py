@@ -94,6 +94,7 @@ def test_client_meta_logos_and_dhcp_flow():
         # klient v infrastruktuře: s MAC, popiskem, ikonou a logem výrobce
         inf = c.get(T + f"/sites/{sid}/infra").json()
         node = next(n for n in inf["nodes"] if n["id"] == gw)
+        assert node["controlled"] is False          # puntík řízené/sledované v mapě
         cl = node["clients"][0]
         assert cl["mac"] == "B0:BE:76:12:34:56" and cl["label"] == "Tiskárna 2. patro" and cl["icon"] == "printer"
         assert cl["logo"].startswith(f"vendor/{vk}?v=")

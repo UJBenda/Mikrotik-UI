@@ -140,6 +140,7 @@
             <label class="ux-switch" title="Nespravovaní sousedé z LLDP/MNDP"><span>Další zařízení</span><input type="checkbox" id="infra-ext"><i></i></label>
             <div id="map-filters" class="map-filters" hidden></div>
             <div id="infra-list" class="infra-list"></div>
+            <p class="mg-legend muted small"><span><i class="mg-dot full"></i>řízené</span><span><i class="mg-dot watch"></i>jen sledované</span></p>
             <div class="infra-links"><button id="infra-fit" type="button" class="ux-link">Vejít do okna</button></div>
           </div>
           <div id="infra-tl" class="infra-tl" aria-label="Časová osa událostí">
@@ -1624,13 +1625,18 @@
     </div>
     <div id="clp-tr" hidden><div id="cl-tr" class="so-body"></div></div>
     <div id="clp-jr" hidden>
-      <div class="jr-bar"><span id="jr-range" class="seg"></span></div>
-      <ul id="jr-findings" class="jr-findings"></ul>
-      <div id="jr-legend" class="jr-legend"></div>
-      <div class="jr-canvas"><svg id="jr-svg" role="img" aria-label="Wi-Fi časová osa klienta"></svg></div>
-      <details class="fold"><summary>Události <span id="jr-evn" class="muted"></span></summary>
-        <table class="ptable"><thead><tr><th>Čas</th><th>Co</th><th>AP</th><th>Signál</th><th>Důvod</th></tr></thead>
-        <tbody id="jr-events"></tbody></table></details>
+      <div class="jr-grid">
+        <div id="jr-tl" class="tax jr-tl"></div>
+        <div class="jr-body">
+          <div class="jr-bar"><span id="jr-span" class="muted small"></span></div>
+          <ul id="jr-findings" class="jr-findings"></ul>
+          <div id="jr-legend" class="jr-legend"></div>
+          <div class="jr-canvas"><svg id="jr-svg" role="img" aria-label="Wi-Fi časová osa klienta"></svg></div>
+          <details class="fold"><summary>Události <span id="jr-evn" class="muted"></span></summary>
+            <table class="ptable"><thead><tr><th>Čas</th><th>Co</th><th>AP</th><th>Signál</th><th>Důvod</th></tr></thead>
+            <tbody id="jr-events"></tbody></table></details>
+        </div>
+      </div>
     </div>
   </aside>
   <div id="ctx" class="ctx" role="menu" hidden></div>

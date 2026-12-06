@@ -2468,13 +2468,19 @@ Sledovat / Řešit / Chránit / Nastavit.
   Nastavení → Sítě a DHCP (patří k sítím, ne k jednomu portu), přidání a příprava zařízení → Zařízení → Přidat zařízení,
   nálezy z Logů → Zabezpečení. Čtení dat a uchování dat jsou sloučené v
   „Logy a data“, NTP sledovaných zařízení je karta v „Čas a DNS“.
-- **Řízené / sledované** se ukazuje puntíkem u jména zařízení (plný = controller
+- **Řízené / sledované** se ukazuje puntíkem (v seznamu, v záhlaví panelu i na kartě v mapě – `controlled` u uzlu) u jména zařízení (plný = controller
   nastavuje, kroužek = jen čte) a filtrem Správa; stránka Sítě místo štítku za každé
   zařízení ukazuje jen dva počty s odkazem do Zařízení – stovky zařízení by byla stěna.
 - **Sítě** jsou seznam s úpravou vpravo (jméno, VLAN, účel, podsíť, brána, DNS). Změny
   sítí i voleb trunků se sbírají v prohlížeči (stav nová / upraveno / smaže se) a na
   zařízení jdou najednou lištou „Použít“ – jedním `PUT /intent`, stejně jako dřív
   „Uložit a nasadit“. Zahodit = znovu načíst záměr ze serveru.
+
+### Wi-Fi časová osa klienta
+
+Volby 1 h / 6 h / 24 h / 3 dny / 7 dní nahradila stejná posuvná osa jako v mapě a Logech
+(události klienta: Wi-Fi a připojení). Úsek je 24 h končících časem osy;
+`/wifi/journey?until=` (budoucnost se ořízne na teď), osa sahá 7 dní zpět.
 
 ### Provoz: zařízení, porty a filtry (maketa 37)
 
