@@ -2511,3 +2511,18 @@ tr.fw-mark td { background: var(--accent-weak); }
 #d-title .mg-dot { width: 10px; height: 10px; vertical-align: 2px; }
 .mg-legend { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0; } .mg-legend span { display: inline-flex; align-items: center; }
 .cl-links { display: flex; gap: 8px; margin: 10px 0 12px; }
+
+/* Zařízení → Přidat: čekající, tři cesty, připravené, nalezené v síti; Aktualizace: souhrn */
+.tab-n { margin-left: 4px; font-size: 11.5px; color: var(--accent); } .tab-n.warn { color: var(--warn); }
+.add-card { margin-bottom: 14px; } .add-card h3 { margin: 0 0 8px; }
+.add-pending { border-left: 3px solid var(--warn); padding-left: 12px; }
+.add-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.add-way { display: flex; flex-direction: column; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.add-way .add-ico { font-size: 20px; }
+.add-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; }
+.add-h { margin: 6px 0 8px; }
+.upg-stats { margin-bottom: 12px; } .upg-stats > div.acc b { color: var(--accent); }
+.devupd { padding: 4px 2px; }
+#devs-tabs { flex-wrap: wrap; row-gap: 2px; }
+.add-steps { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+.add-steps li { display: flex; flex-direction: column; gap: 2px; }

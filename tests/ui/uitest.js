@@ -575,7 +575,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     {
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const body = { attrs: {}, tagName: "", children: [byId["prep-side"], byId["prep-body"]], get textContent() { return this.children.map((x) => x.textContent).join(" "); } }, btn = (txt) => all(body, (n) => n.tagName === "BUTTON" && n.textContent.startsWith(txt))[0];
-      if (byId["prep-wrap"].hidden || !body.textContent.includes("sw-sklad-2") || !body.textContent.includes("skript stažen") || !btn("Připravit zařízení")) errors.push("příprava: seznam " + body.textContent.slice(0, 200));
+      if (byId["prep-wrap"].hidden || !body.textContent.includes("sw-sklad-2") || !body.textContent.includes("skript stažen") || !btn("Připravit porty a VLAN")) errors.push("příprava: seznam " + body.textContent.slice(0, 200));
       // fáze nasazení, porovnání nasazeného návrhu se skutečností, štítek
       if (!body.textContent.includes("skript stažen – čeká se") || !body.textContent.includes("ve správě")) errors.push("příprava: fáze nasazení");
       await btn("Porovnat s návrhem").fire("click"); await tlTick();
@@ -1189,11 +1189,20 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["fpw-rows"].children[0].children[3].children[0].fire("click");
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/factory-passwords/import"))) errors.push("nasazení: import");
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/reveal"))) errors.push("nasazení: zobrazení hesla");
+      // maketa 38: Přidat = čekající, tři cesty, připravená, nalezená v síti
+      const pt = byId["prep-body"].textContent;
+      if (!pt.includes("Přidat zařízení") || !pt.includes("Nový kus z krabice") || !pt.includes("Běžící MikroTik") || !pt.includes("Cizí zařízení") || !pt.includes("Našlo se v síti"))
+        errors.push("přidat: stránka " + pt.slice(0, 200));
     }
+    // Zařízení → Aktualizace: souhrn, tabulka, úlohy; v Nastavení jen pravidla s odkazem sem
+    ctx.showView("devices"); await byId["devupd-btn"].fire("click");
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    if (byId["devupd-wrap"].hidden || byId["upg-stats"].children.length !== 4 || !byId["upg-pol"].textContent) errors.push("zařízení: aktualizace " + byId["upg-stats"].textContent);
+    if (byId["devupd-wrap"].children.includes(byId["upg-auto-form"]) || !byId["upd-go"]) errors.push("aktualizace: pravidla zůstala v Zařízení");
     // aktualizace mají vlastní stránku v Nastavení
     ctx.showView("settings"); await byId["upd-btn"].fire("click");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-    if (byId["upd-wrap"].hidden) errors.push("nastavení: Aktualizace");
+    if (byId["upd-wrap"].hidden || byId["au-enabled"] == null) errors.push("nastavení: Aktualizace");
     if (byId["upg-jobs"].children.length !== 2) errors.push("aktualizace lokality: úlohy");
     if (!byId["upg-start"].hidden) errors.push("aktualizace lokality: spuštění musí být skryté, když úloha běží");
     if (!byId["net-wrap"].hidden) errors.push("záložky lokality: po přepnutí má být předchozí panel skrytý");

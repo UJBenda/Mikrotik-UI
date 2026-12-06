@@ -181,9 +181,10 @@
         <h2 class="sr-only">Zařízení</h2>
         <div id="devs-tabs" class="seg">
           <button id="devlist-btn" type="button">Seznam</button>
+          <button id="prep-btn" type="button">Přidat <b id="prep-n" class="tab-n warn" hidden></b></button>
+          <button id="devupd-btn" type="button">Aktualizace <b id="devupd-n" class="tab-n" hidden></b></button>
           <button id="ext-btn" type="button" title="Cizí zařízení (Ubiquiti airOS) – jen čtení">Cizí</button>
           <button id="unm-btn" type="button">Nespravované</button>
-          <button id="prep-btn" type="button">Přidat zařízení</button>
         </div>
       </div>
       <button type="button" class="ux-toggle" data-ux="devs-ux" aria-expanded="true" title="Skrýt panel filtrů" aria-label="Skrýt panel filtrů">‹</button>
@@ -209,17 +210,11 @@
             <thead><tr id="devices-head"></tr></thead>
             <tbody id="devices"></tbody>
           </table>
-          <div id="dev-found" class="dev-found" hidden></div>
           <div id="dev-count" class="ux-count muted"></div>
         </div>
       </div>
       <div id="devadd-hold" hidden>
-      <div class="card-lite" id="devadd-adopt">
-        <h3>Adopce zařízení</h3>
-        <button id="add-dev2" type="button" class="small">+ Přidat zařízení</button>
-        <span class="muted">příkaz pro terminál MikroTiku; funguje i na prázdném zařízení</span>
-      </div>
-      <details id="deploy-wrap" class="fold sub" open>
+      <details id="deploy-wrap" class="fold sub">
         <summary>Příprava před montáží – výchozí konfigurace podle role, Netinstall, hesla ze štítků</summary>
         <p class="muted">Nový kus připrav ještě před montáží: nahraj mu výchozí konfiguraci zvolené role. Po zapojení se
           sám ohlásí controlleru a objeví se v Adopci jako čekající – schvaluješ ručně. Po adopci ho controller řídí
@@ -253,6 +248,33 @@
       </details>
       </div>
       <div id="prep-wrap" class="pane" hidden><aside id="prep-side" class="ux-side pw-steps"></aside><div id="prep-body" class="ux-main pw"></div></div>
+      <div id="devupd-wrap" class="pane devupd" hidden>
+      <div id="upg-wrap" class="sub">
+        <div id="upg-stats" class="pt-kpi upg-stats"></div>
+        <h3>Aktualizace RouterOS a RouterBOOT</h3>
+        <p class="muted">Postupně po jednom zařízení, <b>od konce sítě</b>: nejdřív zařízení nejdál od brány (podle
+          sousedů MNDP/LLDP), gateway poslední – restart nikdy neodřízne cestu k ostatním. Po RouterOS se u zařízení
+          rovnou dotáhne i <b>RouterBOOT</b> (druhý krátký restart). Další zařízení až po návratu předchozího;
+          při chybě se zastaví. Pořadí i výběr můžeš upravit ručně.</p>
+        <table class="upg"><thead><tr><th></th><th>#</th><th>Zařízení</th><th>Role</th><th>Od brány</th><th>Verze</th><th>Pořadí</th></tr></thead>
+        <tbody id="upg-cands"></tbody></table>
+        <label class="check" title="Když první zařízení po aktualizaci vypadne, hlásí jinou verzi nebo se u něj objeví kritický problém, úloha se zastaví">
+          <input type="checkbox" id="upg-canary" checked> první zařízení po aktualizaci 10 min sledovat, teprve pak pokračovat</label>
+        <div class="intent-acts">
+          <button id="upg-start" type="button" class="small">Spustit postupnou aktualizaci</button>
+          <button id="upg-auto" type="button" class="small secondary">Automatické pořadí</button>
+          <span id="upg-mode" class="muted"></span>
+        </div>
+        <div id="upg-sched-row" class="upg-sched">
+          <label>Nebo naplánovat na <input type="datetime-local" id="upg-sched-at"></label>
+          <button id="upg-sched" type="button" class="small secondary">Naplánovat vybraná</button>
+          <span id="upg-sched-info" class="muted"></span>
+        </div>
+        <p class="muted small"><span id="upg-pol"></span> <button id="upd-rules" type="button" class="ux-link">Pravidla v Nastavení → Aktualizace</button></p>
+        <h4>Úlohy</h4>
+        <ul id="upg-jobs"></ul>
+      </div>
+      </div>
       <div id="ext-wrap" class="pane" hidden>
         <div class="ux-side" id="ext-list-side"></div>
         <div class="ux-main" id="ext-main"></div>
@@ -476,26 +498,9 @@
       <div id="setov-wrap" class="pane" hidden><div id="setov-body" class="so-body"></div></div>
       <div id="inet-wrap" class="pane" hidden><div id="inet-body" class="so-body"></div></div>
       <div id="upd-wrap" class="pane" hidden><div class="card">
-      <div id="upg-wrap" class="sub">
-        <h3>Aktualizace RouterOS a RouterBOOT</h3>
-        <p class="muted">Postupně po jednom zařízení, <b>od konce sítě</b>: nejdřív zařízení nejdál od brány (podle
-          sousedů MNDP/LLDP), gateway poslední – restart nikdy neodřízne cestu k ostatním. Po RouterOS se u zařízení
-          rovnou dotáhne i <b>RouterBOOT</b> (druhý krátký restart). Další zařízení až po návratu předchozího;
-          při chybě se zastaví. Pořadí i výběr můžeš upravit ručně.</p>
-        <table class="upg"><thead><tr><th></th><th>#</th><th>Zařízení</th><th>Role</th><th>Od brány</th><th>Verze</th><th>Pořadí</th></tr></thead>
-        <tbody id="upg-cands"></tbody></table>
-        <label class="check" title="Když první zařízení po aktualizaci vypadne, hlásí jinou verzi nebo se u něj objeví kritický problém, úloha se zastaví">
-          <input type="checkbox" id="upg-canary" checked> první zařízení po aktualizaci 10 min sledovat, teprve pak pokračovat</label>
-        <div class="intent-acts">
-          <button id="upg-start" type="button" class="small">Spustit postupnou aktualizaci</button>
-          <button id="upg-auto" type="button" class="small secondary">Automatické pořadí</button>
-          <span id="upg-mode" class="muted"></span>
-        </div>
-        <div id="upg-sched-row" class="upg-sched">
-          <label>Nebo naplánovat na <input type="datetime-local" id="upg-sched-at"></label>
-          <button id="upg-sched" type="button" class="small secondary">Naplánovat vybraná</button>
-          <span id="upg-sched-info" class="muted"></span>
-        </div>
+        <h3>Aktualizace – pravidla lokality</h3>
+        <p class="muted small">Tady jsou jen pravidla. Spustit nebo naplánovat aktualizaci, vybrat zařízení a sledovat průběh jde v
+          <button id="upd-go" type="button" class="ux-link">Zařízení → Aktualizace</button>.</p>
         <form id="upg-auto-form" class="upg-autoform">
           <h4>Automatické aktualizace</h4>
           <label class="check"><input type="checkbox" id="au-enabled"> aktualizovat lokalitu automaticky v servisním okně</label>
@@ -510,9 +515,6 @@
           </div>
           <div class="intent-acts"><button type="submit" class="small">Uložit</button> <span id="au-last" class="muted"></span></div>
         </form>
-        <h4>Úlohy</h4>
-        <ul id="upg-jobs"></ul>
-      </div>
       </div></div>
       <div id="logdata-wrap" class="pane" hidden><div id="poll-body" class="so-body"></div><div id="data-body" class="so-body"></div></div>
       <div id="net-wrap" class="pane">

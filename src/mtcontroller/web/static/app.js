@@ -846,7 +846,6 @@ async function addPoll() {
 function addClose() { $("add-dlg").hidden = true; clearInterval(addTimer); }
 $("add-close").addEventListener("click", addClose);
 $("add-dev").addEventListener("click", openAdd);
-$("add-dev2").addEventListener("click", openAdd);
 $("add-auto").addEventListener("change", async (ev) => {
   const site = $("token-site").value, on = ev.target.checked;
   const hours = Number($("add-auto-h").value), serials = $("add-auto-ser").value;
@@ -862,22 +861,45 @@ $("add-auto").addEventListener("change", async (ev) => {
 });
 
 // nespravované MikroTiky, které řízená zařízení vidí jako sousedy → nabídnout přidání
-async function loadFound() {
-  const box = $("dev-found"); box.hidden = true;
-  const sid = siteId(); if (!sid || !canOperate()) return;
+// počty na záložkách Zařízení: čekající na schválení (Přidat) a zařízení s aktualizací (Aktualizace)
+function devTabCounts() {
+  const mine = siteDevices();
+  const nP = mine.filter((d) => d.state === "pending").length, nU = mine.filter((d) => d.update_available && d.state === "adopted").length;
+  $("prep-n").hidden = !nP; $("prep-n").textContent = String(nP);
+  $("devupd-n").hidden = !nU; $("devupd-n").textContent = String(nU);
+}
+// Přidat → „Našlo se v síti“: sousedé z MNDP/LLDP, kteří v controlleru nejsou (z topologie lokality)
+const FOUND_UBNT = /ubiquiti|unifi|airos|^u(ap|6|7|sw)|nanostation|litebeam|powerbeam|airmax|rocket/i;
+async function addFoundCard(box) {
+  const sid = siteId(); if (!sid) return;
   let t;
   try { t = await api("GET", `/tenants/${tenantId}/sites/${sid}/topology`); } catch (_e) { return; }
   if (sid !== siteId()) return;
-  const found = (t.nodes || []).filter((n) => !n.managed && /mikrotik/i.test(String(n.platform || "")));
-  if (!found.length) return;
-  box.textContent = ""; box.hidden = false;
-  box.appendChild(el("h4", __`Nalezeno v síti (${found.length}) – MikroTiky, které ještě nespravuješ`));
+  const isMt = (n) => /mikrotik/i.test(String(n.platform || "")), isUb = (n) => FOUND_UBNT.test(`${n.platform || ""} ${n.model || ""}`);
+  const found = (t.nodes || []).filter((n) => !n.managed && (isMt(n) || isUb(n)));
+  const sec = el("section", null, "so-block add-card");
+  sec.appendChild(el("h3", __`Našlo se v síti (${found.length})`));
+  if (!found.length) { sec.appendChild(el("p", __("Sousedé zařízení (MNDP/LLDP) neukazují žádný MikroTik ani Ubiquiti, který by ještě nebyl v controlleru."), "muted small")); box.appendChild(sec); return; }
+  const tbl = el("table", null, "so-t"), hr = el("tr");
+  for (const c of [__("Zařízení"), __("Platforma"), __("Adresa"), ""]) hr.appendChild(el("th", c));
+  tbl.appendChild(hr);
   for (const n of found) {
-    const r = el("div", null, "df-row");
-    r.append(el("b", n.label), el("span", [n.model, n.version, n.address].filter(Boolean).join(" · "), "muted"),
-             actBtn(__("Přidat…"), openAdd, "small"));
-    box.appendChild(r);
+    const tr = el("tr"), act = el("td");
+    if (canOperate()) {
+      if (isMt(n)) act.appendChild(actBtn(__("Přidat…"), openAdd, "small"));
+      else act.appendChild(actBtn(__("Přidat jen pro čtení…"), () => extAddFound(n.address), "small secondary"));
+    }
+    tr.append(el("td", n.label), el("td", [n.model || n.platform, n.version].filter(Boolean).join(" · "), "muted"), el("td", n.address || "–"), act);
+    tbl.appendChild(tr);
   }
+  sec.append(tbl, el("p", __("Nic se nepřidá samo. MikroTik dostane příkaz pro terminál a pak čeká na schválení; Ubiquiti se přidá jen pro čtení s potvrzeným certifikátem."), "muted small"));
+  box.appendChild(sec);
+}
+async function extAddFound(address) {
+  openSub("devices", "ext");
+  await loadExt();
+  extForm(null);
+  if (ext.form && address) { ext.form.address = String(address).split(",")[0]; extFormRender(); }
 }
 
 $("token-copy").addEventListener("click", () => {
@@ -3367,8 +3389,10 @@ const SUBTABS = {
   dash: [["dash", null, null, () => loadDash()]],
   map: [["infra", "infra-btn", "infra-wrap", () => loadInfra()], ["topo", "topo-btn", "topo-wrap", () => loadTopology()],
         ["stp", "stp-btn", "stp-wrap", () => loadStp()]],
-  devices: [["list", "devlist-btn", "devlist-wrap", () => loadDevices()], ["ext", "ext-btn", "ext-wrap", () => loadExt()], ["unm", "unm-btn", "unm-wrap", () => loadUnm()],
-            ["prep", "prep-btn", "prep-wrap", () => { $("token-site").value = siteId(); loadPrep(); loadDeploy(); }]],
+  devices: [["list", "devlist-btn", "devlist-wrap", () => loadDevices()],
+            ["prep", "prep-btn", "prep-wrap", () => { $("token-site").value = siteId(); loadPrep(); loadDeploy(); }],
+            ["upd", "devupd-btn", "devupd-wrap", () => loadUpgrade()],
+            ["ext", "ext-btn", "ext-wrap", () => loadExt()], ["unm", "unm-btn", "unm-wrap", () => loadUnm()]],
   links: [["links", null, null, () => loadLinks()]],
   clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
   ports: [["ports", null, null, () => loadPortMap()]],
@@ -3885,12 +3909,58 @@ function pwRange(ports) {
   }
   return out.join(", ");
 }
+function addPending(box) {
+  const pend = siteDevices().filter((d) => d.state === "pending");
+  if (!pend.length) return;
+  const sec = el("section", null, "so-block add-card add-pending");
+  sec.appendChild(el("h3", __`Čeká na schválení (${pend.length})`));
+  const t = el("table", null, "so-t"), hr = el("tr");
+  for (const c of [__("Zařízení"), __("Sériové číslo"), "RouterOS", __("Ohlásilo se"), ""]) hr.appendChild(el("th", c));
+  t.appendChild(hr);
+  for (const d of pend) {
+    const tr = el("tr"), act = el("td", null, "pw-acts");
+    if (canOperate()) { act.appendChild(actBtn(__("Adoptovat…"), () => openAdopt(d), "small")); act.appendChild(forgetButton(d)); }
+    tr.append(el("td", d.identity && d.identity !== "MikroTik" ? `${d.identity} · ${d.model || ""}` : d.model || "–"), el("td", d.serial, "mono"),
+      el("td", d.ros_version || "–"), el("td", d.last_checkin_at ? fmtTime(d.last_checkin_at) : "–", "muted"), act);
+    t.appendChild(tr);
+  }
+  sec.append(t, el("p", __("Zařízení se ohlásilo s klíčem lokality. Adopcí mu dáš jméno, lokalitu a roli; Zahodit ho z controlleru odebere."), "muted small"));
+  box.appendChild(sec);
+}
+function addWays(box) {
+  const sec = el("section", null, "so-block add-card");
+  sec.appendChild(el("h3", __("Přidat zařízení")));
+  const row = el("div", null, "add-ways");
+  const way = (icon, title, text, acts) => {
+    const w = el("div", null, "add-way");
+    w.append(el("span", icon, "add-ico"), el("b", title), el("span", text, "muted small"));
+    const a = el("div", null, "add-acts"); for (const [lab, fn, cls] of acts) a.appendChild(actBtn(lab, fn, cls || "small")); w.appendChild(a);
+    row.appendChild(w);
+  };
+  const can = canManage(), op = canOperate();
+  way("📦", __("Nový kus z krabice"), __("Před montáží: porty a VLAN, výchozí konfigurace podle role (Netinstall nebo příkaz) a hesla ze štítků."),
+    [can && [__("Připravit porty a VLAN…"), () => pwNew(null)], [__("Výchozí konfigurace a štítky ↓"), () => { const d = $("deploy-wrap"); d.open = true; if (d.scrollIntoView) d.scrollIntoView({ behavior: "smooth" }); }, "small secondary"]].filter(Boolean));
+  way("🔌", __("Běžící MikroTik"), __("Jeden příkaz do terminálu (Winbox, SSH, konzole). Příkaz konfiguraci nemění – zařízení se ohlásí a počká na schválení, kde zvolíš roli."),
+    op ? [[__("Příkaz pro terminál…"), openAdd]] : []);
+  way("👁", __("Cizí zařízení"), __("Ubiquiti airOS nebo SNMP – jen pro čtení, s potvrzeným certifikátem."),
+    op ? [[__("Přidat cizí…"), () => extAddFound("")]] : []);
+  sec.appendChild(row); box.appendChild(sec);
+}
 function pwList() {
   const box = $("prep-body"), side = $("prep-side"); box.textContent = ""; side.textContent = ""; box.className = "ux-main pw";
-  side.append(el("div", __("Připravená zařízení"), "pw-name"), el("p", __("Naklikej porty, VLAN a správu pro kus, který ještě není v síti. Po zapojení na lokalitě se ohlásí a čeká na schválení."), "muted small"));
-  if (canManage()) side.appendChild(actBtn(__("Připravit zařízení"), () => pwNew(null), "pw-new"));
+  addPending(box); addWays(box);
+  box.appendChild(el("h3", __("Připravená zařízení"), "add-h"));
+  // vlevo: jak přidání probíhá (stejné pro všechny tři cesty)
+  side.appendChild(el("div", __("Jak to probíhá"), "pw-name"));
+  const ol = el("ol", null, "add-steps");
+  for (const [t, d] of [[__("Kam a jako co"), __("lokalita, role, skupina; porty a VLAN u nového kusu")], [__("Jak ho nahraješ"), __("Netinstall, příkaz do terminálu nebo soubor")],
+    [__("Zapojit a schválit"), __("ohlásí se sám a objeví se nahoře v Čeká na schválení")], [__("Hotovo"), __("podle role při schválení: jen sledované, nebo ho controller převezme do řízení")]]) {
+    const li = el("li"); li.append(el("b", t), el("span", d, "muted small")); ol.appendChild(li);
+  }
+  side.appendChild(ol);
   // pod seznamem: přidání běžícího zařízení (adopce), příprava před montáží a hesla ze štítků – jedno místo pro „přidat“
-  const extra = () => { for (const id of ["devadd-adopt", "deploy-wrap"]) box.appendChild($(id)); };
+  // nalezené v síti před dlouhým (sbaleným) návodem k výchozí konfiguraci; karta se doplní, až přijde topologie
+  const extra = () => { const f = el("div"); box.append(f, $("deploy-wrap")); addFoundCard(f); };
   if (!pw.plans.length) { box.appendChild(el("p", __("Zatím nic připraveného."), "muted wl-note")); extra(); return; }
   const t = el("table", null, "so-t pw-table"), hr = el("tr");
   for (const c of [__("Jméno"), __("Model"), __("Sériové číslo"), __("Kde to je"), ""]) hr.appendChild(el("th", c));
@@ -6920,6 +6990,7 @@ async function loadUpgrade() {
   upgList = u.candidates.map((c) => ({ c, on: true }));
   renderUpgCands();
   renderAutoUpdate(u.auto);
+  renderUpgStats(u);
   const running = u.jobs.some((j) => j.status === "running");
   $("upg-start").hidden = !u.candidates.length || running;
   $("upg-auto").hidden = !u.candidates.length || running;
@@ -7007,6 +7078,20 @@ function upgManual() {
   return ids.length !== upgAuto.length || ids.some((id, i) => id !== upgAuto[i]);
 }
 
+$("upd-go").addEventListener("click", () => openSub("devices", "upd"));
+$("upd-rules").addEventListener("click", () => openSub("settings", "upd"));
+function renderUpgStats(u) {
+  const box = $("upg-stats"); box.textContent = "";
+  const mine = siteDevices().filter((d) => d.state === "adopted" || d.state === "offline");
+  const vers = new Set(mine.map((d) => (d.ros_version || "").split(" ")[0]).filter(Boolean));
+  const run = u.jobs.find((j) => j.status === "running"), last = u.jobs.find((j) => j.status !== "running");
+  for (const [lab, v, cls] of [[__("K aktualizaci"), String(u.candidates.length), u.candidates.length ? "acc" : ""], [__("Aktuální"), String(Math.max(0, mine.length - u.candidates.length)), ""],
+    [__("Různých verzí"), String(vers.size), vers.size > 1 ? "warn" : ""], [__("Poslední úloha"), run ? __("běží") : last ? `${UPG_JOB[last.status] || last.status} · ${fmtTime(last.created_at)}` : "–", ""]]) {
+    const k = el("div", null, cls); k.append(el("span", lab, "muted"), el("b", v)); box.appendChild(k);
+  }
+  const a = u.auto || {};
+  $("upg-pol").textContent = a.enabled ? __`Automaticky v servisním okně ${a.from}–${a.to}, nová verze po ${a.delay_days} dnech.` : __("Automatické aktualizace jsou vypnuté.");
+}
 function renderUpgCands() {
   const tb = $("upg-cands"); tb.textContent = "";
   let n = 0;
@@ -7023,7 +7108,10 @@ function renderUpgCands() {
     const tdc = el("td"); tdc.appendChild(cb);
     const tdm = el("td"); tdm.append(mv(-1), " ", mv(1));
     const c = x.c;
-    tr.append(tdc, el("td", x.on ? String(++n) : "–"), el("td", c.label), el("td", c.role),
+    const dv = devicesCache.find((d) => d.id === c.device_id), nm = el("td");
+    if (dv) { const dot = el("i", "", "mg-dot " + (dv.managed_at ? "full" : "watch")); dot.title = dv.managed_at ? __("Řízené") : __("Jen sledované"); nm.appendChild(dot); }
+    nm.appendChild(document.createTextNode(c.label));
+    tr.append(tdc, el("td", x.on ? String(++n) : "–"), nm, el("td", c.role),
               el("td", c.depth == null ? "?" : c.depth === 0 ? __("brána") : `${c.depth} ${c.depth === 1 ? __("skok") : c.depth < 5 ? __("skoky") : __("skoků")}`),
               el("td", c.kind === "firmware" ? __`jen RouterBOOT ${c.fw}` : `${c.from} → ${c.version}`), tdm);
     tb.appendChild(tr);
@@ -10837,8 +10925,8 @@ async function loadDevices() {
   const [list] = await Promise.all([api("GET", `/tenants/${tenantId}/devices`), loadGroups()]);
   devicesCache = list; devicesLoaded = true;
   setBadge("devices", list.filter((d) => d.state === "pending").length, "warn");
+  devTabCounts();
   renderDevices();
-  if (!$("view-devices").hidden && $("add-dlg").hidden) loadFound();
   // uplinky (strom lokalit) dopočítat na pozadí – seznam se ukáže hned
   api("GET", `/tenants/${tenantId}/uplinks`).then((u) => { uplinksCache = u || {}; renderDevices(); }).catch(() => {});
   if (ovDrill) renderOverview();  // otevřený proklik z přehledu ukazuje aktuální stav

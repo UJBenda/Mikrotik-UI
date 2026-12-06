@@ -2476,6 +2476,20 @@ Sledovat / Řešit / Chránit / Nastavit.
   zařízení jdou najednou lištou „Použít“ – jedním `PUT /intent`, stejně jako dřív
   „Uložit a nasadit“. Zahodit = znovu načíst záměr ze serveru.
 
+### Zařízení: Přidat a Aktualizace (maketa 38)
+
+Zařízení mají záložky Seznam · Přidat · Aktualizace · Cizí · Nespravované; počty na
+záložkách = čekající na schválení a zařízení s dostupnou aktualizací.
+
+- **Přidat** je jedna stránka: čekající na schválení (Adoptovat… / Zahodit), tři cesty
+  (nový kus z krabice = příprava portů a výchozí konfigurace podle role, běžící MikroTik =
+  příkaz pro terminál, cizí zařízení jen pro čtení), připravená zařízení, výchozí
+  konfigurace a hesla ze štítků a **Našlo se v síti** – nespravovaní sousedé z topologie
+  (MikroTik → příkaz, Ubiquiti → přidání jen pro čtení). Nic se nepřidá samo.
+- **Aktualizace**: souhrn (k aktualizaci, aktuální, různé verze, poslední úloha), postupná
+  aktualizace od konce sítě, plán a úlohy. Nastavení → Aktualizace drží jen pravidla
+  (automaticky v servisním okně, odklad nové verze) s odkazem sem.
+
 ### Karta klienta jen s informacemi
 
 Boční karta klienta drží jen údaje a nastavení klienta (jméno, ikona, skupiny, pevná IP,
