@@ -2636,3 +2636,6 @@ tr.fw-mark td { background: var(--accent-weak); }
 @media (max-width: 1300px) { .ipam { grid-template-columns: 240px minmax(0, 1fr); } .ip-right { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); } }
 @media (max-width: 900px) { .ipam { grid-template-columns: minmax(0, 1fr); } .ip-map { grid-template-columns: repeat(16, minmax(0, 1fr)); } }
 #ip-tenant .dz-head, .ip-right .dz-head { font-weight: 700; }
+.upg-pick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 6px; font-size: 12.5px; }
+.upg-pick .chip { margin: 0; cursor: pointer; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+.upg-pick .chip.on { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }

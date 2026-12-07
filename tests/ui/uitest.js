@@ -1259,6 +1259,20 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     ctx.showView("devices"); await byId["devupd-btn"].fire("click");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
     if (!byId["upg-cands"].textContent.includes("long-term")) errors.push("aktualizace: kanál long-term");
+    {
+      // rychlý výběr: nic → role → vše; hlavička tabulky ukazuje stav
+      const rows = () => byId["upg-cands"].children.filter((r) => r.children[0] && r.children[0].children[0]);
+      const picked = () => rows().filter((r) => r.children[0].children[0].checked).length;
+      const chip = (t) => byId["upg-pick"].children.find((c) => c.tagName === "BUTTON" && c.textContent.startsWith(t));
+      const total = rows().length;
+      await chip("Nic").fire("click");
+      if (picked() !== 0 || byId["upg-all"].checked || !byId["upg-pick"].textContent.includes(`Vybráno 0 z ${total}`)) errors.push("aktualizace: zrušit výběr");
+      const role = byId["upg-pick"].children.filter((c) => c.tagName === "BUTTON")[2];
+      await role.fire("click");
+      if (picked() < 1 || picked() === total && total > 1 || !byId["upg-all"].indeterminate && picked() < total) errors.push("aktualizace: výběr role " + role.textContent);
+      byId["upg-all"].checked = true; await byId["upg-all"].fire("change");
+      if (picked() !== total) errors.push("aktualizace: vybrat vše");
+    }
     if (byId["devupd-wrap"].hidden || byId["upg-stats"].children.length !== 4 || !byId["upg-pol"].textContent) errors.push("zařízení: aktualizace " + byId["upg-stats"].textContent);
     if (byId["devupd-wrap"].children.includes(byId["upg-auto-form"]) || !byId["upd-go"]) errors.push("aktualizace: pravidla zůstala v Zařízení");
     // aktualizace mají vlastní stránku v Nastavení

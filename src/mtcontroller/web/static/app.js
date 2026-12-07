@@ -7568,7 +7568,31 @@ function renderUpgCands() {
     tr.appendChild(td); tb.appendChild(tr);
   }
   $("upg-mode").textContent = upgList.length ? (upgManual() ? __("ruční pořadí / výběr") : __("automaticky od konce sítě")) : "";
+  renderUpgPick();
 }
+// rychlý výběr: vše / nic a po rolích (klik na roli přidá celou roli, když už je vybraná celá, odebere ji)
+const UPG_ROLE = { gateway: __("Brány"), switch: __("Switche"), ap: "AP", ptp: __("Spoje") };
+function upgSet(pred, on) { for (const x of upgList) if (pred(x)) x.on = on; renderUpgCands(); }
+function renderUpgPick() {
+  const on = upgList.filter((x) => x.on).length, all = $("upg-all");
+  all.checked = upgList.length > 0 && on === upgList.length; all.indeterminate = on > 0 && on < upgList.length; all.disabled = !upgList.length;
+  const box = $("upg-pick"); box.textContent = "";
+  box.hidden = !upgList.length;
+  if (!upgList.length) return;
+  box.appendChild(el("span", __`Vybráno ${on} z ${upgList.length}`, "muted"));
+  const btn = (label, title, cls, act) => { const b = el("button", label, "chip small" + cls); b.type = "button"; b.title = title; b.addEventListener("click", act); box.appendChild(b); };
+  btn(__("Vše"), __("Vybrat všechna zařízení"), "", () => upgSet(() => true, true));
+  btn(__("Nic"), __("Zrušit výběr u všech"), "", () => upgSet(() => true, false));
+  const roles = [...new Set(upgList.map((x) => x.c.role))].sort((a, b) => Object.keys(UPG_ROLE).indexOf(a) - Object.keys(UPG_ROLE).indexOf(b));
+  for (const r of roles) {
+    const mine = upgList.filter((x) => x.c.role === r), sel = mine.filter((x) => x.on).length;
+    const full = sel === mine.length;
+    btn(`${UPG_ROLE[r] || r} ${sel}/${mine.length}`, full ? __("Odebrat z výběru") : __("Přidat do výběru"), full ? " on" : "",
+        () => upgSet((x) => x.c.role === r, !full));
+  }
+  btn(__("Jen RouterBOOT"), __("Vybrat jen zařízení, kterým chybí jen RouterBOOT"), "", () => { for (const x of upgList) x.on = x.c.kind === "firmware"; renderUpgCands(); });
+}
+$("upg-all").addEventListener("change", () => upgSet(() => true, $("upg-all").checked));
 
 $("upg-auto").addEventListener("click", () => {
   const by = Object.fromEntries(upgList.map((x) => [x.c.device_id, x.c]));

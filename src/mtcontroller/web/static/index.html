@@ -265,7 +265,8 @@
           sousedů MNDP/LLDP), gateway poslední – restart nikdy neodřízne cestu k ostatním. Po RouterOS se u zařízení
           rovnou dotáhne i <b>RouterBOOT</b> (druhý krátký restart). Další zařízení až po návratu předchozího;
           při chybě se zastaví. Pořadí i výběr můžeš upravit ručně.</p>
-        <table class="upg"><thead><tr><th></th><th>#</th><th>Zařízení</th><th>Role</th><th>Od brány</th><th>Verze</th><th>Pořadí</th></tr></thead>
+        <div id="upg-pick" class="upg-pick" role="group" aria-label="Rychlý výběr"></div>
+        <table class="upg"><thead><tr><th><input type="checkbox" id="upg-all" aria-label="Vybrat vše nebo nic"></th><th>#</th><th>Zařízení</th><th>Role</th><th>Od brány</th><th>Verze</th><th>Pořadí</th></tr></thead>
         <tbody id="upg-cands"></tbody></table>
         <label class="check" title="Když první zařízení po aktualizaci vypadne, hlásí jinou verzi nebo se u něj objeví kritický problém, úloha se zastaví">
           <input type="checkbox" id="upg-canary" checked> první zařízení po aktualizaci 10 min sledovat, teprve pak pokračovat</label>
