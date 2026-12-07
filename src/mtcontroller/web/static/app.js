@@ -820,7 +820,7 @@ $("site-form").addEventListener("submit", async (ev) => {
 });
 
 // --- Přidat zařízení: jeden dialog – příkaz, čekání na ohlášení, pak rovnou adopce -----------
-let addTimer = null, addKnown = null, devicesLoaded = false;
+let addTimer = null, addKnown = null, addSince = null, devicesLoaded = false;
 $("ob-net").addEventListener("click", () => openSub("settings", "net"));
 $("ob-wifi").addEventListener("click", () => openSub("settings", "wifi"));
 $("ob-add").addEventListener("click", () => openAdd());
@@ -853,7 +853,7 @@ async function openAdd() {
   $("add-auto-f").hidden = !canManage();
   $("add-wait").textContent = __("Čekám na zařízení…"); $("add-wait").className = "add-wait muted";
   $("add-dlg").hidden = false;
-  addKnown = new Set(devicesCache.map((d) => d.id));
+  addKnown = new Set(devicesCache.map((d) => d.id)); addSince = new Date().toISOString();
   await newToken();
   clearInterval(addTimer);
   addTimer = setInterval(addPoll, 4000);
@@ -862,12 +862,25 @@ async function addPoll() {
   if ($("add-dlg").hidden) return clearInterval(addTimer);
   try { await loadDevices(); } catch (_e) { return; }
   const d = devicesCache.find((x) => !addKnown.has(x.id));
-  if (!d) return;
+  if (!d) return addRejected();
   addKnown.add(d.id);
   const w = $("add-wait"); w.textContent = ""; w.className = "add-wait found";
   w.appendChild(el("b", __`Ohlásilo se: ${d.model || __("zařízení")} (${d.serial}) `));
   if (d.state === "pending") w.appendChild(actBtn(__("Adoptovat…"), () => { addClose(); openAdopt(d); }, "primary"));
   else w.appendChild(el("span", __("– adoptuje se automaticky"), "muted"));
+}
+// odmítnuté ohlášení (typicky zařízení, které už je ve správě): ukázat důvod místo nekonečného „Čekám…“
+async function addRejected() {
+  let r;
+  try { r = await api("GET", `/tenants/${tenantId}/adoption-rejections?since=${encodeURIComponent(addSince)}`); } catch (_e) { return; }
+  if (!r.length) return;
+  const x = r[0], w = $("add-wait"); w.textContent = ""; w.className = "add-wait rej";
+  const name = x.identity ? `${x.identity} (${x.serial})` : x.serial;
+  w.appendChild(el("b", __`Ohlásilo se ${name}, ale controller ho odmítl: zařízení už je ve správě.`));
+  w.appendChild(el("p", x.device_id
+    ? __("Je v tomto zákazníkovi – znovu ho přidávat není potřeba. Když nekomunikuje, otevři ho a použij Zapomenout; pak příkaz vlož znovu.")
+    : __("Je ve správě u jiného zákazníka. Nejdřív ho tam odeber ze správy."), "muted small"));
+  if (x.device_id) w.appendChild(actBtn(__("Otevřít zařízení"), () => { addClose(); openDetail(x.device_id); }, "small"));
 }
 function addClose() { $("add-dlg").hidden = true; clearInterval(addTimer); }
 $("add-close").addEventListener("click", addClose);

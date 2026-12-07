@@ -53,7 +53,8 @@ const document = {
 function route(method, url, body) {
   requests.push(method + " " + url);
   const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at")   // čas v dotazu se mění
-    .replace(/\/infra-at\?at=.*$/, "/infra-at").replace(/\/port-traffic\/port\?.*$/, "/port-traffic/port");
+    .replace(/\/infra-at\?at=.*$/, "/infra-at").replace(/\/port-traffic\/port\?.*$/, "/port-traffic/port")
+    .replace(/\/adoption-rejections\?.*$/, "/adoption-rejections");
   // posuvná časová osa dočítá starší dny (back=24, 48…): v zachycených datech jsou události jen v prvním dni
   if (method === "GET" && /\/(timeline|logs)\?.*[?&]back=\d+/.test(p)) return { ok: true, status: 200, json: async () => ({ events: [], total: 0 }) };
   if (method !== "GET" && api.responses[method + " " + p]) return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(api.responses[method + " " + p])) };
@@ -76,7 +77,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
 
 (async () => {
   try {
-    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { cv, itl, pm, cvCursor, showView, openSub, openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic };", ctx);
+    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { cv, itl, pm, cvCursor, showView, openSub, openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic, addRejected };", ctx);
     await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
@@ -922,6 +923,12 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const cvs = ctx.__t.cv; if (!cvs.f.conn.size && cvs.sel === "11:11:11:11:11:11") { cvs.f.state.add("online"); cvs.f.conn.add("wifi"); cvs.sel = null; cvs.data = null; }
         else errors.push("přehled: Rozbor nezrušil filtr kvůli klientovi na kabelu " + cvs.sel);
       }
+    }
+    {
+      // Přidat zařízení: odmítnuté ohlášení (už ve správě) se ukáže v dialogu místo „Čekám…“
+      await ctx.__t.addRejected();
+      const w = byId["add-wait"];
+      if (!w.className.includes("rej") || !w.textContent.includes("AP02-MICH (HE20A1B2C3D)") || !w.textContent.includes("už je ve správě") || !w.textContent.includes("Otevřít zařízení")) errors.push("přidat: odmítnuté ohlášení " + w.textContent);
     }
     {
       // Klienti → Adresy (IPAM, maketa 40): podsítě, mapa, filtry, konflikt, vyhrazení, pohled zákazníka

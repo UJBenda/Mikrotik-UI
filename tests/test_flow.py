@@ -128,8 +128,11 @@ def test_full_adoption_flow():
         assert 'name="mtc-checkin"' in r.text and "interval=1m" in r.text
 
         # token je jednorázový
-        assert dev.post(f"/adopt/{token}/register", json_body=reg).status_code == 404
-        assert dev.get(f"/adopt/{token}").status_code == 404
+        # odmítnutí vrací 200 se skriptem, který na zařízení vypíše důvod (fetch při 4xx jen „Bad Request“)
+        r = dev.post(f"/adopt/{token}/register", json_body=reg)
+        assert r.status_code == 200 and ':error "mtc: adopcni token je neplatny' in r.text and "Bearer" not in r.text
+        r = dev.get(f"/adopt/{token}")
+        assert r.status_code == 200 and ':error "mtc: adopcni token je neplatny' in r.text and "/register" not in r.text
 
         # check-in ve stavu pending: nic k provedení
         r = _device_post(app, "/api/checkin", key, {"version": "7.20.1 (stable)", "sstp": "none", "cpu": 3})
@@ -263,12 +266,25 @@ def test_device_cannot_be_stolen_by_other_tenant():
         t1 = c.post(f"/api/admin/tenants/{ta}/adoption-tokens", json_body={}).json()["token"]
         assert _device_post(app, f"/adopt/{t1}/register", body=reg).status_code == 200
         t2 = c.post(f"/api/admin/tenants/{tb}/adoption-tokens", json_body={}).json()["token"]
+        since = "2000-01-01T00:00:00Z"
         r = _device_post(app, f"/adopt/{t2}/register", body=reg)
-        assert r.status_code == 400 and "spravovane" in r.text
-        # RouterOS v6 odmítnut
+        assert r.status_code == 200 and ':error "mtc: zarizeni je uz spravovane' in r.text and "Bearer" not in r.text
+        rej = c.get(f"/api/admin/tenants/{tb}/adoption-rejections?since={since}").json()
+        assert [(x["serial"], x["reason"], x["device_id"]) for x in rej] == [("SER1234", "already managed", None)]
+        assert c.get(f"/api/admin/tenants/{ta}/adoption-rejections?since={since}").json() == []
+        # RouterOS v6 odmítnut s důvodem na zařízení
         t3 = c.post(f"/api/admin/tenants/{ta}/adoption-tokens", json_body={}).json()["token"]
         r = _device_post(app, f"/adopt/{t3}/register", body=dict(reg, serial="OLD1", version="6.49.10"))
-        assert r.status_code == 400
+        assert r.status_code == 200 and "jen RouterOS v7" in r.text and "Bearer" not in r.text
+        # už spravované ve stejném zákazníkovi: dialog Přidat dostane odkaz na zařízení
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE device SET state = 'offline', identity = 'AP02-MICH' WHERE serial = 'SER1234'")
+            did = str(tx.fetchone("SELECT id FROM device WHERE serial = 'SER1234'")["id"])
+        r = _device_post(app, f"/adopt/{t3}/register", body=reg)
+        assert r.status_code == 200 and "spravovane" in r.text
+        rej = c.get(f"/api/admin/tenants/{ta}/adoption-rejections?since={since}").json()
+        assert rej[0]["device_id"] == did and rej[0]["identity"] == "AP02-MICH" and rej[0]["state"] == "offline"
+        assert c.get(f"/api/admin/tenants/{ta}/adoption-rejections?since=vcera").status_code == 400
     finally:
         drop_db(name)
 

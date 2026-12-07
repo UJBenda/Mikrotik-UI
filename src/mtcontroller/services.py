@@ -227,7 +227,8 @@ def register_device(db: Database, box: SecretBox, token: str, payload: dict,
         if existing and (existing["tenant_id"] != tenant_id or existing["state"] not in ("pending", "removed")):
             # odmítnutí se zapíše (commit), token zůstává nepoužitý
             audit(tx, "device.register_rejected", tenant_id=tenant_id, target=f"serial:{serial}",
-                  after={"reason": "already managed", "state": existing["state"]}, ip=ip)
+                  after={"reason": "already managed", "state": existing["state"],
+                         "device_id": str(existing["id"]) if existing["tenant_id"] == tenant_id else None}, ip=ip)
             rejected = True
         else:
             rejected = False

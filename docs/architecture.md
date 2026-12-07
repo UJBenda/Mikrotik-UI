@@ -1110,6 +1110,14 @@ platí dál, plány zůstávají jako žurnál (Aktivita → Změny). Odpověď 
 - Řízené zařízení má spravovatelné moduly vždy `manage` (přepínače observe/manage jen u sledovaných);
   LACP a „Připravit VLAN lokality“ jen u sledovaných (porty řízeného určuje záměr).
 
+### Odmítnutá adopce z jednořádkového příkazu (prosinec 2026)
+
+`/adopt/{token}` a `/adopt/{token}/register` při odmítnutí (neplatný nebo použitý token, zařízení už ve správě,
+RouterOS v6, neplatná identita) vracejí **200** se skriptem `:error "mtc: …"`. RouterOS `/tool fetch` při 4xx skončí
+jen „Status 400, Bad Request“ a soubor neuloží, takže technik důvod neviděl. Odmítnutí „už ve správě“ se zapisuje
+do auditu (`device.register_rejected`, s `device_id`, je-li zařízení ve stejném zákazníkovi) a dialog Přidat zařízení
+ho ukáže přes `GET …/adoption-rejections?since=` místo nekonečného „Čekám na zařízení“.
+
 ## Adopce na jeden krok (etapa 2b)
 
 Dialog adopce má jméno, roli (**Switch** / **AP + switch** / **Jen sledovat** – výchozí podle modelu:

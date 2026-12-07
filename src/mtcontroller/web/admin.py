@@ -818,6 +818,34 @@ async def adoption_tokens(request: Request, p: Principal, tid: str) -> Response:
     return json_response({"token": out.token, "expires_at": out.expires_at, "command": out.command}, 201)
 
 
+@endpoint(OPERATE)
+async def adoption_rejections(request: Request, p: Principal, tid: str) -> Response:
+    """Odmítnutá ohlášení od ?since= (dialog Přidat zařízení ukáže, proč se zařízení neobjevilo)."""
+    import datetime as dt
+
+    st = get_state(request)
+    try:
+        since = dt.datetime.fromisoformat(request.query_params.get("since", "").replace("Z", "+00:00"))
+    except ValueError as e:
+        raise ServiceError("since: čas ISO 8601") from e
+    if since.tzinfo is None:
+        raise ServiceError("since: čas s časovou zónou")
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            rows = tx.fetchall(
+                """SELECT a.at, a.target, a.after, d.identity, d.model
+                   FROM audit_log a LEFT JOIN device d ON d.id = (a.after->>'device_id')::uuid
+                   WHERE a.action = 'device.register_rejected' AND a.at > %(s)s ORDER BY a.at DESC LIMIT 10""",
+                {"s": since})
+        return [{"at": r["at"], "serial": (r["target"] or "").removeprefix("serial:"),
+                 "reason": (r["after"] or {}).get("reason"), "state": (r["after"] or {}).get("state"),
+                 "device_id": (r["after"] or {}).get("device_id"), "identity": r["identity"], "model": r["model"]}
+                for r in rows]
+
+    return json_response(await run_in_threadpool(q))
+
+
 # --- zařízení ----------------------------------------------------------------------
 
 _DEVICE_COLS = """d.id, d.serial, d.identity, d.note, d.model, d.managed_at IS NOT NULL AS managed, d.adopt_flow,
@@ -1068,6 +1096,7 @@ def routes() -> list[Route]:
         Route(t + "/groups/{group_id}", group_item, methods=["PUT", "DELETE"]),
         Route(t + "/groups/{group_id}/members", group_members, methods=["PUT"]),
         Route(t + "/adoption-tokens", adoption_tokens, methods=["POST"]),
+        Route(t + "/adoption-rejections", adoption_rejections, methods=["GET"]),
         Route(t + "/devices", devices, methods=["GET"]),
         Route(t + "/devices/{device_id}/adopt", adopt_decide, methods=["POST"]),
         Route(t + "/devices/{device_id}/approve", approve, methods=["POST"]),

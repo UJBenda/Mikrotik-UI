@@ -21,6 +21,9 @@ from .app import client_ip, get_state, script_response
 
 log = logging.getLogger("mtc.checkin")
 MAX_BODY = 16384
+# odmítnutá adopce z jednořádkového příkazu: odpověď 200 se skriptem, který na zařízení vypíše důvod
+# (/tool fetch při 4xx skončí jen „Status 400, Bad Request“ a soubor se skriptem neuloží)
+_ADOPT_ERR = 200
 
 
 def _opts(state) -> routeros.FetchOpts:
@@ -47,7 +50,8 @@ async def adopt_stage1(request: Request) -> Response:
     st = get_state(request)
     token = request.path_params["token"]
     if len(token) > 100 or not await run_in_threadpool(services.adoption_token_valid, st.db, token):
-        return script_response(routeros.error_script("adopcni token je neplatny nebo prosly"), 404)
+        # 200 se skriptem: RouterOS fetch při 4xx skončí jen „Status 404“ a technik nevidí proč
+        return script_response(routeros.error_script("adopcni token je neplatny, pouzity nebo prosly - vygeneruj novy prikaz"), _ADOPT_ERR)
     url = f"{_base(st)}/adopt/{token}/register"
     return script_response(routeros.adopt_stage1(url, _opts(st)))
 
@@ -62,10 +66,10 @@ async def adopt_register(request: Request) -> Response:
         await _auto_adopt(st, reg, ip)
     except NotFound as e:
         log.warning("adopce odmítnuta z %s: %s", ip, e)
-        return script_response(routeros.error_script("adopcni token je neplatny nebo prosly"), 404)
+        return script_response(routeros.error_script("adopcni token je neplatny, pouzity nebo prosly - vygeneruj novy prikaz"), _ADOPT_ERR)
     except ServiceError as e:
         log.warning("adopce odmítnuta z %s: %s", ip, e)
-        return script_response(routeros.error_script(_ascii(str(e))), 400)
+        return script_response(routeros.error_script(_ascii(str(e))), _ADOPT_ERR)
     script = routeros.adopt_stage2(f"{_base(st)}/api/checkin", reg.checkin_key, _opts(st))
     return script_response(script)
 
