@@ -428,6 +428,16 @@ zrušení → `remove` (návrat ho vrátí se všemi hodnotami), nová DHCP opti
 Kontroly: IP v podsíti, ne brána/síť/broadcast, nepoužitá jiným leasem ani v ARP.
 Otisk plánu počítá jen statické leases a options (dynamické se mění pořád).
 
+### RouterBOOT: ověření po restartu (prosinec 2026)
+
+Krok s RouterBOOT dřív skončil „hotovo“, jakmile zařízení potvrdilo příkaz a po restartu se ohlásilo – i když
+`/system routerboard upgrade` nic neudělal (typicky device-mode `routerboard=no`, výchozí od 7.17). Teď:
+příkaz `firmware` při chybě zapíše do /log důvod s hodnotou device-mode a skončí `failed`; po restartu controller
+vynutí plnou inventuru (`inventory_full_at = NULL`) a porovná `current-firmware` s `upgrade-firmware`. Nesedí-li,
+nebo příkaz selhal, krok dostane stav **fw_failed** („RouterBOOT neprošel“) s důvodem a úloha pokračuje dalším
+zařízením (RouterOS je v pořádku). Bez inventury do 15 min (`FW_VERIFY`) je krok hotový s poznámkou „neověřeno“.
+Kandidát s `device_mode.routerboard = false` má v tabulce štítek „device-mode“ s návodem na povolení.
+
 ## Klienti → Adresy (IPAM, maketa 40)
 
 Modul `addrplan.py` (jméno `ipam.py` patří přidělování tunelových adres), API `GET …/sites/{s}/ipam[?cidr=]`,

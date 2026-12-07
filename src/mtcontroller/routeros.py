@@ -497,7 +497,12 @@ FIRMWARE_BODY = """:local cur [/system routerboard get current-firmware]
 :local up [/system routerboard get upgrade-firmware]
 :if ($cur = $up) do={ :log info ("mtc: RouterBOOT " . $cur . " je aktualni") } else={
   :log warning ("mtc: RouterBOOT " . $cur . " -> " . $up . ", nasleduje restart")
-  /system routerboard upgrade
+  :do { /system routerboard upgrade } on-error={
+    :local dm "?"
+    :do { :set dm [/system device-mode get routerboard] } on-error={}
+    :log error ("mtc: /system routerboard upgrade selhal, device-mode routerboard=" . $dm)
+    :error "mtc: RouterBOOT upgrade selhal"
+  }
 }
 """
 

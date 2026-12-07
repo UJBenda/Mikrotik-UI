@@ -36,6 +36,13 @@ def _finish_cmd(db, did, status="done", version="7.20.5 (stable)"):
                        {"v": version, "d": did})
 
 
+def _fw_inv(db, tid, did, cur, up):
+    """Plná inventura po restartu (časově za potvrzením příkazu firmware + FW_SETTLE)."""
+    inventory.store(db, tid, did, {"routerboard": {"current-firmware": cur, "upgrade-firmware": up}}, [])
+    with operator_scope(db) as tx:
+        tx.execute("UPDATE device SET inventory_full_at = now() + interval '3 minutes' WHERE id = %(d)s", {"d": did})
+
+
 def _job(db, jid):
     with operator_scope(db) as tx:
         return tx.fetchone("SELECT status::text AS status, steps, message FROM upgrade_job WHERE id = %(j)s", {"j": jid})
@@ -259,6 +266,10 @@ def test_firmware_follows_routeros_upgrade():
         assert upgrades.advance(db, now=now) == 0          # potvrzeno, ale restart ještě neproběhl
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET last_checkin_at = now() + interval '2 minutes' WHERE id = %(d)s", {"d": ap})
+        assert upgrades.advance(db, now=now) == 0          # po restartu se čeká na inventuru s RouterBOOT
+        with operator_scope(db) as tx:
+            assert tx.fetchone("SELECT inventory_full_at FROM device WHERE id = %(d)s", {"d": ap})["inventory_full_at"] is None
+        _fw_inv(db, tid, ap, "7.20.5", "7.20.5")
         assert upgrades.advance(db, now=now) == 1
         assert [s["status"] for s in _job(db, jid)["steps"]] == ["done", "running"]
         # skript příkazu firmware restartuje jen při rozdílu verzí
@@ -279,6 +290,10 @@ def test_firmware_only_candidates_and_step():
         with tenant_scope(db, tid) as tx:
             c = upgrades.candidates(tx, sid)
         assert [(x["identity"], x["kind"], x["fw_from"], x["fw_to"]) for x in c] == [("sw", "firmware", "7.15", "7.19")]
+        assert c[0]["fw_blocked"] is False
+        inventory.store(db, tid, sw, {"device_mode": {"mode": "advanced", "routerboard": "false"}}, [], full=False)
+        with tenant_scope(db, tid) as tx:
+            assert upgrades.candidates(tx, sid)[0]["fw_blocked"] is True
         now = dt.datetime.now(dt.timezone.utc)
         res = upgrades.start(db, tid, sid)
         assert res["steps"][0]["kind"] == "firmware" and res["steps"][0]["fw"] == "7.15 → 7.19"
@@ -289,9 +304,35 @@ def test_firmware_only_candidates_and_step():
         with operator_scope(db) as tx:
             tx.execute("UPDATE device_command SET status = 'done', finished_at = now() WHERE id = %(i)s", {"i": fw["id"]})
             tx.execute("UPDATE device SET last_checkin_at = now() + interval '2 minutes' WHERE id = %(d)s", {"d": sw})
+        # po restartu inventura ukáže pořád starý RouterBOOT → krok „RouterBOOT neprošel“, úloha doběhne
+        assert upgrades.advance(db, now=now) == 0
+        _fw_inv(db, tid, sw, "7.15", "7.19")
         assert upgrades.advance(db, now=now) == 1
+        st = _job(db, res["job_id"])["steps"][0]
+        assert st["status"] == "fw_failed" and "pořád 7.15 → 7.19" in st["message"]
         upgrades.advance(db, now=now)
         assert _job(db, res["job_id"])["status"] == "done"
+        # příkaz firmware selhal (zařízení ho odmítlo) → taky „RouterBOOT neprošel“, ne zastavení celé úlohy
+        res = upgrades.start(db, tid, sid)
+        upgrades.advance(db, now=now)
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE device_command SET status = 'failed', finished_at = now() WHERE device_id = %(d)s AND status = 'queued'", {"d": sw})
+        upgrades.advance(db, now=now)
+        st = _job(db, res["job_id"])["steps"][0]
+        assert st["status"] == "fw_failed" and "device-mode" in st["message"]
+        upgrades.advance(db, now=now)
+        assert _job(db, res["job_id"])["status"] == "done"
+        # bez inventury do 15 min po restartu: hotovo s poznámkou „neověřeno“
+        res = upgrades.start(db, tid, sid)
+        upgrades.advance(db, now=now)
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE device_command SET status = 'done', finished_at = now() WHERE device_id = %(d)s AND status = 'queued'", {"d": sw})
+            tx.execute("UPDATE device SET last_checkin_at = now() + interval '2 minutes', inventory_full_at = now() - interval '1 hour' WHERE id = %(d)s", {"d": sw})
+        assert upgrades.advance(db, now=now + dt.timedelta(minutes=5)) == 0
+        assert upgrades.advance(db, now=now + dt.timedelta(minutes=20)) == 1
+        st = _job(db, res["job_id"])["steps"][0]
+        assert st["status"] == "done" and "neověřen" in st["message"]
+        upgrades.advance(db, now=now + dt.timedelta(minutes=20))
         c2 = _login(app)
         v = c2.get(f"/api/admin/tenants/{tid}/sites/{sid}/upgrade").json()
         assert v["candidates"][0]["kind"] == "firmware" and v["candidates"][0]["fw"] == "7.15 → 7.19"

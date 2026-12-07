@@ -7430,7 +7430,8 @@ async function loadReleaseNotes(id) {
 
 // --- postupná aktualizace lokality -----------------------------------------------------------
 
-const UPG_STEP = { pending: __("čeká"), backup: __("záloha konfigurace"), running: __("probíhá"), soak: __("sleduje se"), done: __("hotovo"), skipped: __("přeskočeno"), failed: __("chyba") };
+const UPG_STEP = { pending: __("čeká"), backup: __("záloha konfigurace"), running: __("probíhá"), soak: __("sleduje se"), done: __("hotovo"), skipped: __("přeskočeno"), failed: __("chyba"),
+  fw_failed: __("RouterBOOT neprošel") };
 const UPG_JOB = { running: __("běží"), done: __("dokončeno"), stopped: __("zastaveno"), cancelled: __("zrušeno") };
 
 let upgList = [];      // [{c, on}] v aktuálním pořadí
@@ -7463,7 +7464,7 @@ async function loadUpgrade() {
     for (const st of j.steps) {
       steps.appendChild(el("li", `${st.label}: ${st.kind === "firmware" ? "RouterBOOT " + (st.fw || "") : `${st.from || "?"} → ${st.version}`} – ${UPG_STEP[st.status] || st.status}` +
                                  (st.message ? ` (${st.message})` : "") + (st.backup_done && st.backup_done !== "off" ? " · " + __("záloha OK") : st.backup_done === "off" ? " · " + __("bez zálohy (zálohy zařízení vypnuté)") : ""),
-                                 st.status === "failed" ? "sev-error" : ""));
+                                 st.status === "failed" ? "sev-error" : st.status === "fw_failed" ? "sev-warning" : ""));
     }
     li.appendChild(steps);
     ul.appendChild(li);
@@ -7550,6 +7551,11 @@ function renderUpgStats(u) {
 function upgVer(c) {
   const td = el("td", c.kind === "firmware" ? __`jen RouterBOOT ${c.fw}` : `${c.from} → ${c.version}`);
   if (c.channel) td.appendChild(el("span", c.channel, c.channel === "long-term" ? "pill warn upg-ch" : "muted upg-ch"));
+  if (c.fw_blocked) {
+    const p = el("span", "device-mode", "pill warn upg-ch");
+    p.title = __("RouterBOOT nejspíš zablokuje device-mode (routerboard=no, výchozí od RouterOS 7.17). Povolení: v terminálu /system device-mode update routerboard=yes a do 5 minut krátce stisknout tlačítko reset/mode nebo vypnout napájení.");
+    td.appendChild(p);
+  }
   return td;
 }
 function renderUpgCands() {

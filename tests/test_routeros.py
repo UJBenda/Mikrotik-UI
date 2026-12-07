@@ -200,6 +200,8 @@ def test_upgrade_scripts():
                                     tail=routeros.FIRMWARE_TAIL)):
         assert _balanced(s), s
         s.encode("ascii")
+    # selhání RouterBOOT (často device-mode routerboard=no): důvod do /log a :error → příkaz skončí „failed“
+    assert "device-mode get routerboard" in routeros.FIRMWARE_BODY and ':error "mtc: RouterBOOT upgrade selhal"' in routeros.FIRMWARE_BODY
     for bad in ("7.20.5; /system reset-configuration", "latest", "", '7.1"'):
         with pytest.raises(ValueError):
             routeros.upgrade_body(bad)

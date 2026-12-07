@@ -60,9 +60,13 @@ def candidates(tx, site_id: Any) -> list[dict]:
     have = {str(r["id"]) for r in out}
     for r in tx.fetchall(
             """SELECT d.id, d.identity, d.serial, d.role::text AS role, d.ros_version,
-                      i.data->>'current-firmware' AS fw_from, i.data->>'upgrade-firmware' AS fw_to
+                      i.data->>'current-firmware' AS fw_from, i.data->>'upgrade-firmware' AS fw_to,
+                      (SELECT m.data->>'routerboard' FROM device_inventory m
+                        WHERE m.device_id = d.id AND m.section = 'device_mode') AS fw_dm
                FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'routerboard'
                WHERE d.site_id = %(s)s AND d.state = 'adopted'""", {"s": str(site_id)}):
+        # device-mode routerboard=no (výchozí od 7.17) může /system routerboard upgrade zablokovat
+        r["fw_blocked"] = str(r.pop("fw_dm") or "").lower() in ("false", "no")
         if r["fw_from"] and r["fw_to"] and r["fw_from"] != r["fw_to"] and str(r["id"]) not in have:
             r.update(kind="firmware", latest=(r["ros_version"] or "").split(" ")[0], channel=ros_versions.channel(r["ros_version"] or ""))
             out.append(r)
@@ -126,7 +130,8 @@ def start(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: s
             raise ServiceError("v lokalitě není žádné online zařízení s dostupnou aktualizací")
         steps = [{"device_id": str(d["id"]), "label": d["identity"] or d["serial"], "role": d["role"],
                   "from": (d["ros_version"] or "").split(" ")[0], "version": d["latest"], "kind": d.get("kind", "upgrade"),
-                  **({"fw": f"{d['fw_from']} → {d['fw_to']}"} if d.get("kind") == "firmware" else {}),
+                  **({"fw": f"{d['fw_from']} → {d['fw_to']}", "fw_blocked": d.get("fw_blocked", False)}
+                     if d.get("kind") == "firmware" else {}),
                   **({"backup": True} if backup and d.get("kind", "upgrade") == "upgrade" else {}),
                   "status": "pending", "command_id": None, "started_at": None, "message": None} for d in devs]
         if canary and len(steps) > 1:
@@ -155,11 +160,18 @@ def cancel(db: Database, tenant_id: Any, job_id: int, user_id: Any = None, ip: s
 
 FW_MESSAGE = "RouterOS hotovo, aktualizuje se RouterBOOT (druhý restart)"
 FW_SETTLE = dt.timedelta(seconds=75)
+FW_VERIFY = dt.timedelta(minutes=15)      # tak dlouho po restartu se čeká na inventuru s novým RouterBOOT
+FW_MSG = {
+    "failed": "RouterBOOT se neaktualizoval – zařízení příkaz odmítlo (v /log hledej „mtc“; často device-mode routerboard=no)",
+    "unverified": "RouterBOOT po restartu neověřen (inventura se do 15 min nenačetla)",
+}
 
 
-def _firmware_state(tx, step: dict, dev: dict | None, started: dt.datetime) -> str:
-    """Stav aktualizace RouterBOOT u kroku: "wait" (příkaz čeká / zařízení se po něm ještě neohlásilo) nebo "ok".
-    Příkaz `firmware` potvrzuje před restartem, proto se čeká na check-in aspoň FW_SETTLE po potvrzení."""
+def _firmware_state(tx, step: dict, dev: dict | None, started: dt.datetime, now: dt.datetime | None = None) -> str:
+    """Stav aktualizace RouterBOOT u kroku: "wait", "ok", "failed" (příkaz selhal), "mismatch" (po restartu má
+    zařízení pořád starý RouterBOOT) nebo "unverified". Příkaz `firmware` potvrzuje před restartem, proto se čeká
+    na check-in aspoň FW_SETTLE po potvrzení a pak na plnou inventuru (RouterBOOT je v pomalých sekcích)."""
+    now = now or _now()
     if step.get("kind") == "firmware":
         fw = tx.fetchone("SELECT status::text AS status, finished_at FROM device_command WHERE id = %(c)s",
                          {"c": step["command_id"]})
@@ -167,12 +179,40 @@ def _firmware_state(tx, step: dict, dev: dict | None, started: dt.datetime) -> s
         fw = tx.fetchone("""SELECT status::text AS status, finished_at FROM device_command
                             WHERE device_id = %(d)s AND kind = 'firmware' AND created_at >= %(t)s
                             ORDER BY id DESC LIMIT 1""", {"d": step["device_id"], "t": started})
-    if not fw or fw["status"] == "failed":
-        return "ok"  # bez RouterBOARD (CHR) nebo příkaz selhal – RouterOS je aktuální, pokračuje se
+    if not fw:
+        return "ok"  # bez RouterBOARD (CHR) nebo RouterBOOT už aktuální – příkaz se nezakládal
+    if fw["status"] == "failed":
+        return "failed"
     if fw["status"] != "done" or not fw["finished_at"]:
         return "wait"
     seen = dev["last_checkin_at"] if dev else None
-    return "ok" if seen and seen >= fw["finished_at"] + FW_SETTLE else "wait"
+    after = fw["finished_at"] + FW_SETTLE
+    if not seen or seen < after:
+        return "wait"
+    # ověření: inventura načtená až po restartu musí ukázat current-firmware = upgrade-firmware
+    tx.execute("""UPDATE device SET inventory_full_at = NULL
+                  WHERE id = %(d)s AND inventory_full_at IS NOT NULL AND inventory_full_at < %(a)s""",
+               {"d": step["device_id"], "a": after})
+    r = tx.fetchone("""SELECT d.inventory_full_at, i.data->>'current-firmware' AS cur, i.data->>'upgrade-firmware' AS up
+                       FROM device d LEFT JOIN device_inventory i ON i.device_id = d.id AND i.section = 'routerboard'
+                       WHERE d.id = %(d)s""", {"d": step["device_id"]})
+    if r and r["inventory_full_at"] and r["inventory_full_at"] >= after:
+        if r["cur"] and r["up"] and r["cur"] != r["up"]:
+            step["fw_now"] = f"{r['cur']} → {r['up']}"
+            return "mismatch"
+        return "ok"
+    return "unverified" if now - after > FW_VERIFY else "wait"
+
+
+def _fw_done(step: dict) -> dict:
+    """Konec kroku podle výsledku RouterBOOT: neprošel → „fw_failed“ s důvodem (úloha pokračuje), jinak hotovo."""
+    res = step.get("fw_result")
+    if res == "mismatch":
+        return {"status": "fw_failed", "message": f"po restartu je RouterBOOT pořád {step.get('fw_now', '')} – zařízení "
+                                                   "ho nepřijalo (v /log hledej „mtc“; často device-mode routerboard=no)"}
+    if res == "failed":
+        return {"status": "fw_failed", "message": FW_MSG["failed"]}
+    return {"status": "done", "message": FW_MSG["unverified"] if res == "unverified" else None}
 
 
 def _finish(tx, job: dict, steps: list[dict], status: str, message: str | None) -> None:
@@ -248,7 +288,7 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
                 return True
             if now < (_ts(cur.get("soak_until")) or now):
                 return False
-            cur.update(status="done", message=None)
+            cur.update(**_fw_done(cur))
         elif cur:
             cmd = tx.fetchone("SELECT status::text AS status, finished_at FROM device_command WHERE id = %(c)s",
                               {"c": cur["command_id"]})
@@ -256,11 +296,18 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
                               {"d": cur["device_id"]})
             started = _ts(cur["started_at"]) or now
             on_target = dev and ros_versions.parse(dev["ros_version"] or "") == ros_versions.parse(cur["version"])
+            if cmd and cmd["status"] == "failed" and cur.get("kind") == "firmware":
+                # samotný RouterBOOT: zařízení dál běží na stejném RouterOS, úloha pokračuje dalším zařízením
+                cur.update(status="fw_failed", message=FW_MSG["failed"])
+                tx.execute("UPDATE upgrade_job SET steps = %(st)s WHERE id = %(j)s", {"st": steps, "j": job["id"]})
+                return True
             if cmd and cmd["status"] == "failed":
                 cur.update(status="failed", message="zařízení aktualizaci odmítlo (viz /log na zařízení)")
                 _finish(tx, job, steps, "stopped", f"{cur['label']}: {cur['message']}")
                 return True
-            fw = _firmware_state(tx, cur, dev, started) if cmd and cmd["status"] == "done" and on_target else None
+            fw = _firmware_state(tx, cur, dev, started, now) if cmd and cmd["status"] == "done" and on_target else None
+            if fw in ("failed", "mismatch", "unverified") and not cur.get("fw_result"):
+                cur["fw_result"] = fw
             if fw == "wait" and now - started <= STEP_TIMEOUT:
                 if cur.get("message") != FW_MESSAGE:
                     cur["message"] = FW_MESSAGE
@@ -273,7 +320,7 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
                                message=f"sleduje se {cur['canary']} min, pak se pokračuje")
                     tx.execute("UPDATE upgrade_job SET steps = %(st)s WHERE id = %(j)s", {"st": steps, "j": job["id"]})
                     return True
-                cur.update(status="done", message=None)
+                cur.update(**_fw_done(cur))
             elif now - started > STEP_TIMEOUT:
                 cur.update(status="failed", message=f"do {int(STEP_TIMEOUT.total_seconds() // 60)} min se "
                                                     "nevrátilo s novou verzí")

@@ -1773,7 +1773,8 @@ async def site_upgrade(request: Request, p: Principal, tid: str) -> Response:
             return {"candidates": [{"device_id": str(c["id"]), "label": c["identity"] or c["serial"],
                                     "role": c["role"], "from": (c["ros_version"] or "").split(" ")[0],
                                     "version": c["latest"], "depth": c.get("depth"), "kind": c["kind"], "channel": c.get("channel") or "",
-                                    "fw": f"{c['fw_from']} → {c['fw_to']}" if c["kind"] == "firmware" else None}
+                                    "fw": f"{c['fw_from']} → {c['fw_to']}" if c["kind"] == "firmware" else None,
+                                    "fw_blocked": bool(c.get("fw_blocked"))}
                                    for c in cands],
                     "jobs": upgrades.jobs(tx, sid), "auto": _auto_view(autoupdate.get(tx, sid))}
 
