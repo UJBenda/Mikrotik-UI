@@ -1653,6 +1653,24 @@ Přehled (`dash.site_dash`, `GET …/sites/{id}/dash?hours=`) jen čte, co sbír
 - pod dohledem: bezdrátové spoje a hlídané úseky (`wlink`) a porty s chybami (`porthealth.site_health`);
 - Wi-Fi: úspěšnost ověření z `wifi_event` (connected vs. auth_fail) a průměrný signál klientů podle AP.
 
+### Přehled podle makety 39 (prosinec 2026)
+
+- **Zdraví lokality** nahoře v pěti dílcích (`dashHealth`): Internet (aktivní linka, dostupnost, nejnižší odezva
+  cílů; červená bez aktivní linky nebo pod 95 %, oranžová pod 99 %), Brána (offline = červená, CPU ≥ 90 % =
+  oranžová), Switche a Wi-Fi z `roles` (počet a offline zařízení podle role; offline switch červená, offline AP
+  oranžová), Klienti (drátoví / Wi-Fi, slabý signál pod −75 dBm, ověření pod 90 % = oranžová). Klik vede do sekce.
+- **K řešení** nahradilo řadu dlaždic s počty (`ovItems` nad `OV_TILES`): ukazují se jen skupiny s nenulovým
+  počtem, seřazené podle závažnosti, klik otevře stávající proklik s akcemi (`renderDrill`). Bez položek „✓ Vše
+  v pořádku“.
+- **Zařízení**: řízená / jen sledovaná / offline / cizí (`counts.managed`, `watched`, `foreign` z `ext_device`);
+  klik nastaví filtr seznamu zařízení.
+- **Internet**: graf jako dřív, pod ním linky brány (klik vybere linku pro graf) a dostupnost s odezvou cílů.
+  Volba období (1 h – 30 dní) zůstala – jednotná časová osa je svislá a ke grafu přehledu se nehodí.
+- **Wi-Fi zážitek**: `signal_hist` = počet Wi-Fi klientů v pásmech ≥ −50, −50…−60, −60…−67, −67…−75, < −75 dBm
+  místo průměru podle AP (průměr schová pár slabých klientů); vedle úspěšnost ověření.
+- **Služby** z NetFlow (`services`): top 4 podle `flow.service_name` (port a protokol, ne rozpoznané aplikace),
+  zbytek včetně řádku „ostatní“ z toků jako jméno `""`; karta se bez toků nezobrazí.
+
 `wanprobe.py` (tabulka `wan_probe`, migrace 0036, krok workeru `wanprobe`): brána lokality každých 5 minut pingne
 1.1.1.1 a 8.8.8.8 (5 paketů přes REST `/ping`). Internet se bere jako dostupný, když odpoví aspoň jeden cíl;
 dostupnost = podíl takových měření. Lokalita bez spravované brány se neměří. Retence 30 dní. Rychlost linky

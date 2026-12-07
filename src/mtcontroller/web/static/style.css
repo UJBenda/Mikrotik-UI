@@ -2533,3 +2533,55 @@ tr.fw-mark td { background: var(--accent-weak); }
 #fw-findings .fl-finding { width: 100%; }
 .pt-colbtn { margin-left: auto; padding: 0; }
 .pt-ports .so-h b, .pt-ports .so-h span { flex: none; white-space: nowrap; }
+
+/* --- Přehled lokality (maketa 39): zdraví v pěti dílcích, K řešení, zařízení, internet s linkami, Wi-Fi zážitek --- */
+.dash { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; }
+.dash > .dz-card, .dz-left > .dz-card, .dz-main > .dz-card { flex: none; }
+.dz-hh { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12.5px; }
+.dz-hh b { font-size: 16px; }
+.dz-state { font-weight: 600; } .dz-state.ok { color: var(--ok); } .dz-state.warn { color: var(--warn); } .dz-state.bad { color: var(--bad); }
+.dz-upd { margin-left: auto; font-size: 12px; }
+.dz-health { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.dz-hl { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: 9px 12px; border: 0; border-radius: 9px; background: var(--ok-weak); font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.dz-hl.warn { background: var(--warn-weak); } .dz-hl.bad { background: var(--bad-weak); } .dz-hl.none { background: var(--hover); }
+.dz-hl:hover { outline: 1px solid var(--line); }
+.dz-hl-t { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+.dz-hl b { font-size: 14px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dz-hl small { font-size: 11.5px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dz-dot.none { background: var(--muted); } .dz-dot.info { background: var(--accent); } .dz-dot.wifi { background: #7a4fd0; }
+.dz-grid { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 10px; align-items: start; }
+.dz-left, .dz-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dash .dz-main { padding: 0; grid-row: auto; overflow: visible; }
+.dz-head .dz-more { margin-left: auto; width: auto; font-size: 12px; }
+.dz-head > .muted { font-size: 12px; }
+.dz-todos { display: flex; flex-direction: column; }
+.dz-todos .dz-todo { align-items: center; padding: 8px 0; }
+.dz-todos .dz-todo:first-child { border-top: 0; }
+.dz-todo-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.dz-todo-t b { font-size: 12.5px; } .dz-todo-t small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dz-todo.open .dz-todo-t b, .dz-todo:hover .dz-todo-t b { color: var(--accent); }
+.dz-todo-go { flex: none; font-size: 11px; }
+.dz-todos .dz-todo .dz-dot { margin-top: 0; }
+.dz-allok { color: var(--ok); font-weight: 600; }
+.dz-big { display: block; font-size: 24px; line-height: 1.2; margin-bottom: 4px; }
+.dz-crow { display: flex; align-items: center; gap: 8px; width: 100%; padding: 3px 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--text); text-align: left; cursor: pointer; }
+.dz-crow span { flex: 1; } .dz-crow:hover span { color: var(--accent); } .dz-crow .mg-dot { margin-right: 0; }
+.dz-links { display: flex; flex-direction: column; margin-top: 6px; }
+.dz-link { display: grid; grid-template-columns: minmax(120px, 1.2fr) 80px minmax(110px, 1fr) minmax(110px, 1fr); gap: 8px; align-items: center; padding: 6px 4px; border: 0; border-top: 1px solid var(--line); background: none; font: inherit; font-size: 12.5px; color: var(--text); text-align: left; cursor: pointer; }
+.dz-link.sel { background: var(--accent-weak); } .dz-link:hover b { color: var(--accent); }
+.dz-link-m { text-align: right; }
+.dz-probe { padding: 6px 4px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.dz-row2 { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: 10px; }
+.dz-wrow { display: flex; gap: 14px; align-items: flex-end; }
+.dz-hist { flex: 1; display: flex; gap: 6px; align-items: flex-end; min-height: 84px; }
+.dz-hcol { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+.dz-hcol i { display: block; width: 100%; border-radius: 3px; background: var(--ok); } .dz-hcol i.warn { background: var(--warn); } .dz-hcol i.bad { background: var(--bad); }
+.dz-hcol small, .dz-hcol span { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.dz-wside { width: 140px; flex: none; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.dz-warn-t { color: var(--warn); }
+.dash .dz-row .dz-card { flex: 1 1 220px; }
+@media (max-width: 900px) {
+  .dz-grid, .dz-row2 { grid-template-columns: minmax(0, 1fr); }
+  .dz-link { grid-template-columns: 1fr auto; } .dz-link-m { text-align: left; }
+  .dz-health { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -565,20 +565,44 @@ function siteAlerts() {
   return alertsCache.filter((a) => !a.device_id || ids.has(a.device_id));
 }
 
+// „K řešení“ v Přehledu (maketa 39): místo dlaždic s nulami jen to, co opravdu čeká; klik otevře proklik s akcemi
+const OV_SEV = { offline: 0, critical: 0, ros: 0, pending: 1, warning: 1, security: 1, provisioning: 2, updates: 2 };
+function ovItems() {
+  const out = [];
+  for (const [key, label, pick, cls] of OV_TILES) {
+    if (key === "online") continue;
+    const list = pick ? pick() : siteDevices().filter((d) => Number(d.security_issues) > 0);
+    const n = pick ? list.length : list.reduce((s, d) => s + (Number(d.security_issues) || 0), 0);
+    if (!n) continue;
+    let sub = "";
+    if (key === "critical" || key === "warning") sub = list.slice(0, 2).map((a) => a.message).join(" · ");
+    else if (key === "updates") sub = [...new Set(list.map((d) => d.latest_version).filter(Boolean))].join(", ") + " · " + list.slice(0, 3).map(devName).join(", ");
+    else if (key === "ros") sub = ((list[0].warnings || []).find((w) => w.severity === "critical") || {}).text || "";
+    else if (key === "pending") sub = list.slice(0, 3).map((d) => `${d.model || ""} ${d.serial || ""}`.trim()).join(", ");
+    else sub = list.slice(0, 3).map(devName).join(", ") + (list.length > 3 ? " …" : "");
+    out.push({ key, label, n, sub, cls: cls || "info" });
+  }
+  return out.sort((x, y) => (OV_SEV[x.key] ?? 3) - (OV_SEV[y.key] ?? 3));
+}
 function renderOverview() {
   // prázdná lokalita: místo nul první kroky
   $("onboard").hidden = !(siteId() && devicesLoaded && !siteDevices().length);
   const box = $("overview"); box.textContent = "";
-  for (const [key, label, pick, cls] of OV_TILES) {
-    const n = pick ? pick().length : siteDevices().reduce((s, d) => s + (Number(d.security_issues) || 0), 0);
-    if (key === "provisioning" && !n) continue;
-    const t = el("button", null, "tile" + (n && cls ? " " + cls : "") + (ovDrill === key ? " open" : ""));
-    t.type = "button"; t.title = n ? __("Klikni pro seznam") : "";
-    t.setAttribute("aria-expanded", ovDrill === key ? "true" : "false");
-    t.append(el("b", String(n)), el("span", label));
-    t.addEventListener("click", () => { ovDrill = ovDrill === key ? null : key; renderOverview(); });
+  const items = ovItems();
+  for (const it of items) {
+    const t = el("button", null, "dz-todo" + (ovDrill === it.key ? " open" : ""));
+    t.type = "button"; t.setAttribute("aria-expanded", ovDrill === it.key ? "true" : "false");
+    const txt = el("span", null, "dz-todo-t");
+    txt.append(el("b", `${it.label} · ${it.n}`), el("small", it.sub, "muted"));
+    t.append(el("i", "", "dz-dot " + (it.cls === "bad" ? "bad" : it.cls === "warn" ? "warn" : "info")), txt, el("span", ovDrill === it.key ? "▴" : "▾", "dz-todo-go muted"));
+    t.addEventListener("click", () => { ovDrill = ovDrill === it.key ? null : it.key; renderOverview(); });
     box.appendChild(t);
   }
+  if (!items.length) box.appendChild(el("p", "✓ " + __("Vše v pořádku"), "dz-allok"));
+  $("dash-todo-n").textContent = items.length ? String(items.length) : "";
+  const st = $("dash-state");
+  st.textContent = items.length ? "● " + __`k řešení: ${items.length}` : "● " + __("vše v pořádku");
+  st.className = "dz-state " + (items.some((i) => i.cls === "bad") ? "bad" : items.length ? "warn" : "ok");
   renderDrill();
 }
 
@@ -3511,77 +3535,127 @@ async function loadDash() {
     if (dash.data === d) { dash.traffic = t.points || []; renderDash(); }
   } catch (_e) { /* graf zůstane bez provozu */ }
 }
-const DASH_ROLE_ICON = { gateway: "devices", switch: "ports", ap: "links", clients: "clients" };
-function dashSide(d) {
-  const side = $("dash-side"); side.textContent = "";
-  const g = d.gateway, c = d.counts || {};
-  const kv = (k, v, cls, sub) => { const r = el("div", null, "pm-kv dz-kv"); const val = el("span", v, cls || ""); if (sub) val.appendChild(el("small", sub, "muted")); r.append(el("span", k), val); side.appendChild(r); return val; };
-  if (!g) {
-    side.appendChild(el("p", __("V lokalitě není spravovaná brána (zařízení s rolí Brána). Souhrn linky, provoz internetu a měření odezvy proto nejsou k dispozici."), "muted wl-note"));
-  } else {
-    const down = g.wans.filter((w) => !w.active);
-    if (g.state === "offline") side.appendChild(el("div", "▲ " + __("Brána je offline"), "dz-banner bad"));
-    else if (g.wans.length > 1 && down.length) side.appendChild(el("div", "▲ " + __`Linka ${down[0].interface} není aktivní`, "dz-banner"));
-    const head = el("div", null, "dz-gw"), nm = el("button", g.name, "ux-link"); nm.type = "button";
-    nm.addEventListener("click", () => openDetail(g.id));
-    head.append(nm, el("span", g.model || "", "muted"));
-    side.appendChild(head);
+// zdraví lokality v pěti dílcích: Internet · Brána · Switche · Wi-Fi · Klienti (barva + jedna věta proč)
+function dashHealth(d) {
+  const sel = $("site-sel"), opt = sel.options && sel.options[sel.selectedIndex];
+  $("dash-site").textContent = opt ? opt.textContent : "";
+  const c = d.counts || {}, r = d.roles || {}, g = d.gateway, devs = (c.managed || 0) + (c.watched || 0);
+  $("dash-sum").textContent = "· " + __`${devs} zařízení · ${c.clients || 0} klientů`;
+  $("dash-upd").textContent = __`aktualizováno ${new Date().toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" })}`;
+  const box = $("dash-health"); box.textContent = "";
+  const tile = (title, state, value, note, act) => {
+    const b = el("button", null, "dz-hl " + state); b.type = "button";
+    const h = el("span", null, "dz-hl-t"); h.append(el("i", "", "dz-dot " + state), document.createTextNode(title));
+    b.append(h, el("b", value), el("small", note || "", "muted"));
+    b.addEventListener("click", act); box.appendChild(b);
+  };
+  const pct = (v) => v.toLocaleString(LOCALE, { maximumFractionDigits: 1 }) + " %";
+  // Internet
+  if (!g) tile(__("Internet"), "none", __("bez brány"), __("lokalita nemá spravovanou bránu"), () => openSub("settings", "inet"));
+  else {
+    const w = g.wans.find((x) => x.active), av = d.probe.availability;
+    const rtts = (d.probe.targets || []).map((t) => t.rtt_avg).filter((v) => v != null);
+    const rtt = rtts.length ? Math.min(...rtts) : null;
+    const st = !w || (av != null && av < 95) ? "bad" : av != null && av < 99 ? "warn" : "ok";
+    const val = w ? [w.comment || w.interface, av != null ? pct(av) : null, rtt != null ? wlN(rtt, "ms") : null].filter(Boolean).join(" · ") : __("žádná aktivní linka");
+    const other = g.wans.filter((x) => x !== w);
+    tile(__("Internet"), st, val, other.length ? __`záloha: ${other.map((x) => x.interface).join(", ")}` : __("jedna linka"), () => openSub("settings", "inet"));
+    // Brána
+    const gst = g.state === "offline" ? "bad" : g.cpu != null && g.cpu >= 90 ? "warn" : "ok";
+    tile(__("Brána"), gst, g.state === "offline" ? __`${g.name} · offline` : g.name + (g.cpu != null ? ` · CPU ${g.cpu} %` : ""),
+      [(g.version || "").split(" ")[0], g.uptime ? __`běží ${g.uptime}` : ""].filter(Boolean).join(" · "), () => openDetail(g.id));
   }
-  const cnt = el("div", null, "dz-counts");
-  for (const [key, n, title] of [["gateway", c.gateway, __("brány")], ["switch", c.switch, __("switche")], ["ap", c.ap, "AP"], ["links", c.links, __("bezdrátové spoje")], ["clients", c.clients, __("klienti online")]]) {
-    if (!n && key !== "clients") continue;
-    const s = el("span", null, "dz-cnt"); s.title = title; s.append(navIcon(DASH_ROLE_ICON[key] || key), el("b", String(n || 0))); cnt.appendChild(s);
+  const roleTile = (role, title, valFn, noteFn) => {
+    const x = r[role]; if (!x || !x.total) return;
+    const off = x.offline || [];
+    const st = off.length ? (role === "switch" ? "bad" : "warn") : "ok";
+    tile(title, st, valFn(x, off), noteFn(x, off), () => { devView.f = { role: [role] }; devView.state = "all"; saveDevView(); openSub("devices", "list"); });
+  };
+  const portIssues = (d.ports || []).length;
+  roleTile("switch", __("Switche"), (x, off) => __`${x.total - off.length} z ${x.total}`,
+    (x, off) => off.length ? __`${off[0].name} se neozývá` : portIssues ? __`porty s chybami: ${portIssues}` : __("bez problémů"));
+  const a = d.wifi_auth || { ok: 0, fail: 0 }, tot = a.ok + a.fail, authPct = tot ? Math.round(a.ok / tot * 100) : null;
+  roleTile("ap", __("Wi-Fi"), (x, off) => off.length ? __`${x.total} AP · ${off.length} offline` : __`${x.total} AP`,
+    (x, off) => off.length ? __`${off[0].name} se neozývá` : authPct != null ? __`ověření ${authPct} %` : __`${c.wifi || 0} klientů`);
+  const weak = ((d.signal_hist || []).find((b) => b.from == null) || {}).clients || 0;
+  tile(__("Klienti"), authPct != null && authPct < 90 ? "warn" : "ok", String(c.clients || 0) + (weak ? " · " + __`${weak} slabý signál` : ""),
+    __`drátoví ${c.wired || 0} · Wi-Fi ${c.wifi || 0}`, () => openSub("clients", "clients"));
+}
+// Zařízení: řízená / jen sledovaná / offline / cizí – klik otevře seznam s filtrem
+function dashDevs(d) {
+  const box = $("dash-devs"), c = d.counts || {}; box.textContent = "";
+  box.appendChild(el("b", String((c.managed || 0) + (c.watched || 0)), "dz-big"));
+  const row = (dot, label, n, act) => {
+    const b = el("button", null, "dz-crow"); b.type = "button";
+    b.append(el("i", "", dot), el("span", label), el("b", String(n)));
+    b.addEventListener("click", act); box.appendChild(b);
+  };
+  const go = (f, st) => () => { devView.f = f; devView.state = st || "all"; saveDevView(); openSub("devices", "list"); };
+  row("mg-dot full", __("řízená"), c.managed || 0, go({ manage: ["full"] }));
+  row("mg-dot watch", __("jen sledovaná"), c.watched || 0, go({ manage: ["watch"] }));
+  if (c.offline) row("dz-dot bad", __("offline"), c.offline, go({}, "offline"));
+  if (c.foreign) row("dz-dot warn", __("cizí (airOS, SNMP)"), c.foreign, () => openSub("devices", "ext"));
+}
+// linky k internetu pod grafem; klik vybere linku pro graf
+function dashLinks(d) {
+  const box = $("dash-wans"); box.textContent = "";
+  const g = d.gateway; if (!g) return;
+  if (!g.wans.length) { box.appendChild(el("p", __("Brána nemá v inventuře výchozí routu – linku k internetu se nepodařilo určit."), "muted wl-note")); return; }
+  for (const w of g.wans) {
+    const b = el("button", null, "dz-link" + (w.interface === dash.wan ? " sel" : "")); b.type = "button";
+    b.title = __`Brána poskytovatele ${w.gateway || "–"} · klik = graf této linky`;
+    b.append(el("b", w.interface + (w.comment ? " · " + w.comment : "")), el("span", w.active ? __("aktivní") : __("neaktivní"), w.active ? "dz-ok-t" : "muted"),
+      el("span", w.address || "–", "mono"), el("span", __`${fmtBytes(w.month_bytes)} za měsíc`, "muted dz-link-m"));
+    b.addEventListener("click", () => { dash.wan = w.interface; loadDash(); });
+    box.appendChild(b);
   }
-  side.appendChild(cnt);
-  if (g) {
-    kv(__("IP brány"), g.ip || "–");
-    kv(__("Běží"), g.uptime || "–");
-    kv("RouterOS", (g.version || "–").split(" ")[0]);
-    if (c.offline) kv(__("Zařízení offline"), String(c.offline), "dz-bad");
-    if (g.wans.length > 1) {
-      const seg = el("div", null, "seg dz-wans");
-      for (const w of g.wans) {
-        const b = el("button", null, w.interface === dash.wan ? "active" : ""); b.type = "button";
-        b.append(el("span", "", "dz-dot " + (w.active ? "ok" : "bad")), document.createTextNode(w.interface));
-        b.addEventListener("click", () => { dash.wan = w.interface; loadDash(); });
-        seg.appendChild(b);
-      }
-      side.appendChild(seg);
+  const t = d.probe.targets || [];
+  if (t.length) {
+    const p = el("div", null, "dz-probe muted");
+    p.appendChild(document.createTextNode(__`Dostupnost ${dashRangeLabel()}:` + " " + (d.probe.availability != null ? d.probe.availability.toLocaleString(LOCALE, { maximumFractionDigits: 2 }) + " %" : "–") + " · "));
+    t.forEach((x, i) => p.appendChild(el("span", (i ? " · " : "") + x.target + " " + (x.loss >= 100 ? __("neodpovídá") : wlN(x.rtt_avg, "ms")), x.loss >= 100 ? "dz-bad-t" : "")));
+    const last = (dash.traffic || []).slice(-1)[0];
+    if (last) p.append(document.createTextNode(" · " + __("teď") + " "), el("span", "↓ " + fmtBps(last.rx), "dz-rx"), document.createTextNode(" "), el("span", "↑ " + fmtBps(last.tx), "dz-tx"));
+    box.appendChild(p);
+  } else box.appendChild(el("p", __("Odezva internetu se začne měřit do 5 minut (brána pinguje 1.1.1.1 a 8.8.8.8)."), "muted wl-note"));
+}
+// Klienti a Wi-Fi zážitek: rozložení signálu místo průměru podle AP (průměr schová pár slabých klientů)
+function dashClients(d) {
+  const c = d.counts || {}, box = $("dash-cl"); box.textContent = "";
+  box.appendChild(el("b", String(c.clients || 0), "dz-big"));
+  for (const [dot, label, n, f] of [["dz-dot info", __("drátoví"), c.wired || 0, "wired"], ["dz-dot wifi", "Wi-Fi", c.wifi || 0, "wifi"]]) {
+    const b = el("button", null, "dz-crow"); b.type = "button"; b.append(el("i", "", dot), el("span", label), el("b", String(n)));
+    b.addEventListener("click", () => openSub("clients", "clients")); b.title = f; box.appendChild(b);
+  }
+  const wb = $("dash-wifi"); wb.textContent = "";
+  const hist = d.signal_hist || [], max = Math.max(1, ...hist.map((h) => h.clients));
+  if (!hist.some((h) => h.clients)) { wb.appendChild(el("p", __("Teď není připojený žádný Wi-Fi klient."), "muted")); }
+  else {
+    const bars = el("div", null, "dz-hist");
+    for (const h of hist) {
+      const col = el("button", null, "dz-hcol"); col.type = "button";
+      const lab = h.from == null ? `< ${h.to}` : h.to == null ? `≥ ${h.from}` : `${h.from}…${h.to}`;
+      col.title = __`${h.clients} klientů se signálem ${lab} dBm`;
+      const bar = el("i", "", h.from == null ? "bad" : h.from <= -75 || (h.to != null && h.to <= -67) ? "warn" : "ok");
+      bar.style.height = Math.max(3, Math.round(h.clients / max * 54)) + "px";
+      col.append(el("small", String(h.clients)), bar, el("span", lab.replace(/-/g, "−")));
+      col.addEventListener("click", () => openSub("clients", "insight"));
+      bars.appendChild(col);
     }
-    const w = g.wans.find((x) => x.interface === dash.wan);
-    if (w) {
-      kv(__("Linka"), w.interface + (w.comment ? " · " + w.comment : ""));
-      kv(__("Adresa"), w.address || "–");
-      kv(__("Brána poskytovatele"), w.gateway || "–");
-      if (d.probe.availability != null) kv(__`Dostupnost ${dashRangeLabel()}`, d.probe.availability.toLocaleString(LOCALE, { maximumFractionDigits: 2 }) + " %", d.probe.availability < 99 ? "dz-warn" : "dz-ok");
-      kv(__("Data za měsíc"), fmtBytes(w.month_bytes));
-      const last = (dash.traffic || []).slice(-1)[0];
-      if (last) { const r = kv(__("Provoz teď"), ""); r.append(el("span", "↓ " + fmtBps(last.rx), "dz-rx"), document.createTextNode(" "), el("span", "↑ " + fmtBps(last.tx), "dz-tx")); }
-    } else side.appendChild(el("p", __("Brána nemá v inventuře výchozí routu – linku k internetu se nepodařilo určit."), "muted wl-note"));
-    if (d.probe.targets.length) {
-      const row = el("div", null, "dz-targets");
-      for (const t of d.probe.targets) { const s = el("span", null, t.loss >= 100 ? "bad" : ""); s.append(el("small", t.target, "muted"), el("b", t.loss >= 100 ? __("neodpovídá") : wlN(t.rtt_avg, "ms", 0))); row.appendChild(s); }
-      side.appendChild(row);
-    } else side.appendChild(el("p", __("Odezva internetu se začne měřit do 5 minut (brána pinguje 1.1.1.1 a 8.8.8.8)."), "muted wl-note"));
-  }
-  const th = el("div", null, "dz-todo-h"), all = el("button", __("Vše"), "ux-link"); all.type = "button";
-  all.addEventListener("click", () => openSub("activity", "alerts"));
-  th.append(el("b", __`K řešení (${d.todo_total})`), all);
-  side.appendChild(th);
-  if (!d.todo.length) side.appendChild(el("p", __("Žádné otevřené upozornění."), "muted"));
-  for (const t of d.todo) {
-    const b = el("button", null, "dz-todo"); b.type = "button";
-    const txt = el("span"); txt.append(el("span", `${t.device}: ${t.message}`), el("small", fmtTime(t.opened_at), "muted"));
-    b.append(el("i", "", "dz-dot " + (t.severity === "critical" ? "bad" : "warn")), txt);
-    b.addEventListener("click", () => openDetail(t.device_id));
-    side.appendChild(b);
+    const side = el("div", null, "dz-wside");
+    const a = d.wifi_auth, tot = a.ok + a.fail;
+    if (tot) { const pct = Math.round(a.ok / tot * 100); const s = el("span", __("Ověření") + " "); s.appendChild(el("b", `${pct} %`, pct < 90 ? "dz-warn-t" : "dz-ok-t")); side.appendChild(s); }
+    const weak = (hist.find((h) => h.from == null) || {}).clients || 0;
+    const s2 = el("span", __("Slabý signál") + " "); s2.appendChild(el("b", String(weak), weak ? "dz-warn-t" : "")); side.appendChild(s2);
+    const wr = el("div", null, "dz-wrow"); wr.append(bars, side); wb.appendChild(wr);
+    if (!tot) wb.appendChild(el("p", __("Úspěšnost ověření: zapni u AP sběr Wi-Fi událostí (syslog)."), "muted small"));
   }
 }
 const dashRangeLabel = () => (DASH_RANGES.find(([h]) => h === dash.hours) || [0, ""])[1];
 // graf: provoz linky (Mb/s vpravo), odezva (ms vlevo), ztrátovost (sloupce, 100 % = celá výška), dole pruh dostupnosti
 function dashChart(d) {
   const box = $("dash-chart"); box.textContent = "";
-  const W = Math.max(520, Math.floor(box.clientWidth || 900)), H = 300, L = 40, R = 56, T = 14, B = 34;
+  const W = Math.max(520, Math.floor(box.clientWidth || 900)), H = 230, L = 40, R = 56, T = 14, B = 34;
   const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "dz-svg", role: "img", "aria-label": __("Provoz, odezva a ztrátovost internetu") });
   const t1 = Date.now(), t0 = t1 - dash.hours * 3600e3, X = (t) => L + (W - L - R) * Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
   const tr = (dash.traffic || []).map((p) => ({ t: new Date(p.t).getTime(), rx: p.rx || 0, tx: p.tx || 0 }));
@@ -3635,7 +3709,7 @@ function dashBars(box, rows, cls) {
 }
 function renderDash() {
   const d = dash.data; if (!d) return;
-  dashSide(d);
+  dashHealth(d); dashDevs(d); dashLinks(d); dashClients(d);
   const rg = $("dash-range"); rg.textContent = "";
   for (const [h, lab] of DASH_RANGES) { const b = el("button", lab, h === dash.hours ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { dash.hours = h; loadDash(); }); rg.appendChild(b); }
   const ly = $("dash-layers"); ly.textContent = "";
@@ -3644,7 +3718,7 @@ function renderDash() {
     i.addEventListener("change", () => { dash.layers[k] = i.checked; dashChart(dash.data); });
     l.append(i, el("i", "", "dz-key " + cls), el("span", lab)); ly.appendChild(l);
   }
-  $("dash-chart-t").textContent = d.gateway && dash.wan ? __`Internet · ${d.gateway.name} ${dash.wan}` : __("Internet");
+  $("dash-chart-t").textContent = d.gateway && dash.wan ? __`Internet · ${dash.wan}` : __("Internet");
   dashChart(d);
   const empty = (box, t) => { box.textContent = ""; box.appendChild(el("p", t, "muted")); };
   if (d.top_aps.length) dashBars($("dash-aps"), d.top_aps.map((a) => ({ name: a.name, value: a.bytes, text: `${fmtBytes(a.bytes)} · ${a.clients}`, title: __`${a.clients} klientů teď`, act: () => openDetail(a.device_id) })));
@@ -3658,26 +3732,14 @@ function renderDash() {
   for (const p of d.ports) row(p.level === "critical" ? "bad" : "warn", `${p.device} · ${p.port}`, p.errors_24h || !(p.why || []).length ? __`${p.errors_24h} chyb / 24 h` : p.why.includes("flap") ? __("linka padá") : p.why.includes("sfp") ? __("SFP mimo meze") : __("ke kontrole"), () => openSub("ports", "ports"));
   for (const l of d.links) row(l.state === "ok" ? "ok" : l.state === "unknown" ? "" : l.state === "degraded" ? "warn" : "bad", l.name + (wlForeign(l) ? " · " + __("hlídaný úsek") : ""), l.score != null ? `${l.score} / 100` : (WL_STATE[l.state] || [l.state])[0], () => openLink(l.id));
   if (!d.ports.length && !d.links.length) w.appendChild(el("p", __("Žádný bezdrátový spoj ani port s chybami."), "muted"));
-  const au = $("dash-auth"), a = d.wifi_auth, tot = a.ok + a.fail; au.textContent = "";
-  if (!tot) au.appendChild(el("p", __("Žádné záznamy o připojování – zapni u AP sběr Wi-Fi událostí (syslog)."), "muted"));
-  else {
-    const pct = Math.round(a.ok / tot * 100), bar = el("div", null, "dz-auth"), ok = el("i", `${pct} %`, pct < 90 ? "warn" : "ok"); ok.style.width = Math.max(12, pct) + "%";
-    bar.appendChild(ok); au.append(bar, el("p", __`${a.ok} připojení, ${a.fail} neúspěšných ověření hesla`, "muted"));
-  }
-  const sg = $("dash-signal"); sg.textContent = "";
-  if (!d.signal.length) sg.appendChild(el("p", __("Teď není připojený žádný Wi-Fi klient."), "muted"));
-  else {
-    const sc = el("div", null, "dz-scale");
-    for (const s of d.signal) {
-      const m = el("button", null, "dz-mark " + (s.signal < -75 ? "bad" : s.signal < -67 ? "warn" : "ok")); m.type = "button";
-      m.style.left = Math.max(0, Math.min(100, (s.signal + 90) / 60 * 100)) + "%"; m.title = __`${s.name}: průměr ${s.signal} dBm, ${s.clients} klientů`;
-      m.appendChild(el("span", s.name)); m.addEventListener("click", () => openDetail(s.device_id));
-      sc.appendChild(m);
-    }
-    const ax = el("div", null, "dz-scale-ax"); for (const v of [-90, -80, -70, -60, -50, -40, -30]) ax.appendChild(el("span", String(v).replace("-", "−")));
-    sg.append(sc, ax);
-  }
+  const svc = d.services || [];
+  $("dash-svc-card").hidden = !svc.length;
+  if (svc.length) dashBars($("dash-svc"), svc.map((x) => ({ name: x.name || __("ostatní"), value: x.bytes, text: fmtBytes(x.bytes), act: () => openSub("traffic", "flow") })), "ok");
 }
+$("dash-todo-all").addEventListener("click", () => openSub("alerts", "alerts"));
+$("dash-dev-all").addEventListener("click", () => openSub("devices", "list"));
+$("dash-cl-all").addEventListener("click", () => openSub("clients", "clients"));
+$("dash-wifi-all").addEventListener("click", () => openSub("clients", "insight"));
 if (typeof window !== "undefined" && window.addEventListener) {
   let dashResize = null;
   window.addEventListener("resize", () => { clearTimeout(dashResize); dashResize = setTimeout(() => { if (dash.data && prefs.view === "dash") dashChart(dash.data); }, 150); });

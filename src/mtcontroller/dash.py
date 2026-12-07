@@ -21,7 +21,7 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
     p = {"s": str(site_id), "h": int(hours)}
     devs = tx.fetchall(
         """SELECT id, coalesce(nullif(identity, ''), serial) AS name, model, ros_version, role::text AS role,
-                  state::text AS state, host(tunnel_ip) AS ip
+                  state::text AS state, host(tunnel_ip) AS ip, managed_at IS NOT NULL AS managed
            FROM device WHERE site_id = %(s)s AND state IN ('adopted', 'offline') ORDER BY created_at""", p)
     names = {str(d["id"]): d["name"] for d in devs}
     counts: dict[str, int] = {}
@@ -31,6 +31,20 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
     counts["clients"] = int(tx.fetchone(
         "SELECT count(*) AS n FROM client WHERE site_id = %(s)s AND last_seen > now() - interval '15 minutes'", p)["n"])
     counts["offline"] = sum(1 for d in devs if d["state"] == "offline")
+    counts["managed"] = sum(1 for d in devs if d["managed"])
+    counts["watched"] = len(devs) - counts["managed"]
+    counts["foreign"] = int(tx.fetchone("SELECT count(*) AS n FROM ext_device WHERE site_id = %(s)s", p)["n"])
+    cl = tx.fetchone(
+        """SELECT count(*) FILTER (WHERE ssid IS NULL) AS wired, count(*) FILTER (WHERE ssid IS NOT NULL) AS wifi
+           FROM client WHERE site_id = %(s)s AND last_seen > now() - interval '15 minutes'""", p)
+    counts["wired"], counts["wifi"] = int(cl["wired"] or 0), int(cl["wifi"] or 0)
+    # zdraví po rolích: kolik jich je a která jsou offline (pro dílky Brána / Switche / Wi-Fi nahoře v přehledu)
+    roles: dict[str, dict] = {}
+    for d in devs:
+        r = roles.setdefault(d["role"], {"total": 0, "offline": []})
+        r["total"] += 1
+        if d["state"] == "offline":
+            r["offline"].append({"id": str(d["id"]), "name": d["name"]})
 
     gw = next((d for d in devs if d["role"] == "gateway"), None)
     gateway = None
@@ -45,8 +59,12 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
                 f"""SELECT coalesce({_BYTES}, 0) AS b FROM interface_hourly h
                     WHERE h.device_id = %(d)s AND h.name = %(i)s AND h.hour >= date_trunc('month', now())""",
                 {"d": str(gw["id"]), "i": w["interface"]})["b"] or 0)
+        try:
+            cpu = int(res.get("cpu-load")) if res.get("cpu-load") not in (None, "") else None
+        except (TypeError, ValueError):
+            cpu = None
         gateway = {"id": str(gw["id"]), "name": gw["name"], "model": gw["model"], "version": gw["ros_version"],
-                   "state": gw["state"], "ip": gw["ip"], "uptime": res.get("uptime"), "wans": wans}
+                   "state": gw["state"], "ip": gw["ip"], "uptime": res.get("uptime"), "cpu": cpu, "wans": wans}
 
     aps = tx.fetchall(
         f"""SELECT h.device_id, {_BYTES} AS bytes FROM interface_hourly h JOIN device d ON d.id = h.device_id
@@ -78,6 +96,16 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
             GROUP BY h.device_id ORDER BY 2 DESC LIMIT 5""", dict(p, re=WIRED_IFACE_RE))
     top_switches = [{"device_id": str(r["device_id"]), "name": names.get(str(r["device_id"]), "?"),
                      "bytes": int(r["bytes"] or 0) // 2, "ports": int(r["ports"] or 0)} for r in sw if int(r["bytes"] or 0) > 0]
+    # rozložení signálu Wi-Fi klientů (průměr podle AP schová pár klientů se slabým signálem)
+    sh = tx.fetchone(
+        """WITH c AS (SELECT substring(signal from '^-?[0-9]+')::int AS s FROM client
+                      WHERE site_id = %(s)s AND ssid IS NOT NULL AND signal ~ '^-?[0-9]+'
+                        AND last_seen > now() - interval '15 minutes')
+           SELECT count(*) FILTER (WHERE s >= -50) AS b50, count(*) FILTER (WHERE s < -50 AND s >= -60) AS b60,
+                  count(*) FILTER (WHERE s < -60 AND s >= -67) AS b67, count(*) FILTER (WHERE s < -67 AND s >= -75) AS b75,
+                  count(*) FILTER (WHERE s < -75) AS b99 FROM c""", p)
+    signal_hist = [{"from": lo, "to": hi, "clients": int(sh[k] or 0)} for k, lo, hi in
+                   (("b50", -50, None), ("b60", -60, -50), ("b67", -67, -60), ("b75", -75, -67), ("b99", None, -75))]
     signal = [{"device_id": k, "name": names.get(k, "?"), "signal": v["signal"], "clients": int(v["n"])}
               for k, v in wcl.items() if v["signal"] is not None]
 
@@ -116,7 +144,24 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
     todo_n = int(tx.fetchone(
         """SELECT count(*) AS n FROM alert a JOIN device d ON d.id = a.device_id
            WHERE d.site_id = %(s)s AND a.resolved_at IS NULL AND NOT {MUTED}""".replace("{MUTED}", alertmute.IS_MUTED), p)["n"])
-    return {"hours": int(hours), "gateway": gateway, "counts": counts, "probe": wanprobe.series(tx, site_id, hours),
+    # služby z NetFlow (port a protokol); jen když má lokalita toky
+    from .flow import service_name
+    svc = tx.fetchall(
+        """SELECT proto, port, sum(bytes_up + bytes_down) AS bytes FROM flow_hourly
+           WHERE site_id = %(s)s AND hour > now() - make_interval(hours => %(h)s)
+           GROUP BY proto, port ORDER BY 3 DESC LIMIT 40""", p)
+    merged: dict[str, int] = {}
+    for r in svc:
+        k = "" if (int(r["proto"]), int(r["port"])) == (0, 0) else service_name(int(r["proto"]), int(r["port"]))
+        merged[k] = merged.get(k, 0) + int(r["bytes"] or 0)
+    other = merged.pop("", 0)
+    top = sorted(merged.items(), key=lambda x: -x[1])
+    services = [{"name": k, "bytes": v} for k, v in top[:4] if v > 0]
+    rest = other + sum(v for _, v in top[4:])
+    if rest > 0:
+        services.append({"name": "", "bytes": rest})      # „ostatní“ – text doplní rozhraní
+    return {"hours": int(hours), "gateway": gateway, "counts": counts, "roles": roles, "signal_hist": signal_hist,
+            "services": services, "probe": wanprobe.series(tx, site_id, hours),
             "top_aps": top_aps, "top_switches": top_switches, "top_clients": top_clients, "links": links[:6], "ports": ports[:6], "signal": signal,
             "wifi_auth": {"ok": int(wf["ok"] or 0), "fail": int(wf["fail"] or 0)},
             "todo": [dict(t, id=str(t["id"]), device_id=str(t["device_id"])) for t in todo], "todo_total": todo_n}

@@ -95,28 +95,37 @@
               <button id="ob-add" type="button" class="small primary">+ Přidat zařízení</button></li>
           </ol>
         </div>
-        <div class="card ux dash" id="dash-ux">
+        <div class="dash" id="dash-ux">
           <h2 class="sr-only">Přehled lokality</h2>
-          <div id="dash-wrap" class="pane">
-            <div class="ux-side dz-side" id="dash-side"></div>
-            <div class="ux-main dz-main">
-              <div id="overview" class="overview"></div>
-              <div id="ov-drill" class="card ov-drill" hidden></div>
+          <section class="dz-card dz-healthbox">
+            <div class="dz-hh"><b id="dash-site"></b><span id="dash-state" class="dz-state"></span><span id="dash-sum" class="muted"></span><span id="dash-upd" class="muted dz-upd"></span></div>
+            <div id="dash-health" class="dz-health"></div>
+          </section>
+          <div id="ov-drill" class="card ov-drill" hidden></div>
+          <div class="dz-grid">
+            <div class="dz-left">
+              <section class="dz-card"><div class="dz-head"><b>K řešení</b><span id="dash-todo-n" class="muted"></span><button id="dash-todo-all" type="button" class="ux-link dz-more">Upozornění →</button></div>
+                <div id="overview" class="dz-todos"></div></section>
+              <section class="dz-card"><div class="dz-head"><b>Zařízení</b><button id="dash-dev-all" type="button" class="ux-link dz-more">Zařízení →</button></div><div id="dash-devs"></div></section>
+            </div>
+            <div class="dz-main">
               <section class="dz-card">
                 <div class="dz-head"><b id="dash-chart-t">Internet</b><span id="dash-layers" class="dz-layers"></span><div id="dash-range" class="seg"></div></div>
                 <div id="dash-chart" class="dz-chart"></div>
+                <div id="dash-wans" class="dz-links"></div>
               </section>
-              <div class="dz-row">
-                <section class="dz-card"><h3>Nejvytíženější AP <small class="muted">provoz po Wi-Fi</small></h3><div id="dash-aps"></div></section>
-                <section class="dz-card"><h3>Nejvytíženější switche</h3><div id="dash-switches"></div></section>
-                <section class="dz-card"><h3>Nejvytíženější klienti</h3><div id="dash-clients"></div></section>
-                <section class="dz-card"><h3>Spoje a porty pod dohledem</h3><div id="dash-watch"></div></section>
-              </div>
-              <div class="dz-row">
-                <section class="dz-card"><h3>Připojení k Wi-Fi <small class="muted">úspěšnost ověření</small></h3><div id="dash-auth"></div></section>
-                <section class="dz-card"><h3>Signál klientů podle AP <small class="muted">průměr v dBm</small></h3><div id="dash-signal"></div></section>
+              <div class="dz-row2">
+                <section class="dz-card"><div class="dz-head"><b>Klienti</b><button id="dash-cl-all" type="button" class="ux-link dz-more">Klienti →</button></div><div id="dash-cl"></div></section>
+                <section class="dz-card"><div class="dz-head"><b>Wi-Fi zážitek</b><small class="muted">klienti podle signálu</small><button id="dash-wifi-all" type="button" class="ux-link dz-more">Rozbor →</button></div><div id="dash-wifi"></div></section>
               </div>
             </div>
+          </div>
+          <div class="dz-row">
+            <section class="dz-card"><h3>Nejvíc dat – klienti</h3><div id="dash-clients"></div></section>
+            <section class="dz-card"><h3>Nejvytíženější AP <small class="muted">provoz po Wi-Fi</small></h3><div id="dash-aps"></div></section>
+            <section class="dz-card"><h3>Nejvytíženější switche</h3><div id="dash-switches"></div></section>
+            <section class="dz-card" id="dash-svc-card"><h3>Služby <small class="muted">z NetFlow</small></h3><div id="dash-svc"></div></section>
+            <section class="dz-card"><h3>Spoje a porty pod dohledem</h3><div id="dash-watch"></div></section>
           </div>
         </div>
       </div>
