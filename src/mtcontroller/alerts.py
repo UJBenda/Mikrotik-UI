@@ -194,6 +194,13 @@ def conditions(tx: Tx) -> list[Active]:
         else:
             out.append(Active(r["tenant_id"], r["device_id"], "change_unconfirmed", str(r["plan_id"]), "warning",
                               f"{_label(r)}: změna „{r['summary']}“ čeká na potvrzení po termínu – zařízení se neozývá"))
+    # změna potvrzená zařízením, která se v konfiguraci neprojevila (kontrola po plné inventuře, planverify)
+    for r in tx.fetchall(
+            """SELECT p.tenant_id, p.device_id, p.id AS plan_id, p.summary, d.identity, d.serial, d.id
+               FROM config_plan p JOIN device d ON d.id = p.device_id
+               WHERE p.verify_status = 'failed' AND p.status = 'applied' AND p.verify_at > now() - interval '7 days'"""):
+        out.append(Active(r["tenant_id"], r["device_id"], "change_not_applied", str(r["plan_id"]), "warning",
+                          f"{_label(r)}: změna „{r['summary']}“ se podle kontroly v konfiguraci neprojevila"))
     # DHCP pooly a NTP: jen zařízení, která DHCP server / NTP klienta mají
     for r in tx.fetchall(
             """SELECT d.id, d.tenant_id, d.identity, d.serial, s.flow_watch,

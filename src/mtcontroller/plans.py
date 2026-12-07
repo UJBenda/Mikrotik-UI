@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import dhcpguard, inventory, leases, ntp, portcfg
+from . import dhcpguard, inventory, leases, ntp, planverify, portcfg
 from .config import Settings
 from .db import Database, Tx, tenant_scope
 from .services import NotFound, ServiceError, _s, audit, enqueue
@@ -153,9 +153,9 @@ def generate_ntp_plans(db: Database, tenant_id: Any, site_id: Any, user_id: Any 
                 out.append(item | {"result": "ok"})
                 continue
             row = tx.fetchone(
-                """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, basis_sha, created_by)
-                   VALUES (%(t)s, %(d)s, 'ntp', %(sum)s, %(chg)s, %(sc)s, %(b)s, %(u)s) RETURNING id""",
-                {"t": str(tenant_id), "d": did, "sum": ntp.summary(chg), "chg": chg,
+                """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, basis_sha, created_by, verify)
+                   VALUES (%(t)s, %(d)s, 'ntp', %(sum)s, %(chg)s, %(sc)s, %(b)s, %(u)s, %(v)s) RETURNING id""",
+                {"t": str(tenant_id), "d": did, "sum": ntp.summary(chg), "chg": chg, "v": planverify.spec_ntp(desired),
                  "sc": ntp.script(desired, chg), "b": inventory.basis_sha(inv, ntp.SECTIONS), "u": _s(user_id)})
             out.append(item | {"result": "plan", "plan_id": row["id"], "summary": ntp.summary(chg)})
         audit(tx, "plan.generate", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
@@ -285,10 +285,11 @@ def create_port_plan(db: Database, tenant_id: Any, device_id: Any, port: str, de
                       AND status = 'draft' AND changes->>'port' = %(p)s""", {"d": str(device_id), "p": port})
         row = tx.fetchone(
             """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, revert_script,
-                                        confirm_minutes, basis_sha, created_by)
-               VALUES (%(t)s, %(d)s, 'ports', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s) RETURNING id""",
+                                        confirm_minutes, basis_sha, created_by, verify)
+               VALUES (%(t)s, %(d)s, 'ports', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s, %(v)s) RETURNING id""",
             {"t": str(tenant_id), "d": str(device_id), "sum": p["summary"],
              "chg": {"port": port, "changes": p["changes"], "warnings": p["warnings"]},
+             "v": planverify.spec_port(port, desired, uplinks),
              "sc": p["apply"], "rv": p["revert"], "cm": CONFIRM_MINUTES, "b": portcfg.config_basis(inv),
              "u": _s(user_id)})
         audit(tx, "plan.create", tenant_id=tenant_id, user_id=user_id, target=f"device:{device_id}",
@@ -307,14 +308,14 @@ def _ports_ready(tx: Tx, device_id: Any) -> dict:
 
 
 def _insert_ports_plan(tx: Tx, tenant_id: Any, device_id: Any, inv: dict, p: dict, chg: dict,
-                       user_id: Any, ip: str | None) -> dict:
+                       user_id: Any, ip: str | None, verify: dict | None = None) -> dict:
     if not p["changes"]:
         raise ServiceError(NO_CHANGE)
     row = tx.fetchone(
         """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, revert_script,
-                                    confirm_minutes, basis_sha, created_by)
-           VALUES (%(t)s, %(d)s, 'ports', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s) RETURNING id""",
-        {"t": str(tenant_id), "d": str(device_id), "sum": p["summary"][:500],
+                                    confirm_minutes, basis_sha, created_by, verify)
+           VALUES (%(t)s, %(d)s, 'ports', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s, %(v)s) RETURNING id""",
+        {"t": str(tenant_id), "d": str(device_id), "sum": p["summary"][:500], "v": verify,
          "chg": {**chg, "changes": p["changes"], "warnings": p["warnings"]},
          "sc": p["apply"], "rv": p["revert"], "cm": CONFIRM_MINUTES, "b": portcfg.config_basis(inv),
          "u": _s(user_id)})
@@ -333,7 +334,8 @@ def create_ports_plan(db: Database, tenant_id: Any, device_id: Any, items: dict[
         except portcfg.PortError as e:
             raise ServiceError(str(e)) from e
         p["warnings"] = list(warnings or []) + p["warnings"]
-        return _insert_ports_plan(tx, tenant_id, device_id, inv, p, {"ports": sorted(items)}, user_id, ip)
+        return _insert_ports_plan(tx, tenant_id, device_id, inv, p, {"ports": sorted(items)}, user_id, ip,
+                                  planverify.spec_ports(items, uplinks))
 
 
 def create_bond_plan(db: Database, tenant_id: Any, device_id: Any, kind: str, params: dict, user_id: Any = None,
@@ -392,6 +394,8 @@ def finish_plan(tx: Tx, command_id: int, ok: bool) -> None:
     """Výsledek aplikace. Plán s návratovým skriptem čeká na potvrzení (confirming)."""
     tx.execute(
         """UPDATE config_plan SET finished_at = now(),
+               -- kontrola v konfiguraci (planverify) proběhne až u plánu ve stavu applied
+               verify_status = CASE WHEN %(ok)s AND verify IS NOT NULL THEN 'pending' END,
                status = CASE WHEN NOT %(ok)s THEN 'failed'::plan_status
                              WHEN revert_script IS NOT NULL THEN 'confirming'::plan_status
                              ELSE 'applied'::plan_status END,
@@ -456,9 +460,9 @@ def create_lease_plan(db: Database, tenant_id: Any, device_id: Any, server: str,
                    {"d": str(device_id), "m": m, "s": server})
         row = tx.fetchone(
             """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, revert_script,
-                                        confirm_minutes, basis_sha, created_by)
-               VALUES (%(t)s, %(d)s, 'dhcp', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s) RETURNING id""",
-            {"t": str(tenant_id), "d": str(device_id), "sum": p["summary"],
+                                        confirm_minutes, basis_sha, created_by, verify)
+               VALUES (%(t)s, %(d)s, 'dhcp', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s, %(v)s) RETURNING id""",
+            {"t": str(tenant_id), "d": str(device_id), "sum": p["summary"], "v": planverify.spec_lease(server, mac, desired),
              "chg": {"server": server, "mac": m, "changes": p["changes"], "warnings": p["warnings"]},
              "sc": p["apply"], "rv": p["revert"], "cm": CONFIRM_MINUTES, "b": leases.config_basis(inv),
              "u": _s(user_id)})
@@ -488,9 +492,9 @@ def create_network_plan(db: Database, tenant_id: Any, device_id: Any, server: st
                       AND status = 'draft' AND changes->>'network' = %(s)s""", {"d": str(device_id), "s": server})
         row = tx.fetchone(
             """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, revert_script,
-                                        confirm_minutes, basis_sha, created_by)
-               VALUES (%(t)s, %(d)s, 'dhcp', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s) RETURNING id""",
-            {"t": str(tenant_id), "d": str(device_id), "sum": p["summary"],
+                                        confirm_minutes, basis_sha, created_by, verify)
+               VALUES (%(t)s, %(d)s, 'dhcp', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s, %(v)s) RETURNING id""",
+            {"t": str(tenant_id), "d": str(device_id), "sum": p["summary"], "v": planverify.spec_network(server, desired),
              "chg": {"server": server, "network": server, "changes": p["changes"], "warnings": p["warnings"]},
              "sc": p["apply"], "rv": p["revert"], "cm": CONFIRM_MINUTES, "b": leases.config_basis(inv),
              "u": _s(user_id)})
@@ -531,10 +535,10 @@ def create_hardening_plan(db: Database, tenant_id: Any, device_id: Any, codes: l
                       AND module = 'hardening' AND status = 'draft'""", {"d": str(device_id)})
         row = tx.fetchone(
             """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, revert_script,
-                                        confirm_minutes, basis_sha, created_by)
-               VALUES (%(t)s, %(d)s, 'hardening', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s) RETURNING id""",
+                                        confirm_minutes, basis_sha, created_by, verify)
+               VALUES (%(t)s, %(d)s, 'hardening', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s, %(v)s) RETURNING id""",
             {"t": str(tenant_id), "d": str(device_id), "sum": "Bezpečnost: " + ", ".join(labels),
-             "chg": {"codes": codes, "labels": labels}, "sc": apply, "rv": revert, "cm": CONFIRM_MINUTES,
+             "chg": {"codes": codes, "labels": labels}, "v": planverify.spec_hardening(codes), "sc": apply, "rv": revert, "cm": CONFIRM_MINUTES,
              "b": basis_for("hardening", inv), "u": _s(user_id)})
         audit(tx, "plan.create", tenant_id=tenant_id, user_id=user_id, target=f"device:{device_id}",
               after={"plan_id": row["id"], "module": "hardening", "labels": labels}, ip=ip)

@@ -173,7 +173,7 @@ def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", 
     p = {"d": str(device_id), "n": int(days) if days else KEEP_DAYS}
     plans = tx.fetchall(
         """SELECT pl.id, coalesce(pl.finished_at, pl.approved_at, pl.created_at) AS at, pl.approved_at, pl.finished_at,
-                  pl.summary, pl.script, pl.status::text AS status, u.email,
+                  pl.summary, pl.script, pl.status::text AS status, u.email, pl.verify_status, pl.verify_detail,
                   (pl.approved_by IS NULL AND pl.created_by IS NULL) AS auto
            FROM config_plan pl LEFT JOIN app_user u ON u.id = coalesce(pl.approved_by, pl.created_by)
            WHERE pl.device_id = %(d)s AND pl.status::text IN ('applied', 'failed', 'rolled_back', 'confirming')
@@ -185,7 +185,9 @@ def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", 
         items.append({"key": f"p{r['id']}", "at": r["at"], "source": "auto" if r["auto"] else "controller",
                       "who": "automatika" if r["auto"] else (r["email"] or "?"), "origin": "controller",
                       "summary": r["summary"], "n": len(lines), "commands": [{"op": "+", "text": ln} for ln in lines],
-                      "result": r["status"], "backup_id": None})
+                      "result": r["status"], "backup_id": None,
+                      # kontrola v konfiguraci po změně (planverify): pending | ok | failed | unverified | None
+                      "verify": r["verify_status"], "verify_left": ((r["verify_detail"] or {}).get("changes") or [])[:10]})
         a = r["approved_at"] or r["at"]
         windows.append((a - dt.timedelta(minutes=1), (r["finished_at"] or a) + dt.timedelta(minutes=10)))
     outside_at = []

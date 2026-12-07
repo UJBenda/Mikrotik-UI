@@ -1479,6 +1479,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["dp-chg"].hidden || cl.children.length !== 2 || !cl.textContent.includes("WinBox · 192.168.93.20") || !cl.textContent.includes("mimo controller"))
         errors.push("změny: seznam " + cl.children.length + " " + cl.textContent.slice(0, 120));
       if (!byId["chg-src"].textContent.includes("Mimo controller · 1")) errors.push("změny: počty ve filtru " + byId["chg-src"].textContent);
+      if (!find(cl, (n) => n.className === "chg-ver bad")) errors.push("změny: kontrola v konfiguraci „neprojevila se“");
       await cl.children[1].children[0].fire("click"); await tick();
       if (!byId["chg-list"].textContent.includes("protocol-mode=mstp") || !find(byId["chg-list"], (n) => n.className === "chg-ln del"))
         errors.push("změny: rozklik neukázal příkazy");

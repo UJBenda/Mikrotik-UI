@@ -428,6 +428,18 @@ zrušení → `remove` (návrat ho vrátí se všemi hodnotami), nová DHCP opti
 Kontroly: IP v podsíti, ne brána/síť/broadcast, nepoužitá jiným leasem ani v ARP.
 Otisk plánu počítá jen statické leases a options (dynamické se mění pořád).
 
+### Kontrola v konfiguraci po změně (prosinec 2026, `planverify.py`)
+
+Potvrzení od zařízení (ack, potvrzení spojení u bezpečných změn) říká jen, že skript doběhl. Plán proto při vzniku
+dostane `verify` – druh a požadovaný stav (port + desired, víc portů, lease, síť DHCP, NTP, opravené nálezy
+bezpečnosti). Po úspěšné aplikaci má `verify_status = pending`; worker (`plan-verify`) u plánu ve stavu
+`applied` počká SETTLE (60 s) po aplikaci/potvrzení, vynutí plnou inventuru (`inventory_full_at = NULL`) a po ní
+plán spočítá znovu ze stejného požadovaného stavu. Nic nezbývá → `ok`; zbývají změny → `failed`
+s jejich výpisem (`verify_detail`), audit `plan.verify_failed` a alert `change_not_applied` (7 dní); bez
+inventury do 30 min → `unverified`. Historie změn u zařízení ukazuje „✓ ověřeno“ / „▲ neprojevila se“ a v rozkliku,
+co se neprojevilo. Migrace 0065. Moduly bez `verify` (převzetí do řízení, Wi-Fi, tabulky, bond, VLAN příprava,
+snooping) se takhle neověřují – zatím; převzetí má vlastní sladění.
+
 ### RouterBOOT: ověření po restartu (prosinec 2026)
 
 Krok s RouterBOOT dřív skončil „hotovo“, jakmile zařízení potvrdilo příkaz a po restartu se ohlásilo – i když

@@ -668,6 +668,7 @@ function alertReactions(a) {
     cert_changed: [__("Certifikát zařízení se změnil – pokud jsi ho neměnil, prověř to."), [cmd("provision", __("Znovu provisioning"))]],
     change_unconfirmed: [__("Změna čeká na potvrzení."), [actBtn(__("Změny"), () => openSub("activity", "plans"), "small")]],
     change_rolled_back: [__("Zařízení změnu samo vrátilo (nepotvrdila se)."), [actBtn(__("Změny"), () => openSub("activity", "plans"), "small")]],
+    change_not_applied: [__("Zařízení změnu potvrdilo, ale kontrola v konfiguraci ji nenašla – podívej se do Historie změn u zařízení, co se neprojevilo."), [actBtn(__("Změny"), () => openSub("activity", "plans"), "small")]],
     rogue_dhcp: [__("Na síti odpovídá cizí DHCP server – Nastavení lokality → Sítě."), []],
     port_loop: [__("Smyčka na portu – v detailu port vypni nebo zapni STP."), []],
     port_flapping: [__("Port často padá – zkontroluj kabel a protějšek."), []],
@@ -1406,7 +1407,7 @@ const ALERT_KIND = {
   wifi_package: __("Wi-Fi ovladač"), package_version: __("Verze balíčků"), cpu_high: __("Vytížení CPU"), memory_high: __("Obsazená paměť"),
   backup_stale: __("Stará záloha"), ros_issue: __("Známá chyba RouterOS"), port_flapping: __("Kmitající port"), port_errors: __("Chyby na portu"),
   port_half_duplex: __("Poloviční duplex"), port_util_high: __("Vytížený port"), vlan_conflict: __("Rozpor v nastavení VLAN"), group_client_offline: __("Klient ze skupiny se neozývá"), flow_scan: __("Provoz: skenování sítě"), flow_brute: __("Provoz: hádání hesla"), flow_group: __("Provoz: porušené pravidlo skupiny"), flow_volume: __("Provoz: nezvyklý objem"), port_loop: __("Smyčka na portu"), cert_changed: __("Změna certifikátu"), config_drift: __("Změna konfigurace mimo controller"),
-  change_rolled_back: __("Změna vrácena"), change_unconfirmed: __("Nepotvrzená změna"), dhcp_pool_full: __("Plný DHCP rozsah"), security_exposed: __("Bezpečnostní nález"),
+  change_rolled_back: __("Změna vrácena"), change_unconfirmed: __("Nepotvrzená změna"), change_not_applied: __("Změna se neprojevila"), dhcp_pool_full: __("Plný DHCP rozsah"), security_exposed: __("Bezpečnostní nález"),
   ext_down: __("Cizí zařízení neodpovídá"), ext_link_down: __("Cizí spoj je dole"), ext_signal: __("Signál pod očekávaným"), ext_channel: __("Spoje na stejném kanálu"),
   ext_firmware: __("Různý firmware na spoji"), ext_memory: __("Málo paměti v cizím zařízení"), ext_value: __("Hodnota mimo meze"),
   stp_protocol: __("Různý protokol STP"), mstp_region: __("MSTP: různé jméno regionu"), mstp_revision: __("MSTP: různá revize regionu"), stp_cost_mode: __("STP: různé počítání ceny portu"), stp_flapping: __("STP: topologie se pořád mění"),
@@ -10563,6 +10564,14 @@ function renderPolling() {
 // --- historie změn konfigurace zařízení (panel zařízení → Změny) -----------------------
 const chgState = { id: null, src: "", q: "", days: 30, open: {}, data: null };
 const CHG_SRC = { controller: __("controller"), outside: __("mimo controller"), auto: __("automatika") };
+// kontrola v konfiguraci po změně: zařízení potvrzení poslalo – projevilo se to opravdu? (planverify)
+const CHG_VERIFY = {
+  pending: [__("kontrola…"), "muted", __("Po další plné inventuře se změna porovná s konfigurací zařízení.")],
+  ok: ["✓ " + __("ověřeno"), "ok", __("Změna je v konfiguraci zařízení (kontrola po aplikaci).")],
+  failed: ["▲ " + __("neprojevila se"), "bad", __("Zařízení změnu potvrdilo, ale v konfiguraci ji kontrola nenašla.")],
+  unverified: [__("neověřeno"), "muted", __("Inventura se po změně do 30 minut nenačetla, kontrola neproběhla.")],
+};
+const chgVal = (v) => v == null || v === "" ? "–" : typeof v === "object" ? JSON.stringify(v) : String(v);
 const CHG_RESULT = { applied: __("použito"), failed: __("selhalo"), rolled_back: __("vráceno zařízením"), confirming: __("čeká na potvrzení") };
 
 async function loadChanges(id) {
@@ -10596,6 +10605,9 @@ function renderChanges() {
     const who = el("span", null, "chg-who"); who.append(el("b", it.who), el("small", it.origin || "", "muted"));
     head.append(el("span", chgWhen(it.at), "chg-at muted"), who, el("span", CHG_SRC[it.source] || it.source, "chg-pill " + it.source),
                 el("span", it.summary, "chg-sum"), el("span", it.n ? __`${it.n}× příkaz` : "", "chg-n muted"));
+    if (it.verify && CHG_VERIFY[it.verify]) {
+      const [txt, cls, tip] = CHG_VERIFY[it.verify], v = el("span", txt, "chg-ver " + cls); v.title = tip; head.appendChild(v);
+    }
     head.addEventListener("click", () => { chgState.open[it.key] = !chgState.open[it.key]; renderChanges(); });
     wrap.appendChild(head);
     if (chgState.open[it.key]) {
@@ -10603,6 +10615,12 @@ function renderChanges() {
       const meta = [new Date(it.at).toLocaleString(LOCALE)];
       if (it.result) meta.push(__`výsledek: ${CHG_RESULT[it.result] || it.result}`);
       body.appendChild(el("p", meta.join(" · "), "muted small" + (it.result === "failed" || it.result === "rolled_back" ? " sev-warning" : "")));
+      if (it.verify === "failed" && (it.verify_left || []).length) {
+        body.appendChild(el("p", __("V konfiguraci se neprojevilo:"), "small sev-warning"));
+        const ul = el("ul", null, "small chg-left");
+        for (const c of it.verify_left) ul.appendChild(el("li", [c.port, c.field].filter(Boolean).join(" · ") + ": " + chgVal(c.before) + " → " + chgVal(c.after)));
+        body.appendChild(ul);
+      }
       if (it.commands.length) {
         const code = el("div", null, "chg-code");
         for (const ln of it.commands) {
