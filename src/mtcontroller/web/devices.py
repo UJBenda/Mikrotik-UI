@@ -1143,6 +1143,100 @@ async def site_networks(request: Request, p: Principal, tid: str) -> Response:
     return json_response(await run_in_threadpool(q))
 
 
+# --- IPAM: Klienti → Adresy (maketa 40) ------------------------------------------------------------------
+
+@endpoint(READ)
+async def site_ipam(request: Request, p: Principal, tid: str) -> Response:
+    """Podsítě lokality a adresy vybrané podsítě (?cidr=)."""
+    from .. import addrplan
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    cidr = request.query_params.get("cidr") or None
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return addrplan.site_view(tx, sid, cidr)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
+async def tenant_ipam(request: Request, p: Principal, tid: str) -> Response:
+    """Podsítě všech lokalit, plán zákazníka a překryvy; s ?q= hledání IP / MAC / jména."""
+    from .. import addrplan
+
+    st = get_state(request)
+    q_ = request.query_params.get("q")
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return {"results": addrplan.search(tx, q_)} if q_ is not None else addrplan.tenant_view(tx)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(OPERATE)
+async def ipam_reserve_add(request: Request, p: Principal, tid: str) -> Response:
+    from .. import addrplan
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    data = await _json(request)
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return addrplan.add_reserve(tx, tid, sid, data, p.user_id, client_ip(request))
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(OPERATE)
+async def ipam_reserve_del(request: Request, p: Principal, tid: str) -> Response:
+    from .. import addrplan
+
+    st = get_state(request)
+    rid = _uuid(request.path_params["rid"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            addrplan.del_reserve(tx, tid, rid, p.user_id, client_ip(request))
+        return {"ok": True}
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def ipam_subnet_add(request: Request, p: Principal, tid: str) -> Response:
+    """Podsíť jen pro evidenci (v cestě lokalita) nebo plán zákazníka (bez lokality)."""
+    from .. import addrplan
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"]) if "site_id" in request.path_params else None
+    data = await _json(request)
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return addrplan.add_subnet(tx, tid, sid, data, p.user_id, client_ip(request))
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def ipam_subnet_del(request: Request, p: Principal, tid: str) -> Response:
+    from .. import addrplan
+
+    st = get_state(request)
+    nid = _uuid(request.path_params["nid"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            addrplan.del_subnet(tx, tid, nid, p.user_id, client_ip(request))
+        return {"ok": True}
+
+    return json_response(await run_in_threadpool(q))
+
+
 @endpoint(READ)
 async def plan_list(request: Request, p: Principal, tid: str) -> Response:
     st = get_state(request)
@@ -2807,6 +2901,13 @@ def routes() -> list[Route]:
         Route(s + "/policy/ntp", site_ntp_policy, methods=["GET", "POST"]),
         Route(s + "/policy/{module}", site_ntp_policy, methods=["GET", "POST"]),
         Route(s + "/networks", site_networks, methods=["GET"]),
+        Route(s + "/ipam", site_ipam, methods=["GET"]),
+        Route(s + "/ipam/reserve", ipam_reserve_add, methods=["POST"]),
+        Route(s + "/ipam/subnets", ipam_subnet_add, methods=["POST"]),
+        Route(T + "/ipam", tenant_ipam, methods=["GET"]),
+        Route(T + "/ipam/subnets", ipam_subnet_add, methods=["POST"]),
+        Route(T + "/ipam/reserve/{rid}", ipam_reserve_del, methods=["DELETE"]),
+        Route(T + "/ipam/subnets/{nid}", ipam_subnet_del, methods=["DELETE"]),
         Route(s + "/intent", site_intent_get, methods=["GET"]),
         Route(s + "/intent", site_intent_put, methods=["PUT"]),
         Route(s + "/intent/reconcile", site_intent_reconcile, methods=["POST"]),

@@ -1087,5 +1087,37 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 31) IPAM: evidence podsítí a vyhrazených adres izolovaná mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO ipam_subnet (tenant_id, site_id, cidr, name)
+  SELECT tenant_id, NULL, '10.50.0.0/16', 'plán B' FROM site WHERE tenant_id = '00000000-0000-0000-0000-0000000000b1' LIMIT 1;
+INSERT INTO ipam_reserve (tenant_id, site_id, ip_from, ip_to, note)
+  SELECT tenant_id, id, '10.50.1.10', '10.50.1.12', 'B' FROM site WHERE tenant_id = '00000000-0000-0000-0000-0000000000b1' LIMIT 1;
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM ipam_subnet) + (SELECT count(*) FROM ipam_reserve) <> 0 THEN
+    RAISE EXCEPTION 'FAIL: tenant A vidí IPAM tenanta B'; END IF;
+  DELETE FROM ipam_reserve; DELETE FROM ipam_subnet;
+  BEGIN
+    INSERT INTO ipam_subnet (tenant_id, cidr) VALUES ('00000000-0000-0000-0000-0000000000b1', '10.60.0.0/16');
+    RAISE EXCEPTION 'FAIL: tenant A zapsal podsíť tenantovi B';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  RAISE NOTICE 'OK 31 IPAM izolovaný';
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM ipam_subnet) <> 1 OR (SELECT count(*) FROM ipam_reserve) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: tenant A smazal IPAM tenanta B'; END IF;
+  IF (SELECT count(*) FROM pg_class WHERE relname IN ('ipam_subnet', 'ipam_reserve') AND relrowsecurity AND relforcerowsecurity) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: IPAM bez FORCE RLS'; END IF;
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

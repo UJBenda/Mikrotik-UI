@@ -924,6 +924,49 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       }
     }
     {
+      // Klienti → Adresy (IPAM, maketa 40): podsítě, mapa, filtry, konflikt, vyhrazení, pohled zákazníka
+      const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
+      ctx.openSub("clients", "ipam"); await tlTick(); await tlTick(); await tlTick();
+      if (byId["ipam-wrap"].hidden || byId["ip-subnets"].children.length !== 3) errors.push("adresy: podsítě " + byId["ip-subnets"].children.length);
+      if (!byId["ip-subnets"].textContent.includes("LAN") || !byId["ip-subnets"].textContent.includes("veřejné / WAN")) errors.push("adresy: popis podsítí " + byId["ip-subnets"].textContent);
+      const cells = byId["ip-map"].children;
+      if (cells.length !== 254 || !cells[56].className.includes("k-conflict") || !cells[99].className.includes("k-pool") || !cells[59].className.includes("k-reserved")) errors.push("adresy: mapa");
+      const rows = () => byId["ip-table"].children[0].children[1].children;
+      if (rows().length !== 10) errors.push("adresy: tabulka " + rows().length);
+      if (!byId["ip-head"].textContent.includes("DHCP pool 10.20.90.100-10.20.90.199")) errors.push("adresy: hlavička " + byId["ip-head"].textContent);
+      if (!byId["ip-find"].textContent.includes("Překryv podsítí") || !byId["ip-find"].textContent.includes("Olomouc")) errors.push("adresy: zjištění " + byId["ip-find"].textContent);
+      if (byId["ip-free"].textContent.indexOf("10.20.90.2") < 0) errors.push("adresy: volné");
+      const chip = byId["ip-chips"].children.find((c) => c.textContent.startsWith("ručně v poolu"));
+      if (!chip) errors.push("adresy: filtr ručně v poolu");
+      else { await chip.fire("click"); if (rows().length !== 1 || !rows()[0].textContent.includes("10.20.90.142")) errors.push("adresy: filtr"); await byId["ip-chips"].children.find((c) => c.textContent.startsWith("ručně v poolu")).fire("click"); }
+      await cells[56].fire("click");
+      const det = byId["ip-detail"].textContent;
+      if (!det.includes("10.20.90.57") || !det.includes("02:00:00:00:00:06") || !det.includes("02:00:00:00:00:07") || !det.includes("tiskarna-hala") || !det.includes("Návrh")) errors.push("adresy: detail konfliktu " + det);
+      // volná adresa → Vyhradit… → formulář → POST
+      await byId["ip-map"].children[1].fire("click");
+      const res = all(byId["ip-detail"], (n) => n.tagName === "BUTTON" && n.textContent === "Vyhradit…")[0];
+      if (!res) errors.push("adresy: tlačítko Vyhradit");
+      else {
+        await res.fire("click"); await tlTick();
+        const form = all(byId["ip-detail"], (n) => n.tagName === "FORM")[0];
+        if (!form) errors.push("adresy: formulář vyhrazení");
+        else {
+          const n0 = requests.length;
+          await form.fire("submit"); await tlTick();
+          if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/ipam/reserve"))) errors.push("adresy: uložení vyhrazení " + requests.slice(n0));
+        }
+      }
+      // jiná podsíť
+      { const n0 = requests.length; await byId["ip-subnets"].children[1].fire("click"); await tlTick(); await tlTick();
+        if (!requests.slice(n0).some((r) => r.includes("/ipam?cidr=10.20.93.0%2F27")) || byId["ip-table"].children[0].children[1].children.length !== 2) errors.push("adresy: přepnutí podsítě"); }
+      // celý zákazník: plán, překryvy, podsítě všech lokalit
+      await byId["ip-scope-all"].fire("click"); await tlTick(); await tlTick();
+      const tn = byId["ip-tenant"].textContent;
+      if (byId["ip-tenant"].hidden || !byId["ip-map-card"].hidden || !tn.includes("Plán zákazníka") || !tn.includes("10.20.0.0/16") || !tn.includes("Olomouc 10.20.90.128/25") || !tn.includes("další volná /24: 10.20.0.0/24")) errors.push("adresy: celý zákazník " + tn.slice(0, 300));
+      await byId["ip-scope-site"].fire("click"); await tlTick(); await tlTick();
+      if (byId["ip-map-card"].hidden) errors.push("adresy: zpět na lokalitu");
+    }
+    {
       // přihlášení: režim nastavení 2FA (QR s pevnými rozměry, širší karta) a chyba přímo ve formuláři
       ctx.mfaMode(true);
       if (byId["mfa-setup"].hidden || byId["mfa-card"].className !== "auth-card wide" || byId["mfa-title"].textContent !== "Nastav ověření ve dvou krocích") errors.push("2FA: režim nastavení");

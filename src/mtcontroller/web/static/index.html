@@ -350,6 +350,44 @@
         <div class="seg cv-tabs" role="group" aria-label="Pohled na klienty">
           <button id="clv-btn" type="button">Rozbor připojení</button>
           <button id="cll-btn" type="button">Seznam</button>
+          <button id="ipam-btn" type="button">Adresy</button>
+        </div>
+        <div id="ipam-wrap" class="ipam" hidden>
+          <aside class="ip-side" aria-label="Podsítě">
+            <div class="seg ip-scope" role="group" aria-label="Rozsah">
+              <button id="ip-scope-site" type="button" class="active">Tato lokalita</button>
+              <button id="ip-scope-all" type="button">Celý zákazník</button>
+            </div>
+            <input id="ip-q" type="search" placeholder="Hledat IP, MAC, jméno… (celý zákazník)" aria-label="Hledat adresu">
+            <div id="ip-results" class="ip-results" hidden></div>
+            <div id="ip-subnets" class="ip-subnets"></div>
+            <button id="ip-add-net" type="button" class="ux-link">+ Podsíť jen pro evidenci…</button>
+            <form id="ip-net-form" class="ip-form" hidden>
+              <label>Podsíť <input id="ip-nf-cidr" placeholder="10.20.96.0/27" required></label>
+              <label>Název <input id="ip-nf-name" maxlength="60"></label>
+              <label>VLAN <input id="ip-nf-vlan" type="number" min="1" max="4094"></label>
+              <label>Poznámka <input id="ip-nf-note" maxlength="200"></label>
+              <div class="ip-form-acts"><button type="submit" class="small primary">Přidat</button><button id="ip-nf-cancel" type="button" class="small secondary">Zrušit</button></div>
+              <p class="muted small">Jen záznam v controlleru – do zařízení se nic nezapíše.</p>
+            </form>
+          </aside>
+          <div class="ip-main">
+            <section class="dz-card" id="ip-map-card">
+              <div class="dz-head" id="ip-head"></div>
+              <div id="ip-map" class="ip-map"></div>
+              <div id="ip-legend" class="ip-legend"></div>
+            </section>
+            <section class="dz-card" id="ip-list-card">
+              <div class="dz-head"><b id="ip-list-t">Adresy</b><span id="ip-n" class="muted"></span><span id="ip-chips" class="ip-chips"></span><button id="ip-csv" type="button" class="ux-link dz-more">Export CSV</button></div>
+              <div id="ip-table"></div>
+            </section>
+            <div id="ip-tenant" hidden></div>
+          </div>
+          <aside class="ip-right">
+            <section class="dz-card" id="ip-detail"></section>
+            <section class="dz-card" id="ip-free"></section>
+            <section class="dz-card" id="ip-find"></section>
+          </aside>
         </div>
         <div id="clv-wrap" class="cv" hidden>
           <button id="cv-tog-side" type="button" class="cv-tog side" aria-expanded="true" title="Skrýt filtry" aria-label="Skrýt filtry">‹</button>

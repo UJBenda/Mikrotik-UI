@@ -2064,6 +2064,336 @@ async function clientDhcp(c) {
   try { $("lease-wrap").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_e) { /* jen posun */ }
 }
 
+// --- Klienti → Adresy (IPAM, maketa 40): podsítě lokality i zákazníka, mapa adres, konflikty, vyhrazení -----------
+const ipm = { scope: "site", cidr: null, data: null, sel: null, tenant: null, f: null, want: null, form: null };
+const IP_KIND = {
+  infra: __("brána / infrastruktura"), static: __("rezervace (statický lease)"), dynamic: __("DHCP dynamicky"),
+  manual: __("ručně nastavená (jen v ARP)"), reserved: __("vyhrazená v controlleru"), conflict: __("konflikt"), free: __("volná"), pool: __("volná v DHCP poolu"),
+};
+const IP_SHORT = { infra: __("infrastruktura"), static: __("rezervace"), dynamic: __("dynamicky"), manual: __("ručně"), reserved: __("vyhrazená"), conflict: __("konflikt") };
+const IP_NET_KIND = { dhcp: "DHCP", relay: __("DHCP relay"), manual: __("ručně"), wan: __("veřejné / WAN"), note: __("jen v evidenci") };
+const IP_WARN = { conflict: __("konflikty"), manual_in_pool: __("ručně v poolu"), stale: __("nevídané 90 dní"), reserved: __("vyhrazené") };
+const ipInt = (ip) => String(ip).split(".").reduce((a, x) => a * 256 + (Number(x) || 0), 0);
+const ipStr = (n) => [24, 16, 8, 0].map((b) => Math.floor(n / 2 ** b) % 256).join(".");
+function ipInCidr(ip, cidr) {
+  const [net, len] = String(cidr).split("/"), size = 2 ** (32 - Number(len));
+  const base = Math.floor(ipInt(net) / size) * size, n = ipInt(ip);
+  return n >= base && n < base + size;
+}
+async function loadIpam() {
+  if (!tenantId || !siteId()) return;
+  $("ip-scope-site").className = ipm.scope === "site" ? "active" : ""; $("ip-scope-all").className = ipm.scope === "all" ? "active" : "";
+  for (const id of ["ip-map-card", "ip-list-card", "ip-detail", "ip-free", "ip-find"]) $(id).hidden = ipm.scope !== "site";
+  $("ip-tenant").hidden = ipm.scope !== "all";
+  $("ip-subnets").hidden = $("ip-add-net").hidden = ipm.scope !== "site";
+  if (ipm.scope === "all") return loadIpTenant();
+  const site = siteId();
+  let d;
+  try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/ipam${ipm.cidr ? "?cidr=" + encodeURIComponent(ipm.cidr) : ""}`); }
+  catch (e) { if (ipm.cidr) { ipm.cidr = null; return loadIpam(); } return msg(e.message, true); }
+  if (site !== siteId()) return;
+  if (ipm.want && d.selected && !ipInCidr(ipm.want, d.selected.cidr)) {
+    const hit = d.subnets.find((x) => ipInCidr(ipm.want, x.cidr));
+    if (hit && hit.cidr !== ipm.cidr) { ipm.cidr = hit.cidr; return loadIpam(); }
+  }
+  ipm.data = d; ipm.cidr = d.selected ? d.selected.cidr : null;
+  if (ipm.want) { ipm.sel = ipm.want; ipm.want = null; }
+  else if (!ipm.sel || !d.selected || !ipInCidr(ipm.sel, d.selected.cidr)) ipm.sel = null;
+  renderIpam();
+}
+function renderIpam() {
+  const d = ipm.data; if (!d) return;
+  // vlevo podsítě
+  const box = $("ip-subnets"); box.textContent = "";
+  if (!d.subnets.length) box.appendChild(el("p", __("Žádná podsíť – zařízení lokality zatím nemají v inventuře adresy rozhraní."), "muted small"));
+  for (const n of d.subnets) {
+    const b = el("button", null, "ip-net" + (n.cidr === ipm.cidr ? " sel" : "")); b.type = "button";
+    const h = el("div", null, "ip-net-h"); h.append(el("b", n.name || n.cidr), el("span", n.vlan_id ? "VLAN " + n.vlan_id : "", "muted"), el("small", IP_NET_KIND[n.kind] || n.kind, "muted ip-net-k"));
+    const pct = n.pct;
+    const r = el("div", null, "ip-net-r"); r.append(el("span", n.cidr, "mono"), el("span", pct != null ? pct + " %" : "", "ip-net-p"));
+    const bar = el("span", null, "dz-track ip-net-bar"), fill = el("i", "", pct >= (d.pool_rule || {}).pct ? "bad" : pct >= 75 ? "warn" : ""); fill.style.width = Math.min(100, pct || 0) + "%"; bar.appendChild(fill);
+    b.append(h, r, bar);
+    if (n.pool_pct != null && d.pool_rule && n.pool_pct >= d.pool_rule.pct) b.appendChild(el("small", __`pool dochází (${n.pool_pct} % z poolu)`, "dz-warn-t"));
+    if (n.kind === "note" && n.note) b.appendChild(el("small", n.note, "muted"));
+    b.title = n.pool_pct != null ? __`obsazeno ${n.used} z ${n.size} adres · DHCP pool ${n.pool_pct} %` : __`obsazeno ${n.used} z ${n.size} adres`;
+    b.addEventListener("click", () => { ipm.cidr = n.cidr; ipm.sel = null; ipm.f = null; loadIpam(); });
+    box.appendChild(b);
+  }
+  $("ip-add-net").hidden = !canManage();
+  const s = d.selected;
+  $("ip-map-card").hidden = $("ip-list-card").hidden = !s;
+  if (!s) { for (const id of ["ip-detail", "ip-free"]) $(id).textContent = ""; renderIpFind(); return; }
+  const net = d.subnets.find((x) => x.cidr === s.cidr) || { name: s.cidr };
+  // hlavička a mapa
+  const head = $("ip-head"); head.textContent = "";
+  head.append(el("b", (net.name || s.cidr) + (net.vlan_id ? " · VLAN " + net.vlan_id : "")), el("span", s.cidr, "mono"),
+    el("span", [s.gateway ? __`brána ${s.gateway}` + (net.router ? ` (${net.router})` : "") : null, s.pool.length ? __`DHCP pool ${s.pool.join(", ")}` : null,
+      __`${s.used} obsazeno z ${s.size} · ${s.pct} %`].filter(Boolean).join(" · "), "muted"));
+  if (s.servers.length) {
+    const go = el("button", __("DHCP server a options →"), "ux-link dz-more"); go.type = "button";
+    go.addEventListener("click", async () => { showView("settings"); activateSub("settings", "net"); await loadNetworks(); await loadLeases(s.servers[0].device_id, s.servers[0].server); });
+    head.appendChild(go);
+  }
+  const map = $("ip-map"); map.textContent = "";
+  const legend = $("ip-legend"); legend.textContent = "";
+  if (!s.map) map.appendChild(el("p", __("Mapa adres jen pro podsítě do /22 – tady použij tabulku a hledání."), "muted small"));
+  else {
+    const first = ipInt(s.map.first), by = new Map(s.addresses.map((a) => [a.ip, a]));
+    s.map.cells.forEach((k, i) => {
+      const ip = ipStr(first + i), a = by.get(ip);
+      const c = el("button", String((first + i) % 256), "ip-cell k-" + k + (ip === ipm.sel ? " sel" : "")); c.type = "button";
+      c.title = `${ip} · ${IP_KIND[k] || k}` + (a && a.name ? ` · ${a.name}` : "");
+      c.addEventListener("click", () => { ipm.sel = ip; renderIpam(); });
+      map.appendChild(c);
+    });
+    for (const k of ["infra", "static", "dynamic", "manual", "reserved", "conflict", "free", "pool"]) {
+      const l = el("span", null, "ip-lg"); l.append(el("i", "", "ip-cell k-" + k), el("span", IP_KIND[k])); legend.appendChild(l);
+    }
+  }
+  // filtry a tabulka
+  const chips = $("ip-chips"); chips.textContent = "";
+  const sm = s.summary, counts = { conflict: sm.conflicts, manual_in_pool: sm.manual_in_pool, stale: sm.stale, reserved: sm.reserved };
+  for (const [k, lab] of Object.entries(IP_WARN)) {
+    if (!counts[k]) continue;
+    const b = el("button", `${lab} ${counts[k]}`, "chip small" + (ipm.f === k ? " on" : "")); b.type = "button";
+    b.addEventListener("click", () => { ipm.f = ipm.f === k ? null : k; renderIpam(); });
+    chips.appendChild(b);
+  }
+  const rows = s.addresses.filter((a) => !ipm.f || (ipm.f === "reserved" ? a.kind === "reserved" || a.reserve : a.warnings.includes(ipm.f)));
+  $("ip-n").textContent = String(rows.length);
+  const t = el("table", null, "so-t ip-t"), th = el("tr");
+  for (const h of [__("Stav"), "IP", "MAC", __("Jméno"), __("Kde"), __("Naposledy"), __("Poznámka")]) th.appendChild(el("th", h));
+  const thead = el("thead"); thead.appendChild(th); t.appendChild(thead);
+  const tb = el("tbody");
+  for (const a of rows) {
+    const k = a.conflict ? "conflict" : a.kind;
+    const tr = el("tr", null, (a.conflict ? "bad" : "") + (a.ip === ipm.sel ? " sel" : ""));
+    const st = el("td"); st.appendChild(el("span", IP_SHORT[k] || k, "ip-pill k-" + k)); tr.appendChild(st);
+    tr.appendChild(el("td", a.ip, "mono"));
+    const mac = el("td", null, "mono");
+    mac.appendChild(document.createTextNode(a.conflict ? __`${a.conflict.length} MAC` : (a.macs[0] || "–")));
+    if (a.random) mac.appendChild(el("small", " " + __("náhodná"), "muted"));
+    tr.appendChild(mac);
+    tr.appendChild(el("td", a.name || (a.reserve ? a.reserve.note : "") || "–"));
+    tr.appendChild(el("td", a.where ? [a.where.device, a.where.port || a.where.ssid].filter(Boolean).join(" · ") : "–"));
+    const seen = el("td", a.seen ? fmtTime(a.seen) : "–", a.warnings.includes("stale") ? "dz-warn-t" : "");
+    tr.appendChild(seen);
+    tr.appendChild(el("td", a.note || (a.reserve && a.kind !== "reserved" ? __("vyhrazená:") + " " + a.reserve.note : ""), "muted"));
+    tr.addEventListener("click", () => { ipm.sel = a.ip; renderIpam(); });
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb);
+  const tw = $("ip-table"); tw.textContent = ""; tw.appendChild(t);
+  if (!rows.length) tw.appendChild(el("p", __("Nic neodpovídá filtru."), "muted small"));
+  renderIpDetail(); renderIpFree(); renderIpFind();
+}
+// detail vybrané adresy: kdo ji má, konflikt s návrhem řešení, akce
+function renderIpDetail() {
+  const box = $("ip-detail"), s = ipm.data.selected; box.textContent = "";
+  box.appendChild(el("div", __("Adresa"), "dz-head"));
+  if (!ipm.sel) { box.appendChild(el("p", __("Klikni na adresu v mapě nebo v tabulce."), "muted small")); return; }
+  const a = s.addresses.find((x) => x.ip === ipm.sel);
+  const h = el("div", null, "ip-d-h"); h.appendChild(el("b", ipm.sel));
+  const k = a ? (a.conflict ? "conflict" : a.kind) : null;
+  h.appendChild(el("span", k ? IP_SHORT[k] : __("volná"), "ip-pill k-" + (k || "free")));
+  box.appendChild(h);
+  const acts = el("div", null, "ip-acts");
+  const op = canOperate();
+  if (!a) {
+    const inPool = s.pool.some((r) => { const [x, y] = r.split("-"); return ipInt(ipm.sel) >= ipInt(x) && ipInt(ipm.sel) <= ipInt(y); });
+    box.appendChild(el("p", inPool ? __("Volná, ale v DHCP poolu – server ji může kdykoli přidělit. Pro pevnou adresu vyber raději adresu mimo pool.") : __("Nikdo ji teď nemá a není vyhrazená."), "muted small"));
+    if (op) acts.append(actBtn(__("Vyhradit…"), () => ipReserveForm(ipm.sel), "small"), s.servers.length ? actBtn(__("Rezervovat v DHCP…"), () => ipDhcpReserve(ipm.sel, ""), "small secondary") : null);
+  } else {
+    if (a.conflict) {
+      box.appendChild(el("p", __("Stejná IP na víc MAC adresách (ARP, leases a klienti za poslední hodinu):"), "muted small"));
+      for (const m of a.conflict) {
+        const c = el("div", null, "ip-mac");
+        c.append(el("b", m.name || "?"), el("span", m.mac, "mono"), el("small", [m.where, m.seen ? fmtTime(m.seen) : null].filter(Boolean).join(" · "), "muted"));
+        box.appendChild(c);
+      }
+      if (s.free.length) box.appendChild(el("p", __`Návrh: jednomu z nich dej rezervaci ${s.free[0]} (mimo pool, nevídaná 30 dní) a přenastav ho.`, "small"));
+    } else {
+      const kv = (k2, v) => { if (!v) return; const r = el("div", null, "pm-kv"); r.append(el("span", k2, "muted"), el("span", v)); box.appendChild(r); };
+      kv(__("Jméno"), a.name); kv("MAC", a.macs.join(", ") + (a.vendor ? ` · ${a.vendor}` : ""));
+      kv(__("Kde"), a.where ? [a.where.device, a.where.port || a.where.ssid].filter(Boolean).join(" · ") : "");
+      kv(__("Naposledy"), a.seen ? fmtTime(a.seen) : ""); kv(__("Poznámka"), a.note);
+      kv(__("DHCP server"), a.server ? a.server.server : "");
+    }
+    if (a.warnings.includes("manual_in_pool")) box.appendChild(el("p", "▲ " + __("Ručně nastavená IP leží v DHCP poolu – server ji může přidělit jinému."), "dz-warn-t small"));
+    if (a.warnings.includes("stale")) box.appendChild(el("p", "▲ " + __("Rezervace, kterou controller 90 dní neviděl – zvaž uvolnění (nic se nemaže samo)."), "dz-warn-t small"));
+    if (a.reserve) {
+      box.appendChild(el("p", __`Vyhrazeno ${a.reserve.from}–${a.reserve.to}: ${a.reserve.note || "–"}` + (a.reserve.until ? " · " + __`do ${a.reserve.until}` : ""), "small"));
+      if (op) acts.appendChild(actBtn(__("Zrušit vyhrazení"), async () => {
+        if (!(await ask(__`Zrušit vyhrazení ${a.reserve.from}–${a.reserve.to}? Jde jen o záznam v controlleru.`, __("Zrušit vyhrazení")))) return;
+        try { await api("DELETE", `/tenants/${tenantId}/ipam/reserve/${a.reserve.id}`); msg(__("Vyhrazení zrušeno")); loadIpam(); } catch (e) { msg(e.message, true); }
+      }, "small secondary"));
+    }
+    const mac = a.conflict ? null : a.macs[0];
+    if (op && mac && (a.kind === "dynamic" || a.kind === "manual") && s.servers.length) acts.appendChild(actBtn(__("Rezervovat v DHCP…"), () => clientDhcp({ mac }), "small"));
+    if (mac) {
+      const go = el("button", __("Klient →"), "small secondary"); go.type = "button";
+      go.addEventListener("click", () => openInsight(mac)); acts.appendChild(go);
+    }
+  }
+  box.appendChild(acts);
+  if (op) box.appendChild(el("p", __("Rezervace v DHCP jde přes náhled změny s pojistkou (jen řízená brána). Ručně nastavenou IP na zařízení klienta controller nezmění."), "muted small"));
+  if (ipm.form) box.appendChild(ipm.form);
+}
+// rezervace v DHCP: editor leasu v Nastavení → Sítě s předvyplněnou adresou
+async function ipDhcpReserve(ip, mac) {
+  const s = ipm.data.selected, srv = s.servers[0]; if (!srv) return;
+  showView("settings"); activateSub("settings", "net");
+  await loadNetworks(); await loadLeases(srv.device_id, srv.server);
+  if (!leaseCtx) return;
+  leaseCtx.edit = { mac: "", ip, presetMac: mac || "" };
+  renderLeases();
+}
+function ipReserveForm(from) {
+  const f = el("form", null, "ip-form");
+  const inp = (label, attrs) => { const l = el("label", label + " "), i = el("input"); Object.assign(i, attrs); l.appendChild(i); f.appendChild(l); return i; };
+  const a = inp(__("Od"), { value: from, required: true }), b = inp(__("Do (volitelně)"), { value: "" }), n = inp(__("Poznámka"), { maxLength: 200 }), u = inp(__("Platí do (volitelně)"), { type: "date" });
+  const row = el("div", null, "ip-form-acts"), ok = el("button", __("Vyhradit"), "small primary"), no = el("button", __("Zrušit"), "small secondary");
+  ok.type = "submit"; no.type = "button"; row.append(ok, no); f.appendChild(row);
+  f.appendChild(el("p", __("Jen záznam v controlleru (kdo, proč, do kdy) – do zařízení se nic nezapisuje."), "muted small"));
+  no.addEventListener("click", () => { ipm.form = null; renderIpDetail(); });
+  f.addEventListener("submit", async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    try {
+      await api("POST", `/tenants/${tenantId}/sites/${siteId()}/ipam/reserve`, { ip_from: a.value.trim(), ip_to: b.value.trim() || null, note: n.value.trim(), until: u.value || null });
+      ipm.form = null; msg(__("Adresa vyhrazena")); loadIpam();
+    } catch (err) { msg(err.message, true); }
+  });
+  ipm.form = f; renderIpDetail();
+}
+function renderIpFree() {
+  const box = $("ip-free"), s = ipm.data.selected; box.textContent = "";
+  box.appendChild(el("div", __("Volné adresy"), "dz-head"));
+  box.appendChild(el("p", __("Mimo DHCP pool a nikdo je 30 dní neměl (ARP, leases, klienti)."), "muted small"));
+  if (!s.free.length) { box.appendChild(el("p", __("V podsíti není volná adresa mimo pool."), "dz-warn-t small")); return; }
+  const r = el("div", null, "ip-freelist");
+  for (const ip of s.free) { const b = el("button", ip, "chip small mono"); b.type = "button"; b.addEventListener("click", () => { ipm.sel = ip; renderIpam(); }); r.appendChild(b); }
+  box.appendChild(r);
+}
+// zjištění: konflikty, ruční IP v poolu, staré rezervace, plný pool, překryv s jinou lokalitou
+function renderIpFind() {
+  const box = $("ip-find"), d = ipm.data; box.textContent = "";
+  box.appendChild(el("div", __("Zjištění"), "dz-head"));
+  const items = [];
+  for (const o of d.overlaps || []) items.push(["bad", __("Překryv podsítí"), __`${o.cidr} (${o.name}) se překrývá s ${o.other.cidr} v lokalitě ${o.other.site} – vadí, až se lokality propojí VPN`]);
+  for (const n of d.subnets) if (n.pool_pct != null && d.pool_rule && d.pool_rule.enabled && n.pool_pct >= d.pool_rule.pct) items.push(["warn", __`Pool ${n.name || n.cidr} dochází`, __`${n.pool_pct} % (práh ${d.pool_rule.pct} % – Nastavení → Upozornění)`]);
+  const s = d.selected;
+  if (s) {
+    if (s.summary.conflicts) items.push(["bad", __`Konflikty adres: ${s.summary.conflicts}`, __("stejná IP na víc MAC")]);
+    if (s.summary.manual_in_pool) items.push(["warn", __`Ručně nastavená IP v DHCP poolu: ${s.summary.manual_in_pool}`, __("DHCP ji může přidělit jinému")]);
+    if (s.summary.stale) items.push(["info", __`Rezervace nevídané 90 dní: ${s.summary.stale}`, __("uvolnit? (jen návrh, nic se nesmaže samo)")]);
+  }
+  if (!items.length) { box.appendChild(el("p", "✓ " + __("Bez zjištění"), "dz-allok small")); return; }
+  for (const [c, t, sub] of items) {
+    const r = el("div", null, "ip-find-r"); const tx = el("span"); tx.append(el("b", t), el("small", sub, "muted"));
+    r.append(el("i", "", "dz-dot " + c), tx); box.appendChild(r);
+  }
+}
+// celý zákazník: plán (supernety), překryvy a podsítě všech lokalit
+async function loadIpTenant() {
+  let d;
+  try { d = await api("GET", `/tenants/${tenantId}/ipam`); } catch (e) { return msg(e.message, true); }
+  ipm.tenant = d;
+  const box = $("ip-tenant"); box.textContent = "";
+  const plan = el("section", null, "dz-card"); plan.appendChild(el("div", __("Plán zákazníka"), "dz-head"));
+  plan.appendChild(el("p", __("Rozsah, ze kterého se přidělují podsítě lokalitám. Pomůže najít volný blok a odhalit překryvy před propojením lokalit."), "muted small"));
+  for (const p of d.plans) {
+    const r = el("div", null, "ip-plan");
+    const h = el("div", null, "ip-net-h"); h.append(el("b", p.name || p.cidr), el("span", p.cidr, "mono"), el("span", __`obsazeno ${p.used_pct} %`, "muted"));
+    if (canManage()) h.appendChild(actBtn(__("Odebrat"), async () => {
+      if (!(await ask(__`Odebrat plán ${p.cidr} z evidence?`, __("Odebrat")))) return;
+      try { await api("DELETE", `/tenants/${tenantId}/ipam/subnets/${p.id}`); loadIpam(); } catch (e) { msg(e.message, true); }
+    }, "small secondary"));
+    const bar = el("div", null, "ip-plan-bar"), size = 2 ** (32 - Number(p.cidr.split("/")[1])), base = ipInt(p.cidr.split("/")[0]);
+    for (const b of p.blocks) {
+      const bs = 2 ** (32 - Number(b.cidr.split("/")[1])), i = el("i", "", "ip-plan-b"); i.title = `${b.site}: ${b.cidr}`;
+      i.style.left = ((ipInt(b.cidr.split("/")[0]) - base) / size * 100) + "%"; i.style.width = Math.max(0.6, bs / size * 100) + "%"; bar.appendChild(i);
+    }
+    r.append(h, bar, el("small", (p.sites.length ? p.sites.join(" · ") : __("zatím žádná lokalita")) + (p.next ? " · " + __`další volná /24: ${p.next}` : ""), "muted"));
+    plan.appendChild(r);
+  }
+  if (!d.plans.length) plan.appendChild(el("p", __("Zatím žádný plán."), "muted small"));
+  if (canManage()) {
+    const f = el("form", null, "ip-form ip-form-row"), c = el("input"), n = el("input");
+    c.placeholder = "10.20.0.0/16"; c.required = true; c.setAttribute("aria-label", __("Rozsah plánu")); n.placeholder = __("Název"); n.maxLength = 60; n.setAttribute("aria-label", __("Název plánu"));
+    const ok = el("button", __("Přidat plán"), "small"); ok.type = "submit"; f.append(c, n, ok);
+    f.addEventListener("submit", async (e) => {
+      if (e && e.preventDefault) e.preventDefault();
+      try { await api("POST", `/tenants/${tenantId}/ipam/subnets`, { cidr: c.value.trim(), name: n.value.trim() }); loadIpam(); } catch (err) { msg(err.message, true); }
+    });
+    plan.appendChild(f);
+  }
+  box.appendChild(plan);
+  const ov = el("section", null, "dz-card"); ov.appendChild(el("div", __("Překryvy mezi lokalitami"), "dz-head"));
+  if (!d.overlaps.length) ov.appendChild(el("p", "✓ " + __("Podsítě lokalit se nepřekrývají."), "dz-allok small"));
+  for (const o of d.overlaps) ov.appendChild(el("div", `${o.a.site} ${o.a.cidr} (${o.a.name}) ↔ ${o.b.site} ${o.b.cidr} (${o.b.name})`, "ip-find-r dz-bad-t"));
+  box.appendChild(ov);
+  const all = el("section", null, "dz-card"); all.appendChild(el("div", __`Podsítě všech lokalit (${d.subnets.length})`, "dz-head"));
+  const t = el("table", null, "so-t ip-t"), th = el("tr");
+  for (const h of [__("Lokalita"), __("Název"), "VLAN", __("Podsíť"), __("Typ"), "DHCP pool"]) th.appendChild(el("th", h));
+  const thead = el("thead"); thead.appendChild(th); t.appendChild(thead);
+  const tb = el("tbody");
+  for (const n of d.subnets) {
+    const tr = el("tr");
+    for (const v of [n.site, n.name, n.vlan_id || "–", n.cidr, IP_NET_KIND[n.kind] || n.kind, n.pool_pct != null ? n.pool_pct + " %" : "–"]) tr.appendChild(el("td", String(v)));
+    tr.addEventListener("click", () => ipGoSite(n.site_id, n.cidr, null));
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb); all.appendChild(t); box.appendChild(all);
+}
+// přechod na lokalitu a podsíť (z hledání nebo z pohledu zákazníka)
+function ipGoSite(site, cidr, ip) {
+  ipm.scope = "site"; ipm.cidr = cidr; ipm.sel = null; ipm.want = ip; ipm.f = null;
+  const sel = $("site-sel");
+  if (site && sel.value !== site) { sel.value = site; sel.dispatchEvent(new Event("change")); }
+  else loadIpam();
+}
+$("ip-scope-site").addEventListener("click", () => { ipm.scope = "site"; loadIpam(); });
+$("ip-scope-all").addEventListener("click", () => { ipm.scope = "all"; loadIpam(); });
+let ipSearchT = null;
+$("ip-q").addEventListener("input", () => {
+  clearTimeout(ipSearchT);
+  const q = $("ip-q").value.trim(), box = $("ip-results");
+  if (q.length < 2) { box.hidden = true; box.textContent = ""; return; }
+  ipSearchT = setTimeout(async () => {
+    let d;
+    try { d = await api("GET", `/tenants/${tenantId}/ipam?q=${encodeURIComponent(q)}`); } catch (e) { return msg(e.message, true); }
+    if ($("ip-q").value.trim() !== q) return;
+    box.textContent = ""; box.hidden = false;
+    if (!d.results.length) box.appendChild(el("p", __("Nic nenalezeno."), "muted small"));
+    for (const r of d.results) {
+      const b = el("button", null, "ip-res"); b.type = "button";
+      b.append(el("b", r.ip || "–", "mono"), el("span", [r.name, r.mac].filter(Boolean).join(" · ")), el("small", r.site + (r.src === "reserve" ? " · " + __("vyhrazená") : ""), "muted"));
+      b.addEventListener("click", () => { box.hidden = true; ipGoSite(r.site_id, null, r.ip); });
+      box.appendChild(b);
+    }
+  }, 250);
+});
+$("ip-add-net").addEventListener("click", () => { $("ip-net-form").hidden = !$("ip-net-form").hidden; });
+$("ip-nf-cancel").addEventListener("click", () => { $("ip-net-form").hidden = true; });
+$("ip-net-form").addEventListener("submit", async (e) => {
+  if (e && e.preventDefault) e.preventDefault();
+  const v = $("ip-nf-vlan").value;
+  try {
+    await api("POST", `/tenants/${tenantId}/sites/${siteId()}/ipam/subnets`, { cidr: $("ip-nf-cidr").value.trim(), name: $("ip-nf-name").value.trim(), vlan_id: v ? Number(v) : null, note: $("ip-nf-note").value.trim() });
+    $("ip-net-form").hidden = true; ipm.cidr = $("ip-nf-cidr").value.trim(); msg(__("Podsíť přidána do evidence")); loadIpam();
+  } catch (err) { msg(err.message, true); }
+});
+$("ip-csv").addEventListener("click", () => {
+  const s = ipm.data && ipm.data.selected; if (!s) return;
+  const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+  const lines = [["IP", __("Stav"), "MAC", __("Jméno"), __("Kde"), __("Naposledy"), __("Poznámka")].map(q).join(",")]
+    .concat(s.addresses.map((a) => [a.ip, IP_KIND[a.conflict ? "conflict" : a.kind], a.macs.join(" "), a.name, a.where ? [a.where.device, a.where.port || a.where.ssid].filter(Boolean).join(" ") : "",
+      a.seen ? new Date(a.seen).toISOString() : "", a.note || (a.reserve ? a.reserve.note : "")].map(q).join(",")));
+  const a = el("a"); a.href = URL.createObjectURL(new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  a.download = `adresy-${s.cidr.replace(/[./]/g, "-")}.csv`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+
 // --- Wi-Fi lokality --------------------------------------------------------------------
 
 async function loadWifi() {
@@ -3420,7 +3750,8 @@ const SUBTABS = {
             ["upd", "devupd-btn", "devupd-wrap", () => loadUpgrade()],
             ["ext", "ext-btn", "ext-wrap", () => loadExt()], ["unm", "unm-btn", "unm-wrap", () => loadUnm()]],
   links: [["links", null, null, () => loadLinks()]],
-  clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()]],
+  clients: [["insight", "clv-btn", "clv-wrap", () => loadClientView()], ["clients", "cll-btn", "cl-ux", () => loadClients()],
+            ["ipam", "ipam-btn", "ipam-wrap", () => loadIpam()]],
   ports: [["ports", null, null, () => loadPortMap()]],
   logs: [["logs", "lgl-btn", "lgl-wrap", () => loadSiteLogs()],
          ["ifc", "lgi-btn", "lgi-wrap", () => loadLgIfc()], ["tools", "lgt-btn", "lgt-wrap", () => loadLgTools()]],
@@ -5188,6 +5519,8 @@ async function loadFlowWatch(box) {
   sw("port_util", __("Vytížený port"), __("port dlouho jede skoro na maximum linky (z čítačů portů, funguje i bez sběru toků)"));
   num("port_util_pct", __("Využití linky aspoň (%)"), __("Počítá se průměr každého 5minutového vzorku, ne krátké špičky."));
   num("port_util_min", __("Déle než (minut)"), "");
+  sw("pool_full", __("Zaplněný DHCP pool"), __("pool DHCP serveru je skoro plný – noví klienti nedostanou adresu (Klienti → Adresy)"));
+  num("pool_full_pct", __("Obsazeno aspoň (%)"), "");
   if (!edit) return;
   const acts = el("div", null, "poll-acts");
   acts.append(actBtn(__("Uložit"), async () => {

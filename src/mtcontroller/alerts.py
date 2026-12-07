@@ -196,15 +196,17 @@ def conditions(tx: Tx) -> list[Active]:
                               f"{_label(r)}: změna „{r['summary']}“ čeká na potvrzení po termínu – zařízení se neozývá"))
     # DHCP pooly a NTP: jen zařízení, která DHCP server / NTP klienta mají
     for r in tx.fetchall(
-            """SELECT d.id, d.tenant_id, d.identity, d.serial,
+            """SELECT d.id, d.tenant_id, d.identity, d.serial, s.flow_watch,
                       jsonb_object_agg(i.section, i.data) AS inv
-               FROM device d JOIN device_inventory i ON i.device_id = d.id
+               FROM device d JOIN device_inventory i ON i.device_id = d.id LEFT JOIN site s ON s.id = d.site_id
                WHERE d.state = 'adopted'
                  AND i.section IN ('dhcp_usage', 'ntp_client', 'resource', 'hardening')
-               GROUP BY d.id, d.tenant_id, d.identity, d.serial"""):
+               GROUP BY d.id, d.tenant_id, d.identity, d.serial, s.flow_watch"""):
         inv = r["inv"] or {}
-        for p in inv.get("dhcp_usage") or []:
-            if p["pct"] >= health.POOL_FULL_PCT:
+        # práh zaplnění poolu se nastavuje u lokality (Nastavení → Upozornění → Hlídání), výchozí health.POOL_FULL_PCT
+        pool = flowwatch.settings(r["flow_watch"])
+        for p in inv.get("dhcp_usage") or [] if pool["pool_full"] else []:
+            if p["pct"] >= pool["pool_full_pct"]:
                 out.append(Active(r["tenant_id"], r["id"], "dhcp_pool_full", str(p["server"]), "warning",
                                   f"{_label(r)}: DHCP {p['server']} – pool {p['pool']} zaplněn na {p['pct']} % "
                                   f"({p['used']}/{p['size']})"))

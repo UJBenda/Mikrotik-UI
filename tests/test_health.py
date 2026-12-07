@@ -49,6 +49,14 @@ def test_alerts_pool_full_and_ntp():
         with operator_scope(db) as tx:
             kinds = {(a.kind, a.subject): a.message for a in alerts.conditions(tx)}
         assert "90 %" in kinds[("dhcp_pool_full", "dhcp1")] and ("ntp_unsynced", "") in kinds
+        # práh a vypínač zaplněného poolu se nastavují u lokality (Hlídání)
+        with operator_scope(db) as tx:
+            tx.execute("""UPDATE site SET flow_watch = '{"pool_full_pct": 95}' WHERE id = %(s)s""", {"s": sid})
+            assert ("dhcp_pool_full", "dhcp1") not in {(a.kind, a.subject) for a in alerts.conditions(tx)}
+            tx.execute("""UPDATE site SET flow_watch = '{"pool_full_pct": 80, "pool_full": false}' WHERE id = %(s)s""", {"s": sid})
+            assert ("dhcp_pool_full", "dhcp1") not in {(a.kind, a.subject) for a in alerts.conditions(tx)}
+            tx.execute("""UPDATE site SET flow_watch = '{"pool_full_pct": 80}' WHERE id = %(s)s""", {"s": sid})
+            assert ("dhcp_pool_full", "dhcp1") in {(a.kind, a.subject) for a in alerts.conditions(tx)}
         inv["dhcp_leases"] = inv["dhcp_leases"][:5]
         inv["ntp_client"]["status"] = "synchronized"
         inventory.store(db, tid, gw, inv, [])

@@ -428,6 +428,29 @@ zrušení → `remove` (návrat ho vrátí se všemi hodnotami), nová DHCP opti
 Kontroly: IP v podsíti, ne brána/síť/broadcast, nepoužitá jiným leasem ani v ARP.
 Otisk plánu počítá jen statické leases a options (dynamické se mění pořád).
 
+## Klienti → Adresy (IPAM, maketa 40)
+
+Modul `addrplan.py` (jméno `ipam.py` patří přidělování tunelových adres), API `GET …/sites/{s}/ipam[?cidr=]`,
+`GET …/ipam` (celý zákazník) a `GET …/ipam?q=` (hledání), evidence `POST …/sites/{s}/ipam/reserve`,
+`POST …/sites/{s}/ipam/subnets`, `POST …/ipam/subnets` (plán zákazníka), `DELETE …/ipam/reserve/{id}` a
+`…/ipam/subnets/{id}`. Migrace 0064: `ipam_subnet` (site_id NULL = plán zákazníka) a `ipam_reserve` (rozsah do 256
+adres), obě s RLS. Změny evidence mají audit (`ipam.*`); vyhrazení smí operátor, podsítě a plán správce.
+
+- **Podsítě lokality**: vnitřní sítě z adres rozhraní (`dhcpguard.site_networks`; stejná podsíť na víc zařízeních →
+  přednost má ta s DHCP serverem, pak brána), WAN bloky bran (adresy na WAN rozhraních) a podsítě jen pro evidenci.
+  Obsazenost = známé adresy v podsíti (rozhraní, leases, ARP, klienti za 30 dní, vyhrazení).
+- **Adresy podsítě** (`addresses`): původ podle přednosti infrastruktura > rezervace (statický lease) > dynamický lease
+  > ručně (ARP nebo klient bez leasu) > vyhrazená v controlleru. **Konflikt** = víc různých MAC aktivně na jedné IP
+  (ARP, lease ve stavu bound, klient viděný za poslední hodinu); vrací se s jménem a polohou každé MAC. Ruční IP
+  v poolu, rezervace nevídaná 90 dní (lease není bound a controller klienta neviděl), volné adresy mimo pool, které
+  nikdo neměl 30 dní. Mapa do /22.
+- **Celý zákazník**: podsítě všech lokalit, překryvy mezi lokalitami (bez WAN), plán (supernet) s obsazeností a první
+  volnou /24. Překryv s jinou lokalitou se ukazuje i ve Zjištěních lokality.
+- Rezervace v DHCP se odsud nepíše: tlačítko otevře editor leasu v Nastavení → Sítě a DHCP (plán modulu dhcp
+  s návratem). Editor leasů tam zůstal – je to nastavení DHCP serveru; Adresy jsou přehled a evidence.
+- **Zaplněný pool**: alert `dhcp_pool_full` má práh a vypínač u lokality (`flow_watch.pool_full`, `pool_full_pct`
+  50–100, výchozí 90) v Nastavení → Upozornění → Hlídání.
+
 ## Postupná aktualizace lokality
 
 `upgrades.py`, tabulka `upgrade_job` (migrace 0007, RLS, kontrola 16). Kroky v jsonb,
