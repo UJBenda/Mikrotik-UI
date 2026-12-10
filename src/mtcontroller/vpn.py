@@ -147,8 +147,12 @@ def validate_server(data: Any, tx: Tx, site_id: Any, server_id: Any = None) -> d
         mtu = 0
     if not 1280 <= mtu <= 1500:
         raise ServiceError("MTU 1280–1500")
+    on_misuse = data.get("on_misuse") or "alert"
+    if on_misuse not in ("alert", "disable"):
+        raise ServiceError("při podezření: alert nebo disable")
     return {"name": name, "slug": slug, "port": port, "pool": str(pool), "mode": mode, "endpoint": endpoint,
-            "dns": dns, "mtu": mtu, "admin": bool(data.get("admin"))}
+            "dns": dns, "mtu": mtu, "admin": bool(data.get("admin")), "svc_dns": data.get("svc_dns", True) is not False,
+            "svc_ping": data.get("svc_ping", True) is not False, "on_misuse": on_misuse}
 
 
 def pool_gateway(pool: str) -> str:
@@ -160,8 +164,9 @@ def pool_gateway(pool: str) -> str:
 def model_servers(tx: Tx, site_id: Any) -> list[dict]:
     """Servery pro model brány (gwcfg): zóna, rozhraní, port, adresa, MTU, správa."""
     return [{"name": r["name"], "slug": r["slug"], "zone": zone(r["slug"]), "iface": iface(r["slug"]), "port": r["port"],
-             "address": pool_gateway(r["pool"]), "pool": r["pool"], "mtu": r["mtu"], "admin": r["admin"]}
-            for r in tx.fetchall("""SELECT name, slug, port, pool::text AS pool, mtu, admin FROM vpn_server
+             "address": pool_gateway(r["pool"]), "pool": r["pool"], "mtu": r["mtu"], "admin": r["admin"],
+             "svc_dns": r["svc_dns"], "svc_ping": r["svc_ping"], "on_misuse": r["on_misuse"]}
+            for r in tx.fetchall("""SELECT name, slug, port, pool::text AS pool, mtu, admin, svc_dns, svc_ping, on_misuse FROM vpn_server
                                     WHERE site_id = %(s)s ORDER BY created_at""", {"s": str(site_id)})]
 
 
@@ -185,14 +190,16 @@ def save_server(db: Database, tenant_id: Any, site_id: Any, data: Any, server_id
                     "SELECT 1 FROM vpn_client WHERE server_id = %(i)s AND state = 'active'", {"i": str(server_id)}):
                 raise ServiceError("pool nejde změnit, dokud má server klienty")
             tx.execute("""UPDATE vpn_server SET name = %(name)s, port = %(port)s, pool = %(pool)s, mode = %(mode)s,
-                              endpoint = %(endpoint)s, dns = %(dns)s, mtu = %(mtu)s, admin = %(admin)s
+                              endpoint = %(endpoint)s, dns = %(dns)s, mtu = %(mtu)s, admin = %(admin)s,
+                              svc_dns = %(svc_dns)s, svc_ping = %(svc_ping)s, on_misuse = %(on_misuse)s
                           WHERE id = %(i)s""", {**v, "i": str(server_id)})
             sid = str(server_id)
         else:
             sid = str(tx.fetchone(
-                """INSERT INTO vpn_server (tenant_id, site_id, name, slug, port, pool, mode, endpoint, dns, mtu, admin, created_by)
+                """INSERT INTO vpn_server (tenant_id, site_id, name, slug, port, pool, mode, endpoint, dns, mtu, admin,
+                                           svc_dns, svc_ping, on_misuse, created_by)
                    VALUES (%(t)s, %(s)s, %(name)s, %(slug)s, %(port)s, %(pool)s, %(mode)s, %(endpoint)s, %(dns)s, %(mtu)s,
-                           %(admin)s, %(u)s) RETURNING id""",
+                           %(admin)s, %(svc_dns)s, %(svc_ping)s, %(on_misuse)s, %(u)s) RETURNING id""",
                 {**v, "t": str(tenant_id), "s": str(site_id), "u": _s(user_id)})["id"])
         audit(tx, "vpn.server_save", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
               before={k: (str(old[k]) if k == "pool" else old[k]) for k in v} if old else None, after={**v, "id": sid}, ip=ip)
@@ -269,7 +276,7 @@ def _covers_pool(src: str, pool: str) -> bool:
 # --- klienti ------------------------------------------------------------------------------------------------
 
 def _server(tx: Tx, site_id: Any, server_id: Any) -> dict:
-    s = tx.fetchone("""SELECT id, name, slug, port, pool::text AS pool, mode, endpoint, dns, mtu FROM vpn_server
+    s = tx.fetchone("""SELECT id, name, slug, port, pool::text AS pool, mode, endpoint, dns, mtu, on_misuse FROM vpn_server
                        WHERE id = %(i)s AND site_id = %(s)s""", {"i": str(server_id), "s": str(site_id)})
     if not s:
         raise NotFound("server neexistuje")
@@ -287,28 +294,89 @@ def _free_address(tx: Tx, server: dict) -> str:
     raise ServiceError(f"pool {net} je plný")
 
 
-def _peer_lines(server: dict, c: dict) -> list[str]:
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def validate_hours(v: Any) -> dict | None:
+    """Obvyklá doba připojení: {days, from, to, enforce}. enforce = mimo dobu brána provoz klienta zahodí."""
+    if not v:
+        return None
+    if not isinstance(v, dict):
+        raise ServiceError("doba připojení musí být objekt")
+    days = [d for d in DAYS if d in (v.get("days") or [])]
+    if not days:
+        raise ServiceError("doba připojení: aspoň jeden den")
+    f, t = str(v.get("from") or ""), str(v.get("to") or "")
+    if not HHMM_RE.match(f) or not HHMM_RE.match(t) or f >= t:
+        raise ServiceError("doba připojení: od–do jako 07:00–18:00 (od menší než do)")
+    return {"days": days, "from": f, "to": t, "enforce": bool(v.get("enforce"))}
+
+
+def _ros_time(hhmm: str) -> str:
+    h, m = int(hhmm[:2]), int(hhmm[3:])
+    return f"{h}h{m}m" if m else f"{h}h"
+
+
+def _limit(v: Any) -> int | None:
+    if v in (None, "", 0, "0"):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        n = 0
+    if not 1 <= n <= 10000:
+        raise ServiceError("limit rychlosti: 1–10000 Mb/s (prázdné = bez limitu)")
+    return n
+
+
+def _extra_lines(c: dict) -> list[str]:
+    """Doplňky klienta na bráně: platnost (plánovač), limit rychlosti (fronta), obvyklá doba (řetězec ve forward)."""
     cm = peer_comment(c["id"])
     hexid = str(c["id"]).replace("-", "")
     a = str(c["address"]).split("/")[0]
-    L = [f'/interface wireguard peers add interface={q(iface(server["slug"]))} public-key={q(c["public_key"])} '
-         f'preshared-key="{PSK_TOKEN.format(hexid)}" allowed-address={a}/32 comment="{cm}"',
-         f'/ip firewall address-list add list={q(client_list(server["slug"], c["slug"]))} address={a} comment="{cm}"',
-         f'/ip firewall address-list add list={q(iface(server["slug"]))} address={a} comment="{cm}"']
+    L = []
     if c.get("expires_at"):
         when = c["expires_at"].astimezone(dt.timezone.utc) if isinstance(c["expires_at"], dt.datetime) else c["expires_at"]
         ev = (f'/interface wireguard peers disable [find comment="{cm}"]; '
               f':log warning "mtc-vpn: klient {c["slug"]} - platnost vyprsela"')
         L.append(f'/system scheduler add name="mtc-vpn-{hexid[:12]}" start-date={when:%Y-%m-%d} start-time={when:%H:%M:%S} '
                  f'interval=0 comment="{cm}" on-event={q(ev)}')
+    if c.get("limit_mbps"):
+        n = int(c["limit_mbps"])
+        L.append(f'/queue simple add name="mtc-vpn-{hexid[:12]}" target={a}/32 max-limit={n}M/{n}M comment="{cm}"')
+    h = c.get("hours")
+    if h and h.get("enforce"):
+        ch = f"mtc-vpn-h-{hexid[:12]}"
+        tm = f'{_ros_time(h["from"])}-{_ros_time(h["to"])},{",".join(h["days"])}'
+        L.append(f'/ip firewall filter add chain={ch} action=return time={tm} comment="{cm}"')
+        L.append(f'/ip firewall filter add chain={ch} action=drop comment="{cm}"')
+        jump = f'/ip firewall filter add chain=forward action=jump jump-target={ch} src-address={a} comment="{cm}"'
+        L.append(f':if ([:len [/ip firewall filter find comment="mtc-fw: fasttrack"]] > 0) do={{ {jump} '
+                 f'place-before=[find comment="mtc-fw: fasttrack"] }} else={{ {jump} }}')
     return L
+
+
+def _extra_remove(c: dict) -> list[str]:
+    cm = peer_comment(c["id"])
+    return [f'/system scheduler remove [find comment="{cm}"]', f'/queue simple remove [find comment="{cm}"]',
+            f'/ip firewall filter remove [find comment="{cm}"]']
+
+
+def _peer_lines(server: dict, c: dict) -> list[str]:
+    cm = peer_comment(c["id"])
+    hexid = str(c["id"]).replace("-", "")
+    a = str(c["address"]).split("/")[0]
+    return [f'/interface wireguard peers add interface={q(iface(server["slug"]))} public-key={q(c["public_key"])} '
+            f'preshared-key="{PSK_TOKEN.format(hexid)}" allowed-address={a}/32 comment="{cm}"',
+            f'/ip firewall address-list add list={q(client_list(server["slug"], c["slug"]))} address={a} comment="{cm}"',
+            f'/ip firewall address-list add list={q(iface(server["slug"]))} address={a} comment="{cm}"'] + _extra_lines(c)
 
 
 def _remove_lines(c: dict) -> list[str]:
     cm = peer_comment(c["id"])
     return [f'/interface wireguard peers remove [find comment="{cm}"]',
-            f'/ip firewall address-list remove [find comment="{cm}"]',
-            f'/system scheduler remove [find comment="{cm}"]']
+            f'/ip firewall address-list remove [find comment="{cm}"]'] + _extra_remove(c)
 
 
 def _plan(tx: Tx, tenant_id: Any, device_id: Any, summary: str, changes: dict, apply: list[str], revert: list[str],
@@ -338,46 +406,145 @@ def _when(v: Any) -> dt.datetime | None:
     return dt.datetime.combine(d, dt.time(23, 59, 59), dt.timezone.utc)
 
 
-def add_client(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, server_id: Any, data: Any,
-               user_id: Any = None, ip: str | None = None) -> dict:
-    """Nový klient: veřejný klíč a PSK z prohlížeče, adresa z poolu, plán na bránu (s pojistkou)."""
-    if not isinstance(data, dict):
-        raise ServiceError("klient musí být objekt")
+def _who(data: dict) -> tuple[str, str]:
     person = str(data.get("person") or "").strip()
     device = str(data.get("device") or "").strip()
     if not PERSON_RE.fullmatch(person) or (device and not NAME_RE.fullmatch(device)):
         raise ServiceError("jméno: 1–60 znaků, zařízení nejvýš 40, bez uvozovek")
-    pub = _key(data.get("public_key"), "veřejný klíč")
-    psk = base64.b64decode(_key(data.get("psk"), "předsdílený klíč"))
-    expires = _when(data.get("expires"))
-    with tenant_scope(db, tenant_id) as tx:
-        d = gateway_of(tx, site_id)
-        server = _server(tx, site_id, server_id)
-        if tx.fetchone("SELECT 1 FROM vpn_client WHERE public_key = %(k)s AND state = 'active'", {"k": pub}):
-            raise ServiceError("tento klíč už má jiný klient")
-        base = slugify(f"{person}-{device}" if device else person, 36) or "klient"
-        slug, n = base, 2
-        while tx.fetchone("SELECT 1 FROM vpn_client WHERE server_id = %(i)s AND slug = %(g)s", {"i": str(server_id), "g": slug}):
-            slug, n = f"{base[:36]}-{n}", n + 1
-        addr = _free_address(tx, server)
-        allowed = allowed_for(tx, site_id, server, slug)
-        c = tx.fetchone(
-            """INSERT INTO vpn_client (tenant_id, server_id, person, device, slug, address, public_key, allowed, expires_at, created_by)
-               VALUES (%(t)s, %(s)s, %(p)s, %(dv)s, %(g)s, %(a)s, %(k)s, %(al)s, %(e)s, %(u)s)
-               RETURNING id, slug, host(address) AS address, public_key, expires_at""",
-            {"t": str(tenant_id), "s": str(server_id), "p": person, "dv": device, "g": slug, "a": addr + "/32",
-             "k": pub, "al": ",".join(allowed), "e": expires, "u": _s(user_id)})
-        sealed = box.seal(psk, _ctx(c["id"]))
-        tx.execute("UPDATE vpn_client SET psk_enc = %(e)s, psk_kv = %(v)s WHERE id = %(i)s",
-                   {"e": sealed.wrapped_key + sealed.ciphertext, "v": sealed.key_version, "i": str(c["id"])})
-        pid = _plan(tx, tenant_id, d["id"], f"VPN {server['name']}: nový klient {person}" + (f" · {device}" if device else ""),
-                    {"vpn": "add", "client": str(c["id"])}, _peer_lines(server, c), _remove_lines(c), user_id)
-        audit(tx, "vpn.client_add", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
-              after={"client": str(c["id"]), "server": server["name"], "person": person, "device": device,
-                     "address": addr, "expires": expires.isoformat() if expires else None, "plan_id": pid}, ip=ip)
+    return person, device
+
+
+def _replaced(tx: Tx, server_id: Any, replaces: Any) -> dict | None:
+    if not replaces:
+        return None
+    r = tx.fetchone("""SELECT id, person, device, expires_at, limit_mbps, hours FROM vpn_client
+                       WHERE id = %(i)s AND server_id = %(s)s AND state = 'active'""", {"i": str(replaces), "s": str(server_id)})
+    if not r:
+        raise ServiceError("nahrazovaný klient neexistuje nebo už je zrušený")
+    return r
+
+
+def _create_client(tx: Tx, box: SecretBox, tenant_id: Any, site_id: Any, d: dict, server: dict, person: str, device: str,
+                   pub: str, psk: bytes, expires: Any, limit: int | None, hours: dict | None, replaces: Any,
+                   user_id: Any, ip: str | None, via: str) -> dict:
+    if tx.fetchone("SELECT 1 FROM vpn_client WHERE public_key = %(k)s AND state = 'active'", {"k": pub}):
+        raise ServiceError("tento klíč už má jiný klient")
+    base = slugify(f"{person}-{device}" if device else person, 36) or "klient"
+    slug, n = base, 2
+    while tx.fetchone("SELECT 1 FROM vpn_client WHERE server_id = %(i)s AND slug = %(g)s AND state = 'active'",
+                      {"i": str(server["id"]), "g": slug}):
+        slug, n = f"{base[:36]}-{n}", n + 1
+    addr = _free_address(tx, server)
+    allowed = allowed_for(tx, site_id, server, slug)
+    # slug zrušeného klienta se smí použít znovu (unikátní index je jen pro aktivní) – starý řádek přejmenovat
+    tx.execute("""UPDATE vpn_client SET slug = left(slug, 30) || '-x' || left(replace(id::text, '-', ''), 6)
+                  WHERE server_id = %(i)s AND slug = %(g)s AND state = 'revoked'""", {"i": str(server["id"]), "g": slug})
+    c = tx.fetchone(
+        """INSERT INTO vpn_client (tenant_id, server_id, person, device, slug, address, public_key, allowed, expires_at,
+                                   limit_mbps, hours, replaces, created_by)
+           VALUES (%(t)s, %(s)s, %(p)s, %(dv)s, %(g)s, %(a)s, %(k)s, %(al)s, %(e)s, %(l)s, %(h)s, %(r)s, %(u)s)
+           RETURNING id, slug, host(address) AS address, public_key, expires_at, limit_mbps, hours""",
+        {"t": str(tenant_id), "s": str(server["id"]), "p": person, "dv": device, "g": slug, "a": addr + "/32",
+         "k": pub, "al": ",".join(allowed), "e": expires, "l": limit, "h": hours, "r": _s(replaces), "u": _s(user_id)})
+    sealed = box.seal(psk, _ctx(c["id"]))
+    tx.execute("UPDATE vpn_client SET psk_enc = %(e)s, psk_kv = %(v)s WHERE id = %(i)s",
+               {"e": sealed.wrapped_key + sealed.ciphertext, "v": sealed.key_version, "i": str(c["id"])})
+    pid = _plan(tx, tenant_id, d["id"], f"VPN {server['name']}: nový klient {person}" + (f" · {device}" if device else ""),
+                {"vpn": "add", "client": str(c["id"])}, _peer_lines(server, c), _remove_lines(c), user_id)
+    audit(tx, "vpn.client_add", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
+          after={"client": str(c["id"]), "server": server["name"], "person": person, "device": device, "address": addr,
+                 "expires": expires.isoformat() if expires else None, "limit": limit, "hours": hours,
+                 "replaces": _s(replaces), "via": via, "plan_id": pid}, ip=ip)
     return {"id": str(c["id"]), "slug": slug, "address": addr, "allowed": allowed, "plan_id": pid,
             "device_id": str(d["id"]), "dns": server["dns"] or pool_gateway(server["pool"]).split("/")[0],
             "endpoint": f"{server['endpoint']}:{server['port']}", "mtu": server["mtu"]}
+
+
+def add_client(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, server_id: Any, data: Any,
+               user_id: Any = None, ip: str | None = None) -> dict:
+    """Nový klient na místě: veřejný klíč a PSK z prohlížeče, adresa z poolu, plán na bránu (s pojistkou).
+    `replaces` = nová konfigurace místo staré – starý klient se zruší, až se nový poprvé připojí (nejdéle 7 dní)."""
+    if not isinstance(data, dict):
+        raise ServiceError("klient musí být objekt")
+    person, device = _who(data)
+    pub = _key(data.get("public_key"), "veřejný klíč")
+    psk = base64.b64decode(_key(data.get("psk"), "předsdílený klíč"))
+    expires, limit, hours = _when(data.get("expires")), _limit(data.get("limit_mbps")), validate_hours(data.get("hours"))
+    with tenant_scope(db, tenant_id) as tx:
+        d = gateway_of(tx, site_id)
+        server = _server(tx, site_id, server_id)
+        _replaced(tx, server_id, data.get("replaces"))
+        return _create_client(tx, box, tenant_id, site_id, d, server, person, device, pub, psk, expires, limit, hours,
+                              data.get("replaces"), user_id, ip, "na místě")
+
+
+def update_client(db: Database, tenant_id: Any, site_id: Any, client_id: Any, data: Any, user_id: Any = None,
+                  ip: str | None = None) -> dict:
+    """Změna platnosti, limitu rychlosti a obvyklé doby (doplňky na bráně se vymění, peer zůstává)."""
+    if not isinstance(data, dict):
+        raise ServiceError("úprava musí být objekt")
+    with tenant_scope(db, tenant_id) as tx:
+        d = gateway_of(tx, site_id)
+        c = tx.fetchone("""SELECT c.id, c.slug, host(c.address) AS address, c.expires_at, c.limit_mbps, c.hours, c.person
+                           FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
+                           WHERE c.id = %(i)s AND s.site_id = %(s)s AND c.state = 'active'""", {"i": str(client_id), "s": str(site_id)})
+        if not c:
+            raise NotFound("klient neexistuje")
+        new = dict(c)
+        if "expires" in data:
+            new["expires_at"] = _when(data.get("expires"))
+        if "limit_mbps" in data:
+            new["limit_mbps"] = _limit(data.get("limit_mbps"))
+        if "hours" in data:
+            new["hours"] = validate_hours(data.get("hours"))
+        tx.execute("""UPDATE vpn_client SET expires_at = %(e)s, limit_mbps = %(l)s, hours = %(h)s WHERE id = %(i)s""",
+                   {"e": new["expires_at"], "l": new["limit_mbps"], "h": new["hours"], "i": str(client_id)})
+        pid = _plan(tx, tenant_id, d["id"], f"VPN: upravit klienta {c['person']}", {"vpn": "update", "client": str(client_id)},
+                    _extra_remove(c) + _extra_lines(new), _extra_remove(new) + _extra_lines(c), user_id)
+        audit(tx, "vpn.client_update", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
+              before={"expires": str(c["expires_at"]) if c["expires_at"] else None, "limit": c["limit_mbps"], "hours": c["hours"]},
+              after={"client": str(client_id), "expires": str(new["expires_at"]) if new["expires_at"] else None,
+                     "limit": new["limit_mbps"], "hours": new["hours"], "plan_id": pid}, ip=ip)
+    return {"plan_id": pid, "device_id": str(d["id"])}
+
+
+def set_enabled(db: Database, tenant_id: Any, site_id: Any, client_id: Any, enabled: bool, user_id: Any = None,
+                ip: str | None = None, reason: str = "") -> dict:
+    """Vypnout klíč (podezření) nebo znovu povolit. Klient zůstává, jen peer na bráně je vypnutý."""
+    with tenant_scope(db, tenant_id) as tx:
+        d = gateway_of(tx, site_id)
+        return _set_enabled(tx, tenant_id, site_id, d, client_id, enabled, user_id, ip, reason)
+
+
+def _set_enabled(tx: Tx, tenant_id: Any, site_id: Any, d: dict, client_id: Any, enabled: bool, user_id: Any,
+                 ip: str | None, reason: str) -> dict:
+    c = tx.fetchone("""SELECT c.id, c.person, c.device FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
+                       WHERE c.id = %(i)s AND s.site_id = %(s)s AND c.state = 'active'""", {"i": str(client_id), "s": str(site_id)})
+    if not c:
+        raise NotFound("klient neexistuje")
+    cm = peer_comment(c["id"])
+    on, off = f'/interface wireguard peers enable [find comment="{cm}"]', f'/interface wireguard peers disable [find comment="{cm}"]'
+    tx.execute("UPDATE vpn_client SET disabled_at = %(x)s WHERE id = %(i)s",
+               {"x": None if enabled else dt.datetime.now(dt.timezone.utc), "i": str(client_id)})
+    who = c["person"] + (f" · {c['device']}" if c["device"] else "")
+    pid = _plan(tx, tenant_id, d["id"], f"VPN: {'povolit' if enabled else 'vypnout'} klíč {who}" + (f" ({reason})" if reason else ""),
+                {"vpn": "enable" if enabled else "disable", "client": str(client_id)},
+                [on if enabled else off], [off if enabled else on], user_id)
+    audit(tx, "vpn.client_enable" if enabled else "vpn.client_disable", tenant_id=tenant_id, user_id=user_id,
+          target=f"site:{site_id}", after={"client": str(client_id), "reason": reason or None, "plan_id": pid}, ip=ip)
+    return {"plan_id": pid, "device_id": str(d["id"])}
+
+
+def clear_flag(db: Database, tenant_id: Any, site_id: Any, client_id: Any, user_id: Any = None, ip: str | None = None) -> None:
+    """Podezření prověřeno (správce potvrdil, že je v pořádku)."""
+    with tenant_scope(db, tenant_id) as tx:
+        c = tx.fetchone("""SELECT c.flag_kind, c.flag_text FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
+                           WHERE c.id = %(i)s AND s.site_id = %(s)s""", {"i": str(client_id), "s": str(site_id)})
+        if not c:
+            raise NotFound("klient neexistuje")
+        tx.execute("UPDATE vpn_client SET flag_kind = NULL, flag_text = NULL, flag_at = NULL WHERE id = %(i)s", {"i": str(client_id)})
+        audit(tx, "vpn.flag_clear", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
+              before={"kind": c["flag_kind"], "text": c["flag_text"]}, after={"client": str(client_id)}, ip=ip)
 
 
 def revoke(db: Database, tenant_id: Any, site_id: Any, client_ids: list[Any], user_id: Any = None,
@@ -387,27 +554,176 @@ def revoke(db: Database, tenant_id: Any, site_id: Any, client_ids: list[Any], us
         raise ServiceError("vyber klienty ke zrušení")
     with tenant_scope(db, tenant_id) as tx:
         d = gateway_of(tx, site_id)
-        rows = tx.fetchall(
-            """SELECT c.id, c.slug, host(c.address) AS address, c.public_key, c.expires_at, c.person, c.device,
-                      s.slug AS server_slug, s.name AS server_name
-               FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
-               WHERE c.id = ANY(string_to_array(%(ids)s, ',')::uuid[]) AND s.site_id = %(s)s AND c.state = 'active'""",
-            {"ids": ",".join(str(x) for x in client_ids), "s": str(site_id)})
-        if len(rows) != len(set(map(str, client_ids))):
-            raise NotFound("klient neexistuje nebo už je zrušený")
-        apply, revert = [], []
-        for c in rows:
-            apply += _remove_lines(c)
-            revert += _peer_lines({"slug": c["server_slug"]}, c)
-        tx.execute("""UPDATE vpn_client SET state = 'revoked', revoked_at = now()
-                      WHERE id = ANY(string_to_array(%(ids)s, ',')::uuid[])""", {"ids": ",".join(str(c["id"]) for c in rows)})
-        who = ", ".join(sorted({c["person"] for c in rows}))
-        pid = _plan(tx, tenant_id, d["id"], f"VPN: zrušit {len(rows)} klient(y) – {who}",
-                    {"vpn": "revoke", "clients": [str(c["id"]) for c in rows]}, apply, revert, user_id)
-        audit(tx, "vpn.client_revoke", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
-              after={"clients": [{"id": str(c["id"]), "person": c["person"], "device": c["device"], "server": c["server_name"]}
-                                 for c in rows], "plan_id": pid}, ip=ip)
+        return _revoke(tx, tenant_id, site_id, d, client_ids, user_id, ip)
+
+
+def _revoke(tx: Tx, tenant_id: Any, site_id: Any, d: dict, client_ids: list[Any], user_id: Any, ip: str | None,
+            why: str = "") -> dict:
+    rows = tx.fetchall(
+        """SELECT c.id, c.slug, host(c.address) AS address, c.public_key, c.expires_at, c.limit_mbps, c.hours,
+                  c.person, c.device, s.slug AS server_slug, s.name AS server_name
+           FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
+           WHERE c.id = ANY(string_to_array(%(ids)s, ',')::uuid[]) AND s.site_id = %(s)s AND c.state = 'active'""",
+        {"ids": ",".join(str(x) for x in client_ids), "s": str(site_id)})
+    if len(rows) != len(set(map(str, client_ids))):
+        raise NotFound("klient neexistuje nebo už je zrušený")
+    apply, revert = [], []
+    for c in rows:
+        apply += _remove_lines(c)
+        revert += _peer_lines({"slug": c["server_slug"]}, c)
+    tx.execute("""UPDATE vpn_client SET state = 'revoked', revoked_at = now()
+                  WHERE id = ANY(string_to_array(%(ids)s, ',')::uuid[])""", {"ids": ",".join(str(c["id"]) for c in rows)})
+    tx.execute("""UPDATE vpn_invite SET cancelled_at = now() WHERE replaces = ANY(string_to_array(%(ids)s, ',')::uuid[])
+                  AND used_at IS NULL AND cancelled_at IS NULL""", {"ids": ",".join(str(c["id"]) for c in rows)})
+    who = ", ".join(sorted({c["person"] for c in rows}))
+    pid = _plan(tx, tenant_id, d["id"], f"VPN: zrušit {len(rows)} klient(y) – {who}" + (f" ({why})" if why else ""),
+                {"vpn": "revoke", "clients": [str(c["id"]) for c in rows]}, apply, revert, user_id)
+    audit(tx, "vpn.client_revoke", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
+          after={"clients": [{"id": str(c["id"]), "person": c["person"], "device": c["device"], "server": c["server_name"]}
+                             for c in rows], "reason": why or None, "plan_id": pid}, ip=ip)
     return {"plan_id": pid, "device_id": str(d["id"]), "revoked": len(rows)}
+
+
+# --- jednorázová pozvánka (předání konfigurace na dálku) ---------------------------------------------------
+
+INVITE_HOURS = 24
+INVITE_ATTEMPTS = 5
+
+
+def _code_hash(token: str, code: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(f"{token}:{code}".encode()).hexdigest()
+
+
+def create_invite(db: Database, settings: Any, tenant_id: Any, site_id: Any, data: Any, user_id: Any = None,
+                  ip: str | None = None) -> dict:
+    """Odkaz platný 24 h na jedno otevření + ověřovací kód (správce ho řekne jinou cestou). Klíč pak vznikne
+    v prohlížeči zaměstnance. Vrací odkaz a kód – jen teď, v DB jsou jen otisky."""
+    import secrets
+
+    from .security import token_hash
+
+    if not isinstance(data, dict):
+        raise ServiceError("pozvánka musí být objekt")
+    with tenant_scope(db, tenant_id) as tx:
+        gateway_of(tx, site_id)
+        server = _server(tx, site_id, data.get("server_id"))
+        old = _replaced(tx, server["id"], data.get("replaces"))
+        if old:
+            person, device = old["person"], old["device"]
+            expires, limit, hours = old["expires_at"], old["limit_mbps"], old["hours"]
+        else:
+            person, device = _who(data)
+            expires, limit, hours = _when(data.get("expires")), _limit(data.get("limit_mbps")), validate_hours(data.get("hours"))
+        token = secrets.token_urlsafe(32)
+        code = f"{secrets.randbelow(10 ** 6):06d}"
+        until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=INVITE_HOURS)
+        r = tx.fetchone(
+            """INSERT INTO vpn_invite (tenant_id, server_id, person, device, expires_at, limit_mbps, hours, replaces,
+                                       token_hash, code_hash, valid_until, created_by)
+               VALUES (%(t)s, %(s)s, %(p)s, %(d)s, %(e)s, %(l)s, %(h)s, %(r)s, %(th)s, %(ch)s, %(v)s, %(u)s) RETURNING id""",
+            {"t": str(tenant_id), "s": str(server["id"]), "p": person, "d": device, "e": expires, "l": limit, "h": hours,
+             "r": _s(data.get("replaces")), "th": token_hash(token), "ch": _code_hash(token, code), "v": until, "u": _s(user_id)})
+        audit(tx, "vpn.invite_create", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
+              after={"invite": str(r["id"]), "server": server["name"], "person": person, "device": device,
+                     "replaces": _s(data.get("replaces")), "valid_until": until.isoformat()}, ip=ip)
+    host = getattr(getattr(settings, "web", None), "checkin_host", "") or ""
+    return {"id": str(r["id"]), "url": f"https://{host}/vpn/i/{token}", "code": code, "valid_until": until,
+            "person": person, "device": device}
+
+
+def cancel_invite(db: Database, tenant_id: Any, site_id: Any, invite_id: Any, user_id: Any = None, ip: str | None = None) -> None:
+    with tenant_scope(db, tenant_id) as tx:
+        n = tx.execute("""UPDATE vpn_invite i SET cancelled_at = now() FROM vpn_server s
+                          WHERE i.id = %(i)s AND s.id = i.server_id AND s.site_id = %(s)s AND i.used_at IS NULL
+                            AND i.cancelled_at IS NULL""", {"i": str(invite_id), "s": str(site_id)})
+        if not n:
+            raise NotFound("pozvánka neexistuje nebo už neplatí")
+        audit(tx, "vpn.invite_cancel", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
+              after={"invite": str(invite_id)}, ip=ip)
+
+
+class InviteError(ServiceError):
+    pass
+
+
+def _invite_row(tx: Tx, token: str) -> dict:
+    from .security import token_hash
+
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", token):
+        raise InviteError("odkaz neplatí")
+    r = tx.fetchone("""SELECT i.*, s.site_id, s.name AS server_name, (i.valid_until < now()) AS expired
+                       FROM vpn_invite i JOIN vpn_server s ON s.id = i.server_id WHERE i.token_hash = %(h)s""",
+                    {"h": token_hash(token)})
+    if not r or r["used_at"] or r["cancelled_at"] or r["expired"] or r["attempts"] >= INVITE_ATTEMPTS:
+        raise InviteError("odkaz už neplatí – požádej správce o nový")
+    return r
+
+
+def invite_info(db: Database, token: str) -> dict:
+    """Pro stránku pozvánky: jen jméno a zařízení (nic dalšího bez kódu)."""
+    from .db import operator_scope
+
+    with operator_scope(db) as tx:
+        r = _invite_row(tx, token)
+    return {"person": r["person"], "device": r["device"], "valid_until": r["valid_until"]}
+
+
+def claim_invite(db: Database, settings: Any, box: SecretBox, token: str, data: Any, ip: str | None = None) -> dict:
+    """Zaměstnanec: ověřovací kód + veřejný klíč a PSK z jeho prohlížeče → klient, plán na bránu (schválí ho
+    autor pozvánky – pozvánka je jeho souhlas). Špatný kód se počítá (5× = odkaz zneplatněn)."""
+    import hmac
+
+    from .db import operator_scope
+    from .plans import approve_plan
+
+    if not isinstance(data, dict):
+        raise InviteError("neplatný požadavek")
+    with operator_scope(db) as tx:
+        r = _invite_row(tx, token)
+        tenant_id = r["tenant_id"]
+    code = str(data.get("code") or "").strip()
+    if not hmac.compare_digest(_code_hash(token, code), r["code_hash"]):
+        # pokus zapsat a potvrdit dřív, než se vyhodí chyba (rollback by ho smazal)
+        with tenant_scope(db, tenant_id) as tx:
+            tx.execute("UPDATE vpn_invite SET attempts = attempts + 1 WHERE id = %(i)s", {"i": str(r["id"])})
+            audit(tx, "vpn.invite_bad_code", tenant_id=tenant_id, target=f"site:{r['site_id']}",
+                  after={"invite": str(r["id"]), "attempt": r["attempts"] + 1}, ip=ip)
+        left = INVITE_ATTEMPTS - r["attempts"] - 1
+        raise InviteError(f"špatný ověřovací kód (zbývá pokusů: {left})" if left > 0 else "špatný ověřovací kód – odkaz je zneplatněn")
+    pub = _key(data.get("public_key"), "veřejný klíč")
+    psk = base64.b64decode(_key(data.get("psk"), "předsdílený klíč"))
+    with tenant_scope(db, tenant_id) as tx:
+        if not tx.execute("""UPDATE vpn_invite SET used_at = now() WHERE id = %(i)s AND used_at IS NULL
+                             AND cancelled_at IS NULL""", {"i": str(r["id"])}):
+            raise InviteError("odkaz už neplatí")
+        d = gateway_of(tx, r["site_id"])
+        server = _server(tx, r["site_id"], r["server_id"])
+        if r["replaces"] and not tx.fetchone("SELECT 1 FROM vpn_client WHERE id = %(i)s AND state = 'active'", {"i": str(r["replaces"])}):
+            r["replaces"] = None
+        res = _create_client(tx, box, tenant_id, r["site_id"], d, server, r["person"], r["device"], pub, psk, r["expires_at"],
+                             r["limit_mbps"], r["hours"], r["replaces"], r["created_by"], ip, "odkazem")
+        tx.execute("UPDATE vpn_invite SET client_id = %(c)s WHERE id = %(i)s", {"c": res["id"], "i": str(r["id"])})
+        pub_server = _server_public_key(tx, d["id"], server["slug"])
+    try:
+        cid = approve_plan(db, settings, tenant_id, res["plan_id"], r["created_by"], ip)
+        from .services import kick_for_command
+
+        kick_for_command(db, settings, box, tenant_id, cid)
+    except ServiceError:
+        pass        # schválí správce ve Změnách – klient se připojí, až plán projde
+    return {k: res[k] for k in ("address", "allowed", "dns", "endpoint", "mtu")} | {
+        "server_public_key": pub_server, "name": r["person"] + (f" · {r['device']}" if r["device"] else ""), "slug": res["slug"]}
+
+
+def _server_public_key(tx: Tx, device_id: Any, slug: str) -> str | None:
+    from . import inventory
+
+    for w in inventory.load(tx, device_id, ["wg"]).get("wg") or []:
+        if isinstance(w, dict) and str(w.get("name")) == iface(slug):
+            return w.get("public-key")
+    return None
 
 
 def fill_secrets(tx: Tx, box: SecretBox, script: str) -> str:
@@ -446,7 +762,7 @@ def view(tx: Tx, site_id: Any) -> dict:
     inv = inventory.load(tx, d["id"], ["wg", "wg_peers"])
     wg = {str(w.get("name")): w for w in inv.get("wg") or [] if isinstance(w, dict)}
     peers = {str(p.get("comment")): p for p in inv.get("wg_peers") or [] if isinstance(p, dict)}
-    for s in tx.fetchall("""SELECT id, name, slug, port, pool::text AS pool, mode, endpoint, dns, mtu, admin,
+    for s in tx.fetchall("""SELECT id, name, slug, port, pool::text AS pool, mode, endpoint, dns, mtu, admin, svc_dns, svc_ping, on_misuse,
                                    (SELECT count(*) FROM vpn_client c WHERE c.server_id = vpn_server.id AND c.state = 'active') AS clients
                             FROM vpn_server WHERE site_id = %(s)s ORDER BY created_at""", {"s": str(site_id)}):
         w = wg.get(iface(s["slug"]))
@@ -456,7 +772,8 @@ def view(tx: Tx, site_id: Any) -> dict:
                                "port_ok": w is None or str(w.get("listen-port")) == str(s["port"])})
     srv = {s["id"]: s for s in out["servers"]}
     for c in tx.fetchall("""SELECT c.id, c.server_id, c.person, c.device, c.slug, host(c.address) AS address, c.allowed,
-                                   c.expires_at, c.state, c.created_at, c.revoked_at
+                                   c.expires_at, c.state, c.created_at, c.revoked_at, c.limit_mbps, c.hours, c.replaces,
+                                   c.flag_kind, c.flag_text, c.flag_at, c.disabled_at
                             FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
                             WHERE s.site_id = %(s)s AND (c.state = 'active' OR c.revoked_at > now() - make_interval(days => 30))
                             ORDER BY c.person, c.device""", {"s": str(site_id)}):
@@ -473,5 +790,22 @@ def view(tx: Tx, site_id: Any) -> dict:
             "rx": (p or {}).get("rx"), "tx": (p or {}).get("tx"),
             "allowed": c["allowed"].split(",") if c["allowed"] else [],
             "outdated": c["state"] == "active" and now_allowed != c["allowed"],
-            "allowed_now": now_allowed.split(",") if now_allowed else []})
+            "allowed_now": now_allowed.split(",") if now_allowed else [],
+            "limit_mbps": c["limit_mbps"], "hours": c["hours"], "replaces": str(c["replaces"]) if c["replaces"] else None,
+            "flag": {"kind": c["flag_kind"], "text": c["flag_text"], "at": c["flag_at"]} if c["flag_kind"] else None,
+            "disabled_by": ("controller" if c["disabled_at"] else
+                            "gateway" if p is not None and p.get("disabled") in (True, "true")
+                            and not (c["expires_at"] and c["expires_at"] <= dt.datetime.now(dt.timezone.utc)) else None)})
+    out["invites"] = [{**r, "id": str(r["id"]), "server_id": str(r["server_id"]), "replaces": str(r["replaces"]) if r["replaces"] else None}
+                      for r in tx.fetchall("""SELECT i.id, i.server_id, i.person, i.device, i.valid_until, i.attempts, i.replaces, i.created_at
+                                              FROM vpn_invite i JOIN vpn_server s ON s.id = i.server_id
+                                              WHERE s.site_id = %(s)s AND i.used_at IS NULL AND i.cancelled_at IS NULL
+                                                AND i.valid_until > now() AND i.attempts < %(a)s ORDER BY i.created_at DESC""",
+                                           {"s": str(site_id), "a": INVITE_ATTEMPTS})]
+    out["sessions"] = [{**r, "client_id": str(r["client_id"]), "endpoint": r["endpoint"]}
+                       for r in tx.fetchall("""SELECT x.client_id, c.person, c.device, x.started_at, x.last_seen, host(x.endpoint) AS endpoint,
+                                                      x.cc, x.asn, greatest(x.rx - x.rx0, 0) AS rx, greatest(x.tx - x.tx0, 0) AS tx, x.flag
+                                               FROM vpn_session x JOIN vpn_client c ON c.id = x.client_id
+                                               JOIN vpn_server s ON s.id = c.server_id
+                                               WHERE s.site_id = %(s)s ORDER BY x.started_at DESC LIMIT 100""", {"s": str(site_id)})]
     return out

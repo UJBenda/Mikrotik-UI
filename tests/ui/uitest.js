@@ -844,7 +844,8 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["vpn-btn"].fire("click"); await tlTick(); await tlTick(); await tlTick();
       const vt = byId["vpn-body"].textContent;
       for (const want of ["Servery WireGuard", "wg-tech", "VPN-TECH", "51821/udp", "běží", "wg-tech-petr-dvorak-notebook", "připojen · 1m5s",
-        "zastaralá konfigurace", "čeká na bránu", "Zrušit vše (2)", "+ Přidat klienta"])
+        "zastaralá konfigurace", "čeká na bránu", "+ Přidat klienta", "podezření", "klíč vypnula brána", "20 Mb/s", "07:00–18:00",
+        "Odeslané odkazy", "Eva Malá · mobil", "Historie připojení", "AS24940 Hetzner", "Poslat novou konfiguraci všem zastaralým (1)"])
         if (!vt.includes(want)) errors.push("nastavení: VPN – chybí " + want);
     }
     {

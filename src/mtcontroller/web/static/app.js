@@ -4422,33 +4422,108 @@ function renderVpn() {
   box.appendChild(blk);
   // klienti
   const cb = el("section", null, "so-block ws-block"), ch = el("div", null, "so-h");
-  ch.append(navIcon("users"), el("b", __("Klienti")), el("span", __`${v.clients.filter((c) => c.state === "active").length} aktivních`, "muted"));
+  const act = v.clients.filter((c) => c.state === "active"), old = act.filter((c) => c.outdated);
+  ch.append(navIcon("users"), el("b", __("Klienti")), el("span", __`${act.length} aktivních`, "muted"));
   cb.appendChild(ch);
   let last = null;
   const crow = v.clients.map((c) => {
     const [cls, lab] = vpnClientState(c), st = el("span", null, "ws-cst");
     st.appendChild(el("span", lab, "pill ws-" + cls));
+    if (c.flag) { const f = el("span", __("podezření"), "pill ws-bad"); f.title = c.flag.text; st.appendChild(f); }
+    if (c.disabled_by) st.appendChild(el("span", c.disabled_by === "gateway" ? __("klíč vypnula brána") : __("klíč vypnut"), "pill ws-bad"));
     if (c.outdated) { const o = el("span", __("zastaralá konfigurace"), "pill ws-warn"); o.title = __`Teď smí: ${c.allowed_now.join(", ")}`; st.appendChild(o); }
+    if (c.replaces) st.appendChild(el("span", __("nahrazuje starou"), "pill ws-muted"));
     const who = el("span", null, "ws-who");
     who.append(el("b", c.person === last ? "" : c.person), el("span", c.device ? " · " + c.device : "", "muted"));
-    const acts = el("span", null, "ws-ord");
     if (c.state === "active") {
-      acts.appendChild(actBtn(__("Zrušit"), () => vpnRevoke([c.id], c.person + (c.device ? " · " + c.device : "")), "small secondary"));
-      const mine = v.clients.filter((x) => x.person === c.person && x.state === "active");
-      if (c.person !== last && mine.length > 1) acts.appendChild(actBtn(__`Zrušit vše (${mine.length})`, () => vpnRevoke(mine.map((x) => x.id), __`${c.person} – všechna zařízení`), "small secondary"));
+      const acts = el("button", "⋯", "icon-btn ws-more"); acts.type = "button"; acts.title = __("Akce");
+      acts.addEventListener("click", (ev) => vpnClientMenu(ev, c));
+      who.prepend(acts);
     }
     last = c.person;
-    const exp = c.expires_at ? new Date(c.expires_at).toLocaleDateString() : __("bez omezení");
-    return [who, st, `${c.server} · ${c.address}`, c.list ? el("code", c.list) : "–", c.endpoint || "–",
-      c.rx != null ? `${fmtBytes(Number(c.rx) || 0)} / ${fmtBytes(Number(c.tx) || 0)}` : "–", exp, acts];
+    const extra = [c.expires_at ? __`do ${new Date(c.expires_at).toLocaleDateString()}` : __("bez omezení")];
+    if (c.limit_mbps) extra.push(__`${c.limit_mbps} Mb/s`);
+    if (c.hours) extra.push(`${c.hours.from}–${c.hours.to}${c.hours.enforce ? " 🔒" : ""}`);
+    const where = el("span", null, "ws-where");
+    where.append(el("span", `${c.server} · ${c.address}`), c.list ? el("code", c.list) : "");
+    return [who, st, where, c.endpoint || "–",
+      c.rx != null ? `${fmtBytes(Number(c.rx) || 0)} / ${fmtBytes(Number(c.tx) || 0)}` : "–", extra.join(" · ")];
   });
-  if (crow.length) cb.appendChild(wsTable([__("Klient · zařízení"), __("Stav"), __("Server · adresa"), __("Seznam adres"), __("Odkud"), __("Data ↓ / ↑"), __("Platnost"), ""], crow));
+  if (crow.length) cb.appendChild(wsTable([__("Klient · zařízení"), __("Stav"), __("Server · adresa · seznam adres"), __("Odkud"), __("Data ↓ / ↑"), __("Platnost · limit · doba")], crow));
   else cb.appendChild(el("p", __("Zatím žádní klienti."), "muted"));
-  const add = actBtn(__("+ Přidat klienta"), vpncOpen, "small"); add.disabled = !v.servers.some((s) => s.public_key);
+  const bar = el("div", null, "ws-acts");
+  const add = actBtn(__("+ Přidat klienta"), () => vpncOpen(), "small"); add.disabled = !v.servers.some((s) => s.public_key);
   if (add.disabled) add.title = __("Nejdřív server, který už je na bráně (brána vytvoří jeho klíč).");
-  cb.appendChild(add);
-  cb.appendChild(el("p", __("Klient má v konfiguraci přesně sítě, kam smí. Když se pravidla nebo sítě změní, je konfigurace zastaralá – nová konfigurace znamená nový klíč (soukromý klíč controller nemá). Zrušení smaže klíč z brány hned."), "muted small"));
+  bar.appendChild(add);
+  if (old.length) bar.appendChild(actBtn(__`Poslat novou konfiguraci všem zastaralým (${old.length})`, () => vpnRenewAll(old), "small secondary"));
+  cb.appendChild(bar);
+  cb.appendChild(el("p", __("Klient má v konfiguraci přesně sítě, kam smí. Když se pravidla nebo sítě změní, je konfigurace zastaralá – nová konfigurace znamená nový klíč (soukromý klíč controller nemá); starý se zruší sám, až se klient připojí novým (nejdéle 7 dní)."), "muted small"));
+  if (v.invites.length) {
+    cb.appendChild(el("h4", __("Odeslané odkazy (čekají na otevření)"), "wc-h"));
+    cb.appendChild(wsTable([__("Pro"), __("Platí do"), __("Špatné kódy"), ""], v.invites.map((i) => [
+      i.person + (i.device ? " · " + i.device : "") + (i.replaces ? " " + __("(nová konfigurace)") : ""),
+      new Date(i.valid_until).toLocaleString(), String(i.attempts),
+      actBtn(__("Zrušit odkaz"), async () => { try { await api("DELETE", `/tenants/${tenantId}/sites/${siteId()}/vpn/invites/${i.id}`); loadSetVpn(); } catch (e) { msg(e.message, true); } }, "small secondary")])));
+  }
   box.appendChild(cb);
+  // historie připojení (90 dní, pak se maže – údaje o poloze)
+  const hb = el("section", null, "so-block ws-block"), hh = el("div", null, "so-h");
+  hh.append(navIcon("rules"), el("b", __("Historie připojení")), el("span", __("posledních 100 · drží se 90 dní"), "muted"));
+  hb.appendChild(hh);
+  if (v.sessions.length) {
+    hb.appendChild(wsTable([__("Klient"), __("Od – do"), __("Odkud"), __("Data ↓ / ↑"), ""], v.sessions.map((x) => {
+      const fl = x.flag ? el("span", __("podezření"), "pill ws-bad") : "";
+      if (x.flag) fl.title = x.flag;
+      const t0 = new Date(x.started_at), t1 = new Date(x.last_seen);
+      return [x.person + (x.device ? " · " + x.device : ""), `${t0.toLocaleString()} – ${t1.toLocaleTimeString()}`,
+        [x.endpoint, x.cc, x.asn].filter(Boolean).join(" · ") || "–", `${fmtBytes(Number(x.rx) || 0)} / ${fmtBytes(Number(x.tx) || 0)}`, fl];
+    })));
+  } else hb.appendChild(el("p", __("Zatím žádná připojení."), "muted"));
+  hb.appendChild(el("p", __("„Odkud“ je údaj o poloze zaměstnance – zaměstnanci by o záznamu měli vědět. Podezření: dvě místa najednou, nová země, dlouho nepoužitý klíč odjinud, mimo obvyklou dobu, neobvyklý provoz z adresy klienta."), "muted small"));
+  box.appendChild(hb);
+}
+function vpnClientMenu(ev, c) {
+  const who = c.person + (c.device ? " · " + c.device : "");
+  const mine = vpnSt.clients.filter((x) => x.person === c.person && x.state === "active");
+  ctxMenu(ev, who, [
+    { label: __("Upravit platnost, limit a dobu…"), act: () => vpncOpen({ edit: c }) },
+    { label: __("Nová konfigurace – odkazem…"), act: () => vpncOpen({ replaces: c, link: true }) },
+    { label: __("Nová konfigurace – QR tady…"), act: () => vpncOpen({ replaces: c, link: false }) },
+    c.flag ? { label: __("Podezření prověřeno"), act: () => vpnPatch(c, { flag: null }, __("Podezření uzavřeno")) } : null,
+    c.disabled_by ? { label: __("Znovu povolit klíč"), act: () => vpnPatch(c, { enabled: true }, __("Povoluji klíč na bráně")) }
+      : { label: __("Vypnout klíč (podezření)"), act: () => vpnPatch(c, { enabled: false }, __("Vypínám klíč na bráně")) },
+    { sep: true },
+    { label: __("Zrušit"), danger: true, act: () => vpnRevoke([c.id], who) },
+    mine.length > 1 ? { label: __`Zrušit všechna zařízení (${mine.length})`, danger: true, act: () => vpnRevoke(mine.map((x) => x.id), __`${c.person} – všechna zařízení`) } : null,
+  ]);
+}
+async function vpnPatch(c, body, ok) {
+  try {
+    const r = await api("PATCH", `/tenants/${tenantId}/sites/${siteId()}/vpn/clients/${c.id}`, body);
+    msg(r.approve_error ? __`Plán #${r.plan_id} čeká na schválení: ${r.approve_error}` : ok);
+    loadPlans(); loadSetVpn();
+  } catch (e) { msg(e.message, true); }
+}
+async function vpnRenewAll(list) {
+  if (!(await ask(__`Vytvořit nové odkazy pro ${list.length} klientů se zastaralou konfigurací? Každý dostane odkaz a ověřovací kód, které jim předáš.`, __("Vytvořit odkazy")))) return;
+  const out = [];
+  for (const c of list) {
+    try { const r = await api("POST", `/tenants/${tenantId}/sites/${siteId()}/vpn/invites`, { replaces: c.id }); out.push(r); }
+    catch (e) { msg(`${c.person}: ${e.message}`, true); }
+  }
+  vpncShowLinks(out); loadSetVpn();
+}
+function vpncShowLinks(list) {
+  const b = $("vpnc-body"); b.textContent = "";
+  $("vpnc-title").textContent = __("Odkazy pro předání");
+  b.appendChild(el("p", __("Odkaz pošli e-mailem nebo zprávou, ověřovací kód řekni jinou cestou (telefonem). Odkaz platí 24 hodin a jen jednou. Kódy už znovu neuvidíš."), "ws-note"));
+  for (const r of list) {
+    const row = el("div", null, "vpnc-link");
+    row.append(el("b", r.person + (r.device ? " · " + r.device : "")), el("code", r.url), el("span", __`kód: ${r.code}`, "vpnc-code"),
+      actBtn(__("Kopírovat odkaz"), () => copyText(r.url, __("Odkaz")), "small secondary"));
+    b.appendChild(row);
+  }
+  $("vpnc-dlg").hidden = false;
 }
 function vpnServerForm(s) {
   const f = el("div", null, "ws-add-box"), row = el("div", null, "ws-row"), row2 = el("div", null, "ws-row");
@@ -4461,10 +4536,15 @@ function vpnServerForm(s) {
   row2.append(fld(__("Co jde přes VPN"), wsSelect([["split", VPN_MODE.split], ["full", VPN_MODE.full]], s.mode, (x) => { s.mode = x; })),
     fld(__("DNS pro klienty"), wsInput(s.dns, (x) => { s.dns = x; })),
     fld(__("MTU"), wsInput(s.mtu, (x) => { s.mtu = x; }, "ws-in ws-num", "number")));
-  const adm = el("input"); adm.type = "checkbox"; adm.checked = !!s.admin; adm.addEventListener("change", () => { s.admin = adm.checked; });
-  const al = el("label", null, "ws-chk"); al.append(adm, el("span", __("Smí spravovat bránu (WinBox, SSH)")));
-  row2.appendChild(al);
-  f.append(row, row2);
+  const chk = (lab, key, dflt) => {
+    const i = el("input"); i.type = "checkbox"; i.checked = s[key] === undefined ? dflt : !!s[key];
+    i.addEventListener("change", () => { s[key] = i.checked; });
+    const l = el("label", null, "ws-chk"); l.append(i, el("span", lab)); return l;
+  };
+  const row3 = el("div", null, "ws-row");
+  row3.append(chk(__("DNS a čas brány"), "svc_dns", true), chk(__("Ping brány"), "svc_ping", true), chk(__("Smí spravovat bránu (WinBox, SSH)"), "admin", false),
+    fld(__("Při podezření na zneužití klíče"), wsSelect([["alert", __("jen upozornit")], ["disable", __("upozornit a vypnout klíč")]], s.on_misuse || "alert", (x) => { s.on_misuse = x; })));
+  f.append(row, row2, row3);
   f.appendChild(el("p", __("Adresa pro připojení: DDNS jméno (IP Cloud) nebo veřejná IPv4 brány. Pool je neveřejná podsíť /16–/29, nesmí se překrývat se sítěmi lokality. DNS prázdné = brána. MTU 1420, přes mobilní data a PPPoE spíš 1380."), "muted small"));
   const acts = el("div", null, "ws-acts");
   acts.append(actBtn(__("Uložit a nasadit"), () => vpnServerSave(s), ""), actBtn(__("Zrušit"), () => { vpnEdit = null; renderVpn(); }, "secondary"));
@@ -4472,7 +4552,8 @@ function vpnServerForm(s) {
   return f;
 }
 async function vpnServerSave(s) {
-  const body = { name: s.name, port: Number(s.port), pool: s.pool, endpoint: s.endpoint, dns: s.dns, mtu: Number(s.mtu), mode: s.mode, admin: !!s.admin };
+  const body = { name: s.name, port: Number(s.port), pool: s.pool, endpoint: s.endpoint, dns: s.dns, mtu: Number(s.mtu), mode: s.mode, admin: !!s.admin,
+    svc_dns: s.svc_dns !== false, svc_ping: s.svc_ping !== false, on_misuse: s.on_misuse || "alert" };
   try {
     const r = await api(s.id ? "PUT" : "POST", `/tenants/${tenantId}/sites/${siteId()}/vpn/servers${s.id ? "/" + s.id : ""}`, body);
     const d = (r.apply && r.apply.devices || [])[0];
@@ -4497,33 +4578,98 @@ async function vpnRevoke(ids, label) {
 // dialog přidání klienta: klíče vzniknou tady v prohlížeči, controller dostane jen veřejný klíč a PSK
 let vpnc = null;
 function vpncClose() { vpnc = null; $("vpnc-body").textContent = ""; $("vpnc-dlg").hidden = true; }
-function vpncOpen() {
+// o = {edit: klient} úprava | {replaces: klient, link} nová konfigurace | nic = nový klient
+function vpncOpen(o = {}) {
   const srv = vpnSt.servers.filter((s) => s.public_key);
-  vpnc = { server_id: srv[0].id, person: "", device: "", expires: "" };
-  const b = $("vpnc-body"); b.textContent = "";
-  const row = el("div", null, "ws-row");
-  const fld = (lab, inp) => { const x = el("label", null, "ws-fld"); x.append(el("span", lab, "muted"), inp); return x; };
-  const exp = el("input", null, "ws-in"); exp.type = "date"; exp.addEventListener("change", () => { vpnc.expires = exp.value; });
-  row.append(fld(__("Člověk"), wsInput("", (x) => { vpnc.person = x; })), fld(__("Zařízení"), wsInput("", (x) => { vpnc.device = x; })),
-    fld(__("Server"), wsSelect(srv.map((s) => [s.id, s.name]), vpnc.server_id, (x) => { vpnc.server_id = x; })),
-    fld(__("Platnost do (prázdné = bez omezení)"), exp));
-  b.appendChild(row);
-  b.appendChild(el("p", __("Soukromý klíč a předsdílený klíč vzniknou v tomto prohlížeči. Controller ani brána soukromý klíč nikdy neuvidí – konfiguraci proto ukážu jen teď, jednou."), "ws-note"));
-  const go = actBtn(__("Vytvořit klíč a QR"), vpncCreate, "");
-  go.id = "vpnc-go"; b.appendChild(go);
+  const base = o.edit || o.replaces || {};
+  vpnc = { mode: o.edit ? "edit" : o.link === false ? "here" : o.link ? "link" : "here", edit: o.edit || null, replaces: o.replaces || null,
+    server_id: base.server_id || (srv[0] || {}).id, person: base.person || "", device: base.device || "",
+    expires: base.expires_at ? String(base.expires_at).slice(0, 10) : "", limit: base.limit_mbps || "",
+    hours: base.hours ? { ...base.hours } : null };
+  $("vpnc-title").textContent = o.edit ? __("Upravit klienta VPN") : o.replaces ? __("Nová konfigurace klienta") : __("Přidat klienta VPN");
+  vpncForm();
   $("vpnc-dlg").hidden = false;
 }
-async function vpncCreate() {
-  if (!vpnc || !vpnc.person.trim()) { msg(__("Vyplň jméno"), true); return; }
-  if (!window.wgkit) { msg(__("Chybí knihovna pro klíče (wgkit.js)"), true); return; }
+function vpncForm() {
+  const b = $("vpnc-body"); b.textContent = "";
+  const fld = (lab, inp) => { const x = el("label", null, "ws-fld"); x.append(el("span", lab, "muted"), inp); return x; };
+  const fixed = !!(vpnc.edit || vpnc.replaces);
+  if (!vpnc.edit) {
+    const seg = el("div", null, "seg");
+    for (const [k, lab] of [["here", __("QR teď na místě")], ["link", __("Jednorázový odkaz")]]) {
+      const x = el("button", lab, vpnc.mode === k ? "active" : ""); x.type = "button";
+      x.addEventListener("click", () => { vpnc.mode = k; vpncForm(); }); seg.appendChild(x);
+    }
+    b.appendChild(fld(__("Předání"), seg));
+  }
+  const row = el("div", null, "ws-row");
+  if (fixed) row.appendChild(el("b", vpnc.person + (vpnc.device ? " · " + vpnc.device : "")));
+  else {
+    const srv = vpnSt.servers.filter((s) => s.public_key);
+    row.append(fld(__("Člověk"), wsInput(vpnc.person, (x) => { vpnc.person = x; })), fld(__("Zařízení"), wsInput(vpnc.device, (x) => { vpnc.device = x; })),
+      fld(__("Server"), wsSelect(srv.map((s) => [s.id, s.name]), vpnc.server_id, (x) => { vpnc.server_id = x; })));
+  }
+  b.appendChild(row);
+  if (!vpnc.replaces) {
+    const r2 = el("div", null, "ws-row");
+    const exp = el("input", null, "ws-in"); exp.type = "date"; exp.value = vpnc.expires; exp.addEventListener("change", () => { vpnc.expires = exp.value; });
+    r2.append(fld(__("Platnost do (prázdné = bez omezení)"), exp), fld(__("Limit rychlosti (Mb/s, prázdné = bez)"), wsInput(vpnc.limit, (x) => { vpnc.limit = x; }, "ws-in ws-num", "number")));
+    b.appendChild(r2);
+    // obvyklá doba připojení
+    const hrow = el("div", null, "ws-row"), on = el("input"); on.type = "checkbox"; on.checked = !!vpnc.hours;
+    on.addEventListener("change", () => { vpnc.hours = on.checked ? { days: ["mon", "tue", "wed", "thu", "fri"], from: "07:00", to: "18:00", enforce: false } : null; vpncForm(); });
+    const hl = el("label", null, "ws-chk"); hl.append(on, el("span", __("Obvyklá doba připojení")));
+    hrow.appendChild(hl);
+    if (vpnc.hours) {
+      const h = vpnc.hours, chips = el("div", null, "pw-chips");
+      const DN = { mon: __("Po"), tue: __("Út"), wed: __("St"), thu: __("Čt"), fri: __("Pá"), sat: __("So"), sun: __("Ne") };
+      for (const d of Object.keys(DN)) {
+        const x = el("button", DN[d], "pw-chip" + (h.days.includes(d) ? " on" : "")); x.type = "button";
+        x.addEventListener("click", () => { h.days = h.days.includes(d) ? h.days.filter((y) => y !== d) : [...h.days, d]; vpncForm(); });
+        chips.appendChild(x);
+      }
+      const tf = el("input", null, "ws-in"); tf.type = "time"; tf.value = h.from; tf.addEventListener("change", () => { h.from = tf.value; });
+      const tt = el("input", null, "ws-in"); tt.type = "time"; tt.value = h.to; tt.addEventListener("change", () => { h.to = tt.value; });
+      const en = el("input"); en.type = "checkbox"; en.checked = !!h.enforce; en.addEventListener("change", () => { h.enforce = en.checked; });
+      const el2 = el("label", null, "ws-chk"); el2.append(en, el("span", __("mimo dobu nepustit (jinak jen upozornit)")));
+      hrow.append(chips, fld(__("od"), tf), fld(__("do"), tt), el2);
+    }
+    b.appendChild(hrow);
+  } else b.appendChild(el("p", __("Nový klíč se stejnými sítěmi, platností a limitem. Starý klíč platí, dokud se klient nepřipojí novým (nejdéle 7 dní), pak se sám zruší."), "muted small"));
+  if (vpnc.mode === "here") b.appendChild(el("p", __("Soukromý klíč a předsdílený klíč vzniknou v tomto prohlížeči. Controller ani brána soukromý klíč nikdy neuvidí – konfiguraci proto ukážu jen teď, jednou."), "ws-note"));
+  if (vpnc.mode === "link") b.appendChild(el("p", __("Vznikne odkaz na 24 hodin a jedno otevření a ověřovací kód. Odkaz pošli zaměstnanci, kód mu řekni jinou cestou. Klíč vznikne v jeho prohlížeči."), "ws-note"));
+  const go = actBtn(vpnc.mode === "edit" ? __("Uložit a poslat na bránu") : vpnc.mode === "link" ? __("Vytvořit odkaz") : __("Vytvořit klíč a QR"), vpncGo, "");
+  go.id = "vpnc-go"; b.appendChild(go);
+}
+function vpncExtras() {
+  const o = { expires: vpnc.expires || null, limit_mbps: vpnc.limit ? Number(vpnc.limit) : null, hours: vpnc.hours };
+  return o;
+}
+async function vpncGo() {
+  if (vpnc.mode === "edit") { await vpnPatch(vpnc.edit, vpncExtras(), __("Ukládám na bránu")); vpncClose(); return; }
+  if (!vpnc.replaces && !vpnc.person.trim()) { msg(__("Vyplň jméno"), true); return; }
   $("vpnc-go").disabled = true;
+  if (vpnc.mode === "link") {
+    try {
+      const body = vpnc.replaces ? { replaces: vpnc.replaces.id } : { server_id: vpnc.server_id, person: vpnc.person, device: vpnc.device, ...vpncExtras() };
+      const r = await api("POST", `/tenants/${tenantId}/sites/${siteId()}/vpn/invites`, body);
+      vpncShowLinks([r]); loadSetVpn();
+    } catch (e) { msg(e.message, true); $("vpnc-go").disabled = false; }
+    return;
+  }
+  await vpncCreate();
+}
+async function vpncCreate() {
+  if (!window.wgkit) { msg(__("Chybí knihovna pro klíče (wgkit.js)"), true); return; }
   const keys = window.wgkit.keypair();
   let r;
-  try {
-    r = await api("POST", `/tenants/${tenantId}/sites/${siteId()}/vpn/clients`,
-      { server_id: vpnc.server_id, person: vpnc.person, device: vpnc.device, expires: vpnc.expires || null, public_key: keys.publicKey, psk: keys.psk });
-  } catch (e) { msg(e.message, true); $("vpnc-go").disabled = false; return; }
-  const s = vpnSt.servers.find((x) => x.id === vpnc.server_id);
+  const body = { server_id: vpnc.replaces ? vpnc.replaces.server_id : vpnc.server_id, person: vpnc.person, device: vpnc.device,
+    public_key: keys.publicKey, psk: keys.psk };
+  if (vpnc.replaces) Object.assign(body, { replaces: vpnc.replaces.id, expires: vpnc.expires || null, limit_mbps: vpnc.limit || null, hours: vpnc.hours });
+  else Object.assign(body, vpncExtras());
+  try { r = await api("POST", `/tenants/${tenantId}/sites/${siteId()}/vpn/clients`, body); }
+  catch (e) { msg(e.message, true); $("vpnc-go").disabled = false; return; }
+  const s = vpnSt.servers.find((x) => x.id === body.server_id);
   const conf = ["[Interface]", `PrivateKey = ${keys.privateKey}`, `Address = ${r.address}/32`, `DNS = ${r.dns}`, `MTU = ${r.mtu}`, "",
     "[Peer]", `PublicKey = ${s.public_key}`, `PresharedKey = ${keys.psk}`, `AllowedIPs = ${r.allowed.join(", ")}`,
     `Endpoint = ${r.endpoint}`, "PersistentKeepalive = 25", ""].join("\n");

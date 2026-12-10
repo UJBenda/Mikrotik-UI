@@ -30,7 +30,7 @@ from ..tunnel import TunnelProvider
 
 log = logging.getLogger("mtc.web")
 
-CHECKIN_PREFIXES = ("/api/checkin", "/adopt/", "/enroll/")
+CHECKIN_PREFIXES = ("/api/checkin", "/adopt/", "/enroll/", "/vpn/")
 SHARED_PATHS = ("/healthz",)
 
 
@@ -51,7 +51,7 @@ def script_response(script: str, status: int = 200) -> Response:
     return Response(script, status_code=status, media_type="text/plain; charset=us-ascii")
 
 
-_TOKEN_PATH = re.compile(r"^(/(?:adopt|enroll)/)[^/?\s]+")
+_TOKEN_PATH = re.compile(r"^(/(?:adopt|enroll|vpn/i)/)[^/?\s]+")
 
 
 def redact_path(path: str) -> str:

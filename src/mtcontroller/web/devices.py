@@ -2052,6 +2052,64 @@ async def site_vpn_client(request: Request, p: Principal, tid: str) -> Response:
     return json_response(res, 201)
 
 
+async def _vpn_send(st, p: Principal, tid: str, request: Request, res: dict) -> dict:
+    """Plán VPN hned schválit a poslat (správce); jinak čeká ve Změnách."""
+    from ..services import kick_for_command
+
+    try:
+        cid = await run_in_threadpool(plans.approve_plan, st.db, st.settings, tid, res["plan_id"], p.user_id, client_ip(request))
+        await run_in_threadpool(kick_for_command, st.db, st.settings, st.box, tid, cid)
+        res["command_id"] = cid
+    except ServiceError as e:
+        res["approve_error"] = str(e)
+    return res
+
+
+@endpoint(MANAGE)
+async def site_vpn_client_edit(request: Request, p: Principal, tid: str) -> Response:
+    """Úprava klienta: {expires, limit_mbps, hours}; {enabled: bool} = povolit / vypnout klíč; {flag: null} = podezření
+    prověřeno."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    cid = _uuid(request.path_params["client_id"])
+    data = await _json(request)
+    ip = client_ip(request)
+    if "flag" in data:
+        await run_in_threadpool(vpn.clear_flag, st.db, tid, sid, cid, p.user_id, ip)
+        return json_response({"ok": True})
+    if "enabled" in data:
+        res = await run_in_threadpool(vpn.set_enabled, st.db, tid, sid, cid, bool(data["enabled"]), p.user_id, ip)
+    else:
+        res = await run_in_threadpool(vpn.update_client, st.db, tid, sid, cid, data, p.user_id, ip)
+    return json_response(await _vpn_send(st, p, tid, request, res))
+
+
+@endpoint(MANAGE)
+async def site_vpn_invite(request: Request, p: Principal, tid: str) -> Response:
+    """Jednorázová pozvánka {server_id, person, device, expires, limit_mbps, hours} nebo {replaces} = nová konfigurace
+    místo staré. Odkaz a ověřovací kód jsou jen v této odpovědi."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    if request.method == "DELETE":
+        await run_in_threadpool(vpn.cancel_invite, st.db, tid, sid, _uuid(request.path_params["invite_id"]), p.user_id,
+                                client_ip(request))
+        return json_response({"ok": True})
+    data = await _json(request)
+    if data.get("replaces") and not data.get("server_id"):
+        def srv():
+            with tenant_scope(st.db, tid) as tx:
+                r = tx.fetchone("SELECT server_id FROM vpn_client WHERE id = %(i)s", {"i": _uuid(str(data["replaces"]))})
+                return str(r["server_id"]) if r else None
+        data["server_id"] = await run_in_threadpool(srv)
+    data["server_id"] = _uuid(str(data.get("server_id") or ""))
+    res = await run_in_threadpool(vpn.create_invite, st.db, st.settings, tid, sid, data, p.user_id, client_ip(request))
+    return json_response(res, 201)
+
+
 @endpoint(MANAGE)
 async def site_vpn_revoke(request: Request, p: Principal, tid: str) -> Response:
     """Zrušení klientů {ids} (jeden klient nebo všechna zařízení člověka) jedním plánem s pojistkou."""
@@ -3060,6 +3118,9 @@ def routes() -> list[Route]:
         Route(s + "/vpn/servers/{server_id}", site_vpn_server, methods=["PUT", "DELETE"]),
         Route(s + "/vpn/clients", site_vpn_client, methods=["POST"]),
         Route(s + "/vpn/revoke", site_vpn_revoke, methods=["POST"]),
+        Route(s + "/vpn/clients/{client_id}", site_vpn_client_edit, methods=["PATCH"]),
+        Route(s + "/vpn/invites", site_vpn_invite, methods=["POST"]),
+        Route(s + "/vpn/invites/{invite_id}", site_vpn_invite, methods=["DELETE"]),
         Route(s + "/wan/scenario", site_wan_plan, methods=["POST"]),
         Route(s + "/zone-policy", site_zone_policy_get, methods=["GET"]),
         Route(s + "/zone-policy", site_zone_policy_put, methods=["PUT"]),

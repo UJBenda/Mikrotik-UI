@@ -148,6 +148,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in flowwatch.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # VPN klienti: podezření na zneužití klíče, končící platnost, nepoužívané klíče, plný pool, tichý server
+    from . import vpnwatch
+
+    for r in vpnwatch.alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
     # vytížený port: využití linky nad práh lokality déle než N minut (Hlídání provozu)
     from . import portstats
 

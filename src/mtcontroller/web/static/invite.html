@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Připojení VPN</title>
+<link rel="stylesheet" href="/vpn/static/invite.css">
+<script src="/vpn/static/wgkit.js" defer></script>
+<script src="/vpn/static/invite.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Připojení VPN</h1>
+  <p class="who">Pro: <b>__NAME__</b></p>
+  <section id="step1">
+    <p>Zadej ověřovací kód, který ti řekl správce. Klíč pro tvoje zařízení vznikne tady v prohlížeči – nikam se neposílá.</p>
+    <label>Ověřovací kód<input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></label>
+    <button id="go" type="button">Vytvořit konfiguraci</button>
+    <p id="err" class="err" hidden></p>
+  </section>
+  <section id="step2" hidden>
+    <p class="warn">Konfiguraci uvidíš jen teď. Po zavření stránky ji už nikdo neukáže – kdyby se ztratila, požádej správce o nový odkaz.</p>
+    <canvas id="qr" width="300" height="300"></canvas>
+    <p><button id="dl" type="button">Stáhnout soubor .conf</button></p>
+    <h2>Jak na to</h2>
+    <ul>
+      <li><b>Mobil (iPhone, Android):</b> nainstaluj aplikaci WireGuard. Když máš stránku otevřenou na mobilu, stáhni soubor .conf a v aplikaci zvol „+“ → „Importovat ze souboru“. Když je stránka na počítači, v aplikaci zvol „+“ → „Naskenovat QR kód“.</li>
+      <li><b>Windows, macOS:</b> nainstaluj WireGuard (wireguard.com), stáhni soubor .conf a v aplikaci zvol „Importovat tunel ze souboru“.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

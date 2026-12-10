@@ -2758,9 +2758,31 @@ Nastavení → VPN, jen na řízené bráně (controller spravuje její firewall
 - **Platnost**: plánovač na bráně (`mtc-vpn-<id>`) peer k datu vypne sám, i bez controlleru.
 - **Zrušení** jednoho klienta nebo všech zařízení člověka = jeden plán (MANAGE, pojistka); návrat je vrátí.
 - **Stav** z inventury `wg_peers` (bez PSK): poslední handshake, odkud (current-endpoint), přenos.
-- Zatím ne (další krok): jednorázový odkaz pro předání na dálku, hlídání zneužití (dvě místa najednou, nová země,
-  čas, provoz), historie připojení a upozornění, služby brány podle zóny, limit rychlosti. Neověřeno na skutečné
-  bráně.
+- **Služby brány podle serveru**: DNS a čas brány (vstup UDP 53/123, TCP 53 ze zóny), ping brány (zákaz před
+  `mtc-fw: input ICMP`), správa (pool do `mtc-admin`). Zóny VPN nemají obecná pravidla služeb ze `_zone_rules`.
+  VPN provoz je vyjmutý z FastTracku (`mtc-fw: bez fasttrack wg-…`), aby platil limit rychlosti klienta (fronta).
+- **Limit rychlosti klienta** = `/queue simple` na jeho /32; **obvyklá doba** (dny, od–do): u volby „nepustit“ skok
+  ve forward (před FastTrackem) do řetězce `mtc-vpn-h-<id>` – v době `return`, jinak `drop`; bez volby jen
+  podezření „mimo dobu“. Úprava klienta vymění jen doplňky (plánovač, fronta, řetězec), peer zůstává.
+- **Jednorázový odkaz** (migrace 0067, `vpn_invite`): odkaz `https://<checkin>/vpn/i/<token>` platí 24 h a jednou,
+  k tomu 6místný ověřovací kód (správce ho řekne jinou cestou). V DB jen otisky tokenu a kódu. Stránka je na
+  **check-in hostname** (z internetu – nová veřejná cesta `/vpn/`: nginx bez access logu, přísnější limit,
+  aplikace: CSP `default-src 'none'`, jen `invite.html`, `invite.js`, `wgkit.js`). Klíč a PSK vzniknou v prohlížeči
+  zaměstnance; špatný kód se počítá (zápis se potvrdí před chybou), 5× = odkaz neplatí. Plán schválí autor pozvánky
+  (pozvánka = jeho souhlas). Stránka je zatím jen česky.
+- **Nová konfigurace** (zastaralá, ztracená): klient s `replaces` (odkazem i na místě) – starý klient se zruší sám,
+  až se nový poprvé připojí, nejdéle za 7 dní (`vpnwatch`, plán bez uživatele). Hromadně „Poslat všem zastaralým“.
+- **Historie připojení** (`vpn_session`, 90 dní, pak se maže – údaje o poloze, GDPR): z inventury `wg_peers`
+  (handshake mladší 3 min = připojen; nové připojení = jiná adresa nebo mezera 10 min), země a AS z geoip.
+- **Hlídání zneužití** (`vpnwatch`, každý tick workeru): dvě místa najednou (víc adres během 10 min v historii, nebo
+  log brány `mtc-vpn: dve mista` ze skriptu `mtc-vpn-watch` – každých 30 s porovnává adresy peerů, 6 změn za 10 min =
+  podezření a u serveru s reakcí „vypnout“ brána klíč vypne sama), nová země, klíč 60+ dní nepoužitý a odjinud, mimo
+  obvyklou dobu, zjištění z provozu (`flow_finding`) z adresy klienta. Podezření = alert `vpn_misuse`, reakce
+  serveru „vypnout“ = plán vypnout klíč; „Prověřeno“ podezření uzavře, „Znovu povolit“ klíč zapne. Skript na bráně
+  má v komentáři otisk zdroje – sladění ho přepíše, když se změní reakce serverů.
+- **Upozornění**: podezření (24 h), platnost končí do 3 dnů, klient 90 dní nepřipojen, pool z 90 % plný, server
+  s klienty 7 dní bez spojení. WireGuard kopii od originálu nerozliší – když originál nejede, kopie vypadá jako on.
+  Neověřeno na skutečné bráně.
 
 ## Revize bezpečnosti 3. 12. 2026
 

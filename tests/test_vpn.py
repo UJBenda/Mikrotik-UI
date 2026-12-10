@@ -46,6 +46,11 @@ def test_reconcile_new_server_and_removal():
     inv["addresses"].append({"address": "10.250.5.1/26", "interface": "wg-tech"})
     inv["fw_filter"].insert(0, {"chain": "input", "action": "accept", "dst-port": "51821", "comment": "mtc-fw: wireguard wg-tech"})
     inv["fw_mangle"] = [{"comment": "mtc-fw: mss wg-tech"}]
+    for c in ("mtc-fw: bez fasttrack wg-tech", "mtc-fw: input sluzby VPN-TECH"):
+        inv["fw_filter"].insert(0, {"chain": "forward", "action": "accept", "comment": c})
+    import hashlib
+    src = gwcfg.vpn_watch_script([])
+    inv["scripts"] = [{"name": "mtc-vpn-watch", "comment": f"mtc-vpn v{hashlib.sha256(src.encode()).hexdigest()[:8]}"}]
     r = switchcfg.reconcile(inv, m)
     assert "wg-tech" not in r["apply"] and "VPN" not in r["apply"], r["apply"]
     # změna portu
@@ -203,3 +208,131 @@ def _plan(db, pid):
 
     with operator_scope(db) as tx:
         return tx.fetchone("SELECT script FROM config_plan WHERE id = %(i)s", {"i": pid})["script"]
+
+
+def _store_wg(db, tid, gw, peers=None, pubkey="S" * 43 + "="):
+    from mtcontroller import inventory
+    from mtcontroller.db import operator_scope
+
+    with operator_scope(db) as tx:
+        for sec, data in (("wg", [{"name": "wg-technici", "listen-port": "51821", "public-key": pubkey, "comment": "mtc-vpn",
+                                   "running": "true"}]), ("wg_peers", peers or [])):
+            tx.execute("""INSERT INTO device_inventory (tenant_id, device_id, section, data) VALUES (%(t)s, %(d)s, %(s)s, %(v)s)
+                          ON CONFLICT (device_id, section) DO UPDATE SET data = EXCLUDED.data""",
+                       {"t": tid, "d": gw, "s": sec, "v": data})
+        tx.execute("UPDATE device SET inventory_at = now() WHERE id = %(d)s", {"d": gw})
+
+
+def _server(c, B, **kw):
+    r = c.post(B + "/servers", json_body={"name": "Technici", "port": 51821, "pool": "10.250.5.0/26", "endpoint": "gw.example.cz", **kw})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_invite_extras_and_watch():
+    from helpers import AsgiClient, drop_db
+    from test_flow import _login
+
+    from mtcontroller import alerts, vpnwatch
+    from mtcontroller.db import operator_scope
+
+    db, name, settings, box, app, tid, sid, gw = _setup()
+    try:
+        c = _login(app)
+        B = f"/api/admin/tenants/{tid}/sites/{sid}/vpn"
+        srv = _server(c, B, on_misuse="disable", svc_ping=False)
+        script = _plan(db, srv["apply"]["devices"][0]["plan_id"])
+        assert "mtc-fw: bez ping VPN-TECHNICI" in script and 'name="mtc-vpn-watch"' in script and '{\\"wg-technici\\"=true}' in script
+        _store_wg(db, tid, gw)
+        # pozvánka: odkaz a kód jen v odpovědi, v DB otisky
+        r = c.post(B + "/invites", json_body={"server_id": srv["id"], "person": "Eva Malá", "device": "notebook",
+                                              "limit_mbps": 20, "hours": {"days": ["mon", "tue"], "from": "07:00", "to": "18:00", "enforce": True}})
+        assert r.status_code == 201, r.text
+        inv = r.json()
+        token, code = inv["url"].rsplit("/", 1)[1], inv["code"]
+        assert inv["url"].startswith("https://checkin.test/vpn/i/") and len(code) == 6
+        with operator_scope(db) as tx:
+            row = tx.fetchone("SELECT token_hash, code_hash FROM vpn_invite")
+        assert token not in str(row) and code not in str(row)
+        pub = AsgiClient(app, "checkin.test")
+        assert pub.get(f"/vpn/i/{token}").status_code == 200 and "Eva Malá · notebook" in pub.get(f"/vpn/i/{token}").text
+        assert AsgiClient(app, "admin.test").get(f"/vpn/i/{token}").status_code == 404       # jen check-in hostname
+        assert pub.get("/vpn/static/wgkit.js").status_code == 200 and pub.get("/vpn/static/app.js").status_code == 404
+        bad = "000000" if code != "000000" else "111111"
+        r = pub.post(f"/vpn/i/{token}", json_body={"code": bad, "public_key": _key(), "psk": _key()})
+        assert r.status_code == 400 and "zbývá pokusů: 4" in r.json()["detail"]
+        k = _key()
+        r = pub.post(f"/vpn/i/{token}", json_body={"code": code, "public_key": k, "psk": _key()})
+        assert r.status_code == 200, r.text
+        cl = r.json()
+        assert cl["server_public_key"] == "S" * 43 + "=" and cl["address"] == "10.250.5.2" and cl["endpoint"] == "gw.example.cz:51821"
+        assert pub.post(f"/vpn/i/{token}", json_body={"code": code, "public_key": _key(), "psk": _key()}).status_code == 400
+        assert pub.get(f"/vpn/i/{token}").status_code == 404
+        with operator_scope(db) as tx:
+            cid = str(tx.fetchone("SELECT id FROM vpn_client WHERE public_key = %(k)s", {"k": k})["id"])
+            p = tx.fetchone("SELECT script, status FROM config_plan WHERE module = 'vpn' ORDER BY id DESC LIMIT 1")
+            bc = tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'vpn.invite_bad_code'")["n"]
+        assert "max-limit=20M/20M" in p["script"] and "time=7h-18h,mon,tue" in p["script"] and p["status"] == "queued" and bc == 1
+        # 5 špatných kódů = odkaz zneplatněn
+        t2 = c.post(B + "/invites", json_body={"server_id": srv["id"], "person": "X"}).json()
+        tok2 = t2["url"].rsplit("/", 1)[1]
+        wrong = "000000" if t2["code"] != "000000" else "111111"
+        for _ in range(5):
+            pub.post(f"/vpn/i/{tok2}", json_body={"code": wrong, "public_key": _key(), "psk": _key()})
+        assert pub.post(f"/vpn/i/{tok2}", json_body={"code": t2["code"], "public_key": _key(), "psk": _key()}).status_code == 400
+        # úprava klienta, vypnutí / povolení klíče
+        r = c.patch(B + f"/clients/{cid}", json_body={"limit_mbps": 50, "hours": None})
+        assert r.status_code == 200, r.text
+        s2 = _plan(db, r.json()["plan_id"])
+        assert "max-limit=50M/50M" in s2 and "time=" not in s2.split("queue simple add")[1]
+        r = c.patch(B + f"/clients/{cid}", json_body={"enabled": False})
+        assert 'peers disable [find comment="mtc-vpn ' in _plan(db, r.json()["plan_id"])
+        assert c.patch(B + f"/clients/{cid}", json_body={"enabled": True}).status_code == 200
+        # hlídání: připojení ze dvou míst → podezření, server s reakcí vypnout → plán vypnout klíč
+        hexid = cid.replace("-", "")
+        for ep in ("89.24.1.2", "185.1.2.3", "89.24.1.2"):
+            _store_wg(db, tid, gw, [{"comment": f"mtc-vpn {hexid}", "last-handshake": "20s", "current-endpoint-address": ep,
+                                     "rx": "1000", "tx": "2000"}])
+            vpnwatch.tick(db, settings, box)
+        v = c.get(B).json()
+        me = next(x for x in v["clients"] if x["id"] == cid)
+        assert me["flag"]["kind"] == "two_places" and len(v["sessions"]) == 3, (me, v["sessions"])
+        with operator_scope(db) as tx:
+            p = tx.fetchone("SELECT script FROM config_plan WHERE module = 'vpn' ORDER BY id DESC LIMIT 1")
+            assert "peers disable" in p["script"]
+            act = [a for a in alerts.conditions(tx) if a.kind == "vpn_misuse"]
+        assert act and "Eva Malá" in act[0].message
+        assert c.patch(B + f"/clients/{cid}", json_body={"flag": None}).status_code == 200
+        assert c.get(B).json()["clients"][0]["flag"] is None
+        # nová konfigurace místo staré: starý klient se zruší, až se nový připojí
+        r = c.post(B + "/clients", json_body={"server_id": srv["id"], "person": "Eva Malá", "device": "notebook",
+                                              "public_key": _key(), "psk": _key(), "replaces": cid})
+        assert r.status_code == 201, r.text
+        new = r.json()["id"]
+        _store_wg(db, tid, gw, [{"comment": f"mtc-vpn {new.replace('-', '')}", "last-handshake": "5s",
+                                 "current-endpoint-address": "89.24.1.2", "rx": "1", "tx": "1"}])
+        vpnwatch.tick(db, settings, box)
+        with operator_scope(db) as tx:
+            st = tx.fetchone("SELECT state FROM vpn_client WHERE id = %(i)s", {"i": cid})["state"]
+            rp = tx.fetchone("SELECT replaces FROM vpn_client WHERE id = %(i)s", {"i": new})["replaces"]
+        assert st == "revoked" and rp is None
+    finally:
+        drop_db(name)
+
+
+def test_hours_and_extras_lines():
+    import datetime as dt
+
+    c = {"id": "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "slug": "x", "address": "10.250.5.9", "public_key": "A" * 43 + "=",
+         "limit_mbps": 10, "hours": vpn.validate_hours({"days": ["fri", "mon"], "from": "07:30", "to": "18:00", "enforce": True})}
+    L = "\n".join(vpn._extra_lines(c))
+    assert "time=7h30m-18h,mon,fri" in L and "chain=mtc-vpn-h-1b4e28ba2fa1 action=drop" in L and "max-limit=10M/10M" in L
+    import pytest
+    for bad in ({"days": [], "from": "07:00", "to": "18:00"}, {"days": ["mon"], "from": "18:00", "to": "07:00"}):
+        with pytest.raises(Exception):
+            vpn.validate_hours(bad)
+    from mtcontroller import vpnwatch
+    h = {"days": ["mon"], "from": "07:00", "to": "18:00"}
+    mon = dt.datetime(2026, 12, 7, 10, 0, tzinfo=dt.timezone.utc)
+    assert not vpnwatch.outside_hours(h, mon) and vpnwatch.outside_hours(h, mon + dt.timedelta(days=1))
+    assert vpnwatch.secs("1d2h3m4s") == 93784 and vpnwatch.secs(None) is None

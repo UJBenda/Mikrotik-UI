@@ -253,6 +253,8 @@ def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], 
           f'{f} chain=input action=accept src-address-list={ADMIN_LIST} in-interface-list=!{wan} '
           f'comment="mtc-fw: input sprava z {ADMIN_LIST}"']
     for z in inner:
+        if z.startswith(VPN_ZONE_PREFIX):
+            continue        # služby brány pro VPN řídí server (gwcfg._vpn_fw_pairs)
         for proto, ports in SERVICES:
             L.append(f'{f} chain=input action=accept in-interface-list={q(z)} protocol={proto} dst-port={ports} '
                      f'comment="mtc-fw: input sluzby {z}"')

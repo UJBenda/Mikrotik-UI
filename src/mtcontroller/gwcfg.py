@@ -321,6 +321,12 @@ def config_lines(model: dict, secrets: dict | None = None) -> list[str]:
         for v in g["vpn"]:
             L += [ln for ln, _r in _vpn_server_pairs(v)]
     L.append(fwmatrix.render(g["zones"], g["policies"], g["admin"]).rstrip())
+    if g.get("vpn"):
+        L.append("# --- brana: VPN servery - pravidla a hlidani klientu ---")
+        for v in g["vpn"]:
+            for grp in _vpn_fw_pairs(v).values():
+                L += [ln for ln, _r in grp]
+        L += [ln for ln, _r in _vpn_watch_pairs({}, g["vpn"])[0]]
     # MAC Winbox jen ze sítě správy, sousedy (LLDP/MNDP) neohlašovat do internetu
     L.append(f'/tool mac-server mac-winbox set allowed-interface-list={q(g["admin_zone"]) if g.get("admin_zone") else "none"}')
     L.append(f":do {{ /ip neighbor discovery-settings set discover-interface-list=!{WAN_ZONE} }} on-error={{}}")
@@ -345,7 +351,7 @@ def _zone_rules(zone: str) -> list[str]:
     L = [f'{f} chain=input action=accept in-interface-list={q(zone)} protocol={proto} dst-port={ports} '
          f'comment="{FW_PREFIX}input sluzby {zone}" {_fw_place("input")}' for proto, ports in fwmatrix.SERVICES]
     if zone.startswith(fwmatrix.VPN_ZONE_PREFIX):
-        return L
+        return []           # služby brány pro VPN zónu řídí server (vpn: DNS, ping) – _vpn_reconcile
     L.append(f'{f} chain=forward action=accept in-interface-list={q(zone)} out-interface-list={q(zone)} '
              f'comment="{FW_PREFIX}{zone} -> {zone}" {_fw_place("forward")}')
     return L
@@ -365,17 +371,101 @@ def _vpn_server_pairs(v: dict) -> list[tuple[str, str]]:
     ]
 
 
-def _vpn_fw_pairs(v: dict, cur_port: str | None = None) -> list[tuple[str, str]]:
-    i, port = v["iface"], int(v["port"])
-    c_in, c_mss = f"{FW_PREFIX}wireguard {i}", f"{FW_PREFIX}mss {i}"
-    return [
-        (f'/ip firewall filter add chain=input action=accept protocol=udp dst-port={port} comment={q(c_in)} {_fw_place("input")}',
-         f"/ip firewall filter remove [find comment={q(c_in)}]"),
-        (f'/ip firewall mangle add chain=forward action=change-mss new-mss=clamp-to-pmtu protocol=tcp tcp-flags=syn '
-         f'in-interface={q(i)} passthrough=yes comment={q(c_mss)}', ""),
-        (f'/ip firewall mangle add chain=forward action=change-mss new-mss=clamp-to-pmtu protocol=tcp tcp-flags=syn '
-         f'out-interface={q(i)} passthrough=yes comment={q(c_mss)}', f"/ip firewall mangle remove [find comment={q(c_mss)}]"),
-    ]
+def _vpn_fw_pairs(v: dict) -> dict[str, list[tuple[str, str]]]:
+    """Pravidla jednoho VPN serveru po skupinách (klíč = komentář): vstup na port, MSS, výjimka z FastTracku
+    (limit rychlosti klienta jde přes frontu, kterou FastTrack obchází), DNS/NTP brány, zákaz pingu brány."""
+    i, port, z = v["iface"], int(v["port"]), v["zone"]
+    f, m = "/ip firewall filter", "/ip firewall mangle"
+    c_in, c_mss, c_ft = f"{FW_PREFIX}wireguard {i}", f"{FW_PREFIX}mss {i}", f"{FW_PREFIX}bez fasttrack {i}"
+    c_dns, c_ping = f"{FW_PREFIX}input sluzby {z}", f"{FW_PREFIX}bez ping {z}"
+    ft_place = f'place-before=[find comment="{FW_PREFIX}fasttrack"]'
+    out = {
+        c_in: [(f'{f} add chain=input action=accept protocol=udp dst-port={port} comment={q(c_in)} {_fw_place("input")}',
+                f"{f} remove [find comment={q(c_in)}]")],
+        c_mss: [(f'{m} add chain=forward action=change-mss new-mss=clamp-to-pmtu protocol=tcp tcp-flags=syn in-interface={q(i)} '
+                 f'passthrough=yes comment={q(c_mss)}', ""),
+                (f'{m} add chain=forward action=change-mss new-mss=clamp-to-pmtu protocol=tcp tcp-flags=syn out-interface={q(i)} '
+                 f'passthrough=yes comment={q(c_mss)}', f"{m} remove [find comment={q(c_mss)}]")],
+        c_ft: [(f'{f} add chain=forward action=accept connection-state=established,related in-interface={q(i)} comment={q(c_ft)} {ft_place}', ""),
+               (f'{f} add chain=forward action=accept connection-state=established,related out-interface={q(i)} comment={q(c_ft)} {ft_place}',
+                f"{f} remove [find comment={q(c_ft)}]")],
+    }
+    if v.get("svc_dns", True):
+        out[c_dns] = [(f'{f} add chain=input action=accept in-interface-list={q(z)} protocol=udp dst-port=53,123 comment={q(c_dns)} '
+                       f'{_fw_place("input")}', ""),
+                      (f'{f} add chain=input action=accept in-interface-list={q(z)} protocol=tcp dst-port=53 comment={q(c_dns)} '
+                       f'{_fw_place("input")}', f"{f} remove [find comment={q(c_dns)}]")]
+    if not v.get("svc_ping", True):
+        out[c_ping] = [(f'{f} add chain=input action=drop in-interface-list={q(z)} protocol=icmp comment={q(c_ping)} '
+                        f'place-before=[find comment="{FW_PREFIX}input ICMP"]', f"{f} remove [find comment={q(c_ping)}]")]
+    return out
+
+
+VPN_WATCH = "mtc-vpn-watch"
+
+
+def vpn_watch_script(auto_ifaces: list[str]) -> str:
+    """Skript brány (každých 30 s): změna adresy klienta do logu; klíč, který se během 10 minut aspoň 6× přetáhne mezi
+    adresami (originál a kopie konfigurace se přetahují o spojení), hlásí „dve mista“ a u serverů s reakcí „vypnout“
+    klíč vypne – i bez controlleru."""
+    auto = "{" + ";".join(f"{q(i)}=true" for i in sorted(auto_ifaces)) + "}" if auto_ifaces else '[:toarray ""]'
+    return f"""# mtc-vpn-watch: klienti VPN - zmena adresy, dve mista najednou (generuje controller)
+:global mtcVpnEp
+:global mtcVpnN
+:global mtcVpnT
+:if ([:typeof $mtcVpnEp] != "array") do={{ :set mtcVpnEp [:toarray ""]; :set mtcVpnN [:toarray ""]; :set mtcVpnT [:toarray ""] }}
+:local auto {auto}
+:foreach p in=[/interface wireguard peers find where comment~"^mtc-vpn " and disabled=no] do={{
+  :local c [/interface wireguard peers get $p comment]
+  :local id [:pick $c 8 [:len $c]]
+  :local k ("p" . $id)
+  :local ep [:tostr [/interface wireguard peers get $p current-endpoint-address]]
+  :if ([:len $ep] > 0) do={{
+    :local old ($mtcVpnEp->$k)
+    :if ([:typeof $old] = "str" && $old != $ep) do={{
+      :log info ("mtc-vpn: zmena " . $id . " " . $old . " " . $ep)
+      :local t ($mtcVpnT->$k)
+      :if ([:typeof $t] != "time" || ([:timestamp] - $t) > 10m) do={{ :set ($mtcVpnT->$k) [:timestamp]; :set ($mtcVpnN->$k) 0 }}
+      :set ($mtcVpnN->$k) (($mtcVpnN->$k) + 1)
+      :if (($mtcVpnN->$k) >= 6) do={{
+        :log error ("mtc-vpn: dve mista " . $id . " " . $old . " " . $ep)
+        :set ($mtcVpnN->$k) 0
+        :local i [/interface wireguard peers get $p interface]
+        :if ([:typeof ($auto->$i)] = "bool") do={{
+          /interface wireguard peers disable $p
+          :log error ("mtc-vpn: klic vypnut " . $id)
+        }}
+      }}
+    }}
+    :set ($mtcVpnEp->$k) $ep
+  }}
+}}
+"""
+
+
+def _vpn_watch_pairs(inv: dict, vpn: list[dict]) -> tuple[list[tuple[str, str]], bool]:
+    import hashlib
+
+    from .routeros import SCRIPT_POLICY, q_source
+
+    scripts = {str(r.get("name")): r for r in _rows(inv, "scripts")}
+    cur = scripts.get(VPN_WATCH)
+    if not vpn:
+        if cur is None:
+            return [], False
+        return [(f'/system scheduler remove [find name="{VPN_WATCH}"]', ""),
+                (f'/system script remove [find name="{VPN_WATCH}"]', "")], True
+    src = vpn_watch_script([v["iface"] for v in vpn if v.get("on_misuse") == "disable"])
+    tag = f"mtc-vpn v{hashlib.sha256(src.encode()).hexdigest()[:8]}"
+    if cur is not None and str(cur.get("comment") or "") == tag:
+        return [], False
+    if cur is None:
+        return [(f'/system script add name="{VPN_WATCH}" policy={SCRIPT_POLICY} comment="{tag}" source={q_source(src)}',
+                 f'/system script remove [find name="{VPN_WATCH}"]'),
+                (f':if ([:len [/system scheduler find name="{VPN_WATCH}"]] = 0) do={{ /system scheduler add name="{VPN_WATCH}" '
+                 f'interval=30s policy={SCRIPT_POLICY} comment="mtc-vpn" on-event="/system script run {VPN_WATCH}" }}',
+                 f'/system scheduler remove [find name="{VPN_WATCH}"]')], True
+    return [(f'/system script set [find name="{VPN_WATCH}"] comment="{tag}" source={q_source(src)}', "")], True
 
 
 def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, str]], list[str]]:
@@ -387,6 +477,8 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
     fw = {str(r.get("comment")): r for r in _rows(inv, "fw_filter")}
     mangle = {str(r.get("comment")) for r in _rows(inv, "fw_mangle")}
     want = {v["iface"]: v for v in g.get("vpn") or []}
+    if not isinstance(inv.get("fw_filter"), list):
+        return pairs, changes
     for i, v in want.items():
         cur = wg.get(i)
         if cur is None:
@@ -409,20 +501,30 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
         if (v["zone"], i) not in members:
             pairs.append((f'/interface list member add list={q(v["zone"])} interface={q(i)} comment="mtc-fw"',
                           f"/interface list member remove [find list={q(v['zone'])} interface={q(i)}]"))
+        groups = _vpn_fw_pairs(v)
         c_in = f"{FW_PREFIX}wireguard {i}"
         r_in = fw.get(c_in)
-        if r_in is None:
-            pairs += [p for p in _vpn_fw_pairs(v) if "filter" in p[0]]
-        elif str(r_in.get("dst-port")) != str(v["port"]):
-            pairs.append((f"/ip firewall filter set [find comment={q(c_in)}] dst-port={int(v['port'])}",
-                          f"/ip firewall filter set [find comment={q(c_in)}] dst-port={r_in.get('dst-port')}"))
-        if f"{FW_PREFIX}mss {i}" not in mangle:
-            pairs += [p for p in _vpn_fw_pairs(v) if "mangle" in p[0]]
+        for c, grp in groups.items():
+            if c == c_in and r_in is not None:
+                if str(r_in.get("dst-port")) != str(v["port"]):
+                    pairs.append((f"/ip firewall filter set [find comment={q(c_in)}] dst-port={int(v['port'])}",
+                                  f"/ip firewall filter set [find comment={q(c_in)}] dst-port={r_in.get('dst-port')}"))
+                continue
+            if c not in fw and c not in mangle:
+                pairs += grp
+        # vypnuté služby: DNS/NTP brány, ping
+        for c in (f"{FW_PREFIX}input sluzby {v['zone']}", f"{FW_PREFIX}bez ping {v['zone']}"):
+            if c in fw and c not in groups:
+                pairs.append((f"/ip firewall filter remove [find comment={q(c)}]", ""))
+                changes.append(f"VPN server {v['name']}: {'bez DNS brány' if 'sluzby' in c else 'ping brány povolen'}")
+            elif c not in fw and c in groups:
+                changes.append(f"VPN server {v['name']}: {'DNS brány' if 'sluzby' in c else 'bez pingu brány'}")
     for i, cur in sorted(wg.items()):
         if i in want or str(cur.get("comment") or "") != VPN_COMMENT:
             continue
         a = addrs.get(i)
-        c_in, c_mss = f"{FW_PREFIX}wireguard {i}", f"{FW_PREFIX}mss {i}"
+        c_in, c_mss, c_ft = f"{FW_PREFIX}wireguard {i}", f"{FW_PREFIX}mss {i}", f"{FW_PREFIX}bez fasttrack {i}"
+        zl = next((lst for lst, m in members if m == i), None)
         # zrušený server: klienti, seznamy adres, pravidla, adresa, rozhraní (nový klíč by stejně nikdo neznal –
         # návrat vrátí rozhraní s novým klíčem, klienti by potřebovali novou konfiguraci)
         pairs.append((f"/interface wireguard peers remove [find interface={q(i)}]", ""))
@@ -433,6 +535,9 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
                           f'comment={q(c_in)} {_fw_place("input")}'))
         if c_mss in mangle:
             pairs.append((f"/ip firewall mangle remove [find comment={q(c_mss)}]", ""))
+        for c in [c_ft] + ([f"{FW_PREFIX}input sluzby {zl}", f"{FW_PREFIX}bez ping {zl}"] if zl else []):
+            if c in fw:
+                pairs.append((f"/ip firewall filter remove [find comment={q(c)}]", ""))
         for lst, m in sorted(members):
             if m == i:
                 pairs.append((f"/interface list member remove [find list={q(lst)} interface={q(i)}]",
@@ -443,6 +548,10 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
         pairs.append((f"/interface wireguard remove [find name={q(i)}]",
                       f'/interface wireguard add name={q(i)} listen-port={cur.get("listen-port")} comment="{VPN_COMMENT}"'))
         changes.append(f"VPN server {i}: zrušit (i s klienty)")
+    wp, wch = _vpn_watch_pairs(inv, list(want.values()))
+    pairs += wp
+    if wch:
+        changes.append("VPN: hlídání klientů na bráně (změna adresy, dvě místa najednou)")
     return pairs, changes
 
 

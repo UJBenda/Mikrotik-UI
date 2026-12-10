@@ -325,7 +325,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
         stop: threading.Event) -> None:
     from .. import winbox
     from .. import (autoupdate, adoptflow, alerts, baseline, extdev, wlink, wanprobe, timemachine, clients, cloudbackup, heartbeat, incidents, inventory, notify, releases, rogue, routes,
-                    pkgmirror, planverify, sysalerts, takeover, upgrades)
+                    pkgmirror, planverify, sysalerts, takeover, upgrades, vpnwatch)
 
     # -inf: monotonic() počítá od startu systému, 0.0 by po čerstvém bootu oddálilo první běh
     last_reconcile = last_rollup = last_releases = float("-inf")
@@ -355,6 +355,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                            ("wanprobe", lambda: wanprobe.sample(db, box)),
                            ("snapshots", lambda: timemachine.snapshot(db)),
                            ("rogue", lambda: rogue.nightly(db, box)),
+                           ("vpn", lambda: vpnwatch.tick(db, settings, box)),
                            ("alerts", lambda: alerts.reconcile(db)),
                            ("incidents", lambda: incidents.reconcile(db)),
                            ("notify", lambda: notify.deliver(db, settings, box=box)),

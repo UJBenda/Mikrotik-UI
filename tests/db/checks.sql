@@ -1152,5 +1152,32 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 33) VPN: pozvánky a historie připojení izolované mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO vpn_invite (tenant_id, server_id, person, token_hash, code_hash, valid_until)
+  SELECT tenant_id, id, 'Eva', repeat('a', 64), repeat('b', 64), now() + interval '1 day' FROM vpn_server LIMIT 1;
+INSERT INTO vpn_session (tenant_id, client_id, started_at, last_seen, endpoint)
+  SELECT tenant_id, id, now(), now(), '89.24.1.2' FROM vpn_client LIMIT 1;
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM vpn_invite) + (SELECT count(*) FROM vpn_session) <> 0 THEN
+    RAISE EXCEPTION 'FAIL: tenant A vidí pozvánky / historii VPN tenanta B'; END IF;
+  DELETE FROM vpn_invite; DELETE FROM vpn_session;
+  RAISE NOTICE 'OK 33 VPN pozvánky a historie izolované';
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM vpn_invite) <> 1 OR (SELECT count(*) FROM vpn_session) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: tenant A smazal pozvánky / historii VPN tenanta B'; END IF;
+  IF (SELECT count(*) FROM pg_class WHERE relname IN ('vpn_invite', 'vpn_session') AND relrowsecurity AND relforcerowsecurity) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: pozvánky / historie VPN bez FORCE RLS'; END IF;
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

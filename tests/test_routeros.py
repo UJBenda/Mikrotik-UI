@@ -451,3 +451,22 @@ def test_vpn_peer_scripts():
         assert 'comment="mtc-vpn 1b4e28ba2fa111d2883f0016d3cca427"' in ln
     assert 'preshared-key="__MTC_WGPSK_1b4e28ba2fa111d2883f0016d3cca427__"' in add
     assert "start-date=2026-12-12 start-time=23:59:59" in add and "peers disable" in add
+
+
+def test_vpn_watch_and_extras_scripts():
+    """Hlídání klientů VPN na bráně a doplňky klienta (limit, doba): ASCII, vyvážené."""
+    from mtcontroller import gwcfg, vpn
+
+    for auto in ([], ["wg-tech", "wg-ext"]):
+        s = gwcfg.vpn_watch_script(auto)
+        s.encode("ascii")
+        assert _balanced(s), s
+        for ln, _r in gwcfg._vpn_watch_pairs({}, [{"iface": i, "on_misuse": "disable"} for i in auto] or [{"iface": "wg-a"}])[0]:
+            ln.encode("ascii")
+            assert _balanced(ln), ln
+    c = {"id": "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "slug": "x", "address": "10.250.5.9", "limit_mbps": 5,
+         "hours": {"days": ["mon"], "from": "07:00", "to": "18:00", "enforce": True}}
+    for ln in vpn._extra_lines(c) + vpn._extra_remove(c):
+        ln.encode("ascii")
+        assert _balanced(ln), ln
+        assert 'comment="mtc-vpn 1b4e28ba2fa111d2883f0016d3cca427"' in ln

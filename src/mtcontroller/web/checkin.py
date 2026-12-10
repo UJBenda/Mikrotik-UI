@@ -8,6 +8,7 @@ bearer klíč (256 bitů, v DB jen hash).
 
 from __future__ import annotations
 
+import json
 import logging
 
 from starlette.concurrency import run_in_threadpool
@@ -17,7 +18,7 @@ from starlette.routing import Route
 
 from .. import routeros, services
 from ..services import NotFound, ServiceError
-from .app import client_ip, get_state, script_response
+from .app import client_ip, get_state, json_response, script_response
 
 log = logging.getLogger("mtc.checkin")
 MAX_BODY = 16384
@@ -211,6 +212,66 @@ def _ascii(s: str) -> str:
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()[:200]
 
 
+# --- pozvánka VPN (veřejná stránka na check-in hostname) ---------------------------------------------------
+# Zaměstnanec otevře odkaz, zadá ověřovací kód; klíč a PSK vzniknou v jeho prohlížeči (wgkit.js), controller
+# dostane jen veřejný klíč a PSK. Odkaz platí 24 h, na jedno použití, po 5 špatných kódech se zneplatní.
+_VPN_STATIC = {"wgkit.js": "application/javascript", "invite.js": "application/javascript", "invite.css": "text/css"}
+_VPN_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+
+
+def _vpn_headers() -> dict:
+    return {"Content-Security-Policy": _VPN_CSP, "X-Frame-Options": "DENY", "Cache-Control": "no-store"}
+
+
+async def vpn_invite_page(request: Request) -> Response:
+    from pathlib import Path
+
+    from .. import vpn
+
+    st = get_state(request)
+    try:
+        info = await run_in_threadpool(vpn.invite_info, st.db, request.path_params["token"])
+    except ServiceError as e:
+        return Response(f"<!doctype html><meta charset=utf-8><title>VPN</title><p>{_html(str(e))}</p>", status_code=404,
+                        media_type="text/html; charset=utf-8", headers=_vpn_headers())
+    page = (Path(__file__).resolve().parent / "static" / "invite.html").read_text(encoding="utf-8")
+    page = page.replace("__NAME__", _html(info["person"] + (f" · {info['device']}" if info["device"] else "")))
+    return Response(page, media_type="text/html; charset=utf-8", headers=_vpn_headers())
+
+
+def _html(s: str) -> str:
+    import html
+
+    return html.escape(s, quote=True)
+
+
+async def vpn_invite_claim(request: Request) -> Response:
+    from .. import vpn
+
+    st = get_state(request)
+    try:
+        data = json.loads(await request.body() or b"{}")
+    except ValueError:
+        return json_response({"detail": "neplatný požadavek"}, 400, headers=_vpn_headers())
+    try:
+        res = await run_in_threadpool(vpn.claim_invite, st.db, st.settings, st.box, request.path_params["token"], data,
+                                      client_ip(request))
+    except ServiceError as e:
+        return json_response({"detail": str(e)}, 400, headers=_vpn_headers())
+    return json_response(res, headers=_vpn_headers())
+
+
+async def vpn_static(request: Request) -> Response:
+    from pathlib import Path
+
+    name = request.path_params["name"]
+    if name not in _VPN_STATIC:
+        return json_response({"detail": "not found"}, 404)
+    path = Path(__file__).resolve().parent / "static" / name
+    return Response(path.read_bytes(), media_type=_VPN_STATIC[name], headers={"Cache-Control": "no-store"})
+
+
 def routes() -> list[Route]:
     return [
         Route("/adopt/{token}", adopt_stage1, methods=["GET"]),
@@ -223,4 +284,7 @@ def routes() -> list[Route]:
         Route("/api/checkin/ack", ack, methods=["POST"]),
         Route("/api/checkin/bootstrap", bootstrap, methods=["POST"]),
         Route("/api/checkin/pkg/{name}", pkg, methods=["GET"]),
+        Route("/vpn/i/{token}", vpn_invite_page, methods=["GET"]),
+        Route("/vpn/i/{token}", vpn_invite_claim, methods=["POST"]),
+        Route("/vpn/static/{name}", vpn_static, methods=["GET"]),
     ]
