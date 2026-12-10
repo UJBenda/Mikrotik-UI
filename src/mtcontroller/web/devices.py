@@ -1582,6 +1582,44 @@ async def site_dash(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def site_wan_scenario(request: Request, p: Principal, tid: str) -> Response:
+    """Scénář více linek (wanscen.py): linky a sítě brány, uložený scénář, stav linek a sond scénáře."""
+    from .. import wanscen
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return wanscen.state(tx, sid)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_wan_plan(request: Request, p: Principal, tid: str) -> Response:
+    """Náhled (`preview: true`) nebo plán nasazení scénáře {config}; `action: remove` = odebrat scénář,
+    `action: test, tag: wanN` = zkouška přepnutí. Plán se posílá přes schválení s automatickým návratem."""
+    from .. import wanscen
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    data = await _json(request)
+    act = data.get("action") or "apply"
+    ip = client_ip(request)
+    if act == "remove":
+        out = await run_in_threadpool(wanscen.remove_plan, st.db, tid, sid, p.user_id, ip)
+    elif act == "test":
+        out = await run_in_threadpool(wanscen.test_plan, st.db, tid, sid, data.get("tag"), p.user_id, ip)
+    elif act == "apply":
+        out = await run_in_threadpool(wanscen.plan, st.db, tid, sid, data.get("config"), p.user_id, ip,
+                                      bool(data.get("preview")))
+    else:
+        raise ServiceError("neznámá akce")
+    return json_response(out, 200 if data.get("preview") else 201)
+
+
+@endpoint(READ)
 async def site_wan(request: Request, p: Principal, tid: str) -> Response:
     """Linky k internetu a směrování brány lokality (wanconf.py): linky, způsob výběru, kdo jde kudy, sondy,
     nálezy. Jen čte z inventury brány, na zařízení nic neposílá."""
@@ -2939,6 +2977,8 @@ def routes() -> list[Route]:
         Route(s + "/infra-at", site_infra_at, methods=["GET"]),
         Route(s + "/dash", site_dash, methods=["GET"]),
         Route(s + "/wan", site_wan, methods=["GET"]),
+        Route(s + "/wan/scenario", site_wan_scenario, methods=["GET"]),
+        Route(s + "/wan/scenario", site_wan_plan, methods=["POST"]),
         Route(s + "/zone-policy", site_zone_policy_get, methods=["GET"]),
         Route(s + "/zone-policy", site_zone_policy_put, methods=["PUT"]),
         Route(s + "/security", site_security, methods=["GET"]),

@@ -407,3 +407,28 @@ def test_winbox_cleanup_script():
     # jméno mimo vzor (vložení příkazu) neprojde
     with pytest.raises(ValueError):
         routeros.winbox_cleanup('mtc-wbx-a-0000"]; /user remove [find')
+
+
+def test_wan_scenario_scripts():
+    """Scénáře více linek (wanscen): ASCII, vyvážené, vše označené mtc-wan; návrat uklidí totéž."""
+    from mtcontroller import wanscen
+    from test_wanconf import two
+
+    inv = two()
+    inv["addresses"].append({"address": "192.168.20.1/24", "interface": "vlan20", "network": "192.168.20.0"})
+    for cfg in ({"scenario": "A", "links": [{"iface": "ether1"}, {"iface": "ether2", "role": "backup"}]},
+                {"scenario": "B", "links": [{"iface": "ether1", "role": "lb", "weight": 3}, {"iface": "ether2", "role": "lb"}],
+                 "split": "conn", "servers": [{"ip": "192.168.88.10", "iface": "ether1", "out_ports": "25,587"}]},
+                {"scenario": "C", "links": [{"iface": "ether1"}, {"iface": "ether2"}],
+                 "nets": [{"net": "192.168.20.0/24", "iface": "ether2"}], "public_dns": True}):
+        g = wanscen.generate(wanscen.normalize(cfg, wanscen.detect(inv)), inv)
+        for s in (g["apply"], g["revert"]):
+            s.encode("ascii")
+            assert _balanced(s), s
+        for line in g["apply"].splitlines():
+            if re.match(r"/(ip|routing|tool|system) \S+.* add ", line) or re.match(r"/\S+( \S+)* add ", line):
+                assert 'comment="mtc-wan' in line, line
+        # plán musí jít obalit do skriptu s návratem (řádky pro q_source)
+        routeros.safe_apply_body(g["apply"], g["revert"], "https://c.example/r", "k", OPTS, 5)
+        routeros.safe_apply_body(g["revert"], g["apply"], "https://c.example/r", "k", OPTS, 5)
+        assert "/routing table remove" in g["revert"] and "/system script remove" in g["revert"]

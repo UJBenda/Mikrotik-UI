@@ -153,7 +153,7 @@ SECTIONS: list[Section] = [
     Section("routes_default", "/ip/route", "dst-address,gateway,immediate-gw,distance,active,disabled,comment,routing-table,"
             "check-gateway,scope,target-scope,dynamic", (("dst-address", "0.0.0.0/0"),)),
     Section("dhcp_client", "/ip/dhcp-client",
-            "interface,address,gateway,dhcp-server,status,disabled,add-default-route,use-peer-dns,comment"),
+            "interface,address,gateway,dhcp-server,status,disabled,add-default-route,use-peer-dns,comment,script"),
     # Linky a směrování (wanconf.py) – jen čtení. Statické trasy (rekurzivní hlídání linek, trasy v tabulkách),
     # tabulky a pravidla (směrování sítí přes jinou linku), mangle (značky pro směrování a rozkládání zátěže).
     # Dynamické trasy (připojené sítě, BGP, OSPF) se nečtou – můžou jich být tisíce.
@@ -285,6 +285,12 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
         _fetch(api, data, errors, s.name, "GET", s.path, params=params or None)
         if s.name == "netwatch" and s.name in data:
             data[s.name] = _netwatch_scripts(data[s.name])
+        if s.name == "dhcp_client" and isinstance(data.get(s.name), list):
+            # skript DHCP klienta se neukládá (může v něm být heslo) – jen jestli nějaký je (scénáře linek ho nepřepíšou)
+            data[s.name] = [dict({k: v for k, v in r.items() if k != "script"},
+                                 has_script=bool(str(r.get("script") or "").strip()) and "mtc-wan" not in str(r.get("script")),
+                                 mtc_script="mtc-wan" in str(r.get("script") or ""))
+                            for r in data[s.name] if isinstance(r, dict)]
     eth = [e for e in data.get("ethernet") or [] if isinstance(e, dict) and e.get("name")]
     names = [str(e["name"]) for e in eth]
     if names:

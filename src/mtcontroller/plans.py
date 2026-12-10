@@ -47,6 +47,10 @@ def basis_for(module: str, inv: dict) -> str:
         return table_basis(inv)
     if module == "ports":
         return portcfg.config_basis(inv)
+    if module == "wan":
+        from .wanscen import basis
+
+        return basis(inv)
     if module == "dhcp_snooping":
         return dhcpguard.basis(inv)
     if module == "dhcp":
@@ -227,8 +231,8 @@ def approve_plan(db: Database, settings: Settings, tenant_id: Any, plan_id: int,
                 raise ServiceError("převzetí lze spustit jen u zařízení, které je online")
         elif p["module"] in ("switch", "capsman", "wifitable") and p["managed_at"] is not None:
             pass  # řízené zařízení: konfiguraci určuje záměr lokality
-        elif p["module"] == "hardening":
-            pass  # oprava bezpečnostního nálezu – výslovná volba uživatele, s automatickým návratem
+        elif p["module"] in ("hardening", "wan"):
+            pass  # wan: scénář linek nastavuje uživatel s rolí správce výslovně pro bránu lokality  # oprava bezpečnostního nálezu – výslovná volba uživatele, s automatickým návratem
         elif p["module"] == "switch":
             raise ServiceError("sladění se záměrem je jen pro řízená zařízení")
         elif p["module"] in MANAGEABLE and p["managed_at"] is not None:

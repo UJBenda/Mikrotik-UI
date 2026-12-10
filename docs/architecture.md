@@ -2690,6 +2690,35 @@ Krok 1 záložní linky: jen čtení z inventury brány, na zařízení se nic n
 - **Meze**: dynamické trasy kromě výchozích se nečtou; rozhraní za VLAN/bondem se ukazuje jménem rozhraní; IPv6
   zatím ne. Ověřeno jen testy nad vzorovými konfiguracemi, **ne na skutečné bráně se dvěma linkami**.
 
+## Více linek podle scénáře (`wanscen.py`, makety 41–43)
+
+Nastavení → Internet pod rozborem „Jak brána vybírá linku“. Zatím scénáře **A** (hlavní + záloha, 2–3 linky
+v pořadí), **B** (rozložení zátěže, 2–4 linky s vahami + 1 záloha) a **C** (sítě podle linek, s volbou
+„jinou linkou / počkat“); k nim servery s pevnou linkou (odpovědi stejnou linkou, odchozí porty jen pevnou,
+při výpadku počkat / jinou linkou). D–G z makety 41 přijdou později – v UI nejsou.
+
+- Konfigurace scénáře je v `site_policy` (modul `wan`, RLS jako ostatní politiky): `config` + `original`
+  (stav DHCP/PPPoE klientů a DNS před prvním nasazením – z něj návrat). Žádná nová tabulka.
+- Rozhoduje **brána sama**: tabulky `mtc-wanN` (výchozí trasa linky, pod ní ostatní jako záloha; `mtc-wanNs`
+  bez zálohy pro „počkat“), v hlavní tabulce linky podle pořadí. Netwatch ICMP na cíle vyhrazené lince
+  (trasa /32 přes linku + blackhole 250 – sonda nikdy neměří jinou linkou), skript `mtc-wan` z plánovače
+  každých 10 s: linka s všemi sondami dole → vypne trasy `mtc-wan wanN dflt`, zruší spojení přeložená na její
+  adresu a se značkou linky, log `mtc-wan: wanN down`; zpět po `back` s odpovídání (`up`). Stav = vypnuté trasy,
+  přežije restart. DHCP klient linky: `add-default-route=no` + skript, který mění bránu tras `mtc-wan`.
+- B a servery: značka spojení podle vstupní linky, PCC (`src-address` / `both-addresses-and-ports`) s vahami
+  jen pro sítě v rozložení, značka směrování jen ven z vnitřních sítí (ne na adresy brány); FastTrack vynechá
+  označená spojení (pravidlo před fasttrack). C: pravidla `src → tabulka linky`, vnitřní cíle v main.
+- Blokace (controller nic nepřepisuje): vlastní mangle se značkami/PCC, vlastní pravidla a trasy v jiných
+  tabulkách, sondy Netwatch se skripty, vlastní skript DHCP klienta, RouterOS < 7.12. Ruční výchozí trasy
+  v main se vypnou s komentářem `mtc-wan-off …`, návrat je zapne.
+- Změna = plán `wan` (MANAGE, schválení, commit-confirm 5 min). Návrat nasazení = úklid všeho `mtc-wan`;
+  odebrání scénáře je plán, jehož návrat scénář nasadí znovu. „Vyzkoušet přepnutí“ = plán bez návratu, který
+  linku vypne jako při výpadku – vrátí ji skript sám, až sondy vydrží odpovídat.
+- Skript DHCP klienta se do inventury neukládá (jen `has_script` / `mtc_script`).
+- **Neověřeno na skutečné bráně s více linkami** (LTE jako brána trasy, chování značky směrování bez trasy
+  v přísné tabulce, `:timestamp`, výkon bez FastTracku). Zkoušet jen na testovacím MikroTiku. Kontrola
+  v konfiguraci po změně (planverify) pro `wan` zatím není.
+
 ## Revize bezpečnosti 3. 12. 2026
 
 Nezávislá revize kódu (druhá relace) našla dvě střední a šest drobných slabin. Stav:

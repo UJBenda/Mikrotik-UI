@@ -2643,3 +2643,33 @@ tr.fw-mark td { background: var(--accent-weak); }
 .upg-pick .chip.on { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
 .chg-ver { flex: none; font-size: 11.5px; white-space: nowrap; } .chg-ver.ok { color: var(--ok); } .chg-ver.bad { color: var(--bad); font-weight: 600; } .chg-ver.muted { color: var(--muted); }
 .chg-left { margin: 2px 0 6px; padding-left: 18px; }
+
+/* Nastavení → Internet: více linek podle scénáře (makety 41/42) */
+.ws-block { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.ws-block .so-h span.muted { margin-left: 8px; font-size: 12.5px; }
+.ws-pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.ws-sc { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font-size: 12.5px; }
+.ws-sc.on { border: 2px solid var(--accent); background: var(--accent-weak); }
+.ws-sc b { font-size: 13.5px; }
+.ws-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.ws-card { display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.ws-card-h { display: flex; align-items: center; gap: 8px; }
+.ws-card .pill { padding: 1px 8px; border-radius: 9px; font-size: 11.5px; font-weight: 600; }
+.pill.ws-ok { background: var(--ok-weak); color: var(--ok); } .pill.ws-warn { background: var(--warn-weak); color: var(--warn); }
+.pill.ws-bad { background: var(--bad-weak); color: var(--bad); }
+.ws-probe { font-size: 12px; }
+.ws-in { padding: 3px 6px; font-size: 12.5px; max-width: 180px; }
+.ws-in.ws-num { width: 70px; }
+.ws-row { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; }
+.ws-fld { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.ws-chk { display: flex; gap: 6px; align-items: center; font-size: 12.5px; }
+.ws-acts { display: flex; gap: 8px; }
+.ws-pre { max-height: 320px; overflow: auto; font-size: 11.5px; background: var(--hover); padding: 8px; border-radius: 6px; white-space: pre; }
+.ws-dlg-body { display: flex; flex-direction: column; gap: 10px; }
+@media (max-width: 720px) { .ws-pick { grid-template-columns: 1fr; } }
+.ws-block > button { align-self: flex-start; }
+.ws-block .ws-note { margin: 4px 0; padding: 6px 10px; border-radius: 8px; background: var(--warn-weak); color: var(--text); font-size: 12.5px; }
+.ws-block .ws-bad { margin: 2px 0; color: var(--bad); font-size: 13px; }
+.ws-block > .seg, .ws-acts { align-self: flex-start; }
+.ws-tw { overflow-x: auto; max-width: 100%; }

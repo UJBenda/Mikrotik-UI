@@ -4197,6 +4197,212 @@ async function loadSetInternet() {
   try { w = await api("GET", `/tenants/${tenantId}/sites/${site}/wan`); } catch (e) { box.appendChild(el("p", e.message, "dz-bad")); }
   if (site !== siteId() || !w) return;
   renderWanConf(box, w);
+  const wsBox = el("div", null, "ws"); box.appendChild(wsBox);
+  loadWanScen(wsBox, site);
+}
+
+// Nastavení → Internet: více linek podle scénáře (wanscen.py, makety 41/42) – A, B, C; stav linek a zkouška přepnutí
+let ws = { box: null, site: null, st: null, cfg: null };
+const WS_SC = { A: [__("Hlavní + záloha"), __("Vše hlavní linkou, při výpadku další podle pořadí."), __("2–3 linky")],
+  B: [__("Rozložení zátěže"), __("Klienti rozdělení mezi linky podle vah, k tomu jedna záloha."), __("2–4 linky + 1 záloha")],
+  C: [__("Sítě podle linek"), __("Každá síť svou linkou, při výpadku jinou (nebo počká)."), __("2–3 linky")] };
+const WS_ROLE = { main: __("v pořadí"), lb: __("v rozložení"), backup: __("záloha"), off: __("nepoužívat") };
+async function loadWanScen(box, site) {
+  ws.box = box; ws.site = site; box.textContent = "";
+  let st;
+  try { st = await api("GET", `/tenants/${tenantId}/sites/${site}/wan/scenario`); }
+  catch (e) { if (site === siteId()) box.appendChild(el("p", e.message, "muted wl-note")); return; }
+  if (site !== siteId()) return;
+  ws.st = st;
+  ws.cfg = st.config ? JSON.parse(JSON.stringify(st.config)) : wsDefault(st);
+  renderWanScen();
+}
+function wsDefault(st) {
+  const links = st.detect.links.map((l, i) => ({ iface: l.iface, name: "", role: i < 2 ? "main" : "off", down: 100, up: 20, weight: 1, targets: (st.targets[i] || []).slice() }));
+  return { scenario: "A", links, probe: { loss: 60, back: 180 }, split: "src", lb_nets: [], nets: [], servers: [], public_dns: false };
+}
+function wsInput(v, on, cls = "ws-in", type = "text") {
+  const i = el("input", null, cls); i.type = type; i.value = v == null ? "" : String(v);
+  i.addEventListener("change", () => on(type === "number" ? Number(i.value) : i.value.trim())); return i;
+}
+function wsSelect(opts, v, on) {
+  const s = el("select", null, "ws-in");
+  for (const [k, lab] of opts) { const o = el("option", lab); o.value = k; if (String(k) === String(v)) o.selected = true; s.appendChild(o); }
+  s.addEventListener("change", () => on(s.value)); return s;
+}
+function wsTable(cols, rows) {
+  const t = el("table", null, "so-t"), th = el("thead"), hr = el("tr");
+  for (const c of cols) hr.appendChild(el("th", c));
+  th.appendChild(hr); t.appendChild(th);
+  const b = el("tbody");
+  for (const r of rows) { const tr = el("tr"); for (const c of r) { const td = el("td"); if (c && typeof c === "object") td.appendChild(c); else td.textContent = c == null ? "" : String(c); tr.appendChild(td); } b.appendChild(tr); }
+  t.appendChild(b);
+  const w = el("div", null, "ws-tw"); w.appendChild(t); return w;   // široká tabulka na mobilu jen posouvá
+}
+function wsLinkState(l) {
+  const up = l.probes.filter((p) => p.status === "up").length;
+  if (!l.on) return up ? ["warn", __("vrací se (sondy odpovídají)")] : ["bad", __("dole – vypnutá scénářem")];
+  if (l.probes.length && !up) return ["bad", __("sondy neodpovídají")];
+  return ["ok", l.active ? __("v provozu") : __("připravená")];
+}
+function renderWanScen() {
+  const box = ws.box, st = ws.st, c = ws.cfg, sc = c.scenario;
+  box.textContent = "";
+  const blk = el("section", null, "so-block ws-block"), h = el("div", null, "so-h");
+  h.append(navIcon("globe"), el("b", __("Více linek podle scénáře")), el("span", __`brána ${st.gateway.name}`, "muted")); blk.appendChild(h);
+  const tagIface = {};
+  if (st.config) st.config.links.filter((l) => l.role !== "off").forEach((l, i) => { tagIface["wan" + (i + 1)] = l; });
+  if (st.config && st.config.scenario === "B") {
+    const act = st.config.links.filter((l) => l.role === "lb").concat(st.config.links.filter((l) => l.role === "backup"));
+    act.forEach((l, i) => { tagIface["wan" + (i + 1)] = l; });
+  }
+  // stav linek scénáře na bráně (maketa 42)
+  if (st.deployed) {
+    const cards = el("div", null, "ws-cards");
+    for (const l of st.links) {
+      const cf = tagIface[l.tag] || {}, [cls, lab] = wsLinkState(l), card = el("div", null, "ws-card");
+      const head = el("div", null, "ws-card-h"); head.append(el("b", `${l.tag} · ${cf.iface || "?"}`), el("span", lab, "pill ws-" + cls)); card.appendChild(head);
+      if (cf.name) card.appendChild(el("span", cf.name, "muted"));
+      for (const p of l.probes) card.appendChild(el("span", `${p.host}: ${p.status || "?"}${p.loss != null ? " · " + __("ztráta") + " " + p.loss + " %" : ""}${p.rtt ? " · " + p.rtt : ""}`, "ws-probe " + (p.status === "up" ? "dz-ok" : "dz-bad")));
+      const tb = actBtn(__("Vyzkoušet přepnutí"), () => wsTest(l.tag, cf.iface), "small secondary");
+      tb.disabled = !l.on; tb.title = __("Brána linku vypne jako při výpadku; sondy dál měří a po době návratu ji zapne sama.");
+      card.appendChild(tb); cards.appendChild(card);
+    }
+    blk.appendChild(cards);
+    blk.appendChild(el("p", __("Přepíná brána sama (Netwatch + skript mtc-wan každých 10 s), funguje i bez controlleru. Události najdeš v logu brány: „mtc-wan: wanN down / up“."), "muted small"));
+  }
+  if (st.plan) blk.appendChild(el("p", __`Změna linek čeká ve Změnách (#${st.plan.id}, ${st.plan.status}).`, "ws-note"));
+  for (const b of st.detect.blockers) blk.appendChild(el("p", "⚠ " + b, "ws-bad"));
+  // výběr scénáře (jen A, B, C – další přijdou později)
+  const pick = el("div", null, "ws-pick");
+  for (const k of ["A", "B", "C"]) {
+    const b = el("button", null, "ws-sc" + (sc === k ? " on" : "")); b.type = "button";
+    b.append(el("b", `${k} · ${WS_SC[k][0]}`), el("span", WS_SC[k][1]), el("span", WS_SC[k][2], "muted"));
+    b.addEventListener("click", () => {
+      c.scenario = k;
+      for (const l of c.links) if (l.role !== "off") l.role = k === "B" ? (l.role === "backup" ? "backup" : "lb") : (l.role === "lb" ? "main" : l.role);
+      renderWanScen();
+    });
+    pick.appendChild(b);
+  }
+  blk.appendChild(pick);
+  // linky
+  const detected = {}; for (const l of st.detect.links) detected[l.iface] = l;
+  for (const l of st.detect.links) if (!c.links.some((x) => x.iface === l.iface)) c.links.push({ iface: l.iface, name: "", role: "off", down: 100, up: 20, weight: 1, targets: [] });
+  const roles = sc === "B" ? ["lb", "backup", "off"] : ["main", "backup", "off"];
+  const lrows = c.links.map((l, i) => {
+    const d = detected[l.iface];
+    const ord = el("span", null, "ws-ord");
+    if (i > 0) ord.appendChild(actBtn("↑", () => { c.links.splice(i - 1, 0, c.links.splice(i, 1)[0]); renderWanScen(); }, "small secondary"));
+    return [ord, el("b", l.iface), d ? `${WC_KIND[d.kind] || d.kind}${d.address ? " · " + d.address : ""}` : __("na bráně není"),
+      wsInput(l.name, (v) => { l.name = v; }),
+      wsInput(l.down, (v) => { l.down = v; }, "ws-in ws-num", "number"), wsInput(l.up, (v) => { l.up = v; }, "ws-in ws-num", "number"),
+      sc === "B" ? wsInput(l.weight, (v) => { l.weight = v; }, "ws-in ws-num", "number") : "–",
+      wsSelect(roles.map((r) => [r, WS_ROLE[r]]), roles.includes(l.role) ? l.role : (sc === "B" ? "lb" : "main"), (v) => { l.role = v; renderWanScen(); }),
+      wsInput((l.targets || []).join(", "), (v) => { l.targets = v.split(",").map((x) => x.trim()).filter(Boolean); })];
+  });
+  blk.appendChild(el("h4", __("Linky"), "wc-h"));
+  blk.appendChild(wsTable(["", __("Rozhraní"), __("Připojení"), __("Název (poskytovatel)"), __("↓ Mb/s"), __("↑ Mb/s"), __("Váha"), __("Role"), __("Cíle sondy")], lrows));
+  blk.appendChild(el("p", sc === "B" ? __("Váha = podíl klientů na lince (např. 500 : 250 Mb/s → 2 : 1). Jedno stahování jde vždy jen jednou linkou.") :
+    __("Pořadí = pořadí linek (šipkou nahoru). Cíle sondy: veřejné adresy, každá linka vlastní; brána k nim jde jen svou linkou."), "muted small"));
+  // B: rozdělení
+  if (sc === "B") {
+    blk.appendChild(el("h4", __("Rozdělení provozu"), "wc-h"));
+    const seg = el("div", null, "seg");
+    for (const [k, lab] of [["src", __("podle adresy klienta")], ["conn", __("podle spojení")]]) { const b = el("button", lab, c.split === k ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { c.split = k; renderWanScen(); }); seg.appendChild(b); }
+    const chips = el("div", null, "pw-chips");
+    for (const n of st.detect.local) {
+      const on = c.lb_nets.includes(n), b = el("button", n, "pw-chip" + (on ? " on" : "")); b.type = "button";
+      b.addEventListener("click", () => { c.lb_nets = on ? c.lb_nets.filter((x) => x !== n) : [...c.lb_nets, n]; renderWanScen(); }); chips.appendChild(b);
+    }
+    blk.append(seg, el("p", __("Sítě v rozložení (nic nevybráno = všechny vnitřní sítě):"), "muted small"), chips,
+      el("p", c.split === "src" ? __("Každý klient jde stále stejnou linkou – přihlášení a bankovnictví se neodhlašují kvůli měnící se IP.") : __("Každé spojení zvlášť – víc vyrovnané, ale weby vidí klienta z různých IP."), "muted small"));
+  }
+  // C: sítě podle linek
+  if (sc === "C") {
+    blk.appendChild(el("h4", __("Sítě podle linek"), "wc-h"));
+    const act = c.links.filter((l) => l.role !== "off");
+    const nrows = st.detect.local.map((n) => {
+      const r = c.nets.find((x) => x.net === n);
+      const sel = wsSelect([["", __("jako ostatní (pořadí)")]].concat(act.map((l) => [l.iface, l.iface + (l.name ? " · " + l.name : "")])), r ? r.iface : "", (v) => {
+        c.nets = c.nets.filter((x) => x.net !== n); if (v) c.nets.push({ net: n, iface: v, fallback: true }); renderWanScen();
+      });
+      let fb = "–";
+      if (r) fb = wsSelect([["1", __("jinou linkou")], ["0", __("počkat (bez internetu)")]], r.fallback ? "1" : "0", (v) => { r.fallback = v === "1"; });
+      return [el("code", n), sel, fb];
+    });
+    blk.appendChild(wsTable([__("Síť"), __("Linka"), __("Když linka spadne")], nrows));
+  }
+  // hlídání
+  blk.appendChild(el("h4", __("Hlídání internetu"), "wc-h"));
+  const pr = el("div", null, "ws-row");
+  const fld = (lab, inp) => { const f = el("label", null, "ws-fld"); f.append(el("span", lab, "muted"), inp); return f; };
+  pr.append(fld(__("Linka je dole při ztrátě (%)"), wsInput(c.probe.loss, (v) => { c.probe.loss = v; }, "ws-in ws-num", "number")),
+    fld(__("Návrat po (s bez výpadku)"), wsInput(c.probe.back, (v) => { c.probe.back = v; }, "ws-in ws-num", "number")));
+  const dns = el("input"); dns.type = "checkbox"; dns.checked = !!c.public_dns; dns.addEventListener("change", () => { c.public_dns = dns.checked; });
+  const dl = el("label", null, "ws-chk"); dl.append(dns, el("span", __("Veřejné DNS (1.1.1.1, 9.9.9.9) místo DNS poskytovatele")));
+  pr.appendChild(dl); blk.appendChild(pr);
+  // servery s pevnou linkou
+  blk.appendChild(el("h4", __("Servery s pevnou linkou"), "wc-h"));
+  const act = c.links.filter((l) => l.role !== "off");
+  const srows = c.servers.map((v, i) => [wsInput(v.name, (x) => { v.name = x; }), wsInput(v.ip, (x) => { v.ip = x; }),
+    wsSelect(act.map((l) => [l.iface, l.iface]), v.iface, (x) => { v.iface = x; }),
+    wsInput(Array.isArray(v.out_ports) ? v.out_ports.join(",") : v.out_ports, (x) => { v.out_ports = x; }),
+    wsSelect([["wait", __("počkat")], ["other", __("jinou linkou")]], v.on_down, (x) => { v.on_down = x; }),
+    actBtn("×", () => { c.servers.splice(i, 1); renderWanScen(); }, "small secondary")]);
+  if (srows.length) blk.appendChild(wsTable([__("Název"), __("Adresa"), __("Pevná linka"), __("Odchozí porty jen pevnou"), __("Když pevná linka spadne"), ""], srows));
+  blk.appendChild(actBtn(__("+ Přidat server"), () => { c.servers.push({ name: "", ip: "", iface: (act[0] || {}).iface, out_ports: "25", on_down: "wait" }); renderWanScen(); }, "small secondary"));
+  blk.appendChild(el("p", __("Odpovědi na spojení zvenku jdou vždy linkou, kterou přišly. Odchozí porty (pošta 25) jen pevnou linkou – IP s reverzním záznamem a v SPF. „Počkat“: pošta zůstane ve frontě serveru."), "muted small"));
+  // akce
+  const acts = el("div", null, "ws-acts");
+  const pv = actBtn(__("Náhled změny…"), wsPreview, ""); pv.disabled = st.detect.blockers.length > 0; acts.appendChild(pv);
+  if (st.deployed) acts.appendChild(actBtn(__("Odebrat scénář…"), wsRemove, "secondary"));
+  blk.appendChild(acts);
+  blk.appendChild(el("p", __("Změna jde přes náhled a schválení s pojistkou: když se brána do 5 minut neozve, vrátí se sama. Zatím neověřeno na skutečné bráně s více linkami – nejdřív na testovacím MikroTiku."), "ws-note"));
+  box.appendChild(blk);
+}
+function wsOut() {
+  const c = JSON.parse(JSON.stringify(ws.cfg));
+  for (const v of c.servers) if (Array.isArray(v.out_ports)) v.out_ports = v.out_ports.join(",");
+  return c;
+}
+async function wsPreview() {
+  let r;
+  try { r = await api("POST", `/tenants/${tenantId}/sites/${ws.site}/wan/scenario`, { config: wsOut(), preview: true }); }
+  catch (e) { msg(e.message, true); return; }
+  const b = $("ws-dlg-body"); b.textContent = "";
+  b.appendChild(wsTable([__("Co"), __("Nově")], r.changes.map((x) => [x.field, x.after])));
+  for (const w of r.warnings) b.appendChild(el("p", "⚠ " + w, "ws-note"));
+  const det = el("details"), sm = el("summary", __("Skript pro bránu")); det.appendChild(sm);
+  det.appendChild(el("pre", r.script, "ws-pre")); b.appendChild(det);
+  const det2 = el("details"); det2.appendChild(el("summary", __("Návrat (spustí se sám, když se brána neozve)"))); det2.appendChild(el("pre", r.revert, "ws-pre")); b.appendChild(det2);
+  const go = actBtn(__("Použít na bráně"), async () => {
+    $("ws-dlg").hidden = true;
+    try {
+      const p = await api("POST", `/tenants/${tenantId}/sites/${ws.site}/wan/scenario`, { config: wsOut() });
+      try { await api("POST", `/tenants/${tenantId}/plans/${p.plan_id}/approve`); msg(__("Scénář linek posílám na bránu")); watchDevice(ws.st.gateway.id, ws.st.gateway.name); }
+      catch (e) { msg(__`Plán #${p.plan_id} vytvořen, čeká na schválení: ${e.message}`); }
+      loadPlans(); loadWanScen(ws.box, ws.site);
+    } catch (e) { msg(e.message, true); }
+  }, "");
+  b.appendChild(go);
+  $("ws-dlg").hidden = false;
+}
+async function wsPlanAction(body, okText) {
+  try {
+    const p = await api("POST", `/tenants/${tenantId}/sites/${ws.site}/wan/scenario`, body);
+    try { await api("POST", `/tenants/${tenantId}/plans/${p.plan_id}/approve`); msg(okText); watchDevice(ws.st.gateway.id, ws.st.gateway.name); }
+    catch (e) { msg(__`Plán #${p.plan_id} vytvořen, čeká na schválení: ${e.message}`); }
+    loadPlans(); loadWanScen(ws.box, ws.site);
+  } catch (e) { msg(e.message, true); }
+}
+async function wsTest(tag, iface) {
+  if (!(await ask(__`Vyzkoušet přepnutí: brána vypne linku ${tag} (${iface || "?"}) jako při výpadku. Spojení přes ni se přeruší, provoz přejde na další linku. Sondy dál měří a linka se po době návratu zapne sama.`, __("Vyzkoušet")))) return;
+  wsPlanAction({ action: "test", tag }, __`Zkouška přepnutí ${tag} – posílám na bránu`);
+}
+async function wsRemove() {
+  if (!(await ask(__("Odebrat scénář linek? Brána vrátí původní nastavení linek (výchozí trasy, DHCP/PPPoE klienti, DNS) a smaže vše s komentářem mtc-wan."), __("Odebrat")))) return;
+  wsPlanAction({ action: "remove" }, __("Odebírám scénář linek"));
 }
 
 // Nastavení → Internet: jak brána vybírá linku (wanconf.py) – jen čtení z inventury
@@ -11597,6 +11803,7 @@ function layerList() {
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
     ["wb-dlg", () => closeWinbox(), false],
     ["ctl-dlg", () => { $("ctl-dlg").hidden = true; }, false],
+    ["ws-dlg", () => { $("ws-dlg").hidden = true; }, false],
     ["zc-dlg", zcClose, false],
     ["dbv-dlg", () => { $("dbv-dlg").hidden = true; }, true],
     ["port-edit", () => { $("port-edit").hidden = true; }, false],
