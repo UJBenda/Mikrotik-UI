@@ -432,3 +432,22 @@ def test_wan_scenario_scripts():
         routeros.safe_apply_body(g["apply"], g["revert"], "https://c.example/r", "k", OPTS, 5)
         routeros.safe_apply_body(g["revert"], g["apply"], "https://c.example/r", "k", OPTS, 5)
         assert "/routing table remove" in g["revert"] and "/system script remove" in g["revert"]
+
+
+def test_vpn_peer_scripts():
+    """Klient VPN: přidání / zrušení – ASCII, vyvážené, vše s komentářem mtc-vpn, PSK jen jako token."""
+    import datetime as dt
+
+    from mtcontroller import vpn
+
+    c = {"id": "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "slug": "petr-dvorak-nb", "address": "10.250.5.2",
+         "public_key": "A" * 43 + "=", "expires_at": dt.datetime(2026, 12, 12, 23, 59, 59, tzinfo=dt.timezone.utc)}
+    add = "\n".join(vpn._peer_lines({"slug": "tech"}, c))
+    rm = "\n".join(vpn._remove_lines(c))
+    for s in (add, rm):
+        s.encode("ascii")
+        assert _balanced(s), s
+    for ln in add.splitlines():
+        assert 'comment="mtc-vpn 1b4e28ba2fa111d2883f0016d3cca427"' in ln
+    assert 'preshared-key="__MTC_WGPSK_1b4e28ba2fa111d2883f0016d3cca427__"' in add
+    assert "start-date=2026-12-12 start-time=23:59:59" in add and "peers disable" in add

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MikroTik Controller</title>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/wgkit.js" defer></script>
 <script src="/static/i18n.js" data-app="/static/app.js" defer></script>
 </head>
 <body>
@@ -528,6 +529,7 @@
             <button id="net-btn" type="button">Sítě a DHCP</button>
             <button id="wifi-btn" type="button">Wi-Fi</button>
             <button id="inet-btn" type="button">Internet</button>
+            <button id="vpn-btn" type="button">VPN</button>
             <button id="devbk-btn" type="button">Zálohy zařízení</button>
             <button id="upd-btn" type="button">Aktualizace</button>
             <button id="logdata-btn" type="button">Logy a data</button>
@@ -547,6 +549,7 @@
           <div class="set-body">
       <div id="setov-wrap" class="pane" hidden><div id="setov-body" class="so-body"></div></div>
       <div id="inet-wrap" class="pane" hidden><div id="inet-body" class="so-body"></div></div>
+      <div id="vpn-wrap" class="pane" hidden><div id="vpn-body" class="so-body"></div></div>
       <div id="upd-wrap" class="pane" hidden><div class="card">
         <h3>Aktualizace – pravidla lokality</h3>
         <p class="muted small">Tady jsou jen pravidla. Spustit nebo naplánovat aktualizaci, vybrat zařízení a sledovat průběh jde v
@@ -1329,6 +1332,12 @@
       <div id="ctl-dlg-body"></div>
     </div>
   </div>
+  <div id="vpnc-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="vpnc-title">
+      <div class="sd-head"><h3 id="vpnc-title">Přidat klienta VPN</h3><button id="vpnc-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <div id="vpnc-body" class="vpnc-body"></div>
+    </div>
+  </div>
   <div id="ws-dlg" class="modal" hidden>
     <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="ws-title">
       <div class="sd-head"><h3 id="ws-title">Náhled změny linek</h3><button id="ws-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
@@ -1527,7 +1536,7 @@
         <h4 class="zc-h">Výjimky</h4>
         <div id="zc-exc"></div>
         <div class="sd-grid zc-add">
-          <label class="pe-field"><span>Odkud (nepovinné)</span><input id="zc-src" placeholder="celá zóna" autocomplete="off"></label>
+          <label class="pe-field"><span>Odkud (nepovinné)</span><input id="zc-src" placeholder="celá zóna" autocomplete="off" list="zc-src-list"><datalist id="zc-src-list"></datalist></label>
           <label class="pe-field"><span>Kam (nepovinné)</span><input id="zc-dst" placeholder="např. 10.10.0.20" autocomplete="off"></label>
           <label class="pe-field"><span>Služba</span><select id="zc-svc"></select></label>
           <label class="pe-field" id="zc-f-custom" hidden><span>Vlastní služba</span><input id="zc-custom" placeholder="tcp:8080 nebo udp:5000-5100" autocomplete="off"></label>

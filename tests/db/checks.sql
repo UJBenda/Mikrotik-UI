@@ -1119,5 +1119,38 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 32) VPN: servery a klienti WireGuard izolovaní mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO vpn_server (tenant_id, site_id, name, slug, port, pool)
+  SELECT tenant_id, id, 'Kancelar B', 'kancelar', 51820, '10.250.4.0/24' FROM site WHERE tenant_id = '00000000-0000-0000-0000-0000000000b1' LIMIT 1;
+INSERT INTO vpn_client (tenant_id, server_id, person, slug, address, public_key)
+  SELECT tenant_id, id, 'Jan', 'jan', '10.250.4.2/32', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' FROM vpn_server LIMIT 1;
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM vpn_server) + (SELECT count(*) FROM vpn_client) <> 0 THEN
+    RAISE EXCEPTION 'FAIL: tenant A vidí VPN tenanta B'; END IF;
+  DELETE FROM vpn_client; DELETE FROM vpn_server;
+  BEGIN
+    INSERT INTO vpn_server (tenant_id, site_id, name, slug, port, pool)
+      SELECT '00000000-0000-0000-0000-0000000000b1', id, 'x', 'x', 51821, '10.250.9.0/24' FROM site LIMIT 1;
+    RAISE EXCEPTION 'FAIL: tenant A zapsal VPN server tenantovi B';
+  EXCEPTION WHEN insufficient_privilege OR foreign_key_violation THEN NULL;
+  END;
+  RAISE NOTICE 'OK 32 VPN izolovaná';
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM vpn_server) <> 1 OR (SELECT count(*) FROM vpn_client) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: tenant A smazal VPN tenanta B'; END IF;
+  IF (SELECT count(*) FROM pg_class WHERE relname IN ('vpn_server', 'vpn_client') AND relrowsecurity AND relforcerowsecurity) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: VPN bez FORCE RLS'; END IF;
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

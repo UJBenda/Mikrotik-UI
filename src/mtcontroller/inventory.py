@@ -174,7 +174,10 @@ SECTIONS: list[Section] = [
             "name,interface,add-default-route,default-route-distance,use-peer-dns,disabled,running,comment"),
     Section("pppoe_client_tables", "/interface/pppoe-client", "name,default-route-tables"),
     # tunely WireGuard pro scénář G (bez klíčů – jen jméno a port)
-    Section("wg", "/interface/wireguard", "name,listen-port,disabled,running,comment"),
+    Section("wg", "/interface/wireguard", "name,listen-port,mtu,public-key,disabled,running,comment"),
+    # klienti VPN (peers): jen veřejné údaje a stav – předsdílený klíč se nečte
+    Section("wg_peers", "/interface/wireguard/peers", "interface,public-key,allowed-address,current-endpoint-address,"
+            "current-endpoint-port,last-handshake,rx,tx,disabled,comment"),
     # Netwatch bez .proplist (pole se liší podle typu sondy a verze); zdroj skriptů se neukládá – může v něm
     # být token nebo heslo. Zůstane jen, čeho se skript týká (`_netwatch_scripts`).
     Section("netwatch", "/tool/netwatch"),

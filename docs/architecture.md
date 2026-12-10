@@ -2731,6 +2731,37 @@ při výpadku počkat / jinou linkou). D–G z makety 41 přijdou později – v
   v přísné tabulce, `:timestamp`, výkon bez FastTracku). Zkoušet jen na testovacím MikroTiku. Kontrola
   v konfiguraci po změně (planverify) pro `wan` zatím není.
 
+## VPN pro klienty – WireGuard (`vpn.py`, maketa 44)
+
+Nastavení → VPN, jen na řízené bráně (controller spravuje její firewall). Migrace 0066: `vpn_server`,
+`vpn_client` (RLS + FORCE, kontrola 32).
+
+- **Server** = rozhraní `wg-<zkratka>` s vlastním portem, poolem adres (neveřejná /16–/29, bez překryvu se sítěmi
+  lokality a jinými servery), MTU, DNS a adresou pro připojení (DDNS / veřejná IP – controller se tam nepřipojuje).
+  Název serveru = zóna firewallu `VPN-<ZKRATKA>`. Servery jsou část modelu brány (`gwcfg`): rozhraní (klíč serveru
+  vznikne na bráně – `private-key` se nikdy nečte, inventura `wg` má jen veřejný klíč), adresa `.1` z poolu, člen
+  zóny, pravidlo vstupu `mtc-fw: wireguard wg-…` (UDP port), úprava MSS `mtc-fw: mss wg-…`, volitelně pool do
+  `mtc-admin` (správa brány). Zóna VPN nemá provoz uvnitř zóny (klienti na sebe nevidí); výchozí matice: do
+  internetu ano, do vnitřních zón ne. Zrušení serveru jde jen bez klientů; sladění pak uklidí rozhraní, peery,
+  seznamy adres a pravidla (návrat vrátí rozhraní s novým klíčem – klienti by potřebovali novou konfiguraci).
+- **Klient** = peer s veřejným klíčem, PSK a adresou /32 z poolu; komentář `mtc-vpn <id>`. Automaticky v seznamech
+  adres `wg-<server>-<klient>` a `wg-<server>`. Výjimky v matici zón umí zdroj/cíl `list:<jméno>`
+  (`src-address-list` / `dst-address-list`) – pravidlo pro jednoho klienta nebo celý server.
+- **Klíče**: soukromý klíč a PSK vznikají v prohlížeči (`static/wgkit.js`: X25519 podle TweetNaCl, QR podle qr.py do
+  verze 17). Controller dostane veřejný klíč a PSK; PSK je v DB jen šifrovaný (`SecretBox`, kontext
+  `vpn_client:<id>:psk`) a ve skriptu plánu je token `__MTC_WGPSK_<id>__`, dosazený až při doručení na bránu
+  (`services`, modul `vpn`). PSK zrušeného klienta se po dni smaže (do té doby kvůli návratu zrušení).
+  Konfiguraci controller znovu ukázat neumí – ztracená = nový klient.
+- **Sítě v konfiguraci klienta** (AllowedIPs) = přesně kam smí podle matice (výchozí stav + úpravy + výjimky pro
+  klienta / server / pool) plus pool; „veškerý provoz“ = 0.0.0.0/0. Uloží se ke klientovi; když se matice nebo sítě
+  změní, přehled ukáže „zastaralá konfigurace“ (nová = nový klíč).
+- **Platnost**: plánovač na bráně (`mtc-vpn-<id>`) peer k datu vypne sám, i bez controlleru.
+- **Zrušení** jednoho klienta nebo všech zařízení člověka = jeden plán (MANAGE, pojistka); návrat je vrátí.
+- **Stav** z inventury `wg_peers` (bez PSK): poslední handshake, odkud (current-endpoint), přenos.
+- Zatím ne (další krok): jednorázový odkaz pro předání na dálku, hlídání zneužití (dvě místa najednou, nová země,
+  čas, provoz), historie připojení a upozornění, služby brány podle zóny, limit rychlosti. Neověřeno na skutečné
+  bráně.
+
 ## Revize bezpečnosti 3. 12. 2026
 
 Nezávislá revize kódu (druhá relace) našla dvě střední a šest drobných slabin. Stav:

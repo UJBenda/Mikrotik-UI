@@ -231,7 +231,7 @@ def approve_plan(db: Database, settings: Settings, tenant_id: Any, plan_id: int,
                 raise ServiceError("převzetí lze spustit jen u zařízení, které je online")
         elif p["module"] in ("switch", "capsman", "wifitable") and p["managed_at"] is not None:
             pass  # řízené zařízení: konfiguraci určuje záměr lokality
-        elif p["module"] in ("hardening", "wan"):
+        elif p["module"] in ("hardening", "wan", "vpn"):
             pass  # wan: scénář linek nastavuje uživatel s rolí správce výslovně pro bránu lokality  # oprava bezpečnostního nálezu – výslovná volba uživatele, s automatickým návratem
         elif p["module"] == "switch":
             raise ServiceError("sladění se záměrem je jen pro řízená zařízení")

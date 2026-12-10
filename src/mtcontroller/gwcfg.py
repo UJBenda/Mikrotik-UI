@@ -218,6 +218,10 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
         nets.append({"vid": vid, "name": n["name"], "iface": iface, "address": f"{addr}/{net.prefixlen}",
                      "network": str(net), "gateway": str(addr), "zone": zone, "dhcp": dhcp})
         zones.setdefault(zone, []).append(iface)
+    # VPN servery (vpn.py): každý server je vlastní zóna VPN-… s rozhraním wg-…
+    vpn = [dict(v) for v in gw.get("vpn") or []]
+    for v in vpn:
+        zones[v["zone"]] = [v["iface"]]
     if not nets:
         blockers.append("brána: žádná síť lokality nemá podsíť – doplň ji v sítích (Nastavení → Sítě)")
     if not any(n["vid"] == mg_vid for n in nets):
@@ -238,6 +242,7 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
     if not admin:
         warnings.append("žádná síť s účelem management ani LAN – správa brány (Winbox, SSH) půjde jen z controlleru")
     admin += [a for a in extra_admin or [] if a not in admin]
+    admin += [v["pool"] for v in vpn if v.get("admin") and v["pool"] not in admin]
     if w.get("mode") == "static":
         try:
             wn = ipaddress.IPv4Interface(w["address"]).network
@@ -245,7 +250,7 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
                 blockers.append(f"WAN adresa {w['address']} leží v některé síti lokality")
         except (KeyError, ValueError):
             blockers.append("WAN: chybí statická adresa")
-    return ({"wan": w, "nets": nets, "zones": zones, "policies": policies, "admin": admin,
+    return ({"wan": w, "nets": nets, "zones": zones, "policies": policies, "admin": admin, "vpn": vpn,
              "admin_zone": admin_zone,
              "cells": {policy_key(s, d): {"action": c["action"], "exceptions": c["exceptions"],
                                           "default": defaults[(s, d)], "custom": bool(c.get("custom"))}
@@ -311,6 +316,10 @@ def config_lines(model: dict, secrets: dict | None = None) -> list[str]:
     for n in g["nets"]:
         L += _net_lines(n)
     L.append("/ip dns set allow-remote-requests=yes")
+    if g.get("vpn"):
+        L.append("# --- brana: VPN servery (WireGuard) ---")
+        for v in g["vpn"]:
+            L += [ln for ln, _r in _vpn_server_pairs(v)]
     L.append(fwmatrix.render(g["zones"], g["policies"], g["admin"]).rstrip())
     # MAC Winbox jen ze sítě správy, sousedy (LLDP/MNDP) neohlašovat do internetu
     L.append(f'/tool mac-server mac-winbox set allowed-interface-list={q(g["admin_zone"]) if g.get("admin_zone") else "none"}')
@@ -330,13 +339,111 @@ def _fw_place(chain: str) -> str:
 
 
 def _zone_rules(zone: str) -> list[str]:
-    """Pravidla nové vnitřní zóny (služby routeru, provoz uvnitř zóny) – před výchozí zákaz."""
+    """Pravidla nové vnitřní zóny (služby routeru, provoz uvnitř zóny) – před výchozí zákaz.
+    Zóna VPN nemá provoz uvnitř zóny: klienti VPN na sebe navzájem nevidí."""
     f = "/ip firewall filter add"
     L = [f'{f} chain=input action=accept in-interface-list={q(zone)} protocol={proto} dst-port={ports} '
          f'comment="{FW_PREFIX}input sluzby {zone}" {_fw_place("input")}' for proto, ports in fwmatrix.SERVICES]
+    if zone.startswith(fwmatrix.VPN_ZONE_PREFIX):
+        return L
     L.append(f'{f} chain=forward action=accept in-interface-list={q(zone)} out-interface-list={q(zone)} '
              f'comment="{FW_PREFIX}{zone} -> {zone}" {_fw_place("forward")}')
     return L
+
+
+VPN_COMMENT = "mtc-vpn"
+
+
+def _vpn_server_pairs(v: dict) -> list[tuple[str, str]]:
+    """Nový VPN server na bráně: rozhraní (klíč vznikne na bráně), adresa, pravidlo vstupu, MSS. (krok, návrat)"""
+    i, port = v["iface"], int(v["port"])
+    return [
+        (f'/interface wireguard add name={q(i)} listen-port={port} mtu={int(v["mtu"])} comment="{VPN_COMMENT}"',
+         f"/interface wireguard remove [find name={q(i)}]"),
+        (f'/ip address add address={q(v["address"])} interface={q(i)} comment="{VPN_COMMENT}"',
+         f"/ip address remove [find interface={q(i)}]"),
+    ]
+
+
+def _vpn_fw_pairs(v: dict, cur_port: str | None = None) -> list[tuple[str, str]]:
+    i, port = v["iface"], int(v["port"])
+    c_in, c_mss = f"{FW_PREFIX}wireguard {i}", f"{FW_PREFIX}mss {i}"
+    return [
+        (f'/ip firewall filter add chain=input action=accept protocol=udp dst-port={port} comment={q(c_in)} {_fw_place("input")}',
+         f"/ip firewall filter remove [find comment={q(c_in)}]"),
+        (f'/ip firewall mangle add chain=forward action=change-mss new-mss=clamp-to-pmtu protocol=tcp tcp-flags=syn '
+         f'in-interface={q(i)} passthrough=yes comment={q(c_mss)}', ""),
+        (f'/ip firewall mangle add chain=forward action=change-mss new-mss=clamp-to-pmtu protocol=tcp tcp-flags=syn '
+         f'out-interface={q(i)} passthrough=yes comment={q(c_mss)}', f"/ip firewall mangle remove [find comment={q(c_mss)}]"),
+    ]
+
+
+def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, str]], list[str]]:
+    """VPN servery: rozhraní, adresa, člen zóny, pravidlo vstupu, MSS; zrušené servery pryč (i s klienty)."""
+    pairs: list[tuple[str, str]] = []
+    changes: list[str] = []
+    wg = {str(w.get("name")): w for w in _rows(inv, "wg")}
+    addrs = {str(a.get("interface")): a for a in _rows(inv, "addresses") if str(a.get("dynamic")) not in ("true", "True")}
+    fw = {str(r.get("comment")): r for r in _rows(inv, "fw_filter")}
+    mangle = {str(r.get("comment")) for r in _rows(inv, "fw_mangle")}
+    want = {v["iface"]: v for v in g.get("vpn") or []}
+    for i, v in want.items():
+        cur = wg.get(i)
+        if cur is None:
+            pairs += _vpn_server_pairs(v)
+            changes.append(f"VPN server {v['name']}: rozhraní {i}, port {v['port']}, adresa {v['address']}")
+        else:
+            if str(cur.get("listen-port")) != str(v["port"]) or str(cur.get("mtu") or v["mtu"]) != str(v["mtu"]):
+                pairs.append((f"/interface wireguard set [find name={q(i)}] listen-port={int(v['port'])} mtu={int(v['mtu'])}",
+                              f"/interface wireguard set [find name={q(i)}] listen-port={cur.get('listen-port')} "
+                              f"mtu={cur.get('mtu') or v['mtu']}"))
+                changes.append(f"VPN server {v['name']}: port {cur.get('listen-port')} → {v['port']}")
+            a = addrs.get(i)
+            if a is None:
+                pairs.append((f'/ip address add address={q(v["address"])} interface={q(i)} comment="{VPN_COMMENT}"',
+                              f"/ip address remove [find interface={q(i)}]"))
+            elif str(a.get("address")) != v["address"]:
+                pairs.append((f"/ip address set [find interface={q(i)}] address={q(v['address'])}",
+                              f"/ip address set [find interface={q(i)}] address={q(str(a.get('address')))}"))
+                changes.append(f"VPN server {v['name']}: adresa {a.get('address')} → {v['address']}")
+        if (v["zone"], i) not in members:
+            pairs.append((f'/interface list member add list={q(v["zone"])} interface={q(i)} comment="mtc-fw"',
+                          f"/interface list member remove [find list={q(v['zone'])} interface={q(i)}]"))
+        c_in = f"{FW_PREFIX}wireguard {i}"
+        r_in = fw.get(c_in)
+        if r_in is None:
+            pairs += [p for p in _vpn_fw_pairs(v) if "filter" in p[0]]
+        elif str(r_in.get("dst-port")) != str(v["port"]):
+            pairs.append((f"/ip firewall filter set [find comment={q(c_in)}] dst-port={int(v['port'])}",
+                          f"/ip firewall filter set [find comment={q(c_in)}] dst-port={r_in.get('dst-port')}"))
+        if f"{FW_PREFIX}mss {i}" not in mangle:
+            pairs += [p for p in _vpn_fw_pairs(v) if "mangle" in p[0]]
+    for i, cur in sorted(wg.items()):
+        if i in want or str(cur.get("comment") or "") != VPN_COMMENT:
+            continue
+        a = addrs.get(i)
+        c_in, c_mss = f"{FW_PREFIX}wireguard {i}", f"{FW_PREFIX}mss {i}"
+        # zrušený server: klienti, seznamy adres, pravidla, adresa, rozhraní (nový klíč by stejně nikdo neznal –
+        # návrat vrátí rozhraní s novým klíčem, klienti by potřebovali novou konfiguraci)
+        pairs.append((f"/interface wireguard peers remove [find interface={q(i)}]", ""))
+        pairs.append((f'/ip firewall address-list remove [find list~"^{i}(-|$)"]', ""))
+        if c_in in fw:
+            pairs.append((f"/ip firewall filter remove [find comment={q(c_in)}]",
+                          f'/ip firewall filter add chain=input action=accept protocol=udp dst-port={fw[c_in].get("dst-port")} '
+                          f'comment={q(c_in)} {_fw_place("input")}'))
+        if c_mss in mangle:
+            pairs.append((f"/ip firewall mangle remove [find comment={q(c_mss)}]", ""))
+        for lst, m in sorted(members):
+            if m == i:
+                pairs.append((f"/interface list member remove [find list={q(lst)} interface={q(i)}]",
+                              f'/interface list member add list={q(lst)} interface={q(i)} comment="mtc-fw"'))
+        if a is not None:
+            pairs.append((f"/ip address remove [find interface={q(i)}]",
+                          f'/ip address add address={q(str(a.get("address")))} interface={q(i)} comment="{VPN_COMMENT}"'))
+        pairs.append((f"/interface wireguard remove [find name={q(i)}]",
+                      f'/interface wireguard add name={q(i)} listen-port={cur.get("listen-port")} comment="{VPN_COMMENT}"'))
+        changes.append(f"VPN server {i}: zrušit (i s klienty)")
+    return pairs, changes
 
 
 def _policy_line(p: dict) -> str:
@@ -373,6 +480,9 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
         for c in (f"{FW_PREFIX}input sluzby {z}", f"{FW_PREFIX}{z} -> {z}"):
             pairs.append(("", f"/ip firewall filter remove [find comment={q(c)}]"))
         changes.append(f"nová zóna {z}")
+    vp, vc = _vpn_reconcile(inv, g, members)
+    pairs += vp
+    changes += vc
     # DHCP servery, které už být nemají (zrušená síť, vypnuté DHCP, `mtc-lan` z výchozí konfigurace) –
     # dřív než nové: na jednom rozhraní smí být jen jeden server
     want_srv = {f"mtc-v{int(n['vid'])}": n for n in g["nets"] if n.get("dhcp")}

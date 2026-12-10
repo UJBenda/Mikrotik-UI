@@ -23,6 +23,8 @@ ZONE_RE = re.compile(r"^[A-Z][A-Z0-9_-]{0,15}$")
 IFACE_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 ACTIONS = ("accept", "drop")
 ADMIN_LIST = "mtc-admin"
+VPN_ZONE_PREFIX = "VPN-"
+LIST_RE = re.compile(r"^list:([a-z0-9][a-z0-9-]{0,62})$")
 # služby routeru pro vnitřní zóny: DNS, DHCP, NTP
 SERVICES = (("udp", "53,67,123"), ("tcp", "53"))
 
@@ -64,8 +66,11 @@ def service_parts(key: str) -> list[tuple[str, str | None]]:
 
 
 def _cidr(v: object, i: int, side: str) -> str | None:
+    """IPv4 adresa / síť, nebo seznam adres `list:jmeno` (klient nebo server VPN)."""
     if v in (None, ""):
         return None
+    if LIST_RE.match(str(v).strip()):
+        return str(v).strip()
     try:
         n = ipaddress.IPv4Network(str(v).strip(), strict=False)
     except ValueError:
@@ -125,13 +130,24 @@ def pair_lines(p: dict, place: str = "") -> tuple[list[str], str]:
     for e in exc:
         for proto, ports in service_parts(e["service"]) or [(None, None)]:
             n += 1
-            cond = "".join([f" src-address={q(e['src'])}" if e.get("src") else "",
-                            f" dst-address={q(e['dst'])}" if e.get("dst") else "",
+            cond = "".join([_addr_cond("src", e.get("src")), _addr_cond("dst", e.get("dst")),
                             f" protocol={proto}" if proto else "", f" dst-port={ports}" if ports else ""])
             L.append(f'{f} chain={ch} action={other}{cond} comment="{c} vyjimka {n}"')
     L.append(f'{f} chain={ch} action={act} comment="{c} vychozi"')
     return L, (f'{f} chain=forward action=jump jump-target={ch} in-interface-list={q(src)} out-interface-list={q(dst)} '
                f'comment="{c}"{tail}')
+
+
+def _addr_cond(side: str, v: str | None) -> str:
+    if not v:
+        return ""
+    m = LIST_RE.match(v)
+    return f" {side}-address-list={q(m.group(1))}" if m else f" {side}-address={q(v)}"
+
+
+def _row_addr(r: dict, side: str) -> str | None:
+    lst = r.get(f"{side}-address-list")
+    return f"list:{lst}" if lst else _norm_addr(r.get(f"{side}-address"))
 
 
 def pair_signature(p: dict | None) -> tuple:
@@ -159,7 +175,7 @@ def rows_signature(fwd: dict | None, chain: list[dict]) -> tuple:
         return ((act, None),)
     rows: list[tuple] = [("jump", str(fwd.get("jump-target") or ""))]
     for r in chain:
-        rows.append((str(r.get("action") or "accept"), _norm_addr(r.get("src-address")), _norm_addr(r.get("dst-address")),
+        rows.append((str(r.get("action") or "accept"), _row_addr(r, "src"), _row_addr(r, "dst"),
                      r.get("protocol") or None, r.get("dst-port") or None))
     return tuple(rows)
 
@@ -175,7 +191,7 @@ def row_line(r: dict, place: str = "") -> str:
     """Pravidlo z inventury zpět jako příkaz (pro návrat). Jen pole, která controller sám zapisuje."""
     parts = ["/ip firewall filter add"]
     for k in ("chain", "action", "jump-target", "in-interface-list", "out-interface-list", "src-address", "dst-address",
-              "protocol", "dst-port"):
+              "src-address-list", "dst-address-list", "protocol", "dst-port"):
         if r.get(k):
             parts.append(f"{k}={q(str(r[k])) if k not in ('chain', 'action', 'protocol') else r[k]}")
     if r.get("comment"):
@@ -255,6 +271,8 @@ def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], 
         L.append(fwd)
     if intra_allow:
         for z in inner:
+            if z.startswith(VPN_ZONE_PREFIX):
+                continue        # klienti VPN na sebe navzájem nevidí
             L.append(f'{f} chain=forward action=accept in-interface-list={q(z)} out-interface-list={q(z)} '
                      f'comment="mtc-fw: {z} -> {z}"')
     L.append(f'{f} chain=forward action=drop comment="mtc-fw: forward vychozi zakaz"')
@@ -287,7 +305,7 @@ def matrix(zones: dict[str, list[str]], policies: list[dict], wan: str = "WAN", 
         for d in zones:
             if (s, d) in pol:
                 out[s][d] = pol[(s, d)]
-            elif s == d and s != wan and intra_allow:
+            elif s == d and s != wan and intra_allow and not s.startswith(VPN_ZONE_PREFIX):
                 out[s][d] = "accept"
             else:
                 out[s][d] = "drop"

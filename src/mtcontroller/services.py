@@ -863,8 +863,15 @@ def render_command(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: d
                 return cache[h][i]["psk"] if 0 <= i < len(cache[h]) else None
 
             body = wificfg.fill_secrets(body, lambda h: takeover.ssid_psk(tx, box, h), ppsk)
-        if pl["revert_script"]:
-            body = routeros.safe_apply_body(body, pl["revert_script"], f"{ack_url}&status=reverted", key, opts,
+        revert = pl["revert_script"]
+        if pl["module"] == "vpn":
+            # PSK klientů VPN jen při doručení (v DB je skript s tokeny)
+            from . import vpn
+
+            body = vpn.fill_secrets(tx, box, body)
+            revert = vpn.fill_secrets(tx, box, revert) if revert else revert
+        if revert:
+            body = routeros.safe_apply_body(body, revert, f"{ack_url}&status=reverted", key, opts,
                                             int(pl["confirm_minutes"] or 5))
         return routeros.wrap_command(ack_url, key, body, opts)
     if kind == "confirm_plan":

@@ -185,7 +185,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["umenu"].hidden || !byId["umenu-btn"].textContent.includes("@") || !byId["who"].textContent.includes("Odhlásit") || !byId["who"].textContent.includes("Změnit heslo")) errors.push("záhlaví: nabídka uživatele " + byId["who"].textContent);
       if (byId["tmenu-btn"] || byId["nav-users"] || byId["nav-system"]) errors.push("záhlaví: nabídka Správa už nemá existovat");
       // jen nastavení: Lokalita · Upozornění · Controller (zabezpečení je ve Firewallu, profily v Portech, přidání v Zařízeních)
-      const SETIDS = ["set-h-site", "net-btn", "wifi-btn", "inet-btn", "devbk-btn", "upd-btn", "logdata-btn", "settime-btn", "set-h-watch", "setnt-btn",
+      const SETIDS = ["set-h-site", "net-btn", "wifi-btn", "inet-btn", "vpn-btn", "devbk-btn", "upd-btn", "logdata-btn", "settime-btn", "set-h-watch", "setnt-btn",
         "set-h-ctl", "setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"];
       if (["setsec-btn", "prof-btn", "poll-btn", "data-btn", "sys-btn", "set-h-maint"].some((id) => byId[id])) errors.push("nastavení: staré položky zůstaly");
       if (SETIDS.some((id) => !byId[id])) errors.push("nastavení: v bočním menu chybí " + SETIDS.filter((id) => !byId[id]));
@@ -840,7 +840,12 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       for (const want of ["Jak brána vybírá linku", "Záloha podle pořadí: ether1 → lte1. Teď jde provoz přes ether1.", "Přesměrování portů přijímá spojení i na lince lte1",
         "sonda Netwatch na 9.9.9.9", "jen stav linky", "maškaráda", "src-address=192.168.30.0/24", "pres-lte", "hlavní tabulka", "ostatní provoz", "ether1 ● → lte1", "jako ostatní provoz", "funguje",
         "o2-internet (9.9.9.9)", "přepne trasy", "jen zapíše nebo oznámí", "poslední čtení"])
-        if (!it.includes(want)) errors.push("nastavení: internet – chybí " + want);
+        if (!it.includes(want)) errors.push("nastavení: internet – chybí " + want);      // VPN: servery, klienti, zastaralá konfigurace, zrušení všech zařízení člověka
+      await byId["vpn-btn"].fire("click"); await tlTick(); await tlTick(); await tlTick();
+      const vt = byId["vpn-body"].textContent;
+      for (const want of ["Servery WireGuard", "wg-tech", "VPN-TECH", "51821/udp", "běží", "wg-tech-petr-dvorak-notebook", "připojen · 1m5s",
+        "zastaralá konfigurace", "čeká na bránu", "Zrušit vše (2)", "+ Přidat klienta"])
+        if (!vt.includes(want)) errors.push("nastavení: VPN – chybí " + want);
     }
     {
       // nastavení → firewall: zóny, matice a pravidla brány; klik na buňku vyfiltruje pravidla

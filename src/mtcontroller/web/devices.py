@@ -1996,6 +1996,83 @@ async def site_intent_reconcile(request: Request, p: Principal, tid: str) -> Res
 
 
 @endpoint(READ)
+async def site_vpn(request: Request, p: Principal, tid: str) -> Response:
+    """VPN pro klienty (vpn.py): servery WireGuard na řízené bráně, klienti a jejich stav z brány."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            return vpn.view(tx, sid)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_vpn_server(request: Request, p: Principal, tid: str) -> Response:
+    """Nový (POST), upravený (PUT) nebo zrušený (DELETE) server; pak sladění brány (plán s pojistkou)."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    srv = request.path_params.get("server_id")
+    srv = _uuid(srv) if srv else None
+    ip = client_ip(request)
+    if request.method == "DELETE":
+        res = await run_in_threadpool(vpn.delete_server, st.db, tid, sid, srv, p.user_id, ip)
+    else:
+        data = await _json(request)
+        res = await run_in_threadpool(vpn.save_server, st.db, tid, sid, data, srv, p.user_id, ip)
+    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False)
+    return json_response({**res, "apply": apply}, 201 if request.method == "POST" else 200)
+
+
+@endpoint(MANAGE)
+async def site_vpn_client(request: Request, p: Principal, tid: str) -> Response:
+    """Nový klient {server_id, person, device, public_key, psk, expires} – klíče vznikly v prohlížeči.
+    Vrátí adresu a sítě do konfigurace; plán na bránu se hned schválí (správce)."""
+    from .. import vpn
+    from ..services import kick_for_command
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    data = await _json(request)
+    srv = _uuid(str(data.get("server_id") or ""))
+    res = await run_in_threadpool(vpn.add_client, st.db, st.box, tid, sid, srv, data, p.user_id, client_ip(request))
+    try:
+        cid = await run_in_threadpool(plans.approve_plan, st.db, st.settings, tid, res["plan_id"], p.user_id, client_ip(request))
+        await run_in_threadpool(kick_for_command, st.db, st.settings, st.box, tid, cid)
+        res["command_id"] = cid
+    except ServiceError as e:
+        res["approve_error"] = str(e)
+    return json_response(res, 201)
+
+
+@endpoint(MANAGE)
+async def site_vpn_revoke(request: Request, p: Principal, tid: str) -> Response:
+    """Zrušení klientů {ids} (jeden klient nebo všechna zařízení člověka) jedním plánem s pojistkou."""
+    from .. import vpn
+    from ..services import kick_for_command
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    data = await _json(request)
+    ids = [_uuid(str(x)) for x in data.get("ids") or []] if isinstance(data.get("ids"), list) else None
+    res = await run_in_threadpool(vpn.revoke, st.db, tid, sid, ids, p.user_id, client_ip(request))
+    try:
+        cid = await run_in_threadpool(plans.approve_plan, st.db, st.settings, tid, res["plan_id"], p.user_id, client_ip(request))
+        await run_in_threadpool(kick_for_command, st.db, st.settings, st.box, tid, cid)
+        res["command_id"] = cid
+    except ServiceError as e:
+        res["approve_error"] = str(e)
+    return json_response(res)
+
+
+@endpoint(READ)
 async def site_zone_policy_get(request: Request, p: Principal, tid: str) -> Response:
     """Matice zón řízené brány pro úpravy (Firewall → Pravidla mezi zónami)."""
     from .. import takeover
@@ -2978,6 +3055,11 @@ def routes() -> list[Route]:
         Route(s + "/dash", site_dash, methods=["GET"]),
         Route(s + "/wan", site_wan, methods=["GET"]),
         Route(s + "/wan/scenario", site_wan_scenario, methods=["GET"]),
+        Route(s + "/vpn", site_vpn, methods=["GET"]),
+        Route(s + "/vpn/servers", site_vpn_server, methods=["POST"]),
+        Route(s + "/vpn/servers/{server_id}", site_vpn_server, methods=["PUT", "DELETE"]),
+        Route(s + "/vpn/clients", site_vpn_client, methods=["POST"]),
+        Route(s + "/vpn/revoke", site_vpn_revoke, methods=["POST"]),
         Route(s + "/wan/scenario", site_wan_plan, methods=["POST"]),
         Route(s + "/zone-policy", site_zone_policy_get, methods=["GET"]),
         Route(s + "/zone-policy", site_zone_policy_put, methods=["PUT"]),
