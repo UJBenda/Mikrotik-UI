@@ -4333,6 +4333,7 @@ function renderWanScen() {
     });
     blk.appendChild(wsTable([__("Síť"), __("Linka"), __("Když linka spadne")], nrows));
   }
+  wsAddons(blk, st, c);
   // hlídání
   blk.appendChild(el("h4", __("Hlídání internetu"), "wc-h"));
   const pr = el("div", null, "ws-row");
@@ -4364,7 +4365,100 @@ function renderWanScen() {
 function wsOut() {
   const c = JSON.parse(JSON.stringify(ws.cfg));
   for (const v of c.servers) if (Array.isArray(v.out_ports)) v.out_ports = v.out_ports.join(",");
+  for (const v of c.inbound || []) if (Array.isArray(v.ports)) v.ports = v.ports.join(",");
+  for (const v of c.services || []) if (Array.isArray(v.dst)) v.dst = v.dst.join(", ");
   return c;
+}
+
+// doplňky D–G ke scénáři A/B/C (maketa 43)
+const WS_ADD = {
+  D: [__("Úsporná záloha"), __("Na záložní linku jen vybrané sítě, volitelně omezená rychlost.")],
+  E: [__("Příchozí jinou linkou"), __("Server zvenku přes adresu vybrané linky, odpovědi stejnou linkou.")],
+  F: [__("Služby podle linky"), __("Podle cíle (adresy, domény) vybranou linkou – banka, M365, VPN.")],
+  G: [__("VPN přes obě linky"), __("Dva tunely WireGuard do centrály, každý svou linkou; trasy přecházejí.")] };
+function wsAddOn(c, k) {
+  return k === "D" ? !!c.saver : k === "E" ? !!(c.inbound && c.inbound.length) : k === "F" ? !!(c.services && c.services.length) : !!c.vpn;
+}
+function wsAddons(blk, st, c) {
+  c.inbound = c.inbound || []; c.services = c.services || [];
+  const act = c.links.filter((l) => l.role !== "off"), linkOpts = act.map((l) => [l.iface, l.iface + (l.name ? " · " + l.name : "")]);
+  const backups = act.filter((l) => l.role === "backup");
+  blk.appendChild(el("h4", __("Doplňky ke scénáři"), "wc-h"));
+  const pick = el("div", null, "ws-pick ws-add");
+  for (const k of ["D", "E", "F", "G"]) {
+    const on = wsAddOn(c, k), b = el("button", null, "ws-sc" + (on ? " on" : "")); b.type = "button";
+    b.append(el("b", `${k} · ${WS_ADD[k][0]}`), el("span", WS_ADD[k][1]));
+    const why = k === "D" && !backups.length ? __("nejdřív dej jedné lince roli záloha")
+      : k === "G" && (st.detect.tunnels || []).length < 2 ? (st.detect.wg_known ? __("na bráně musí být aspoň dva tunely WireGuard") : __("tunely zatím nejsou v inventuře – počkej na úplné načtení brány")) : "";
+    if (why && !on) { b.disabled = true; b.appendChild(el("span", why, "muted")); }
+    b.addEventListener("click", () => {
+      if (k === "D") c.saver = on ? null : { iface: backups[0].iface, nets: [], limit: 0 };
+      if (k === "E") c.inbound = on ? [] : [{ name: "", iface: (act[1] || act[0]).iface, proto: "tcp", ports: "443", to_ip: "" }];
+      if (k === "F") c.services = on ? [] : [{ name: "", iface: act[0].iface, dst: "", fallback: true }];
+      if (k === "G") {
+        const t = st.detect.tunnels;
+        c.vpn = on ? null : { tunnels: t.slice(0, 2).map((x, i) => ({ iface: x.iface, link: (act[i] || act[0]).iface, probe: "" })), nets: [] };
+      }
+      renderWanScen();
+    });
+    pick.appendChild(b);
+  }
+  blk.appendChild(pick);
+  if (c.saver) {
+    const sv = c.saver, box = el("div", null, "ws-add-box");
+    box.appendChild(el("b", __("D · Úsporná záloha")));
+    const row = el("div", null, "ws-row");
+    const f1 = el("label", null, "ws-fld"); f1.append(el("span", __("Záložní linka"), "muted"), wsSelect(backups.map((l) => [l.iface, l.iface + (l.name ? " · " + l.name : "")]), sv.iface, (v) => { sv.iface = v; }));
+    const f2 = el("label", null, "ws-fld"); f2.append(el("span", __("Omezit rychlost (Mb/s, 0 = ne)"), "muted"), wsInput(sv.limit || 0, (v) => { sv.limit = v; }, "ws-in ws-num", "number"));
+    row.append(f1, f2); box.appendChild(row);
+    box.appendChild(el("p", __("Sítě, které na zálohu smí (ostatní jsou při výpadku bez internetu):"), "muted small"));
+    const chips = el("div", null, "pw-chips");
+    for (const n of st.detect.local) {
+      const on = sv.nets.includes(n), b = el("button", n, "pw-chip" + (on ? " on" : "")); b.type = "button";
+      b.addEventListener("click", () => { sv.nets = on ? sv.nets.filter((x) => x !== n) : [...sv.nets, n]; renderWanScen(); }); chips.appendChild(b);
+    }
+    box.appendChild(chips);
+    box.appendChild(el("p", __("Správa brány a tunel ke controlleru jdou přes zálohu vždy (provoz brány se neomezuje). Měsíční limit dat zatím není."), "muted small"));
+    blk.appendChild(box);
+  }
+  if (c.inbound.length) {
+    const box = el("div", null, "ws-add-box");
+    box.appendChild(el("b", __("E · Příchozí jinou linkou")));
+    box.appendChild(wsTable([__("Název"), __("Přichází přes"), __("Protokol"), __("Porty"), __("Na server"), ""], c.inbound.map((r, i) => [
+      wsInput(r.name, (v) => { r.name = v; }), wsSelect(linkOpts, r.iface, (v) => { r.iface = v; }),
+      wsSelect([["tcp", "TCP"], ["udp", "UDP"]], r.proto, (v) => { r.proto = v; }),
+      wsInput(Array.isArray(r.ports) ? r.ports.join(",") : r.ports, (v) => { r.ports = v; }), wsInput(r.to_ip, (v) => { r.to_ip = v; }),
+      actBtn("×", () => { c.inbound.splice(i, 1); renderWanScen(); }, "small secondary")])));
+    box.appendChild(actBtn(__("+ Přidat přesměrování"), () => { c.inbound.push({ name: "", iface: act[0].iface, proto: "tcp", ports: "", to_ip: "" }); renderWanScen(); }, "small secondary"));
+    box.appendChild(el("p", __("Odpovědi jdou vždy linkou, kterou spojení přišlo. Na lince za CGNAT nebo za routerem poskytovatele přesměrování nepůjde – náhled upozorní."), "muted small"));
+    blk.appendChild(box);
+  }
+  if (c.services.length) {
+    const box = el("div", null, "ws-add-box");
+    box.appendChild(el("b", __("F · Služby podle linky")));
+    box.appendChild(wsTable([__("Služba"), __("Linka"), __("Cíle (adresy, podsítě, domény)"), __("Když linka spadne"), ""], c.services.map((r, i) => [
+      wsInput(r.name, (v) => { r.name = v; }), wsSelect(linkOpts, r.iface, (v) => { r.iface = v; }),
+      wsInput(Array.isArray(r.dst) ? r.dst.join(", ") : r.dst, (v) => { r.dst = v; }, "ws-in ws-wide"),
+      wsSelect([["1", __("jinou linkou")], ["0", __("počkat")]], r.fallback === false ? "0" : "1", (v) => { r.fallback = v === "1"; }),
+      actBtn("×", () => { c.services.splice(i, 1); renderWanScen(); }, "small secondary")])));
+    box.appendChild(actBtn(__("+ Přidat službu"), () => { c.services.push({ name: "", iface: act[0].iface, dst: "", fallback: true }); renderWanScen(); }, "small secondary"));
+    box.appendChild(el("p", __("Rozhoduje cíl, ne síť. Domény překládá brána na adresy – u služeb s mnoha adresami (CDN) to není úplně přesné; spolehlivější jsou sítě (C)."), "muted small"));
+    blk.appendChild(box);
+  }
+  if (c.vpn) {
+    const v = c.vpn, box = el("div", null, "ws-add-box"), tun = st.detect.tunnels || [];
+    box.appendChild(el("b", __("G · VPN přes obě linky")));
+    box.appendChild(wsTable([__("Tunel (WireGuard)"), __("Adresa tunelu"), __("Jde linkou"), __("Sonda – druhý konec tunelu"), __("Pořadí")], v.tunnels.map((t, i) => {
+      const info = tun.find((x) => x.iface === t.iface) || {};
+      return [wsSelect(tun.map((x) => [x.iface, x.iface]), t.iface, (x) => { t.iface = x; renderWanScen(); }), (info.addresses || []).join(", ") || "–",
+        wsSelect(linkOpts, t.link, (x) => { t.link = x; }), wsInput(t.probe, (x) => { t.probe = x; }), i === 0 ? __("hlavní") : __("záloha")];
+    })));
+    const f = el("label", null, "ws-fld"); f.append(el("span", __("Sítě centrály (oddělené čárkou)"), "muted"),
+      wsInput(v.nets.join(", "), (x) => { v.nets = x.split(",").map((y) => y.trim()).filter(Boolean); }, "ws-in ws-wide"));
+    box.appendChild(f);
+    box.appendChild(el("p", __("Tunely běží stále po obou linkách; trasa do centrály jde prvním, při výpadku sondy přejde na druhý. Centrálu zatím nastavuješ ručně – controller nastaví jen pobočku."), "muted small"));
+    blk.appendChild(box);
+  }
 }
 async function wsPreview() {
   let r;

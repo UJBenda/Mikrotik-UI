@@ -2673,3 +2673,10 @@ tr.fw-mark td { background: var(--accent-weak); }
 .ws-block .ws-bad { margin: 2px 0; color: var(--bad); font-size: 13px; }
 .ws-block > .seg, .ws-acts { align-self: flex-start; }
 .ws-tw { overflow-x: auto; max-width: 100%; }
+.ws-add { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ws-sc:disabled { opacity: .6; cursor: not-allowed; }
+.ws-add-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; }
+.ws-add-box > button { align-self: flex-start; }
+.ws-in.ws-wide { max-width: none; width: 100%; min-width: 220px; }
+@media (max-width: 1000px) { .ws-add { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ws-block .pw-chip.on { background: var(--accent); }

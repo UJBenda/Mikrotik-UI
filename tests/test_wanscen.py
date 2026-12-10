@@ -187,3 +187,75 @@ def test_api_scenario_plan_and_approve():
             assert "/system scheduler add" in p["revert_script"]
     finally:
         drop_db(name)
+
+
+def _inv_dg():
+    inv = two()
+    inv["addresses"] += [{"address": "192.168.30.1/24", "interface": "vlan30", "network": "192.168.30.0"},
+                         {"address": "10.255.1.2/30", "interface": "wg-o2", "network": "10.255.1.0"},
+                         {"address": "10.255.2.2/30", "interface": "wg-vf", "network": "10.255.2.0"}]
+    inv["wg"] = [{"name": "wg-o2", "listen-port": "13231", "running": "true"}, {"name": "wg-vf", "listen-port": "13232"}]
+    inv["routes_static"] = [{"dst-address": "10.10.0.0/16", "gateway": "wg-o2", "routing-table": "main", "comment": "ruční"}]
+    return inv
+
+
+def test_addons_d_to_g():
+    inv = _inv_dg()
+    d = wanscen.detect(inv)
+    assert [t["iface"] for t in d["tunnels"]] == ["wg-o2", "wg-vf"] and d["blockers"] == []
+    cfg = _cfg(saver={"iface": "ether2", "nets": ["192.168.88.0/24"], "limit": 20},
+               inbound=[{"name": "mail", "iface": "ether2", "proto": "tcp", "ports": "25,443", "to_ip": "192.168.88.10"}],
+               services=[{"name": "banka", "iface": "ether1", "dst": "kb.cz, 185.12.4.0/24", "fallback": False}],
+               vpn={"tunnels": [{"iface": "wg-o2", "link": "ether1", "probe": "10.255.1.1"},
+                                {"iface": "wg-vf", "link": "ether2", "probe": "10.255.2.1"}], "nets": ["10.10.0.0/16"]})
+    c = wanscen.normalize(cfg, d)
+    g = wanscen.generate(c, inv)
+    a = g["apply"]
+    _ok_script(a)
+    # D
+    assert 'out-interface="ether2" connection-state=new src-address-list=!mtc-wan-saver action=reject' in a
+    assert 'max-limit=20M/20M' in a
+    assert 'established,related out-interface="ether2"' in a
+    # E
+    assert 'chain=dstnat in-interface="ether2" protocol=tcp dst-port=25,443 action=dst-nat to-addresses=192.168.88.10' in a
+    assert 'in-interface="ether2" connection-state=new connection-mark=no-mark' in a
+    # F
+    assert 'list="mtc-wan-f1" address=kb.cz' in a and 'new-connection-mark="mtc-wan1s"' in a
+    # G
+    assert 'dst-address=10.10.0.0/16 gateway="wg-o2" distance=1 comment="mtc-wan vpn1 dflt"' in a
+    assert 'dst-address=10.10.0.0/16 gateway="wg-vf" distance=2 comment="mtc-wan vpn2 dflt"' in a
+    assert 'src-port=13232 action=mark-routing new-routing-mark="mtc-wan2s"' in a
+    assert 'host=10.255.2.1 type=icmp' in a and 'vpn2\\"=180' in a
+    assert 'list="mtc-wan-lan" address=10.10.0.0/16' in a        # centrála se nedělí do internetu
+    assert any("vlastní trasy do centrály" in w for w in g["warnings"])
+    assert "/queue simple remove" in g["revert"]
+    fields = [x["field"] for x in g["changes"]]
+    assert {"úsporná záloha", "příchozí mail", "služba banka", "VPN do centrály"} <= set(fields)
+
+
+def test_c_with_marks_rules_first():
+    inv = _inv_dg()
+    c = _cfg(scenario="C", nets=[{"net": "192.168.30.0/24", "iface": "ether2"}],
+             services=[{"name": "m365", "iface": "ether1", "dst": "13.107.0.0/16"}])
+    a = wanscen.generate(wanscen.normalize(c, wanscen.detect(inv)), inv)["apply"]
+    i_mark = a.index('routing-mark="mtc-wan1" action=lookup-only-in-table')
+    assert a.index("mtc-wan vnitrni") < i_mark < a.index('src-address=192.168.30.0/24 action=lookup')
+
+
+@pytest.mark.parametrize("over,msg", [
+    ({"saver": {"iface": "ether1", "nets": ["192.168.88.0/24"]}}, "záloha"),
+    ({"saver": {"iface": "ether2", "nets": []}}, "aspoň jednu"),
+    ({"inbound": [{"iface": "ether2", "ports": "", "to_ip": "192.168.88.10"}]}, "porty"),
+    ({"inbound": [{"iface": "ether2", "ports": "25", "to_ip": "8.8.8.8"}]}, "vnitřní"),
+    ({"services": [{"name": "x", "iface": "ether1", "dst": "rm -rf"}]}, "není adresa"),
+    ({"services": [{"name": "x", "iface": "ether1", "dst": "10.0.0.0/8"}]}, "veřejná"),
+    ({"vpn": {"tunnels": [{"iface": "wg-o2", "link": "ether1", "probe": "10.255.1.1"},
+                          {"iface": "wg-vf", "link": "ether1", "probe": "10.255.2.1"}], "nets": ["10.10.0.0/16"]}}, "jinou linkou"),
+    ({"vpn": {"tunnels": [{"iface": "wg-o2", "link": "ether1", "probe": "10.255.9.1"},
+                          {"iface": "wg-vf", "link": "ether2", "probe": "10.255.2.1"}], "nets": ["10.10.0.0/16"]}}, "druhý konec"),
+    ({"vpn": {"tunnels": [{"iface": "wg-o2", "link": "ether1", "probe": "10.255.1.1"},
+                          {"iface": "wg-vf", "link": "ether2", "probe": "10.255.2.1"}], "nets": ["192.168.88.0/24"]}}, "vnitřní"),
+])
+def test_addon_errors(over, msg):
+    with pytest.raises(wanscen.ScenarioError, match=msg):
+        wanscen.normalize(_cfg(**over), wanscen.detect(_inv_dg()))

@@ -107,11 +107,23 @@ def detect(inv: dict, version: str | None = None) -> dict:
             continue
         if n.version == 4 and n.prefixlen < 31 and n.is_private and str(n) not in local and not str(r.get("interface", "")).startswith("mtc"):
             local.append(str(n))
+    tunnels = []
+    wg = {str(w.get("name")): w for w in _rows(inv, "wg") if not _true(w.get("disabled"))}
+    for name, w in wg.items():
+        nets = []
+        for r in _rows(inv, "addresses"):
+            if str(r.get("interface")) == name and not _true(r.get("disabled")):
+                try:
+                    nets.append(str(ipaddress.ip_interface(str(r.get("address")))))
+                except ValueError:
+                    pass
+        tunnels.append({"iface": name, "listen_port": str(w.get("listen-port") or ""), "addresses": nets,
+                        "running": _true(w.get("running"))})
     bl = blockers(inv, a)
     m = re.match(r"(\d+)\.(\d+)", str(version or ""))
     if m and (int(m.group(1)), int(m.group(2))) < MIN_VERSION:
         bl.insert(0, f"RouterOS {version} je starší než {MIN_VERSION[0]}.{MIN_VERSION[1]} – nejdřív aktualizuj bránu")
-    return {"links": links, "local": local, "blockers": bl}
+    return {"links": links, "local": local, "blockers": bl, "tunnels": tunnels, "wg_known": "wg" in inv}
 
 
 def blockers(inv: dict, a: dict | None = None) -> list[str]:
@@ -256,8 +268,155 @@ def normalize(cfg: Any, det: dict) -> dict:
                         "in_ports": str(s.get("in_ports") or "")[:60]})
     if len(servers) > 16:
         raise ScenarioError("nejvýš 16 serverů")
-    return {"scenario": sc, "links": links, "probe": probe, "split": split, "lb_nets": lb_nets, "nets": nets,
-            "servers": servers, "public_dns": bool(cfg.get("public_dns"))}
+    out = {"scenario": sc, "links": links, "probe": probe, "split": split, "lb_nets": lb_nets, "nets": nets,
+           "servers": servers, "public_dns": bool(cfg.get("public_dns"))}
+    out["saver"] = _norm_saver(cfg.get("saver"), active, inside)
+    out["inbound"] = _norm_inbound(cfg.get("inbound"), ifaces, local)
+    out["services"] = _norm_services(cfg.get("services"), ifaces)
+    out["vpn"] = _norm_vpn(cfg.get("vpn"), det, inside, ifaces)
+    return out
+
+
+DOMAIN_RE = re.compile(r"^(?=.{1,100}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
+
+
+def _ports(v: Any, what: str, n: int = 10) -> list[int]:
+    out = []
+    for part in str(v or "").replace(" ", "").split(","):
+        if part:
+            if not part.isdigit() or not 1 <= int(part) <= 65535:
+                raise ScenarioError(f"{what}: port {part}")
+            out.append(int(part))
+    if len(out) > n:
+        raise ScenarioError(f"{what}: nejvýš {n} portů")
+    return out
+
+
+def _norm_saver(v: Any, active: list[dict], inside: Any) -> dict | None:
+    """D: úsporná záloha – přes záložní linku jen vybrané sítě, volitelně omezená rychlost."""
+    if not v:
+        return None
+    if not isinstance(v, dict):
+        raise ScenarioError("úsporná záloha musí být objekt")
+    backup = [l["iface"] for l in active if l["role"] == "backup"]
+    if v.get("iface") not in backup:
+        raise ScenarioError("úsporná záloha: linka musí mít roli záloha")
+    nets = []
+    for n in v.get("nets") or []:
+        nn = _net4(n)
+        if not inside(nn):
+            raise ScenarioError(f"síť {nn} není vnitřní síť brány")
+        nets.append(str(nn))
+    if not nets:
+        raise ScenarioError("úsporná záloha: vyber aspoň jednu síť, která na zálohu smí")
+    limit = v.get("limit") or 0
+    if limit:
+        limit = _int(limit, 1, 10000, "omezení rychlosti (Mb/s)")
+    return {"iface": v["iface"], "nets": nets, "limit": limit}
+
+
+def _norm_inbound(v: Any, ifaces: set, local: list) -> list[dict]:
+    """E: přesměrování portů zvenku na server přes vybranou linku (odpovědi stejnou linkou)."""
+    out = []
+    for r in v or []:
+        if not isinstance(r, dict):
+            raise ScenarioError("přesměrování musí být objekt")
+        to = _ip4(r.get("to_ip"))
+        if not any(to in x for x in local):
+            raise ScenarioError(f"přesměrování: {to} není ve vnitřní síti brány")
+        if r.get("iface") not in ifaces:
+            raise ScenarioError(f"přesměrování na {to}: linka musí být jedna z aktivních linek")
+        proto = r.get("proto") or "tcp"
+        if proto not in ("tcp", "udp"):
+            raise ScenarioError("protokol tcp nebo udp")
+        ports = _ports(r.get("ports"), f"přesměrování na {to}")
+        if not ports:
+            raise ScenarioError(f"přesměrování na {to}: zadej porty")
+        name = str(r.get("name") or "").strip()
+        if not LABEL_RE.fullmatch(name):
+            raise ScenarioError("název přesměrování: nejvýš 40 znaků")
+        out.append({"name": name, "iface": r["iface"], "proto": proto, "ports": ports, "to_ip": str(to)})
+    if len(out) > 16:
+        raise ScenarioError("nejvýš 16 přesměrování")
+    return out
+
+
+def _norm_services(v: Any, ifaces: set) -> list[dict]:
+    """F: služby podle cíle (adresy, podsítě, doménová jména) na vybranou linku."""
+    out = []
+    for r in v or []:
+        if not isinstance(r, dict):
+            raise ScenarioError("služba musí být objekt")
+        name = str(r.get("name") or "").strip()
+        if not name or not LABEL_RE.fullmatch(name):
+            raise ScenarioError("název služby: 1–40 znaků")
+        if r.get("iface") not in ifaces:
+            raise ScenarioError(f"služba {name}: linka musí být jedna z aktivních linek")
+        dst = []
+        for x in str(r.get("dst") or "").replace(";", ",").replace(" ", ",").split(","):
+            x = x.strip().lower()
+            if not x:
+                continue
+            if "/" in x:
+                nn = _net4(x)
+                if not nn.is_global:
+                    raise ScenarioError(f"služba {name}: {nn} není veřejná síť")
+                dst.append(str(nn))
+            elif re.fullmatch(r"[0-9.]+", x):
+                a = _ip4(x)
+                if not a.is_global:
+                    raise ScenarioError(f"služba {name}: {a} není veřejná adresa")
+                dst.append(str(a))
+            elif DOMAIN_RE.fullmatch(x):
+                dst.append(x)
+            else:
+                raise ScenarioError(f"služba {name}: {x} není adresa, podsíť ani doména")
+        if not 1 <= len(dst) <= 20:
+            raise ScenarioError(f"služba {name}: 1–20 cílů")
+        out.append({"name": name, "iface": r["iface"], "dst": dst, "fallback": r.get("fallback", True) is not False})
+    if len(out) > 16:
+        raise ScenarioError("nejvýš 16 služeb")
+    return out
+
+
+def _norm_vpn(v: Any, det: dict, inside: Any, ifaces: set) -> dict | None:
+    """G: dva tunely WireGuard do centrály, každý po své lince; trasy do centrály přecházejí podle sond v tunelu."""
+    if not v:
+        return None
+    if not isinstance(v, dict):
+        raise ScenarioError("VPN musí být objekt")
+    links = ifaces
+    tun = {t["iface"]: t for t in det.get("tunnels", [])}
+    rows = v.get("tunnels") or []
+    if not isinstance(rows, list) or not 2 <= len(rows) <= 3:
+        raise ScenarioError("VPN: 2–3 tunely")
+    out_t: list[dict] = []
+    for r in rows:
+        if not isinstance(r, dict) or r.get("iface") not in tun:
+            raise ScenarioError("VPN: tunel musí být rozhraní WireGuard na bráně")
+        t = tun[r["iface"]]
+        if any(x["iface"] == r["iface"] for x in out_t):
+            raise ScenarioError(f"VPN: tunel {r['iface']} je zadaný dvakrát")
+        if r.get("link") not in links:
+            raise ScenarioError(f"VPN {r['iface']}: linka musí být jedna z aktivních linek")
+        if any(x["link"] == r["link"] for x in out_t):
+            raise ScenarioError("VPN: každý tunel musí jít jinou linkou")
+        if not str(t.get("listen_port") or "").isdigit():
+            raise ScenarioError(f"VPN {r['iface']}: tunel nemá port (listen-port)")
+        probe = _ip4(r.get("probe"))
+        nets = [ipaddress.ip_interface(a) for a in t["addresses"]]
+        if not any(probe in n.network and probe != n.ip for n in nets):
+            raise ScenarioError(f"VPN {r['iface']}: cíl sondy {probe} musí být druhý konec tunelu (adresa v jeho síti)")
+        out_t.append({"iface": r["iface"], "link": r["link"], "probe": str(probe), "port": int(t["listen_port"])})
+    remote = []
+    for n in v.get("nets") or []:
+        nn = _net4(n)
+        if inside(nn) or nn.prefixlen == 0:
+            raise ScenarioError(f"VPN: {nn} je vnitřní síť pobočky nebo celý internet")
+        remote.append(str(nn))
+    if not 1 <= len(remote) <= 16:
+        raise ScenarioError("VPN: 1–16 sítí centrály")
+    return {"tunnels": out_t, "nets": remote}
 
 
 # --- generování konfigurace ------------------------------------------------------------------------------------
@@ -279,6 +438,7 @@ CLEANUP = """/system scheduler remove [find where name="mtc-wan"]
 /routing rule remove [find where comment~"^mtc-wan"]
 /ip route remove [find where comment~"^mtc-wan "]
 /routing table remove [find where comment="mtc-wan"]
+/queue simple remove [find where comment="mtc-wan"]
 """
 
 
@@ -352,6 +512,11 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
     if sc == "B":     # pořadí: linky v rozložení, pak záloha
         active = [l for l in active if l["role"] == "lb"] + [l for l in active if l["role"] == "backup"]
     tags = [(f"wan{i + 1}", l["iface"]) for i, l in enumerate(active)]
+    vpn = cfg.get("vpn")
+    if vpn:
+        tags += [(f"vpn{i + 1}", t["iface"]) for i, t in enumerate(vpn["tunnels"])]
+    remote = vpn["nets"] if vpn else []
+    lan_dst = det["local"] + remote          # cíle, které nejdou do internetu (vnitřní sítě, centrála přes VPN)
     tag = {l["iface"]: f"wan{i + 1}" for i, l in enumerate(active)}
     gw = {l["iface"]: _gw(l, dl[l["iface"]]) for l in active}
     # původní stav klientů a DNS (zachytí se při prvním nasazení, kdy na bráně ještě nic mtc-wan není)
@@ -386,6 +551,11 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
     for s in cfg["servers"]:
         if s["on_down"] == "wait":
             strict.add(s["iface"])
+    for f in cfg.get("services") or []:
+        if not f["fallback"]:
+            strict.add(f["iface"])
+    for t in (vpn or {}).get("tunnels", []):
+        strict.add(t["link"])
     for ifc in order:
         a.append(f'/routing table add name="mtc-{tag[ifc]}" fib comment="mtc-wan"')
     for ifc in sorted(strict, key=order.index):
@@ -409,15 +579,26 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
             a.append(f'/ip route add dst-address={tg}/32 blackhole distance=250 comment="mtc-wan {t} hole"')
             a.append(f'/tool netwatch add host={tg} type=icmp interval=10s thr-loss-percent={cfg["probe"]["loss"]} '
                      f'comment="mtc-wan {t}"')
+    # G: trasy do centrály přes tunely (pořadí = cena), sonda na druhý konec tunelu, transport tunelu jen svou linkou
+    if vpn:
+        for k, t in enumerate(vpn["tunnels"]):
+            vt = f"vpn{k + 1}"
+            for n in remote:
+                a.append(f'/ip route add dst-address={n} gateway={q(t["iface"])} distance={k + 1} comment="mtc-wan {vt} dflt"')
+            a.append(f'/tool netwatch add host={t["probe"]} type=icmp interval=10s thr-loss-percent={cfg["probe"]["loss"]} '
+                     f'comment="mtc-wan {vt}"')
+            a.append(f'/ip firewall mangle add chain=output protocol=udp src-port={t["port"]} action=mark-routing '
+                     f'new-routing-mark="mtc-{tag[t["link"]]}s" passthrough=no comment="mtc-wan vpn {vt}"')
     a.append(f'/system script add name="mtc-wan" policy={routeros.SCRIPT_POLICY} comment="mtc-wan" '
              f'source={q_source(eval_script(tags, cfg["probe"]["back"]))}')
     a.append('/system scheduler add name="mtc-wan" interval=10s policy=' + routeros.SCRIPT_POLICY
              + ' comment="mtc-wan" on-event="/system script run mtc-wan"')
     # 5) značky spojení: B (PCC), servery (odchozí porty jen pevnou linkou, odpovědi stejnou linkou)
     marks: list[str] = []
-    need_mangle = sc == "B" or bool(cfg["servers"])
+    inbound, services, saver = cfg.get("inbound") or [], cfg.get("services") or [], cfg.get("saver")
+    need_mangle = sc == "B" or bool(cfg["servers"]) or bool(inbound) or bool(services)
     if need_mangle:
-        for n in det["local"]:
+        for n in lan_dst:
             a.append(f'/ip firewall address-list add list="mtc-wan-lan" address={n} comment="mtc-wan"')
         for ifc in order:
             t = tag[ifc]
@@ -430,6 +611,17 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
                 a.append(f'/ip firewall mangle add chain=prerouting src-address={s["ip"]} protocol=tcp dst-port={p} '
                          f'dst-address-list=!mtc-wan-lan connection-state=new connection-mark=no-mark action=mark-connection '
                          f'new-connection-mark="mtc-{t}" passthrough=yes comment="mtc-wan server"')
+            if f"mtc-{t}" not in marks:
+                marks.append(f"mtc-{t}")
+        # F: služby podle cíle (domény překládá brána do seznamu adres sama)
+        for k, f in enumerate(services):
+            lst = f"mtc-wan-f{k + 1}"
+            for d in f["dst"]:
+                a.append(f'/ip firewall address-list add list="{lst}" address={d} comment="mtc-wan"')
+            t = tag[f["iface"]] + ("" if f["fallback"] else "s")
+            a.append(f'/ip firewall mangle add chain=prerouting src-address-list=mtc-wan-lan dst-address-list="{lst}" '
+                     f'connection-state=new connection-mark=no-mark action=mark-connection new-connection-mark="mtc-{t}" '
+                     f'passthrough=yes comment="mtc-wan sluzba"')
             if f"mtc-{t}" not in marks:
                 marks.append(f"mtc-{t}")
         if sc == "B":
@@ -456,13 +648,36 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
                  '/ip firewall filter add chain=forward connection-state=established,related connection-mark=!no-mark '
                  'action=accept comment="mtc-wan bez fasttrack" '
                  'place-before=[:pick [/ip firewall filter find where action=fasttrack-connection and disabled=no] 0] }')
-    # 6) C: sítě podle linek (vnitřní provoz zůstává v hlavní tabulce)
+    # E: přesměrování portů na server přes vybranou linku (odpověď jde stejnou linkou díky značce vstupu)
+    for fw in inbound:
+        a.append(f'/ip firewall nat add chain=dstnat in-interface={q(fw["iface"])} protocol={fw["proto"]} '
+                 f'dst-port={",".join(map(str, fw["ports"]))} action=dst-nat to-addresses={fw["to_ip"]} comment="mtc-wan prichozi"')
+    # 6) C: sítě podle linek (vnitřní provoz zůstává v hlavní tabulce; značky D–F a serverů mají přednost)
     if sc == "C" and cfg["nets"]:
-        for n in det["local"]:
+        for n in lan_dst:
             a.append(f'/routing rule add dst-address={n} action=lookup-only-in-table table=main comment="mtc-wan vnitrni"')
+        for m in marks if need_mangle else []:
+            a.append(f'/routing rule add routing-mark="{m}" action=lookup-only-in-table table="{m}" comment="mtc-wan znacka"')
         for n in cfg["nets"]:
             t = tag[n["iface"]] + ("" if n["fallback"] else "s")
             a.append(f'/routing rule add src-address={n["net"]} action=lookup-only-in-table table="mtc-{t}" comment="mtc-wan sit"')
+    # D: úsporná záloha – přes záložní linku jen vybrané sítě (nová spojení ostatních odmítnout), volitelně limit
+    if saver:
+        for n in saver["nets"]:
+            a.append(f'/ip firewall address-list add list="mtc-wan-saver" address={n} comment="mtc-wan"')
+        rule = (f'chain=forward out-interface={q(saver["iface"])} connection-state=new src-address-list=!mtc-wan-saver '
+                f'action=reject reject-with=icmp-network-unreachable comment="mtc-wan usporna"')
+        a.append(f':if ([:len [/ip firewall filter find where dynamic=no]] > 0) do={{ /ip firewall filter add {rule} '
+                 f'place-before=[:pick [/ip firewall filter find where dynamic=no] 0] }} else={{ /ip firewall filter add {rule} }}')
+        if saver["limit"]:
+            lim = saver["limit"]
+            a.append(f'/queue simple add name="mtc-wan-saver" target={q(saver["iface"])} max-limit={lim}M/{lim}M comment="mtc-wan"')
+            # FastTrack obchází fronty: provoz záložní linky přes něj nepustit
+            for d in ("out", "in"):
+                a.append(':if ([:len [/ip firewall filter find where action=fasttrack-connection and disabled=no]] > 0) do={ '
+                         f'/ip firewall filter add chain=forward connection-state=established,related {d}-interface={q(saver["iface"])} '
+                         'action=accept comment="mtc-wan bez fasttrack" '
+                         'place-before=[:pick [/ip firewall filter find where action=fasttrack-connection and disabled=no] 0] }')
     # 7) maškaráda na lince, kde chybí
     for ifc in order:
         if not _masq_covered(inv, ifc):
@@ -494,6 +709,37 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
     for s in cfg["servers"]:
         changes.append({"field": f"server {s['name'] or s['ip']}", "before": None,
                         "after": f"pevná linka {s['iface']}" + (f", odchozí {','.join(map(str, s['out_ports']))}" if s["out_ports"] else "")})
+    if saver:
+        changes.append({"field": "úsporná záloha", "before": None,
+                        "after": f"{saver['iface']}: jen {', '.join(saver['nets'])}" + (f", nejvýš {saver['limit']} Mb/s" if saver["limit"] else "")})
+    for fw in inbound:
+        changes.append({"field": f"příchozí {fw['name'] or fw['to_ip']}", "before": None,
+                        "after": f"{fw['iface']} {fw['proto']} {','.join(map(str, fw['ports']))} → {fw['to_ip']}"})
+        addr = str(dl[fw["iface"]].get("address") or "")
+        try:
+            ip = ipaddress.ip_interface(addr).ip if addr else None
+        except ValueError:
+            ip = None
+        if ip is not None and not ip.is_global:
+            warn.append(f"Linka {fw['iface']} má neveřejnou adresu {ip} (CGNAT nebo router poskytovatele) – přesměrování zvenku "
+                        "bez nastavení u poskytovatele nepůjde.")
+    if inbound:
+        warn.append("Přesměrování pustí jen firewall, který propouští spojení přeložená v dstnat (výchozí konfigurace MikroTiku ano). "
+                    "Přístup zevnitř přes veřejné jméno (hairpin NAT) zatím nenastavuje.")
+    for f in services:
+        changes.append({"field": f"služba {f['name']}", "before": None,
+                        "after": f"{f['iface']}{'' if f['fallback'] else ' (bez zálohy)'}: {', '.join(f['dst'][:4])}{' …' if len(f['dst']) > 4 else ''}"})
+    if any(not re.fullmatch(r"[0-9./]+", d) for f in services for d in f["dst"]):
+        warn.append("Domény přeloží brána na adresy (seznam adres podle DNS). U služeb s mnoha adresami (CDN) to není úplně přesné.")
+    if vpn:
+        changes.append({"field": "VPN do centrály", "before": None,
+                        "after": " → ".join(f"{t['iface']} ({t['link']})" for t in vpn["tunnels"]) + f": {', '.join(remote)}"})
+        own = [str(r.get("dst-address")) for r in _rows(inv, "routes_static") if str(r.get("dst-address")) in remote
+               and not str(r.get("comment") or "").startswith("mtc") and not _true(r.get("disabled"))]
+        if own:
+            warn.append(f"Na bráně jsou vlastní trasy do centrály ({', '.join(sorted(set(own)))}) – mají přednost nebo se pletou "
+                        "s trasami scénáře; po ověření je vypni.")
+        warn.append("VPN: druhou stranu (centrálu) controller nenastavuje – tunely tam musí odpovídat ručně. Tunel jde vždy jen svou linkou.")
     if need_mangle:
         warn.append("Označený provoz nejde přes FastTrack – víc práce pro procesor brány. Ověř výkon modelu.")
     if any(l["kind"] == "lte" for l in active):
@@ -510,7 +756,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
 
 def basis(inv: dict) -> str:
     """Otisk toho, z čeho se scénář počítal (linky, adresy, NAT) – změna mezi náhledem a použitím = nový plán."""
-    keys = ("addresses", "dhcp_client", "pppoe_client", "routes_default", "fw_nat", "fw_mangle", "routing_rules")
+    keys = ("addresses", "dhcp_client", "pppoe_client", "routes_default", "fw_nat", "fw_mangle", "routing_rules", "wg")
     return hashlib.sha256(json.dumps({k: inv.get(k) for k in keys}, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -518,7 +764,7 @@ def basis(inv: dict) -> str:
 
 SECTIONS = ["interfaces", "addresses", "if_lists", "if_list_members", "routes_default", "routes_static",
             "routing_tables", "routing_rules", "fw_mangle", "fw_filter", "fw_nat", "dhcp_client", "dhcp_client_tables",
-            "pppoe_client", "pppoe_client_tables", "netwatch", "dns"]
+            "pppoe_client", "pppoe_client_tables", "netwatch", "dns", "wg"]
 
 
 def _gateway(tx: Any, site_id: Any) -> dict:

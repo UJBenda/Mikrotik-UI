@@ -2715,6 +2715,18 @@ při výpadku počkat / jinou linkou). D–G z makety 41 přijdou později – v
   odebrání scénáře je plán, jehož návrat scénář nasadí znovu. „Vyzkoušet přepnutí“ = plán bez návratu, který
   linku vypne jako při výpadku – vrátí ji skript sám, až sondy vydrží odpovídat.
 - Skript DHCP klienta se do inventury neukládá (jen `has_script` / `mtc_script`).
+- Doplňky D–G (k A, B i C, v konfiguraci `saver`, `inbound`, `services`, `vpn`):
+  - **D úsporná záloha**: přes záložní linku jen vybrané sítě (filtr forward `reject` nových spojení ostatních
+    na `out-interface` zálohy, seznam `mtc-wan-saver`), volitelně fronta `mtc-wan-saver` s limitem a výjimkou
+    z FastTracku. Provoz brány (správa, tunel ke controlleru) se neomezuje. Měsíční limit dat zatím ne.
+  - **E příchozí jinou linkou**: dstnat na lince (`mtc-wan prichozi`), odpověď stejnou linkou díky značce vstupu.
+    Upozorní na neveřejnou adresu linky (CGNAT); hairpin NAT zatím ne.
+  - **F služby podle linky**: seznamy `mtc-wan-fN` (adresy, podsítě, domény – překládá brána) → značka spojení
+    linky (bez zálohy = přísná tabulka). U C mají značky přednost před pravidly sítí (`mtc-wan znacka`).
+  - **G VPN přes obě linky**: 2–3 existující tunely WireGuard (inventura `wg` – jen jméno a port, žádné klíče);
+    transport tunelu jen svou linkou (output mangle podle `src-port` = listen-port → přísná tabulka linky),
+    trasy do centrály přes tunely podle pořadí (`mtc-wan vpnN dflt`), sonda na druhý konec tunelu, přepíná stejný
+    skript `mtc-wan`. Sítě centrály jsou v `mtc-wan-lan` (nedělí se do internetu). Centrálu controller nenastavuje.
 - **Neověřeno na skutečné bráně s více linkami** (LTE jako brána trasy, chování značky směrování bez trasy
   v přísné tabulce, `:timestamp`, výkon bez FastTracku). Zkoušet jen na testovacím MikroTiku. Kontrola
   v konfiguraci po změně (planverify) pro `wan` zatím není.
