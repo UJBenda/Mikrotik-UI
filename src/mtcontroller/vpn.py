@@ -1253,3 +1253,82 @@ def cloud_off(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, i
                     ["/ip cloud set ddns-enabled=no"], ["/ip cloud set ddns-enabled=yes"], user_id)
         audit(tx, "vpn.cloud_off", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}", after={"plan_id": pid}, ip=ip)
     return {"plan_id": pid, "device_id": str(d["id"])}
+
+
+# --- Provoz → VPN: historie připojení a export ----------------------------------------------------------------
+
+HISTORY_MAX_DAYS = 92
+
+
+def _range(since: Any, until: Any) -> tuple[dt.datetime, dt.datetime]:
+    """Období od–do (data RRRR-MM-DD, do včetně); výchozí posledních 30 dní."""
+    today = dt.datetime.now(dt.timezone.utc).date()
+    try:
+        b = dt.date.fromisoformat(str(until)[:10]) if until else today
+        a = dt.date.fromisoformat(str(since)[:10]) if since else b - dt.timedelta(days=30)
+    except ValueError:
+        raise ServiceError("období: data RRRR-MM-DD") from None
+    if a > b:
+        raise ServiceError("období: od musí být před do")
+    if (b - a).days > HISTORY_MAX_DAYS:
+        raise ServiceError(f"období: nejvýš {HISTORY_MAX_DAYS} dní (historie se drží 90 dní)")
+    return (dt.datetime.combine(a, dt.time.min, dt.timezone.utc),
+            dt.datetime.combine(b + dt.timedelta(days=1), dt.time.min, dt.timezone.utc))
+
+
+def history(tx: Tx, site_id: Any, since: Any = None, until: Any = None, server_id: Any = None, client_id: Any = None,
+            limit: int = 2000) -> dict:
+    """Připojení klientů VPN v období (s filtrem serveru / klienta) a seznamy pro filtry."""
+    a, b = _range(since, until)
+    p = {"s": str(site_id), "a": a, "b": b, "srv": _s(server_id), "c": _s(client_id), "l": int(limit)}
+    rows = tx.fetchall(
+        """SELECT x.client_id, c.person, c.device, s.name AS server, x.started_at, x.last_seen, host(x.endpoint) AS endpoint,
+                  x.cc, x.asn, greatest(x.rx - x.rx0, 0) AS rx, greatest(x.tx - x.tx0, 0) AS tx, x.flag
+           FROM vpn_session x JOIN vpn_client c ON c.id = x.client_id JOIN vpn_server s ON s.id = c.server_id
+           WHERE s.site_id = %(s)s AND x.started_at < %(b)s AND x.last_seen >= %(a)s
+             AND (%(srv)s::uuid IS NULL OR s.id = %(srv)s::uuid) AND (%(c)s::uuid IS NULL OR c.id = %(c)s::uuid)
+           ORDER BY x.started_at DESC LIMIT %(l)s""", p)
+    clients = tx.fetchall(
+        """SELECT c.id, c.person, c.device, c.state, s.name AS server FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
+           WHERE s.site_id = %(s)s AND (c.state = 'active' OR c.revoked_at > now() - make_interval(days => 92))
+           ORDER BY c.person, c.device""", p)
+    servers = tx.fetchall("SELECT id, name FROM vpn_server WHERE site_id = %(s)s ORDER BY created_at", p)
+    return {"from": a.date().isoformat(), "to": (b - dt.timedelta(days=1)).date().isoformat(),
+            "sessions": [{**r, "client_id": str(r["client_id"])} for r in rows],
+            "clients": [{**r, "id": str(r["id"])} for r in clients], "servers": [{**r, "id": str(r["id"])} for r in servers]}
+
+
+def audit_rows(tx: Tx, site_id: Any, since: Any = None, until: Any = None, client_id: Any = None, limit: int = 5000) -> list[dict]:
+    """Audit změn VPN lokality v období (kdo klienta přidal, změnil, zrušil, poslal odkaz, ukázal kód…)."""
+    a, b = _range(since, until)
+    return tx.fetchall(
+        """SELECT x.at, u.email AS user, x.action, x.after, host(x.source_ip) AS ip
+           FROM audit_log x LEFT JOIN app_user u ON u.id = x.user_id
+           WHERE x.target = %(t)s AND x.action LIKE 'vpn.%%' AND x.at >= %(a)s AND x.at < %(b)s
+             AND (%(c)s::text IS NULL OR x.after::text LIKE '%%' || %(c)s || '%%')
+           ORDER BY x.id DESC LIMIT %(l)s""",
+        {"t": f"site:{site_id}", "a": a, "b": b, "c": _s(client_id), "l": int(limit)})
+
+
+def export(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: Any = None, ip: str | None = None) -> dict:
+    """Data pro CSV (historie připojení, audit nebo obojí). Export obsahuje údaje o poloze – zapíše se do auditu."""
+    if not isinstance(data, dict):
+        raise ServiceError("export musí být objekt")
+    kind = data.get("kind") or "both"
+    if kind not in ("sessions", "audit", "both"):
+        raise ServiceError("export: sessions, audit nebo both")
+    with tenant_scope(db, tenant_id) as tx:
+        if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": str(site_id)}):
+            raise NotFound("lokalita neexistuje")
+        out: dict[str, Any] = {"kind": kind}
+        if kind in ("sessions", "both"):
+            out["sessions"] = history(tx, site_id, data.get("from"), data.get("to"), data.get("server_id"),
+                                      data.get("client_id"), limit=50000)["sessions"]
+        if kind in ("audit", "both"):
+            out["audit"] = audit_rows(tx, site_id, data.get("from"), data.get("to"), data.get("client_id"))
+        a, b = _range(data.get("from"), data.get("to"))
+        audit(tx, "vpn.export", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
+              after={"kind": kind, "from": a.date().isoformat(), "to": (b - dt.timedelta(days=1)).date().isoformat(),
+                     "server": _s(data.get("server_id")), "client": _s(data.get("client_id")),
+                     "rows": len(out.get("sessions") or []) + len(out.get("audit") or [])}, ip=ip)
+    return out

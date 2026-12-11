@@ -2805,6 +2805,12 @@ Nastavení → VPN, jen na řízené bráně (controller spravuje její firewall
   Kód je u takové pozvánky zašifrovaný (SecretBox, kontext vázaný na pozvánku) a správce ho uvidí tlačítkem
   „Ukázat kód“ (audit `vpn.invite_code_show`, alert `vpn_rotate`). Starý klíč zanikne, až se klient připojí novým.
   Neověřeno na skutečné bráně ani s ostrým SMTP.
+- **Dílek VPN na přehledu lokality** (`dash.vpn_tile`): připojení teď (handshake do 3 min) po serverech, podezření
+  (24 h) a končící platnost; klik → Nastavení → VPN. Lokalita bez VPN serveru dílek nemá.
+- **Provoz → VPN**: historie připojení v období (nejvýš 92 dní, data se drží 90) s filtrem serveru a klienta;
+  „Stáhnout CSV“ = historie / audit změn VPN (`audit_log` s `vpn.*` pro lokalitu) / obojí. CSV skládá prohlížeč
+  z odpovědi `POST …/vpn/export`, který se zapíše do auditu (`vpn.export`: kdo, období, filtr, počet řádků) –
+  „odkud“ je údaj o poloze.
 
 ## Revize bezpečnosti 3. 12. 2026
 

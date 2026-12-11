@@ -257,7 +257,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     {
       await byId["nav-dash"].fire("click"); await tlTick(); await tlTick(); await tlTick();
       const hl = byId["dash-health"].textContent;
-      if (byId["dash-health"].children.length !== 5 || !hl.includes("O2 · 99,7 % · 6 ms") || !hl.includes("gw-hala · CPU 12 %") || !hl.includes("3 AP · 1 offline") || !hl.includes("ap-hala se neozývá") || !hl.includes("1 slabý signál")) errors.push("přehled: zdraví " + hl);
+      if (byId["dash-health"].children.length !== 6 || !hl.includes("3 připojeníTechnici 2 · Kancelář 1 · 1 podezření") || !hl.includes("O2 · 99,7 % · 6 ms") || !hl.includes("gw-hala · CPU 12 %") || !hl.includes("3 AP · 1 offline") || !hl.includes("ap-hala se neozývá") || !hl.includes("1 slabý signál")) errors.push("přehled: zdraví " + hl);
       if (!byId["dash-health"].children[3].className.includes("warn")) errors.push("přehled: Wi-Fi s offline AP je oranžová");
       const wans = byId["dash-wans"].textContent;
       if (!wans.includes("193.165.120.202") || !wans.includes("118.0 GB") || !wans.includes("neodpovídá") || !wans.includes("↓ 5.2 Mb/s") || !wans.includes("99,65 %")) errors.push("přehled: linky " + wans);

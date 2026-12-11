@@ -489,3 +489,48 @@ def test_port_test_mail_invite_rotation():
         _ = dt
     finally:
         drop_db(name)
+
+
+def test_history_export_and_dash_tile():
+    from helpers import drop_db
+    from test_flow import _login
+
+    from mtcontroller import dash
+    from mtcontroller.db import operator_scope
+
+    db, name, settings, box, app, tid, sid, gw = _setup()
+    try:
+        c = _login(app)
+        B = f"/api/admin/tenants/{tid}/sites/{sid}/vpn"
+        with operator_scope(db) as tx:
+            assert dash.vpn_tile(tx, sid) is None                     # bez VPN žádný dílek
+        srv = _server(c, B)
+        r = c.post(B + "/clients", json_body={"server_id": srv["id"], "person": "Petr Dvořák", "device": "notebook",
+                                              "public_key": _key(), "psk": _key()})
+        cid = r.json()["id"]
+        hexid = cid.replace("-", "")
+        _store_wg(db, tid, gw, [{"comment": f"mtc-vpn {hexid}", "last-handshake": "40s", "current-endpoint-address": "89.24.1.2"}])
+        with operator_scope(db) as tx:
+            tx.execute("""INSERT INTO vpn_session (tenant_id, client_id, started_at, last_seen, endpoint, cc, asn, rx, tx, flag)
+                          VALUES (%(t)s, %(c)s, now() - interval '2 hours', now() - interval '1 hour', '89.24.1.2', 'CZ', 'AS16019 Vodafone',
+                                  1000, 2000, NULL),
+                                 (%(t)s, %(c)s, now() - interval '40 days', now() - interval '40 days', '185.1.2.3', 'NL', NULL, 5, 5, 'new_country')""",
+                       {"t": tid, "c": cid})
+            t = dash.vpn_tile(tx, sid)
+        assert t == {"connected": 1, "servers": [{"name": "Technici", "connected": 1, "clients": 1}], "suspect": 0, "expiring": 0}
+        assert c.get(f"/api/admin/tenants/{tid}/sites/{sid}/dash").json()["vpn"]["connected"] == 1
+        h = c.get(B + "/history").json()
+        assert len(h["sessions"]) == 1 and h["sessions"][0]["cc"] == "CZ" and h["clients"][0]["id"] == cid
+        old = c.get(B + "/history?from=2026-01-01&to=2026-03-01")
+        assert old.status_code == 200 and old.json()["sessions"] == []
+        assert c.get(B + "/history?from=2026-01-01&to=2026-12-31").status_code == 400   # nad 92 dní
+        r = c.post(B + "/export", json_body={"kind": "both", "client_id": cid})
+        assert r.status_code == 200, r.text
+        ex = r.json()
+        assert len(ex["sessions"]) == 1 and any(a["action"] == "vpn.client_add" for a in ex["audit"])
+        with operator_scope(db) as tx:
+            a = tx.fetchone("SELECT after FROM audit_log WHERE action = 'vpn.export'")["after"]
+        assert a["kind"] == "both" and a["client"] == cid and a["rows"] == len(ex["sessions"]) + len(ex["audit"])
+        assert c.post(B + "/export", json_body={"kind": "x"}).status_code == 400
+    finally:
+        drop_db(name)

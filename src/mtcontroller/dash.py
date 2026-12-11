@@ -164,4 +164,37 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
             "services": services, "probe": wanprobe.series(tx, site_id, hours),
             "top_aps": top_aps, "top_switches": top_switches, "top_clients": top_clients, "links": links[:6], "ports": ports[:6], "signal": signal,
             "wifi_auth": {"ok": int(wf["ok"] or 0), "fail": int(wf["fail"] or 0)},
-            "todo": [dict(t, id=str(t["id"]), device_id=str(t["device_id"])) for t in todo], "todo_total": todo_n}
+            "todo": [dict(t, id=str(t["id"]), device_id=str(t["device_id"])) for t in todo], "todo_total": todo_n,
+            "vpn": vpn_tile(tx, site_id)}
+
+
+def vpn_tile(tx: Tx, site_id: Any) -> dict | None:
+    """Dílek VPN na přehledu: kolik klientů je připojených teď (handshake do 3 min) po serverech, podezření,
+    končící platnost. None = lokalita VPN nemá."""
+    from . import inventory, vpn, vpnwatch
+    from .takeover import _zone_gateway
+
+    servers = tx.fetchall("SELECT id, name FROM vpn_server WHERE site_id = %(s)s ORDER BY created_at", {"s": str(site_id)})
+    if not servers:
+        return None
+    _gw, d, _why = _zone_gateway(tx, site_id)
+    peers = {}
+    if d is not None:
+        peers = {str(p.get("comment")): p for p in inventory.load(tx, d["id"], ["wg_peers"]).get("wg_peers") or []
+                 if isinstance(p, dict)}
+    by = {str(s["id"]): {"name": s["name"], "connected": 0, "clients": 0} for s in servers}
+    suspect = expiring = 0
+    for c in tx.fetchall(
+            """SELECT c.id, c.server_id, (c.flag_at > now() - interval '1 day') AS suspect,
+                      (c.expires_at BETWEEN now() AND now() + interval '3 days') AS expiring
+               FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
+               WHERE s.site_id = %(s)s AND c.state = 'active'""", {"s": str(site_id)}):
+        b = by[str(c["server_id"])]
+        b["clients"] += 1
+        hs = vpnwatch.secs((peers.get(vpn.peer_comment(c["id"])) or {}).get("last-handshake"))
+        if hs is not None and hs <= vpnwatch.ACTIVE_S:
+            b["connected"] += 1
+        suspect += bool(c["suspect"])
+        expiring += bool(c["expiring"])
+    return {"connected": sum(b["connected"] for b in by.values()), "servers": list(by.values()),
+            "suspect": suspect, "expiring": expiring}

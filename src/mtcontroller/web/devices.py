@@ -2138,6 +2138,39 @@ async def site_vpn_port_test(request: Request, p: Principal, tid: str) -> Respon
     return json_response(res)
 
 
+@endpoint(READ)
+async def site_vpn_history(request: Request, p: Principal, tid: str) -> Response:
+    """Provoz → VPN: připojení v období ?from=&to=&server=&client= (data RRRR-MM-DD)."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    qp = request.query_params
+    srv = _uuid(qp["server"]) if qp.get("server") else None
+    cl = _uuid(qp["client"]) if qp.get("client") else None
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            return vpn.history(tx, sid, qp.get("from"), qp.get("to"), srv, cl, limit=1000)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_vpn_export(request: Request, p: Principal, tid: str) -> Response:
+    """Export pro CSV {kind: sessions|audit|both, from, to, server_id, client_id} – zápis do auditu."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    data = await _json(request)
+    for k in ("server_id", "client_id"):
+        data[k] = _uuid(str(data[k])) if data.get(k) else None
+    return json_response(await run_in_threadpool(vpn.export, st.db, tid, sid, data, p.user_id, client_ip(request)))
+
+
 @endpoint(MANAGE)
 async def site_vpn_cloud_off(request: Request, p: Principal, tid: str) -> Response:
     """Vypnout IP Cloud (DDNS) na bráně – plán s pojistkou, hned schválit a poslat."""
@@ -3163,6 +3196,8 @@ def routes() -> list[Route]:
         Route(s + "/vpn/invites/{invite_id}/code", site_vpn_invite_code, methods=["POST"]),
         Route(s + "/vpn/servers/{server_id}/port-test", site_vpn_port_test, methods=["POST"]),
         Route(s + "/vpn/cloud-off", site_vpn_cloud_off, methods=["POST"]),
+        Route(s + "/vpn/history", site_vpn_history, methods=["GET"]),
+        Route(s + "/vpn/export", site_vpn_export, methods=["POST"]),
         Route(s + "/wan/scenario", site_wan_plan, methods=["POST"]),
         Route(s + "/zone-policy", site_zone_policy_get, methods=["GET"]),
         Route(s + "/zone-policy", site_zone_policy_put, methods=["PUT"]),

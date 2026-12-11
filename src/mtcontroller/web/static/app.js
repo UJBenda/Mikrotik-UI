@@ -3776,14 +3776,14 @@ const SUBTABS = {
              ["upd", "upd-btn", "upd-wrap", () => loadUpgrade()],
              ["logdata", "logdata-btn", "logdata-wrap", () => { loadPolling(); loadDataCare(); }],
              ["ov", "setov-btn", "setov-wrap", () => loadSetOverview()]],
-  activity: [["tl", "tl-btn", "tl-wrap", () => loadTimeline()], ["avail", "avail-btn", "avail-wrap", () => loadAvail()], ["flow", "flow-btn", "flow-wrap", () => loadFlow()], ["alerts", "alerts-btn", "alerts-wrap", () => loadAlerts()], ["plans", "plans-btn", "plans-wrap", () => loadPlans()],
+  activity: [["tl", "tl-btn", "tl-wrap", () => loadTimeline()], ["avail", "avail-btn", "avail-wrap", () => loadAvail()], ["flow", "flow-btn", "flow-wrap", () => loadFlow()], ["vpnlog", "vpnlog-btn", "vpnlog-wrap", () => loadVpnLog()], ["alerts", "alerts-btn", "alerts-wrap", () => loadAlerts()], ["plans", "plans-btn", "plans-wrap", () => loadPlans()],
              ["audit", "audit-btn", "audit-wrap", () => loadAudit()]],
 };
 // přeskupení: Aktivita se dělí na Provoz a Upozornění, Firewall je vlastní sekce, správa controlleru je v Nastavení
 {
   const act = SUBTABS.activity; delete SUBTABS.activity;
   const pick = (keys) => keys.map((k) => act.find((t) => t[0] === k));
-  SUBTABS.traffic = pick(["flow", "avail"]);
+  SUBTABS.traffic = pick(["flow", "vpnlog", "avail"]);
   SUBTABS.alerts = pick(["alerts", "tl", "plans", "audit"]);
   SUBTABS.firewall = [["fw", "fwz-btn", "setfw-wrap", () => loadSetFirewall()], ["check", "fwc-btn", "fwc-wrap", () => loadFwCheck()],
                       ["sec", "fws-btn", "setsec-wrap", () => loadSetSecurity()]];
@@ -3926,6 +3926,13 @@ function dashHealth(d) {
   const weak = ((d.signal_hist || []).find((b) => b.from == null) || {}).clients || 0;
   tile(__("Klienti"), authPct != null && authPct < 90 ? "warn" : "ok", String(c.clients || 0) + (weak ? " · " + __`${weak} slabý signál` : ""),
     __`drátoví ${c.wired || 0} · Wi-Fi ${c.wifi || 0}`, () => openSub("clients", "clients"));
+  // VPN: kolik je připojeno teď, po serverech; podezření a končící platnost oranžově
+  const v = d.vpn;
+  if (v) {
+    const parts = v.servers.map((s) => `${s.name} ${s.connected}`).join(" · ");
+    const warn = [v.suspect ? __`${v.suspect} podezření` : "", v.expiring ? __`končí platnost ${v.expiring}` : ""].filter(Boolean).join(" · ");
+    tile("VPN", v.suspect ? "warn" : "ok", __`${v.connected} připojení`, warn ? `${parts} · ${warn}` : parts, () => openSub("settings", "vpn"));
+  }
 }
 // Zařízení: řízená / jen sledovaná / offline / cizí – klik otevře seznam s filtrem
 function dashDevs(d) {
@@ -4370,6 +4377,70 @@ function wsOut() {
   for (const v of c.inbound || []) if (Array.isArray(v.ports)) v.ports = v.ports.join(",");
   for (const v of c.services || []) if (Array.isArray(v.dst)) v.dst = v.dst.join(", ");
   return c;
+}
+
+// Provoz → VPN: kdo měl kdy přístup – historie připojení s filtrem, export CSV (historie / audit / obojí; export jde do auditu)
+const vpnLog = { from: "", to: "", server: "", client: "", kind: "both", data: null };
+async function loadVpnLog() {
+  if (!tenantId || !siteId()) return;
+  const site = siteId(), box = $("vpnlog-body"), qs = new URLSearchParams();
+  for (const k of ["from", "to", "server", "client"]) if (vpnLog[k]) qs.set(k, vpnLog[k]);
+  let d;
+  try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/vpn/history?${qs}`); }
+  catch (e) { box.textContent = ""; box.appendChild(el("p", e.message, "dz-bad")); return; }
+  if (site !== siteId()) return;
+  vpnLog.data = d; vpnLog.from = d.from; vpnLog.to = d.to; renderVpnLog();
+}
+function renderVpnLog() {
+  const d = vpnLog.data, box = $("vpnlog-body"); box.textContent = "";
+  const blk = el("section", null, "so-block ws-block"), h = el("div", null, "so-h");
+  h.append(navIcon("rules"), el("b", __("Připojení VPN")), el("span", __("kdo měl kdy přístup · drží se 90 dní"), "muted"));
+  blk.appendChild(h);
+  if (!d.servers.length) { blk.appendChild(el("p", __("Lokalita nemá VPN server – založíš ho v Nastavení → VPN."), "muted")); box.appendChild(blk); return; }
+  const fld = (lab, inp) => { const x = el("label", null, "ws-fld"); x.append(el("span", lab, "muted"), inp); return x; };
+  const date = (k) => { const i = el("input", null, "ws-in"); i.type = "date"; i.value = vpnLog[k]; i.addEventListener("change", () => { vpnLog[k] = i.value; loadVpnLog(); }); return i; };
+  const row = el("div", null, "ws-row");
+  row.append(fld(__("Od"), date("from")), fld(__("Do"), date("to")),
+    fld(__("Server"), wsSelect([["", __("všechny")], ...d.servers.map((x) => [x.id, x.name])], vpnLog.server, (x) => { vpnLog.server = x; loadVpnLog(); })),
+    fld(__("Klient"), wsSelect([["", __("všichni")], ...d.clients.map((x) => [x.id, x.person + (x.device ? " · " + x.device : "") + (x.state === "revoked" ? " " + __("(zrušen)") : "")])], vpnLog.client, (x) => { vpnLog.client = x; loadVpnLog(); })));
+  const seg = el("div", null, "seg");
+  for (const [k, lab] of [["sessions", __("historie připojení")], ["audit", __("audit změn VPN")], ["both", __("obojí")]]) {
+    const b = el("button", lab, vpnLog.kind === k ? "active" : ""); b.type = "button";
+    b.addEventListener("click", () => { vpnLog.kind = k; renderVpnLog(); }); seg.appendChild(b);
+  }
+  row.append(fld(__("Export"), seg), actBtn(__("Stáhnout CSV"), vpnLogCsv, ""));
+  blk.appendChild(row);
+  if (d.sessions.length) {
+    blk.appendChild(wsTable([__("Klient"), __("Server"), __("Od – do"), __("Odkud"), __("Data ↓ / ↑"), ""], d.sessions.map((x) => {
+      const fl = x.flag ? el("span", __("podezření"), "pill ws-bad") : "";
+      const t0 = new Date(x.started_at), t1 = new Date(x.last_seen);
+      return [x.person + (x.device ? " · " + x.device : ""), x.server, `${t0.toLocaleString()} – ${t0.toDateString() === t1.toDateString() ? t1.toLocaleTimeString() : t1.toLocaleString()}`,
+        [x.cc, x.asn, x.endpoint].filter(Boolean).join(" · ") || "–", `${fmtBytes(Number(x.rx) || 0)} / ${fmtBytes(Number(x.tx) || 0)}`, fl];
+    })));
+    if (d.sessions.length >= 1000) blk.appendChild(el("p", __("Zobrazeno prvních 1000 připojení – zkrať období nebo zpřesni filtr; export obsahuje všechna."), "muted small"));
+  } else blk.appendChild(el("p", __("V tomto období žádná připojení."), "muted"));
+  blk.appendChild(el("p", __("Export: připojení (od–do, odkud, data) a audit (kdo klienta přidal, změnil, zrušil, poslal odkaz). „Odkud“ je údaj o poloze – export se zapíše do auditu (kdo a co stáhl)."), "muted small"));
+  box.appendChild(blk);
+}
+async function vpnLogCsv() {
+  let r;
+  try {
+    r = await api("POST", `/tenants/${tenantId}/sites/${siteId()}/vpn/export`, { kind: vpnLog.kind, from: vpnLog.from, to: vpnLog.to,
+      server_id: vpnLog.server || null, client_id: vpnLog.client || null });
+  } catch (e) { msg(e.message, true); return; }
+  const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+  const iso = (t) => (t ? new Date(t).toISOString() : "");
+  const head = [__("Typ"), __("Čas"), __("Do"), __("Klient"), __("Zařízení"), __("Server"), __("Adresa"), __("Země"), "AS",
+    __("Přijato (B)"), __("Odesláno (B)"), __("Podezření"), __("Uživatel"), __("Akce"), __("Podrobnosti"), "IP"];
+  const lines = [head.map(q).join(",")];
+  for (const x of r.sessions || []) lines.push([__("připojení"), iso(x.started_at), iso(x.last_seen), x.person, x.device, x.server, x.endpoint, x.cc, x.asn,
+    x.rx, x.tx, x.flag || "", "", "", "", ""].map(q).join(","));
+  for (const x of r.audit || []) lines.push([__("audit"), iso(x.at), "", (x.after || {}).person || "", (x.after || {}).device || "", (x.after || {}).server || "", "", "", "",
+    "", "", "", x.user || "", x.action, JSON.stringify(x.after || {}), x.ip || ""].map(q).join(","));
+  const a = el("a"); a.href = URL.createObjectURL(new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  a.download = `vpn-${vpnLog.kind}-${vpnLog.from}-${vpnLog.to}.csv`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  msg(__`Staženo: ${(r.sessions || []).length + (r.audit || []).length} řádků (zapsáno do auditu)`);
 }
 
 // Nastavení → VPN: WireGuard pro klienty (vpn.py, maketa 44) – servery, klienti, klíč a QR v prohlížeči
