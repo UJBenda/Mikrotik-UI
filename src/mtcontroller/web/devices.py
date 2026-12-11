@@ -2009,7 +2009,9 @@ async def site_vpn(request: Request, p: Principal, tid: str) -> Response:
                 raise NotFound("lokalita neexistuje")
             return vpn.view(tx, sid)
 
-    return json_response(await run_in_threadpool(q))
+    out = await run_in_threadpool(q)
+    out["mail_targets"] = await run_in_threadpool(vpn.mail_targets, st.db, st.settings, st.box)
+    return json_response(out)
 
 
 @endpoint(MANAGE)
@@ -2083,6 +2085,8 @@ async def site_vpn_client_edit(request: Request, p: Principal, tid: str) -> Resp
         res = await run_in_threadpool(vpn.set_enabled, st.db, tid, sid, cid, bool(data["enabled"]), p.user_id, ip)
     else:
         res = await run_in_threadpool(vpn.update_client, st.db, tid, sid, cid, data, p.user_id, ip)
+        if "plan_id" not in res:
+            return json_response(res)
     return json_response(await _vpn_send(st, p, tid, request, res))
 
 
@@ -2106,8 +2110,43 @@ async def site_vpn_invite(request: Request, p: Principal, tid: str) -> Response:
                 return str(r["server_id"]) if r else None
         data["server_id"] = await run_in_threadpool(srv)
     data["server_id"] = _uuid(str(data.get("server_id") or ""))
-    res = await run_in_threadpool(vpn.create_invite, st.db, st.settings, tid, sid, data, p.user_id, client_ip(request))
+    res = await run_in_threadpool(vpn.create_invite, st.db, st.settings, tid, sid, data, p.user_id, client_ip(request), st.box)
     return json_response(res, 201)
+
+
+@endpoint(MANAGE)
+async def site_vpn_invite_code(request: Request, p: Principal, tid: str) -> Response:
+    """Ověřovací kód automatické výměny klíče (kód se e-mailem neposílá – řekne ho správce). Zobrazení jde do auditu."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    code = await run_in_threadpool(vpn.invite_code, st.db, st.box, tid, sid, _uuid(request.path_params["invite_id"]),
+                                   p.user_id, client_ip(request))
+    return json_response({"code": code})
+
+
+@endpoint(MANAGE)
+async def site_vpn_port_test(request: Request, p: Principal, tid: str) -> Response:
+    """Test portu zvenku: 3 pakety UDP na každou adresu, výsledek podle čítače pravidla na bráně (jen na tlačítko)."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    res = await run_in_threadpool(vpn.port_test, st.db, st.box, tid, sid, _uuid(request.path_params["server_id"]),
+                                  p.user_id, client_ip(request))
+    return json_response(res)
+
+
+@endpoint(MANAGE)
+async def site_vpn_cloud_off(request: Request, p: Principal, tid: str) -> Response:
+    """Vypnout IP Cloud (DDNS) na bráně – plán s pojistkou, hned schválit a poslat."""
+    from .. import vpn
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    res = await run_in_threadpool(vpn.cloud_off, st.db, tid, sid, p.user_id, client_ip(request))
+    return json_response(await _vpn_send(st, p, tid, request, res))
 
 
 @endpoint(MANAGE)
@@ -3121,6 +3160,9 @@ def routes() -> list[Route]:
         Route(s + "/vpn/clients/{client_id}", site_vpn_client_edit, methods=["PATCH"]),
         Route(s + "/vpn/invites", site_vpn_invite, methods=["POST"]),
         Route(s + "/vpn/invites/{invite_id}", site_vpn_invite, methods=["DELETE"]),
+        Route(s + "/vpn/invites/{invite_id}/code", site_vpn_invite_code, methods=["POST"]),
+        Route(s + "/vpn/servers/{server_id}/port-test", site_vpn_port_test, methods=["POST"]),
+        Route(s + "/vpn/cloud-off", site_vpn_cloud_off, methods=["POST"]),
         Route(s + "/wan/scenario", site_wan_plan, methods=["POST"]),
         Route(s + "/zone-policy", site_zone_policy_get, methods=["GET"]),
         Route(s + "/zone-policy", site_zone_policy_put, methods=["PUT"]),

@@ -336,3 +336,156 @@ def test_hours_and_extras_lines():
     mon = dt.datetime(2026, 12, 7, 10, 0, tzinfo=dt.timezone.utc)
     assert not vpnwatch.outside_hours(h, mon) and vpnwatch.outside_hours(h, mon + dt.timedelta(days=1))
     assert vpnwatch.secs("1d2h3m4s") == 93784 and vpnwatch.secs(None) is None
+
+
+def test_endpoint_modes_ddns_reconcile():
+    import pytest
+
+    from mtcontroller.services import ServiceError
+
+    base = {"name": "T", "port": 51821, "pool": "10.250.5.0/26"}
+    for bad in ({"endpoint_mode": "ip", "endpoint": "10.0.0.1"}, {"endpoint_mode": "ip", "endpoint": "100.64.1.1"},
+                {"endpoint_mode": "name", "endpoint": "1.2.3.4"}, {"endpoint_mode": "x"}):
+        with pytest.raises(ServiceError):
+            vpn.validate_server({**base, **bad}, _NoTx(), "s")
+    assert vpn.validate_server({**base, "endpoint_mode": "ddns", "endpoint": "zbytek"}, _NoTx(), "s")["endpoint"] == ""
+    assert vpn.validate_server({**base, "endpoint_mode": "ip", "endpoint": "193.165.120.202"}, _NoTx(), "s")["endpoint_mode"] == "ip"
+    # DDNS: sladění zapne IP Cloud (návrat vrátí původní stav), když je vypnutý
+    inv = managed_inv(_build(gw=_gw()))
+    inv["cloud"] = {"ddns-enabled": "false", "dns-name": "", "public-address": "100.71.4.18"}
+    r = switchcfg.reconcile(inv, _build(inv, gw=_gw([{**SRV, "ddns": True}])))
+    assert "/ip cloud set ddns-enabled=yes" in r["apply"] and "/ip cloud set ddns-enabled=no" in r["revert"]
+    assert any("cloud.mikrotik.com" in c for c in r["changes"])
+    inv["cloud"]["ddns-enabled"] = "true"
+    assert "ip cloud" not in switchcfg.reconcile(inv, _build(inv, gw=_gw([{**SRV, "ddns": True}])))["apply"]
+    # bez DDNS se cloud nechá být (vypíná jen správce)
+    assert "ip cloud" not in switchcfg.reconcile(inv, _build(inv, gw=_gw([SRV])))["apply"]
+    # CGNAT: veřejná adresa podle cloudu na bráně není
+    inv["addresses"] = inv["addresses"] + [{"address": "100.71.4.18/22", "interface": "lte1"},
+                                           {"address": "193.165.120.202/29", "interface": "ether1"}]
+    inv["cloud"]["public-address"] = "193.165.120.202"
+    cv = vpn.cloud_view(inv)
+    assert cv["enabled"] and cv["behind_nat"] is False and {x["kind"] for x in cv["links"]} == {"public", "cgnat"}
+    t = vpn.port_targets({"endpoint": "vpn.firma.cz", "endpoint_mode": "name", "port": 51821}, inv,
+                         resolve=lambda *a: [(0, 0, 0, "", ("193.165.120.202", 51821))])
+    assert [(x["address"], x["kind"]) for x in t] == [("193.165.120.202", "endpoint"), ("100.64.3.7", "cgnat"), ("100.71.4.18", "cgnat")]
+    # jméno ukazuje jinam: controller tam nic nepošle
+    t = vpn.port_targets({"endpoint": "vpn.jinde.cz", "endpoint_mode": "name", "port": 51821}, inv,
+                         resolve=lambda *a: [(0, 0, 0, "", ("8.8.8.8", 51821))])
+    assert ("8.8.8.8", "elsewhere") in [(x["address"], x["kind"]) for x in t]
+    assert all(x["kind"] != "endpoint" for x in t)
+
+
+class _NoTx:
+    def fetchall(self, *a, **k):
+        return []
+
+    def fetchone(self, *a, **k):
+        return None
+
+
+class _FakeApi:
+    def __init__(self, arrive=True):
+        self.n, self.arrive = 100, arrive
+
+    def get(self, path, **params):
+        return [{"comment": params.get("comment"), "packets": str(self.n)}]
+
+    def hit(self, addr, port):
+        if self.arrive and addr != "89.24.1.9":
+            self.n += 1
+
+
+def test_port_test_mail_invite_rotation():
+    import datetime as dt
+
+    from helpers import drop_db
+    from test_flow import _login
+
+    from mtcontroller import inventory, vpnwatch
+    from mtcontroller.db import operator_scope
+
+    db, name, settings, box, app, tid, sid, gw = _setup()
+    try:
+        c = _login(app)
+        B = f"/api/admin/tenants/{tid}/sites/{sid}/vpn"
+        srv = _server(c, B, endpoint_mode="ip", endpoint="193.165.120.202")
+        assert srv["endpoint_mode"] == "ip"
+        _store_wg(db, tid, gw)
+        # test portu: pravidlo na bráně (čítač) + adresy linek
+        with operator_scope(db) as tx:
+            tx.execute("""INSERT INTO device_inventory (tenant_id, device_id, section, data) VALUES (%(t)s, %(d)s, 'addresses', %(v)s)
+                          ON CONFLICT (device_id, section) DO UPDATE SET data = EXCLUDED.data""",
+                       {"t": tid, "d": gw, "v": [{"address": "193.165.120.202/29", "interface": "ether1"},
+                                                 {"address": "89.24.1.9/24", "interface": "ether2"},
+                                                 {"address": "100.71.4.18/22", "interface": "lte1"}]})
+        api = _FakeApi()
+        res = vpn.port_test(db, box, tid, sid, srv["id"], None, None, send=api.hit, sleep=lambda s: None, api=api)
+        got = {x["address"]: x["arrived"] for x in res["results"]}
+        assert got == {"193.165.120.202": 3, "89.24.1.9": 0, "100.71.4.18": None}, res
+        assert c.get(B).json()["servers"][0]["port_test"]["results"][0]["arrived"] == 3
+        r = c.post(B + f"/servers/{srv['id']}/port-test")
+        assert r.status_code == 400 and "právě proběhl" in r.json()["detail"]
+        # pozvánka e-mailem: bez e-mailového cíle nejde; s cílem odejde odkaz, kód v e-mailu není
+        body = {"server_id": srv["id"], "person": "Jana Nováková", "device": "mobil", "email": "jana@firma.cz", "mail": True}
+        r = c.post(B + "/invites", json_body=body)
+        assert r.status_code == 400 and "e-mailový cíl" in r.json()["detail"]
+        from mtcontroller.config import NotifyTarget
+
+        sent = []
+        settings.notify.append(NotifyTarget(name="posta", kind="email", url="smtps://mtc@mail.firma.cz:465",
+                                            secret_file="/dev/null", mail_from="mtc@firma.cz", mail_to=["it@firma.cz"]))
+        res = vpn.create_invite(db, settings, tid, sid, {**body, "rotate_days": 180}, None, None, box,
+                                smtp=lambda t, m: sent.append(m))
+        assert res["mailed"] and len(sent) == 1
+        m = sent[0]
+        txt = m.get_content()
+        assert m["To"] == "jana@firma.cz" and res["url"] in txt and res["code"] not in txt and res["code"] not in m["Subject"]
+        assert c.post(B + "/invites", json_body={**body, "email": "spatne"}).status_code == 400
+        assert c.post(B + "/invites", json_body={**body, "mail": False, "email": "", "rotate_days": 90}).status_code == 400
+        # zaměstnanec otevře odkaz → klient má e-mail a výměnu klíče
+        from helpers import AsgiClient
+
+        pub = AsgiClient(app, "checkin.test")
+        token = res["url"].rsplit("/", 1)[1]
+        # stránka v jazyce prohlížeče: jen texty stránky jako JSON (CSP ho nespouští), chyba serveru přeložená
+        de = pub.get(f"/vpn/i/{token}", headers={"accept-language": "de-DE,de;q=0.9,cs;q=0.5"}).text
+        assert '<html lang="de">' in de and 'id="mtc-i18n"' in de and "Bestätigungscode" in de and "Jana Nováková · mobil" in de
+        assert 'id="mtc-i18n"' not in pub.get(f"/vpn/i/{token}", headers={"accept-language": "cs"}).text
+        assert '<html lang="en">' in pub.get(f"/vpn/i/{token}", headers={"accept-language": "fr"}).text
+        bad = "000000" if res["code"] != "000000" else "111111"
+        r = pub.post(f"/vpn/i/{token}", json_body={"code": bad, "public_key": _key(), "psk": _key()},
+                     headers={"accept-language": "en"})
+        assert r.status_code == 400 and "verification code" in r.json()["detail"].lower(), r.text
+        r = pub.post(f"/vpn/i/{token}", json_body={"code": res["code"], "public_key": _key(), "psk": _key()})
+        assert r.status_code == 200 and r.json()["endpoint"] == "193.165.120.202:51821", r.text
+        v = c.get(B).json()
+        cl = v["clients"][0]
+        assert cl["email"] == "jana@firma.cz" and cl["rotate_days"] == 180 and cl["rotate_at"] and v["mail_targets"] == ["posta"]
+        # úprava jen e-mailu / výměny: bez plánu na bránu
+        r = c.patch(B + f"/clients/{cl['id']}", json_body={"rotate_days": None})
+        assert r.status_code == 200 and "plan_id" not in r.json(), r.text
+        assert c.patch(B + f"/clients/{cl['id']}", json_body={"rotate_days": 60}).status_code == 200
+        # výměna klíče: klient je starší než 60 dní → automatická pozvánka e-mailem, kód zašifrovaný u správce
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE vpn_client SET created_at = now() - interval '61 days' WHERE id = %(i)s", {"i": cl["id"]})
+        sent.clear()
+        assert vpn.rotate_due(db, settings, box, smtp=lambda t, m: sent.append(m)) == 1
+        assert vpn.rotate_due(db, settings, box, smtp=lambda t, m: sent.append(m)) == 0      # ne dvakrát
+        v = c.get(B).json()
+        inv_auto = next(i for i in v["invites"] if i["auto"])
+        assert inv_auto["has_code"] and inv_auto["mailed_at"] and inv_auto["replaces"] == cl["id"]
+        r = c.post(B + f"/invites/{inv_auto['id']}/code")
+        assert r.status_code == 200 and len(r.json()["code"]) == 6 and r.json()["code"] not in sent[0].get_content()
+        with operator_scope(db) as tx:
+            kinds = {a["kind"] for a in vpnwatch.alerts(tx)}
+            n = tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action IN ('vpn.invite_mail', 'vpn.invite_code_show', 'vpn.port_test')")["n"]
+        assert "vpn_rotate" in kinds and n == 4
+        # chyba odeslání → upozornění
+        vpn.create_invite(db, settings, tid, sid, {**body, "person": "Petr"}, None, None, box,
+                          smtp=lambda t, m: (_ for _ in ()).throw(RuntimeError("SMTP 535")))
+        with operator_scope(db) as tx:
+            assert any(a["kind"] == "vpn_mail" and "SMTP 535" in a["message"] for a in vpnwatch.alerts(tx))
+        _ = dt
+    finally:
+        drop_db(name)

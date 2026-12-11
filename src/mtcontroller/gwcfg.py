@@ -468,6 +468,18 @@ def _vpn_watch_pairs(inv: dict, vpn: list[dict]) -> tuple[list[tuple[str, str]],
     return [(f'/system script set [find name="{VPN_WATCH}"] comment="{tag}" source={q_source(src)}', "")], True
 
 
+def cloud_of(inv: dict) -> dict | None:
+    """Stav IP Cloud z inventury (jeden záznam); None = brána ho zatím nenahlásila."""
+    c = inv.get("cloud")
+    if isinstance(c, list):
+        c = c[0] if c else None
+    return c if isinstance(c, dict) else None
+
+
+def cloud_on(c: dict | None) -> bool:
+    return bool(c) and str(c.get("ddns-enabled")).lower() in ("true", "yes")
+
+
 def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, str]], list[str]]:
     """VPN servery: rozhraní, adresa, člen zóny, pravidlo vstupu, MSS; zrušené servery pryč (i s klienty)."""
     pairs: list[tuple[str, str]] = []
@@ -548,6 +560,14 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
         pairs.append((f"/interface wireguard remove [find name={q(i)}]",
                       f'/interface wireguard add name={q(i)} listen-port={cur.get("listen-port")} comment="{VPN_COMMENT}"'))
         changes.append(f"VPN server {i}: zrušit (i s klienty)")
+    # DDNS přes IP Cloud: zapnout, když ho některý server používá jako adresu pro připojení (vypíná jen správce –
+    # cloud mohl na bráně běžet už předtím)
+    cloud = cloud_of(inv)
+    if any(v.get("ddns") for v in want.values()) and cloud is not None and not cloud_on(cloud):
+        was = str(cloud.get("ddns-enabled") or "false")
+        pairs.append(("/ip cloud set ddns-enabled=yes",
+                      f"/ip cloud set ddns-enabled={'auto' if was == 'auto' else 'no'}"))
+        changes.append("VPN: zapnout IP Cloud (DDNS jméno brány) – brána pak komunikuje se serverem MikroTiku (cloud.mikrotik.com)")
     wp, wch = _vpn_watch_pairs(inv, list(want.values()))
     pairs += wp
     if wch:

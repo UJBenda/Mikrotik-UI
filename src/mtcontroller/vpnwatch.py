@@ -179,6 +179,11 @@ def tick(db: Database, settings: Any, box: Any, now: dt.datetime | None = None) 
                 return None
             return vpn._revoke(tx, tenant_id, site_id, d, [old], None, None, "nahrazen novou konfigurací")
         _apply(db, settings, box, tenant_id, site_id, rv)
+    # pravidelná výměna klíče (volba u klienta): odkaz e-mailem
+    try:
+        vpn.rotate_due(db, settings, box)
+    except Exception as e:  # noqa: BLE001 – výměna klíče nesmí zastavit hlídání
+        log.warning("vpn: výměna klíčů selhala: %s", e)
     return flagged
 
 
@@ -224,6 +229,24 @@ def alerts(tx: Tx) -> list[dict]:
         if idle_since < dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=90):
             out.append({**base, "kind": "vpn_idle", "subject": str(r["id"]), "severity": "info",
                         "message": f"VPN {who}: 90 dní nepřipojen – zvaž zrušení klíče"})
+    # pozvánky: čekající výměna klíče (kód je u správce), neodeslaný e-mail
+    for r in tx.fetchall(
+            """SELECT i.id, i.person, i.device, i.auto, i.mail_error, i.email, s.site_id
+               FROM vpn_invite i JOIN vpn_server s ON s.id = i.server_id
+               WHERE i.used_at IS NULL AND i.cancelled_at IS NULL AND i.valid_until > now()
+                 AND (i.auto OR i.mail_error IS NOT NULL)"""):
+        g = gws.get(str(r["site_id"]))
+        if not g:
+            continue
+        who = r["person"] + (f" · {r['device']}" if r["device"] else "")
+        base = {"tenant_id": g["tenant_id"], "device_id": g["device_id"]}
+        if r["mail_error"]:
+            out.append({**base, "kind": "vpn_mail", "subject": str(r["id"]), "severity": "warning",
+                        "message": f"VPN {who}: odkaz se nepodařilo poslat na {r['email']} – {r['mail_error']}"})
+        elif r["auto"]:
+            out.append({**base, "kind": "vpn_rotate", "subject": str(r["id"]), "severity": "info",
+                        "message": f"VPN {who}: výměna klíče – odkaz odešel e-mailem, ověřovací kód mu řekni "
+                                   "(Nastavení → VPN → Odeslané odkazy)"})
     for r in tx.fetchall(
             """SELECT s.id, s.name, s.site_id, s.tenant_id, s.pool::text AS pool, s.created_at,
                       (SELECT count(*) FROM vpn_client c WHERE c.server_id = s.id AND c.state = 'active') AS n,

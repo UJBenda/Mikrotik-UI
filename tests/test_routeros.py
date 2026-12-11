@@ -470,3 +470,18 @@ def test_vpn_watch_and_extras_scripts():
         ln.encode("ascii")
         assert _balanced(ln), ln
         assert 'comment="mtc-vpn 1b4e28ba2fa111d2883f0016d3cca427"' in ln
+
+
+def test_vpn_cloud_scripts():
+    """IP Cloud (DDNS) pro VPN: zapnutí ve sladění brány, návrat na původní stav; /ip cloud nemá komentář."""
+    from mtcontroller import gwcfg
+
+    for was in ("false", "auto"):
+        inv = {"fw_filter": [], "cloud": {"ddns-enabled": was}}
+        pairs, _ch = gwcfg._vpn_reconcile(inv, {"vpn": [{"iface": "wg-a", "name": "A", "port": 51820, "mtu": 1420,
+                                                          "address": "10.250.5.1/26", "zone": "VPN-A", "ddns": True}]}, set())
+        cloud = [p for p in pairs if "ip cloud" in p[0]]
+        assert cloud == [("/ip cloud set ddns-enabled=yes", f"/ip cloud set ddns-enabled={'auto' if was == 'auto' else 'no'}")]
+        for a, r in pairs:
+            (a + r).encode("ascii")
+            assert _balanced(a) and _balanced(r)

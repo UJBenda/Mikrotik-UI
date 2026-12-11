@@ -2,13 +2,27 @@
 "use strict";
 (function () {
   const $ = (id) => document.getElementById(id);
+  // jazyk vybral server podle prohlížeče a vložil jen texty této stránky (mtc-i18n); čeština = zdroj a klíč
+  let D = {};
+  try { D = JSON.parse(($("mtc-i18n") || {}).textContent || "{}"); } catch (_e) { D = {}; }
+  const __ = (s) => D[s] || s;
+  const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+    const k = n.nodeValue.replace(/\s+/g, " ").trim();
+    if (k && D[k]) n.nodeValue = n.nodeValue.replace(/^(\s*)[\s\S]*?(\s*)$/, (_m, a, b) => a + D[k] + b);
+  }
+  for (const e of document.querySelectorAll("[placeholder],[title]")) {
+    for (const a of ["placeholder", "title"]) if (e.getAttribute(a) && D[e.getAttribute(a)]) e.setAttribute(a, D[e.getAttribute(a)]);
+  }
+  document.title = __(document.title);
+  $("who").textContent = $("who").dataset.name || "";
   const token = location.pathname.split("/").pop();
   let conf = null, name = "vpn";
   function fail(t) { const e = $("err"); e.textContent = t; e.hidden = false; $("go").disabled = false; }
   async function go() {
     const code = $("code").value.trim();
-    if (!/^\d{6}$/.test(code)) { fail("Kód má 6 číslic."); return; }
-    if (!window.wgkit) { fail("Stránka se nenačetla celá – obnov ji."); return; }
+    if (!/^\d{6}$/.test(code)) { fail(__("Kód má 6 číslic.")); return; }
+    if (!window.wgkit) { fail(__("Stránka se nenačetla celá – obnov ji.")); return; }
     $("go").disabled = true; $("err").hidden = true;
     const k = window.wgkit.keypair();
     let r;
@@ -16,9 +30,9 @@
       const resp = await fetch(location.pathname, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, public_key: k.publicKey, psk: k.psk }) });
       r = await resp.json();
-      if (!resp.ok) { fail(r.detail || "Nepovedlo se."); return; }
-    } catch (_e) { fail("Spojení se nepovedlo – zkus to znovu."); return; }
-    if (!r.server_public_key) { fail("Server VPN ještě není připravený – zkus to za pár minut znovu s novým odkazem."); return; }
+      if (!resp.ok) { fail(r.detail || __("Nepovedlo se.")); return; }
+    } catch (_e) { fail(__("Spojení se nepovedlo – zkus to znovu.")); return; }
+    if (!r.server_public_key) { fail(__("Server VPN ještě není připravený – zkus to za pár minut znovu s novým odkazem.")); return; }
     conf = ["[Interface]", `PrivateKey = ${k.privateKey}`, `Address = ${r.address}/32`, `DNS = ${r.dns}`, `MTU = ${r.mtu}`, "",
       "[Peer]", `PublicKey = ${r.server_public_key}`, `PresharedKey = ${k.psk}`, `AllowedIPs = ${r.allowed.join(", ")}`,
       `Endpoint = ${r.endpoint}`, "PersistentKeepalive = 25", ""].join("\n");

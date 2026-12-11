@@ -25,8 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "src/mtcontroller/web/static"
 I18N = ROOT / "src/mtcontroller/i18n"
-JS_FILES = ["app.js", "setup.js"]
-HTML_FILES = ["index.html", "setup.html"]
+JS_FILES = ["app.js", "setup.js", "invite.js"]
+HTML_FILES = ["index.html", "setup.html", "invite.html"]
 ATTRS = ("title", "placeholder", "aria-label", "alt", "data-title")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))

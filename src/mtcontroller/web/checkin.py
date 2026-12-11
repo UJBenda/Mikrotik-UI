@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -237,7 +238,73 @@ async def vpn_invite_page(request: Request) -> Response:
                         media_type="text/html; charset=utf-8", headers=_vpn_headers())
     page = (Path(__file__).resolve().parent / "static" / "invite.html").read_text(encoding="utf-8")
     page = page.replace("__NAME__", _html(info["person"] + (f" · {info['device']}" if info["device"] else "")))
+    lang = invite_lang(request.headers.get("accept-language", ""), st.settings.paths.data_dir)
+    if lang != "cs":
+        # jen texty této stránky v jazyce prohlížeče (JSON se nespouští – CSP ho pustí)
+        from ..translate import translator
+
+        tr = translator(lang, st.settings.paths.data_dir)
+        d = {k: v for k in invite_keys() if (v := tr(k)) and v != k}
+        page = page.replace('<html lang="cs">', f'<html lang="{lang}">', 1).replace(
+            "</head>", '<script type="application/json" id="mtc-i18n">'
+            + json.dumps(d, ensure_ascii=False).replace("<", "\\u003c") + "</script>\n</head>", 1)
     return Response(page, media_type="text/html; charset=utf-8", headers=_vpn_headers())
+
+
+_INVITE_KEYS: list[str] = []
+
+
+def invite_keys() -> list[str]:
+    """Texty stránky pozvánky (stejná pravidla jako tools/i18n.py: textové uzly HTML, __("…") v invite.js)."""
+    import re
+    from html.parser import HTMLParser
+    from pathlib import Path
+
+    if _INVITE_KEYS:
+        return _INVITE_KEYS
+    base = Path(__file__).resolve().parent / "static"
+    keys: list[str] = []
+
+    class P(HTMLParser):
+        skip = 0
+
+        def handle_starttag(self, tag, attrs):
+            self.skip += tag in ("script", "style")
+            keys.extend(" ".join(v.split()) for k, v in attrs if k in ("title", "placeholder") and v)
+
+        def handle_endtag(self, tag):
+            self.skip -= tag in ("script", "style")
+
+        def handle_data(self, data):
+            if not self.skip and re.search(r"[^\W\d_]", data):
+                keys.append(" ".join(data.split()))
+
+    P(convert_charrefs=True).feed((base / "invite.html").read_text(encoding="utf-8"))
+    keys += [m.group(1) for m in re.finditer(r'__\("((?:[^"\\]|\\.)*)"\)', (base / "invite.js").read_text(encoding="utf-8"))]
+    _INVITE_KEYS.extend(dict.fromkeys(k for k in keys if k))
+    return _INVITE_KEYS
+
+
+def invite_lang(header: str, data_dir) -> str:
+    """Jazyk stránky pozvánky podle prohlížeče (Accept-Language): první, který controller umí; jinak angličtina,
+    bez hlavičky čeština."""
+    from ..translate import I18N_DIR, valid_lang
+
+    out = []
+    for i, part in enumerate(str(header or "").split(",")[:20]):
+        code, _sep, q = part.strip().partition(";q=")
+        try:
+            w = float(q) if q else 1.0
+        except ValueError:
+            w = 0.0
+        out.append((-w, i, code.strip().split("-")[0].lower()))
+    for _w, _i, code in sorted(out):
+        if code == "cs":
+            return "cs"
+        if valid_lang(code) and code != "template" and any(
+                (b / f"{code}.json").exists() for b in [I18N_DIR] + ([Path(data_dir) / "i18n"] if data_dir else [])):
+            return code
+    return "en" if out and any(c for _w, _i, c in out) else "cs"
 
 
 def _html(s: str) -> str:
@@ -258,7 +325,10 @@ async def vpn_invite_claim(request: Request) -> Response:
         res = await run_in_threadpool(vpn.claim_invite, st.db, st.settings, st.box, request.path_params["token"], data,
                                       client_ip(request))
     except ServiceError as e:
-        return json_response({"detail": str(e)}, 400, headers=_vpn_headers())
+        from ..translate import translator
+
+        lang = invite_lang(request.headers.get("accept-language", ""), st.settings.paths.data_dir)
+        return json_response({"detail": translator(lang, st.settings.paths.data_dir)(str(e))}, 400, headers=_vpn_headers())
     return json_response(res, headers=_vpn_headers())
 
 

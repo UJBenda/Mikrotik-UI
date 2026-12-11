@@ -2769,7 +2769,9 @@ Nastavení → VPN, jen na řízené bráně (controller spravuje její firewall
   **check-in hostname** (z internetu – nová veřejná cesta `/vpn/`: nginx bez access logu, přísnější limit,
   aplikace: CSP `default-src 'none'`, jen `invite.html`, `invite.js`, `wgkit.js`). Klíč a PSK vzniknou v prohlížeči
   zaměstnance; špatný kód se počítá (zápis se potvrdí před chybou), 5× = odkaz neplatí. Plán schválí autor pozvánky
-  (pozvánka = jeho souhlas). Stránka je zatím jen česky.
+  (pozvánka = jeho souhlas). Jazyk stránky podle prohlížeče (`Accept-Language`, první jazyk, který controller
+  umí, jinak angličtina): server vloží jen texty stránky jako `<script type="application/json">` (CSP ho nespouští),
+  `invite.js` přeloží text stránky; chyby serveru se překládají stejně.
 - **Nová konfigurace** (zastaralá, ztracená): klient s `replaces` (odkazem i na místě) – starý klient se zruší sám,
   až se nový poprvé připojí, nejdéle za 7 dní (`vpnwatch`, plán bez uživatele). Hromadně „Poslat všem zastaralým“.
 - **Historie připojení** (`vpn_session`, 90 dní, pak se maže – údaje o poloze, GDPR): z inventury `wg_peers`
@@ -2783,6 +2785,26 @@ Nastavení → VPN, jen na řízené bráně (controller spravuje její firewall
 - **Upozornění**: podezření (24 h), platnost končí do 3 dnů, klient 90 dní nepřipojen, pool z 90 % plný, server
   s klienty 7 dní bez spojení. WireGuard kopii od originálu nerozliší – když originál nejede, kopie vypadá jako on.
   Neověřeno na skutečné bráně.
+- **Adresa pro připojení** (maketa 46, migrace 0068 `vpn_server.endpoint_mode`): DDNS přes IP Cloud brány / vlastní
+  jméno DNS / veřejná IPv4. U DDNS sladění brány zapne `/ip cloud set ddns-enabled=yes` (návrat = původní stav, změna
+  v náhledu říká, že brána pak mluví s cloud.mikrotik.com); jméno do konfigurace klienta bere controller z inventury
+  (`cloud`: ddns-enabled, dns-name, public-address, status). Vypíná jen správce (tlačítko, jen když IP Cloud žádný
+  server nepoužívá) – cloud mohl na bráně běžet už předtím. Veřejná adresa podle cloudu, která na bráně není =
+  NAT před bránou (CGNAT / router poskytovatele).
+- **Test portu zvenku** (jen na tlačítko, nejvýš jednou za 20 s, audit `vpn.port_test`): controller pošle na každou
+  adresu brány 3 pakety UDP a přes REST čte čítač `packets` pravidla `mtc-fw: wireguard wg-…`. Cíle jen adresy brány
+  (veřejné adresy linek z inventury, veřejná adresa podle IP Cloud, adresa pro připojení, pokud je jednou z nich) –
+  jméno, které ukazuje jinam, se jen ohlásí, controller tam nic nepošle. Linky v CGNAT (100.64/10) se nezkouší.
+  Když by controller posílal ze sítě lokality (zdrojová adresa v sítích lokality), výsledek se označí jako
+  bezcenný. Čítač počítá i provoz skutečných klientů – „dorazilo“ se ořízne na 3.
+- **E-mail klienta a pozvánka e-mailem**: `vpn_client.email`, odkaz jde přes e-mailový cíl notifikací (server
+  může určit `mail_via`, jinak první). Ověřovací kód v e-mailu nikdy není – správce ho vidí a řekne jinou cestou.
+  Výsledek odeslání u pozvánky (`mailed_at`, `mail_error`), audit `vpn.invite_mail`, chyba = alert `vpn_mail`.
+- **Pravidelná výměna klíče** (volba u klienta, výchozí vypnuto, 30–730 dní, potřebuje e-mail): `vpn.rotate_due`
+  (tick `vpnwatch`) vytvoří pozvánku s `replaces` (platí 72 h) a pošle ji e-mailem; nejdřív 7 dní po předchozí.
+  Kód je u takové pozvánky zašifrovaný (SecretBox, kontext vázaný na pozvánku) a správce ho uvidí tlačítkem
+  „Ukázat kód“ (audit `vpn.invite_code_show`, alert `vpn_rotate`). Starý klíč zanikne, až se klient připojí novým.
+  Neověřeno na skutečné bráně ani s ostrým SMTP.
 
 ## Revize bezpečnosti 3. 12. 2026
 

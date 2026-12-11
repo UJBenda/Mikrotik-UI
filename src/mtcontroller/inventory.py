@@ -123,6 +123,8 @@ SECTIONS: list[Section] = [
     Section("mac_winbox", "/tool/mac-server/mac-winbox", "allowed-interface-list"),
     Section("neighbor_discovery", "/ip/neighbor/discovery-settings", "discover-interface-list,protocol"),
     Section("dns", "/ip/dns", "allow-remote-requests,servers,dynamic-servers"),
+    # IP Cloud (DDNS jméno brány pro VPN, veřejná adresa podle cloudu MikroTiku – rozdíl proti lince = CGNAT)
+    Section("cloud", "/ip/cloud", "ddns-enabled,dns-name,public-address,status"),
     Section("snmp", "/snmp", "enabled"),
     Section("socks", "/ip/socks", "enabled"),
     Section("proxy", "/ip/proxy", "enabled"),
