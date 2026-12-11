@@ -379,9 +379,9 @@ def _model(tx: Tx, d: dict, inv: dict, dev_intent: dict | None = None, ctl: dict
     if d["role"] == "gateway":
         role = "gateway"
         gw = gateway if gateway is not None else (load_gateway(tx, d["site_id"], d["id"]) or {})
-        from . import vpn
+        from . import dnsrec, vpn
 
-        gw = {**gw, "vpn": vpn.model_servers(tx, d["site_id"])}
+        gw = {**gw, "vpn": vpn.model_servers(tx, d["site_id"]), "dns_records": dnsrec.model(tx, d["site_id"])}
     if ctl:
         ntp_pol = {**ntp_pol, "upstream": ctl["ntp"]}
     model = switchcfg.build(inv, site_intent, dev_intent, model_name=d["model"] or "",

@@ -2812,6 +2812,20 @@ Nastavení → VPN, jen na řízené bráně (controller spravuje její firewall
   z odpovědi `POST …/vpn/export`, který se zapíše do auditu (`vpn.export`: kdo, období, filtr, počet řádků) –
   „odkud“ je údaj o poloze.
 
+## Statické záznamy DNS a kontrola DNS v sítích (`dnsrec.py`, maketa 47)
+
+Nastavení → Čas a DNS (u lokality s řízenou bránou). Záznamy A / CNAME jsou v `site_policy` (modul `dns_static`,
+bez migrace) a jsou součást modelu brány (`gw.dns_records`): sladění přidá / změní / odebere záznamy s komentářem
+`mtc-dns`; ruční záznamy (jiný komentář) ukáže a nechá být, stejný ruční záznam převezme jen změnou komentáře
+(`find where … comment!="mtc-dns"`). Bez inventury `dns_static` (pomalá sekce) se nic neslaďuje; model bez klíče
+`dns_records` (None) záznamy nechá být – nic nesmaže omylem. Otisk plánu (`switchcfg.basis`) obsahuje záznamy mtc-dns.
+
+Kontrola: každá síť záměru (DNS v DHCP sítí brány z inventury `dhcp_networks`) a každý VPN server (`dns`, prázdné =
+brána) – první DNS = adresa brány v té síti a firewall pouští DNS ze zóny (`mtc-fw: input sluzby <zóna>`, u VPN
+`svc_dns`); navíc `allow-remote-requests`. Výsledek ok / veřejné DNS / jiný server / bez DHCP. Neshodu jde potvrdit
+jako záměr (`ack`), upozornění `dns_mismatch` jen když lokalita záznamy má a upozornění nevypnula. Audit
+`dns.records_save`, `dns.check_options`. Neověřeno na skutečné bráně (hlavně `find type=A` u záznamů bez typu).
+
 ## Revize bezpečnosti 3. 12. 2026
 
 Nezávislá revize kódu (druhá relace) našla dvě střední a šest drobných slabin. Stav:

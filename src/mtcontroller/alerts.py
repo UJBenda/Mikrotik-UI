@@ -153,6 +153,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in vpnwatch.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # statické záznamy DNS: síť / VPN, která DNS brány nedostává (záznamy tam nefungují)
+    from . import dnsrec
+
+    for r in dnsrec.alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
     # vytížený port: využití linky nad práh lokality déle než N minut (Hlídání provozu)
     from . import portstats
 

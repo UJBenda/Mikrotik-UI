@@ -3793,7 +3793,7 @@ const SUBTABS = {
     ["sites", "setsites-btn", "view-tenant", () => {}],
     ["cbk", "setcbk-btn", "view-backups", () => loadBackups()],
     ["tls", "settls-btn", "tlsset-wrap", () => loadTls()],
-    ["timedns", "settime-btn", "timedns-wrap", () => { loadNetsvc(); if (siteId()) loadNtpPolicy(); }],
+    ["timedns", "settime-btn", "timedns-wrap", () => { loadNetsvc(); if (siteId()) { loadNtpPolicy(); loadDnsSite(); } }],
     ["remote", "setwb-btn", "setwb-wrap", () => loadWinboxSettings()],
     ["snmpt", "setsnmp-btn", "snmpt-wrap", () => loadSnmpTpl()],
     ["sysst", "setsys-btn", "view-system", () => loadSystem()]]);
@@ -4377,6 +4377,85 @@ function wsOut() {
   for (const v of c.inbound || []) if (Array.isArray(v.ports)) v.ports = v.ports.join(",");
   for (const v of c.services || []) if (Array.isArray(v.dst)) v.dst = v.dst.join(", ");
   return c;
+}
+
+// Nastavení → Čas a DNS: statické záznamy DNS na bráně (dnsrec.py) a kontrola, jestli je sítě a VPN vidí (maketa 47)
+let dnsSt = null, dnsEdit = null;
+async function loadDnsSite() {
+  const site = siteId(), box = $("dnsst-body");
+  if (!tenantId || !site) { box.textContent = ""; return; }
+  let v;
+  try { v = await api("GET", `/tenants/${tenantId}/sites/${site}/dns`); }
+  catch (e) { box.textContent = ""; box.appendChild(el("p", e.message, "dz-bad")); return; }
+  if (site !== siteId()) return;
+  dnsSt = v; dnsEdit = null; renderDnsSite();
+}
+const DNS_RES = { ok: ["ok", __("záznamy fungují")], public: ["warn", __("veřejné DNS – záznamy brány tu nefungují")],
+  other: ["bad", __("jiný server DNS – záznamy brány nevidí")], none: ["bad", __("bez DNS")], nodhcp: ["muted", __("bez DHCP na bráně – nejde ověřit")] };
+function renderDnsSite() {
+  const v = dnsSt, box = $("dnsst-body"); box.textContent = "";
+  const blk = el("section", null, "so-block ws-block"), h = el("div", null, "so-h");
+  h.append(navIcon("globe"), el("b", __("Statické záznamy DNS na bráně")), el("span", v.gateway ? __`brána ${v.gateway.name}` : "", "muted"));
+  blk.appendChild(h);
+  if (!v.editable) { blk.appendChild(el("p", v.reason || __("Statické záznamy jdou jen na bráně, kterou controller řídí."), "ws-note")); box.appendChild(blk); return; }
+  const list = dnsEdit || v.records;
+  const rows = list.map((r, i) => {
+    if (!dnsEdit) return [el("code", r.name), r.type, el("code", r.value), r.note || "", el("span", __("controller"), "pill ws-ok")];
+    return [wsInput(r.name, (x) => { r.name = x; }, "ws-in ws-wide"), wsSelect([["A", "A"], ["CNAME", "CNAME"]], r.type, (x) => { r.type = x; }),
+      wsInput(r.value, (x) => { r.value = x; }), wsInput(r.note || "", (x) => { r.note = x; }), actBtn("×", () => { dnsEdit.splice(i, 1); renderDnsSite(); }, "small secondary")];
+  });
+  for (const m of dnsEdit ? [] : v.manual || []) {
+    const take = actBtn(__("Převzít"), () => { dnsEdit = v.records.map((x) => ({ ...x })).concat([{ name: m.name, type: m.type, value: m.value, note: m.comment }]); renderDnsSite(); }, "small secondary");
+    rows.push([el("code", m.name), m.type, el("code", m.value), m.comment || "", el("span", null, "ws-ord")]);
+    rows[rows.length - 1][4].append(el("span", m.disabled ? __("ruční · vypnutý") : __("ruční"), "pill ws-muted"), take);
+  }
+  if (rows.length) blk.appendChild(wsTable([__("Jméno"), __("Typ"), __("Hodnota"), __("Poznámka"), ""], rows));
+  else blk.appendChild(el("p", __("Zatím žádné záznamy."), "muted"));
+  const acts = el("div", null, "ws-acts");
+  if (dnsEdit) {
+    acts.append(actBtn(__("+ Přidat záznam"), () => { dnsEdit.push({ name: "", type: "A", value: "", note: "" }); renderDnsSite(); }, "small secondary"),
+      actBtn(__("Uložit a nasadit"), dnsSave, "small"), actBtn(__("Zrušit"), () => { dnsEdit = null; renderDnsSite(); }, "small secondary"));
+  } else acts.appendChild(actBtn(v.records.length ? __("Upravit záznamy") : __("+ Přidat záznam"), () => {
+    dnsEdit = v.records.map((x) => ({ ...x })); if (!dnsEdit.length) dnsEdit.push({ name: "", type: "A", value: "", note: "" }); renderDnsSite(); }, "small"));
+  blk.appendChild(acts);
+  blk.appendChild(el("p", __("Brána odpovídá na tato jména klientům ve všech sítích i ve VPN. Záznamy controller označí komentářem mtc-dns; ruční záznamy na bráně ukáže a nechá být (Převzít = spravovat controllerem). Změna jde přes náhled s pojistkou."), "muted small"));
+  if (v.manual === null) blk.appendChild(el("p", __("Brána zatím nenahlásila své záznamy DNS (načtou se s pomalou částí inventury) – nasazení počká."), "ws-note"));
+  box.appendChild(blk);
+  // kontrola DNS v sítích
+  const c = v.check, cb = el("section", null, "so-block ws-block"), ch = el("div", null, "so-h");
+  ch.append(navIcon("rules"), el("b", __("Kontrola DNS v sítích")));
+  cb.appendChild(ch);
+  if (c.rows.length) cb.appendChild(wsTable([__("Síť"), __("DNS, které klienti dostávají"), __("Výsledek"), ""], c.rows.map((r) => {
+    const [cls, lab] = DNS_RES[r.result] || ["muted", r.result];
+    const res = el("span", null, "ws-cst");
+    res.appendChild(el("span", r.acked && cls !== "ok" ? __("potvrzeno jako záměr") : lab, "pill ws-" + (r.acked ? "muted" : cls)));
+    if (r.fw === false) res.appendChild(el("span", __("firewall nepouští DNS na bránu"), "pill ws-bad"));
+    const act = r.result === "ok" && r.fw !== false ? "" : r.acked
+      ? actBtn(__("Zrušit potvrzení"), () => dnsPatch({ unack: r.key }), "small secondary")
+      : r.result !== "nodhcp" ? actBtn(__("Je to záměr"), () => dnsPatch({ ack: r.key, value: r.dns.join(",") }), "small secondary") : "";
+    const nm = el("span", null, "ws-where");
+    nm.append(el("span", (r.kind === "vpn" ? "VPN " : "") + r.name + (r.vlan ? ` · VLAN ${r.vlan}` : "")), el("code", r.network));
+    return [nm, r.dns.length ? r.dns.join(", ") + (r.dns[0] === r.gateway ? " " + __("(brána)") : "") : "–", res, act];
+  })));
+  const on = el("input"); on.type = "checkbox"; on.checked = c.alert;
+  on.addEventListener("change", () => dnsPatch({ alert: on.checked }));
+  const lab = el("label", null, "ws-chk"); lab.append(on, el("span", __("upozornit, když síť dostává jiné DNS než bránu (jen když lokalita má záznamy)")));
+  cb.appendChild(lab);
+  if (c.allow_remote === false) cb.appendChild(el("p", __("Brána nepřijímá dotazy DNS ze sítí (allow-remote-requests=no) – statické záznamy nikdo nevidí."), "ws-note"));
+  cb.appendChild(el("p", __("Z DHCP sítí (dns-server) a nastavení VPN serverů; brána musí přijímat dotazy a firewall pouštět DNS ze zóny. Neshodu jde u sítě potvrdit jako záměr (hosté s veřejným DNS)."), "muted small"));
+  box.appendChild(cb);
+}
+async function dnsSave() {
+  try {
+    const r = await api("PUT", `/tenants/${tenantId}/sites/${siteId()}/dns`, { records: dnsEdit.filter((x) => x.name.trim() || x.value.trim()) });
+    const d = (r.apply && r.apply.devices || [])[0];
+    msg(d && d.result === "applying" ? __("Záznamy uloženy – posílám na bránu") : d && d.reason ? __`Záznamy uloženy: ${d.reason}` : __("Záznamy uloženy"));
+    if (d && d.result === "applying") watchDevice(d.device_id, d.device || "");
+    loadPlans(); loadDnsSite();
+  } catch (e) { msg(e.message, true); }
+}
+async function dnsPatch(body) {
+  try { await api("PATCH", `/tenants/${tenantId}/sites/${siteId()}/dns`, body); loadDnsSite(); } catch (e) { msg(e.message, true); }
 }
 
 // Provoz → VPN: kdo měl kdy přístup – historie připojení s filtrem, export CSV (historie / audit / obojí; export jde do auditu)

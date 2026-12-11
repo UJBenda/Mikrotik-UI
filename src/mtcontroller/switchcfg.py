@@ -1092,4 +1092,9 @@ def basis(inv: dict) -> str:
         "ntp": str((inv.get("ntp_client") or {}).get("servers") if isinstance(inv.get("ntp_client"), dict) else ""),
         "dns": str((inv.get("dns") or {}).get("servers") if isinstance(inv.get("dns"), dict) else ""),
     }
+    # statické záznamy controlleru (dnsrec) – jen když je brána hlásí (jinak se otisk starších plánů nemění)
+    mine = sorted(([str(r.get(k)) for k in ("name", "type", "address", "cname", "disabled")]
+                   for r in _rows(inv, "dns_static") if str(r.get("comment") or "") == "mtc-dns"), key=str)
+    if mine:
+        keep["dns_static"] = mine
     return hashlib.sha256(json.dumps(keep, sort_keys=True).encode()).hexdigest()

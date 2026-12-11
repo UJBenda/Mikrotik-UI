@@ -43,7 +43,7 @@ SLOW = frozenset({
     "mac_winbox", "neighbor_discovery", "dns", "snmp", "socks", "proxy", "bw_server", "romon", "device_mode", "upnp", "smb", "ssh",
     "fw_filter", "fw_nat", "fw_admin", "fw_addrlists", "if_lists", "if_list_members", "scripts", "wifi_prov",
     "wifi_capsman", "wifi_cap", "bridge_cost", "routes_static", "routing_tables", "routing_rules", "fw_mangle",
-    "dhcp_client_tables", "pppoe_client_tables"})
+    "dhcp_client_tables", "pppoe_client_tables", "dns_static"})
 
 SECTIONS: list[Section] = [
     Section("identity", "/system/identity"),
@@ -125,6 +125,8 @@ SECTIONS: list[Section] = [
     Section("dns", "/ip/dns", "allow-remote-requests,servers,dynamic-servers"),
     # IP Cloud (DDNS jméno brány pro VPN, veřejná adresa podle cloudu MikroTiku – rozdíl proti lince = CGNAT)
     Section("cloud", "/ip/cloud", "ddns-enabled,dns-name,public-address,status"),
+    # statické záznamy DNS (mtc-dns spravuje controller, ostatní jen ukazuje)
+    Section("dns_static", "/ip/dns/static", "name,type,address,cname,disabled,dynamic,comment"),
     Section("snmp", "/snmp", "enabled"),
     Section("socks", "/ip/socks", "enabled"),
     Section("proxy", "/ip/proxy", "enabled"),

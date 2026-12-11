@@ -2699,3 +2699,4 @@ tr.fw-mark td { background: var(--accent-weak); }
 .vpnc-body > button, .vpnc-body .seg { align-self: flex-start; }
 .vpnc-body .ws-fld { align-self: flex-start; }
 .ws-where .pill { align-self: flex-start; }
+#dnsst-body { margin-bottom: 18px; }

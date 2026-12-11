@@ -250,8 +250,10 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
                 blockers.append(f"WAN adresa {w['address']} leží v některé síti lokality")
         except (KeyError, ValueError):
             blockers.append("WAN: chybí statická adresa")
+    # statické záznamy DNS (dnsrec.py); None = model bez nich – sladění je pak nechá být
+    dns_records = [dict(r) for r in gw["dns_records"]] if isinstance(gw.get("dns_records"), list) else None
     return ({"wan": w, "nets": nets, "zones": zones, "policies": policies, "admin": admin, "vpn": vpn,
-             "admin_zone": admin_zone,
+             "admin_zone": admin_zone, "dns_records": dns_records,
              "cells": {policy_key(s, d): {"action": c["action"], "exceptions": c["exceptions"],
                                           "default": defaults[(s, d)], "custom": bool(c.get("custom"))}
                        for (s, d), c in cells.items()}}, blockers, warnings)
@@ -612,6 +614,12 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
     vp, vc = _vpn_reconcile(inv, g, members)
     pairs += vp
     changes += vc
+    if g.get("dns_records") is not None:
+        from . import dnsrec
+
+        dp, dc = dnsrec.reconcile(inv, g["dns_records"])
+        pairs += dp
+        changes += dc
     # DHCP servery, které už být nemají (zrušená síť, vypnuté DHCP, `mtc-lan` z výchozí konfigurace) –
     # dřív než nové: na jednom rozhraní smí být jen jeden server
     want_srv = {f"mtc-v{int(n['vid'])}": n for n in g["nets"] if n.get("dhcp")}

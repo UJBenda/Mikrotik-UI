@@ -2139,6 +2139,39 @@ async def site_vpn_port_test(request: Request, p: Principal, tid: str) -> Respon
 
 
 @endpoint(READ)
+async def site_dns(request: Request, p: Principal, tid: str) -> Response:
+    """Statické záznamy DNS na bráně (dnsrec.py), ruční záznamy z brány a kontrola DNS v sítích."""
+    from .. import dnsrec
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            return dnsrec.view(tx, sid)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_dns_save(request: Request, p: Principal, tid: str) -> Response:
+    """PUT {records} = uložit záznamy a sladit bránu (plán s pojistkou); PATCH {alert} / {ack, value} / {unack}."""
+    from .. import dnsrec
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    data = await _json(request)
+    ip = client_ip(request)
+    if request.method == "PATCH":
+        return json_response(await run_in_threadpool(dnsrec.set_options, st.db, tid, sid, data, p.user_id, ip))
+    res = await run_in_threadpool(dnsrec.save_records, st.db, tid, sid, data.get("records"), p.user_id, ip)
+    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False)
+    return json_response({**res, "apply": apply})
+
+
+@endpoint(READ)
 async def site_vpn_history(request: Request, p: Principal, tid: str) -> Response:
     """Provoz → VPN: připojení v období ?from=&to=&server=&client= (data RRRR-MM-DD)."""
     from .. import vpn
@@ -3197,6 +3230,8 @@ def routes() -> list[Route]:
         Route(s + "/vpn/servers/{server_id}/port-test", site_vpn_port_test, methods=["POST"]),
         Route(s + "/vpn/cloud-off", site_vpn_cloud_off, methods=["POST"]),
         Route(s + "/vpn/history", site_vpn_history, methods=["GET"]),
+        Route(s + "/dns", site_dns, methods=["GET"]),
+        Route(s + "/dns", site_dns_save, methods=["PUT", "PATCH"]),
         Route(s + "/vpn/export", site_vpn_export, methods=["POST"]),
         Route(s + "/wan/scenario", site_wan_plan, methods=["POST"]),
         Route(s + "/zone-policy", site_zone_policy_get, methods=["GET"]),

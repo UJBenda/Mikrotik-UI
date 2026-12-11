@@ -485,3 +485,23 @@ def test_vpn_cloud_scripts():
         for a, r in pairs:
             (a + r).encode("ascii")
             assert _balanced(a) and _balanced(r)
+
+
+def test_dns_static_scripts():
+    """Statické záznamy DNS (dnsrec): ASCII, vyvážené, vše s komentářem mtc-dns."""
+    from mtcontroller import dnsrec
+
+    want = [{"name": "server.firma.local", "type": "A", "value": "10.20.95.10"},
+            {"name": "tisk.firma.local", "type": "CNAME", "value": "server.firma.local"},
+            {"name": "nas.firma.local", "type": "A", "value": "10.20.95.12"}]
+    inv = {"dns_static": [{"name": "nas.firma.local", "address": "10.20.95.12", "comment": "ručně"},
+                          {"name": "x.firma.local", "address": "10.0.0.9", "comment": "mtc-dns"},
+                          {"name": "server.firma.local", "address": "10.0.0.1", "comment": "mtc-dns"}]}
+    pairs, _ch = dnsrec.reconcile(inv, want)
+    assert pairs
+    for a, r in pairs:
+        for ln in (a, r):
+            ln.encode("ascii")
+            assert _balanced(ln), ln
+            if ln:
+                assert "mtc-dns" in ln, ln
