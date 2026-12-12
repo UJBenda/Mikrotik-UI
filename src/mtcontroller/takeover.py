@@ -910,7 +910,9 @@ def wifi_preview(tx: Tx, site_id: Any) -> dict:
         raise ServiceError("zařízení s CAPsMANem není řízené")
     aps = _aps(tx, site_id)
     invs = {str(d["id"]): inventory.load(tx, d["id"]) for d in aps}
-    radios = wificfg.site_radios(aps, invs)
+    from . import ptmp
+
+    radios = wificfg.site_radios(aps, invs, ptmp.backbone(tx, site_id))
     for r in radios:
         d = next(a for a in aps if str(a["id"]) == r["device_id"])
         r["group"] = d["group"]

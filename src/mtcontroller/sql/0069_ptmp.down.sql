@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS wstation;
+DROP TABLE IF EXISTS wradio;

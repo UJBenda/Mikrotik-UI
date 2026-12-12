@@ -1701,7 +1701,10 @@ async def site_wifi(request: Request, p: Principal, tid: str) -> Response:
             devs = tx.fetchall("""SELECT id, serial, identity FROM device
                                   WHERE site_id = %(s)s AND state IN ('adopted', 'offline')""", {"s": sid})
             invs = {str(d["id"]): inventory.load(tx, d["id"]) for d in devs}
-        return wifi.site_wifi(devs, invs)
+            from .. import ptmp
+
+            bb = ptmp.backbone(tx, sid)
+        return wifi.site_wifi(devs, invs, bb)
 
     return json_response(await run_in_threadpool(q))
 
@@ -2136,6 +2139,50 @@ async def site_vpn_port_test(request: Request, p: Principal, tid: str) -> Respon
     res = await run_in_threadpool(vpn.port_test, st.db, st.box, tid, sid, _uuid(request.path_params["server_id"]),
                                   p.user_id, client_ip(request))
     return json_response(res)
+
+
+@endpoint(READ)
+async def site_ptmp(request: Request, p: Principal, tid: str) -> Response:
+    """Bod–více bodů (ptmp.py): vysílače s klienty, rádia lokality pro výběr, zvolené režimy."""
+    from .. import ptmp
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            return ptmp.site_view(tx, sid)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_ptmp_role(request: Request, p: Principal, tid: str) -> Response:
+    """Režim rádia {ref, role, ap_ref?, lost_min?} – jen záznam v controlleru, na zařízení se nic nemění."""
+    from .. import ptmp
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    data = await _json(request)
+    return json_response(await run_in_threadpool(ptmp.set_role, st.db, tid, sid, data, p.user_id, client_ip(request)))
+
+
+@endpoint(MANAGE)
+async def site_ptmp_station(request: Request, p: Principal, tid: str) -> Response:
+    """POST {ap_ref, sta_ref | mac + name} = přiřadit klienta vysílači; DELETE ?ap_ref=&mac= = už k němu nepatří."""
+    from .. import ptmp
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    ip = client_ip(request)
+    if request.method == "DELETE":
+        qp = request.query_params
+        await run_in_threadpool(ptmp.remove_station, st.db, tid, sid, qp.get("ap_ref"), qp.get("mac"), p.user_id, ip)
+        return json_response({"ok": True})
+    data = await _json(request)
+    return json_response(await run_in_threadpool(ptmp.add_station, st.db, tid, sid, data, p.user_id, ip), 201)
 
 
 @endpoint(READ)
@@ -3231,6 +3278,9 @@ def routes() -> list[Route]:
         Route(s + "/vpn/cloud-off", site_vpn_cloud_off, methods=["POST"]),
         Route(s + "/vpn/history", site_vpn_history, methods=["GET"]),
         Route(s + "/dns", site_dns, methods=["GET"]),
+        Route(s + "/ptmp", site_ptmp, methods=["GET"]),
+        Route(s + "/ptmp/role", site_ptmp_role, methods=["PUT"]),
+        Route(s + "/ptmp/stations", site_ptmp_station, methods=["POST", "DELETE"]),
         Route(s + "/dns", site_dns_save, methods=["PUT", "PATCH"]),
         Route(s + "/vpn/export", site_vpn_export, methods=["POST"]),
         Route(s + "/wan/scenario", site_wan_plan, methods=["POST"]),

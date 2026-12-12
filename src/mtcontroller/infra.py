@@ -664,7 +664,7 @@ def dedupe_externals(externals: list[dict], infos: dict[str, dict]) -> list[dict
 def _xt(kind: str, x: dict) -> dict:
     """Co o cizím zařízení nebo spoji potřebuje mapa vědět (uzel dostane tohle jako `xt`)."""
     out = {"type": kind, "label": x["label"], "sub": x["sub"], "bad": bool(x.get("bad"))}
-    for k in ("key", "id", "signal", "cap", "distance", "ports", "ports_up"):   # `down` a `uplink` doplní place_ext
+    for k in ("key", "id", "signal", "cap", "distance", "ports", "ports_up", "ptmp"):   # `down` a `uplink` doplní place_ext
         if x.get(k) is not None:
             out[k] = x[k]
     return out
@@ -677,6 +677,7 @@ def _link_below(x: dict, root: str | None, by_id: dict) -> set[str] | None:
     druhé straně jsou za spojem. Bez kořene v tabulce se bere menší strana. Známe-li tabulky obou konců, platí
     průnik. None = žádná tabulka (spoj se pak umístí jen podle polohy MAC rádia)."""
     cands = []
+    union = bool(x.get("union"))          # PtMP bez tabulky vysílače: za spojem je to, co je za kterýmkoli klientem
     for sd in x.get("sides") or []:
         w = {i for i in sd.get("wire") or [] if i in by_id}
         a = {i for i in sd.get("air") or [] if i in by_id}
@@ -687,8 +688,37 @@ def _link_below(x: dict, root: str | None, by_id: dict) -> set[str] | None:
         return None
     out = cands[0]
     for c in cands[1:]:
-        out = (out & c) or out
+        out = (out | c) if union else ((out & c) or out)
     return out
+
+
+def _station_below(st: dict, root: str | None, by_id: dict) -> set[str]:
+    """Spravovaná zařízení za klientem PtMP (jeho tabulka MAC adres: kabelová strana, pokud tam není kořen)."""
+    sd = st.get("side") or {}
+    w = {i for i in sd.get("wire") or [] if i in by_id}
+    a = {i for i in sd.get("air") or [] if i in by_id}
+    return a if root in w else w
+
+
+def ptmp_stations(nodes: list[dict], by_id: dict, ap: dict, stations: list[dict], root: str | None) -> None:
+    """Pod uzel vysílače PtMP přidá jeho klienty; spravovaná zařízení za klientem přesune pod něj."""
+    for st in stations:
+        sid = f"xt-sta-{st['mac'] or st['label']}"
+        if sid in by_id:
+            continue
+        node = {"id": sid, "kind": "hub", "guess": False, "label": st["label"], "model": None, "role": "hub",
+                "state": "adopted", "version": None, "cpu": None, "mem": None, "poe_w": 0, "stp_root": False,
+                "stp_priority": None, "ports": [], "wans": [], "members": [ap["id"]], "parent": ap["id"],
+                "level": ap.get("level", 0) + 1, "uplink_port": None, "parent_port": None, "clients": [],
+                "xt": {"type": "sta", "label": st["label"], "sub": st.get("sub") or "", "signal": st.get("signal"),
+                       "cap": st.get("cap"), "bad": bool(st.get("bad"))}}
+        below = _station_below(st, root, by_id)
+        for n in nodes:
+            if n.get("parent") == ap["id"] and n["id"] in below:
+                n["parent"], n["parent_port"] = sid, None
+                n["level"] = node["level"] + 1
+        nodes.insert(nodes.index(ap) + 1, node)
+        by_id[sid] = node
 
 
 def place_ext(out: dict, pl: dict) -> int:
@@ -776,13 +806,20 @@ def place_ext(out: dict, pl: dict) -> int:
             jobs.append((kind, x, xt, below))
     # vnější dřív (víc zařízení pod sebou), ať se vnitřní vloží pod ně; při shodě spoje před switchi
     jobs.sort(key=lambda j: (-(len(j[3]) if j[3] else 0), j[0] != "link"))
+    def stations_of(x: dict, xt: dict) -> None:
+        if x.get("ptmp"):
+            node = next((n for n in nodes if n.get("xt") is xt), None)
+            if node is not None:
+                ptmp_stations(nodes, by_id, node, x.get("stations") or [], root)
+
     for kind, x, xt, below in jobs:
-        macs = set(x.get("macs") or [])
+        macs = set(x.get("macs") or []) | {s["mac"] for s in x.get("stations") or [] if s.get("mac")}
         nid = f"xt-{kind}-{x.get('key') or x.get('id')}"
         if below:
             top = [i for i in below if by_id[i].get("parent") not in below and by_id[i].get("kind") != "hub"]
             if top and above(top, nid, x, xt, macs):
                 done += 1
+                stations_of(x, xt)
                 continue
         where = x.get("where")
         if not where:
@@ -795,6 +832,7 @@ def place_ext(out: dict, pl: dict) -> int:
         if below is None and hub is not None and not hub.get("xt"):
             take_hub(hub, x, xt, macs)
             done += 1
+            stations_of(x, xt)
             continue
         # Tabulka říká, že pod ním nic spravovaného není (below == set()), nebo je port už obsazený: list na portu.
         # Bez tabulky a bez odhadu: mezi rodiče a potomka na tom portu.
@@ -805,6 +843,7 @@ def place_ext(out: dict, pl: dict) -> int:
             hub["clients"] = [c for c in hub.get("clients") or [] if c.get("mac") not in macs]
         new_node(nid, x, xt, parent, p, kids)
         done += 1
+        stations_of(x, xt)
     # MAC adresy zakreslených cizích zařízení nejsou „klienti“ nikde ve stromu (vnitřní spoj je vidět i z vnějšího uzlu)
     placed = {m for _k, x, xt, _b in jobs for m in (x.get("macs") or []) if any(n.get("xt") is xt for n in nodes)}
     if placed:
@@ -833,12 +872,22 @@ def overlay_topology(nodes: list[dict], edges: list[dict], pl: dict) -> None:
             nodes.append({"id": nid, "label": x["label"], "managed": False, "model": x["sub"], "xt": _xt(kind, x)})
             e = next((e for e in edges if not e.get("pending") and e["a"] == a and e["ports"].get(a) == p
                       and not str(e["b"]).startswith(("ext:", "xt-"))), None)
+            sts = {}
+            for st in x.get("stations") or []:
+                sid = f"xt-sta-{st['mac'] or st['label']}"
+                nodes.append({"id": sid, "label": st["label"], "managed": False, "model": st.get("sub") or "",
+                              "xt": {"type": "sta", "label": st["label"], "sub": st.get("sub") or "", "signal": st.get("signal"),
+                                     "cap": st.get("cap"), "bad": bool(st.get("bad"))}})
+                edges.append({"a": nid, "b": sid, "ports": {}})
+                sd = st.get("side") or {}
+                for dev in sd.get("wire") or []:
+                    sts[dev] = sid
             if e is None:
                 edges.append({"a": a, "b": nid, "ports": {a: p}})
                 continue
             b, pb = e["b"], e["ports"].get(e["b"])
             e["b"], e["ports"] = nid, {a: p}
-            edges.append({"a": nid, "b": b, "ports": {b: pb}})
+            edges.append({"a": sts.get(b, nid), "b": b, "ports": {b: pb}})
 
 
 # sekce inventury, ze kterých se mapa lokality skládá

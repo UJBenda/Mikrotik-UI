@@ -761,6 +761,12 @@ def _store(tx: Tx, row: dict, d: dict | None, err: str | None) -> None:
         """UPDATE ext_device SET state = 'ok', error = NULL, fails = 0, data = %(d)s, name = %(n)s, polled_at = now(),
                   seen_at = now(), link_lost = CASE WHEN %(lost)s THEN coalesce(link_lost, now()) ELSE NULL END
            WHERE id = %(i)s""", {"d": d, "n": d["name"] or row["address"], "lost": lost, "i": str(row["id"])})
+    if d.get("mode") == "ap" and row.get("site_id"):
+        # klienti vysílače (PtMP): kdo je teď připojený – podklad pro „klient odpadl“
+        from . import ptmp
+
+        ptmp.seen(tx, row["tenant_id"], row["site_id"], f"ext:{row['id']}",
+                  [{"mac": ln["peer_mac"], "name": ln.get("peer_name")} for ln in d["links"]])
     samples = [(ln["peer_mac"], True, ln["signal"], ln["remote_signal"], ln["cap_dl"], ln["cap_ul"]) for ln in d["links"]]
     if lost:
         old = (row.get("data") or {}).get("links") or []
@@ -941,8 +947,13 @@ def build(rows: list[dict]) -> dict:
                     f"{e['name']}: málo volné paměti ({round(e['mem_free'] / 1048576)} MB z "
                     f"{round(e['mem_total'] / 1048576)} MB)", ln["key"])
     lst = sorted(links.values(), key=lambda x: x["key"])
-    for i, a in enumerate(lst):
-        for b in lst[i + 1:]:
+    # kanály se porovnávají po vysílačích: klienti jednoho AP (PtMP) jsou jeden kanál, ne dva spoje, co se ruší
+    radios: dict[str, dict] = {}
+    for x in lst:
+        radios.setdefault(x["ap"]["mac"] or x["key"], x)
+    rl = list(radios.values())
+    for i, a in enumerate(rl):
+        for b in rl[i + 1:]:
             if a["freq"] and b["freq"] and abs(a["freq"] - b["freq"]) < ((a["chanbw"] or 20) + (b["chanbw"] or 20)) / 2:
                 add("channel", "warning", a["source"], f"{a['essid']} / {b['essid']}",
                     f"spoje {a['essid']} a {b['essid']} vysílají na překrývajících se kanálech "
@@ -1080,7 +1091,41 @@ def placements(tx: Tx, site_id: Any) -> dict:
                 t[1] += int(cnt[1])
         return {"wire": sorted(d for d, (w, a) in tally.items() if w > a), "air": sorted(d for d, (w, a) in tally.items() if a > w)}
 
+    # bod–více bodů: spoje se stejným vysílačem = jeden uzel (vysílač) a pod ním jeho klienti
+    from . import ptmp
+
+    rl = ptmp.roles(tx, site_id)
+    by_ap: dict[str, list[dict]] = {}
     for x in v["links"]:
+        by_ap.setdefault(x["ap"]["mac"] or x["key"], []).append(x)
+    single = []
+    for apm, grp in by_ap.items():
+        ap = grp[0]["ap"]
+        ref = f"ext:{ap['ext_id']}" if ap.get("ext_id") else None
+        role = (rl.get(ref) or {}).get("role", "auto") if ref else "auto"
+        if role == "ptp" or (len(grp) < 2 and role != "ptmp_ap"):
+            single += grp
+            continue
+        w = ap.get("where") or next((x["sta"].get("where") for x in grp if x["sta"].get("where")), None)
+        ap_side = sides(ap.get("ext_id"))
+        stations = []
+        for x in grp:
+            s = x["sta"]
+            stations.append({"mac": s["mac"], "label": s["name"] or s["mac"], "sub": s.get("model") or "",
+                             "signal": s["signal"], "cap": x["cap_dl"], "side": sides(s.get("ext_id")),
+                             "bad": any(f["severity"] != "info" for f in x["findings"])})
+        sd = [ap_side] if ap_side else [s["side"] for s in stations if s["side"]]
+        if not w and not sd:
+            continue
+        links.append({"key": f"ptmp-{apm}", "label": (grp[0]["essid"] or ap["name"] or "?") + " · PtMP",
+                      "sub": f"{ap['name'] or '?'} · {len(grp)} klientů", "where": w, "sides": sd, "ptmp": True,
+                      "union": not ap_side, "stations": stations,
+                      "macs": [m for m in [ap["mac"]] + [s["mac"] for s in stations] if m],
+                      "names": [n for n in [ap["name"]] + [x["sta"]["name"] for x in grp] if n],
+                      "ips": [i for i in [ap["ip"]] + [x["sta"]["ip"] for x in grp] if i],
+                      "signal": None, "cap": None, "distance": None,
+                      "bad": any(s["bad"] for s in stations)})
+    for x in single:
         w = x["ap"].get("where") or x["sta"].get("where")
         sd = [s for s in (sides(x["ap"].get("ext_id")), sides(x["sta"].get("ext_id"))) if s]
         if not w and not sd:

@@ -72,7 +72,9 @@ def _radio(d: dict, w: dict, driver: str, regs: list[dict], mon: dict | None = N
     }
 
 
-def site_wifi(devices: list[dict], invs: dict[str, dict]) -> dict:
+def site_wifi(devices: list[dict], invs: dict[str, dict], backbone: set[tuple[str, str]] | None = None) -> dict:
+    """`backbone` = rádia bezdrátových spojů (ptmp.backbone): v přehledu zůstanou s příznakem, ale nepatří do plánu
+    kanálů ani do kontroly stejného kanálu na více AP."""
     radios: list[dict] = []
     caps: list[dict] = []
     for d in devices:
@@ -92,6 +94,9 @@ def site_wifi(devices: list[dict], invs: dict[str, dict]) -> dict:
                              "board": c.get("board"), "version": c.get("version"), "state": c.get("state"),
                              "legacy": legacy})
 
+    for r in radios:
+        r["backbone"] = bool(backbone) and (str(r["device_id"]), str(r["interface"])) in backbone
+    access = [r for r in radios if not r["backbone"]]
     warnings: list[dict] = []
     for r in radios:
         label = f"{r['device']} {r['interface']}"
@@ -107,7 +112,7 @@ def site_wifi(devices: list[dict], invs: dict[str, dict]) -> dict:
             warnings.append({"severity": "info", "text": f"{label}: 40 MHz v pásmu 2,4 GHz ruší sousední sítě"})
     # stejný pevný kanál na více AP lokality (jen přístupové body, ne stanice/PtP klienti)
     same: dict[int, list[tuple[str, str]]] = defaultdict(list)
-    for r in radios:
+    for r in access:
         f = _first_freq(r["frequency"])
         if f and not r["disabled"] and not r["master"] and "station" not in str(r["mode"] or ""):
             same[f].append((r["device_id"], f"{r['device']} {r['interface']}"))
@@ -121,7 +126,7 @@ def site_wifi(devices: list[dict], invs: dict[str, dict]) -> dict:
         "radios": sorted(radios, key=lambda r: (r["device"] or "", r["interface"])),
         "caps": caps,
         "warnings": warnings,
-        "channel_plan": channel_plan(radios),
+        "channel_plan": channel_plan(access),
         "summary": {"radios": len(radios), "aps": len({r["device_id"] for r in radios}),
                     "clients": sum(r["clients"] for r in radios), "ssids": ssids},
     }

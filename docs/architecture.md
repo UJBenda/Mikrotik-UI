@@ -2812,6 +2812,24 @@ Nastavení → VPN, jen na řízené bráně (controller spravuje její firewall
   z odpovědi `POST …/vpn/export`, který se zapíše do auditu (`vpn.export`: kdo, období, filtr, počet řádků) –
   „odkud“ je údaj o poloze.
 
+## Bezdrátový spoj bod–více bodů (PtMP) (`ptmp.py`, maketa 50, migrace 0069)
+
+Rádio = `ref` (`ext:<uuid>` cizí zařízení airOS, `dev:<uuid>:<rozhraní>` rádio MikroTiku). `wradio` = režim zvolený
+správcem (auto / ptp / ptmp_ap / ptmp_sta / wifi, u klienta jeho AP, po kolika minutách hlásit odpadlého klienta),
+`wstation` = klienti vysílače: viděné (airOS každý dotaz v `extdev._store`, MikroTik krok `wlink.discover`) nebo
+přiřazené ručně ze seznamu rádií lokality. Režim auto: airOS AP s víc stanicemi nebo v ap-ptmp, MikroTik rozhraní
+se dvěma a více spoji se spravovanými klienty (wlink). Zvolený režim má přednost.
+
+- Kanály cizích spojů (`extdev.build`) se porovnávají po vysílačích – klienti jednoho AP se už „neruší“.
+- Mapa a Topologie (`extdev.placements`, `infra.place_ext`, `overlay_topology`): vysílač PtMP = jeden uzel
+  (`xt.ptmp`), pod ním klienti (`xt.type = "sta"`) a za klientem spravovaná zařízení z jeho tabulky MAC adres.
+- Upozornění `ptmp_lost` (klient vysílače teď není připojený a naposledy byl vidět před víc než `lost_min`;
+  klient-MikroTik u vysílače-MikroTiku hlídá dál wlink) a `ptmp_wrong_ap` (klient s vybraným AP je u jiného).
+- Rádia spojů (`ptmp.backbone`: strany wlink + zvolené ptp / ptmp_ap / ptmp_sta, `wifi` je vrací zpět) nejsou
+  v plánu kanálů Wi-Fi, v optimalizaci (rfopt) ani v CAPsMANu – přeladění by spoje shodilo.
+
+Neověřeno na skutečném PtMP (hlavně jak airOS v ap-ptmp hlásí víc stanic a registrace MikroTiku jako vysílače).
+
 ## Statické záznamy DNS a kontrola DNS v sítích (`dnsrec.py`, maketa 47)
 
 Nastavení → Čas a DNS (u lokality s řízenou bránou). Záznamy A / CNAME jsou v `site_policy` (modul `dns_static`,

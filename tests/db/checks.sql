@@ -1179,5 +1179,32 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 34) PtMP: režim rádia a klienti vysílačů izolované mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO wradio (tenant_id, site_id, ref, role)
+  SELECT tenant_id, id, 'ext:00000000-0000-0000-0000-0000000000e1', 'ptmp_ap' FROM site WHERE tenant_id = '00000000-0000-0000-0000-0000000000b1' LIMIT 1;
+INSERT INTO wstation (tenant_id, site_id, ap_ref, sta_mac, name)
+  SELECT tenant_id, site_id, ref, 'AA:BB:CC:00:11:22', 'Kůlna' FROM wradio LIMIT 1;
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM wradio) + (SELECT count(*) FROM wstation) <> 0 THEN
+    RAISE EXCEPTION 'FAIL: tenant A vidí rádia / klienty PtMP tenanta B'; END IF;
+  DELETE FROM wradio; DELETE FROM wstation;
+  RAISE NOTICE 'OK 34 PtMP izolované';
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM wradio) <> 1 OR (SELECT count(*) FROM wstation) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: tenant A smazal rádia / klienty PtMP tenanta B'; END IF;
+  IF (SELECT count(*) FROM pg_class WHERE relname IN ('wradio', 'wstation') AND relrowsecurity AND relforcerowsecurity) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: PtMP bez FORCE RLS'; END IF;
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

@@ -1390,7 +1390,7 @@ function drawTopology(t) {
     const g = svgEl("g", { class: "node " + cls });
     g.appendChild(svgEl("rect", { x, y, width: TOPO.boxW, height: TOPO.boxH, rx: 7 }));
     g.appendChild(svgEl("circle", { cx: x + 12, cy: y + TOPO.boxH / 2, r: 4 }));
-    g.appendChild(svgEl("text", { x: x + 23, y: y + TOPO.boxH / 2 + 4 }, short(n.xt ? (n.xt.type === "link" ? "≋ " : "▤ ") + n.label : n.label, 24)));
+    g.appendChild(svgEl("text", { x: x + 23, y: y + TOPO.boxH / 2 + 4 }, short(n.xt ? extIcon(n.xt) + n.label : n.label, 24)));
     g.appendChild(svgEl("title", {}, n.xt ? extMapTitle(n.xt) : [n.label, n.model, n.address, n.managed ? (n.state === "offline" ? "offline" : "online") : __("nespravované")]
       .filter(Boolean).join(" – ")));
     if (n.xt) g.addEventListener("click", () => extMapOpen(n.xt));
@@ -2631,6 +2631,7 @@ function renderWifi(w) {
     const sig = r.signal_avg != null ? `${r.signal_avg} / ${r.signal_min} dBm` : "";
     tr.append(el("td", r.device || "?"),
               el("td", r.interface + (r.master ? __` (virt. na ${r.master})` : "") + (r.capsman ? " · CAPsMAN" : "") +
+                       (r.backbone ? " · " + __("bezdrátový spoj – mimo plán kanálů") : "") +
                        (r.disabled ? __(" · vypnuté") : !r.running ? __(" · neběží") : "")),
               el("td", r.ssid || ""), el("td", r.mode || ""), el("td", r.band || ""),
               el("td", r.freq_now ? `${chanNum(r.freq_now)} · ${r.freq_now} MHz${r.frequency === "auto" ? " (auto)" : ""}` : r.frequency || ""),
@@ -8749,10 +8750,71 @@ function wlWhy(w) {
 }
 const wlBadge = (st, score) => el("span", (WL_STATE[st] || st) + (score != null && st !== "down" ? ` · ${score}` : ""), "wl-badge s-" + st);
 
+// Spoje → Bod–více bodů (ptmp.py, maketa 50): režim rádia, klienti vysílače (z registrace / ručně), AP klienta
+let ptmpSt = null;
+const PTMP_ROLE = { auto: __("automaticky"), ptp: __("bod–bod (PtP)"), ptmp_ap: __("bod–více bodů – vysílač"), ptmp_sta: __("klient PtMP"), wifi: __("Wi-Fi pro lidi") };
+const ptmpBase = () => `/tenants/${tenantId}/sites/${siteId()}/ptmp`;
+async function ptmpCall(method, path, body, done) {
+  try { await api(method, ptmpBase() + path, body); if (done) msg(done); loadLinks(); } catch (e) { msg(e.message, true); }
+}
+function renderPtmp(main) {
+  const v = ptmpSt; if (!v || !v.radios.length) return;
+  main.appendChild(el("h3", __("Bod–více bodů (vysílače a jejich klienti)"), "wl-h"));
+  main.appendChild(el("p", __("Vysílač s víc klienty je v mapě jeden uzel a pod ním klienti; kanály se hlídají po vysílačích. Klienty pozná controller z registrace AP, ručně přiřadíš ty, které AP zrovna nevidí. Rádia spojů se nepřelaďují plánem Wi-Fi."), "muted wl-note"));
+  const names = Object.fromEntries(v.radios.map((r) => [r.ref, r.name]));
+  for (const ap of v.aps) {
+    const box = el("div", null, "ws-add-box"), h = el("div", null, "ws-row");
+    const st = { role: ap.set_role, lost: ap.lost_min };
+    h.append(el("b", ap.name), el("span", PTMP_ROLE[ap.role] + (ap.set_role === "auto" ? " · " + __("rozpoznáno") : ""), "pill " + (ap.role === "ptmp_ap" ? "ws-ok" : "ws-muted")));
+    if (ap.freq) h.appendChild(el("span", `${ap.essid || ""} · ${ap.freq} MHz / ${ap.chanbw || "?"} MHz`, "muted"));
+    box.appendChild(h);
+    const row = el("div", null, "ws-row");
+    const lost = wsInput(st.lost, (x) => { st.lost = x; }, "ws-in ws-num", "number");
+    row.append(el("span", __("Režim"), "muted"), wsSelect(["auto", "ptp", "ptmp_ap", "wifi"].map((k) => [k, PTMP_ROLE[k]]), st.role, (x) => { st.role = x; }),
+      el("span", __("klient odpadl po"), "muted"), lost, el("span", __("min"), "muted"),
+      actBtn(__("Uložit"), () => ptmpCall("PUT", "/role", { ref: ap.ref, role: st.role, lost_min: Number(st.lost) }, __("Uloženo")), "small secondary"));
+    box.appendChild(row);
+    const rows = ap.stations.map((s) => {
+      const state = s.connected ? el("span", __("připojen"), "pill ws-ok")
+        : s.last_seen ? el("span", __`odpadl před ${s.ago_min} min`, "pill " + (s.ago_min >= ap.lost_min && ap.role === "ptmp_ap" ? "ws-bad" : "ws-warn"))
+        : el("span", __("ještě nepřipojen"), "pill ws-muted");
+      return [s.sta_name, el("span", s.manual ? __("ručně") : __("z registrace"), "pill " + (s.manual ? "ws-muted" : "ws-ok")),
+        s.signal != null ? `${extDbm(s.signal)}` + (s.remote_signal != null ? ` / ${extDbm(s.remote_signal)}` : "") : "–",
+        s.cap != null ? __`${extMb(s.cap)} / ${extMb(s.cap_ul)} Mb/s` : "–", state,
+        actBtn("×", () => ptmpCall("DELETE", `/stations?ap_ref=${encodeURIComponent(ap.ref)}&mac=${encodeURIComponent(s.mac)}`, null, __("Klient odebrán")), "small secondary")];
+    });
+    if (rows.length) box.appendChild(wsTable([__("Klient"), __("Odkud známe"), __("Signál AP / klient"), __("Kapacita"), __("Stav"), ""], rows));
+    const add = el("div", null, "ws-row"), pick = { ref: "" };
+    const opts = v.radios.filter((r) => r.ref !== ap.ref && !ap.stations.some((s) => s.sta_ref === r.ref)).map((r) => [r.ref, r.name]);
+    if (opts.length) {
+      add.append(el("span", __("Přiřadit klienta:"), "muted"), wsSelect([["", "—"], ...opts], "", (x) => { pick.ref = x; }),
+        actBtn(__("Přiřadit"), () => pick.ref ? ptmpCall("POST", "/stations", { ap_ref: ap.ref, sta_ref: pick.ref }, __("Klient přiřazen")) : msg(__("Vyber rádio klienta"), true), "small"));
+      box.appendChild(add);
+    }
+    main.appendChild(box);
+  }
+  // klienti: u rádia klienta jde vybrat jeho AP (upozornění, když se přihlásí jinam)
+  const aps = v.aps.filter((a) => a.role === "ptmp_ap");
+  if (aps.length) {
+    const box = el("div", null, "ws-add-box"), pick = { ref: "", ap: aps[0].ref };
+    box.appendChild(el("b", __("AP klienta")));
+    const cur = Object.entries(v.roles).filter(([, x]) => x.role === "ptmp_sta" && x.ap_ref);
+    if (cur.length) box.appendChild(wsTable([__("Klient"), __("Jeho AP"), ""], cur.map(([ref, x]) => [names[ref] || ref, names[x.ap_ref] || x.ap_ref,
+      actBtn("×", () => ptmpCall("PUT", "/role", { ref, role: "auto" }, __("Uloženo")), "small secondary")])));
+    const row = el("div", null, "ws-row");
+    row.append(wsSelect([["", "—"], ...v.radios.filter((r) => !aps.some((a) => a.ref === r.ref)).map((r) => [r.ref, r.name])], "", (x) => { pick.ref = x; }),
+      el("span", "→", "muted"), wsSelect(aps.map((a) => [a.ref, a.name]), pick.ap, (x) => { pick.ap = x; }),
+      actBtn(__("Uložit"), () => pick.ref ? ptmpCall("PUT", "/role", { ref: pick.ref, role: "ptmp_sta", ap_ref: pick.ap }, __("Uloženo")) : msg(__("Vyber rádio klienta"), true), "small secondary"));
+    box.append(row, el("p", __("Když se klient přihlásí k jinému vysílači, přijde upozornění."), "muted small"));
+    main.appendChild(box);
+  }
+}
+
 async function loadLinks() {
   if (!tenantId || !siteId()) return;
   try { wl.links = (await api("GET", `/tenants/${tenantId}/sites/${siteId()}/links`)).links || []; } catch (e) { return msg(e.message, true); }
   try { ext.view = await api("GET", extBase()); } catch (_e) { ext.view = null; }   // cizí spoje jsou navíc – bez nich sekce funguje
+  try { ptmpSt = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/ptmp`); } catch (_e) { ptmpSt = null; }
   if (wl.sel && !wl.links.some((l) => l.id === wl.sel)) wl.sel = null;
   if (ext.sel && !((ext.view && ext.view.links) || []).some((l) => l.key === ext.sel)) { ext.sel = null; ext.data = null; }
   if (ext.sel) return loadExtLink();
@@ -8791,7 +8853,7 @@ function renderLinks() {
     side.appendChild(el("p", __("Bezdrátové spoje mezi spravovanými zařízeními. Každých 5 minut se měří signál obou stran, rychlost spoje a pingem přes spoj ztrátovost a odezva."), "muted wl-note"));
     const bad = links.filter((l) => l.state !== "ok" && l.state !== "unknown").length;
     for (const [k, v] of [[__("Spojů"), links.length], [__("Mimo normál"), bad]]) { const r = el("div", null, "pm-kv"); r.append(el("span", k), el("span", String(v))); side.appendChild(r); }
-    if (!links.length) { main.appendChild(el("p", __("V této lokalitě zatím žádný bezdrátový spoj mezi spravovanými zařízeními není. Spoj se objeví sám, jakmile jsou obě strany adoptované a vidí se v registraci."), "muted wl-empty")); renderExtLinks(main); return; }
+    if (!links.length) { main.appendChild(el("p", __("V této lokalitě zatím žádný bezdrátový spoj mezi spravovanými zařízeními není. Spoj se objeví sám, jakmile jsou obě strany adoptované a vidí se v registraci."), "muted wl-empty")); renderExtLinks(main); renderPtmp(main); return; }
     const t = el("table", null, "wl-t"), th = el("tr");
     for (const h of [__("Spoj"), __("Stav"), __("Signál"), __("Rychlost spoje"), __("Ztrátovost"), __("Odezva"), __("Přepojení 24 h"), __("Měřeno")]) th.appendChild(el("th", h));
     const head = el("thead"); head.appendChild(th); t.appendChild(head);
@@ -8810,6 +8872,7 @@ function renderLinks() {
     }
     t.appendChild(tb); main.appendChild(t);
     renderExtLinks(main);
+    renderPtmp(main);
     return;
   }
   const d = wl.data, n = d.now || {}, u = d.usual || {}, o = wlOpt(), fg = wlForeign(d);
@@ -8899,11 +8962,18 @@ function extFinding(f, withLink) {
   return r;
 }
 // cizí zařízení v Mapě a Topologii (uzel s `xt`): popisek, bublina, kam vede klik
-const extMapSub = (t) => t.type === "link" ? [t.signal != null ? extDbm(t.signal) : null, t.cap != null ? extMb(t.cap) + " Mb/s" : null, t.distance != null ? t.distance + " m" : null].filter(Boolean).join(" · ") || t.sub
+const extMapSub = (t) => t.ptmp ? t.sub : t.type === "sta" ? [t.signal != null ? extDbm(t.signal) : null, t.cap != null ? extMb(t.cap) + " Mb/s" : null, t.sub].filter(Boolean).join(" · ")
+  : t.type === "link" ? [t.signal != null ? extDbm(t.signal) : null, t.cap != null ? extMb(t.cap) + " Mb/s" : null, t.distance != null ? t.distance + " m" : null].filter(Boolean).join(" · ") || t.sub
   : (t.ports ? __`${t.ports_up} z ${t.ports} portů aktivních` : t.sub);
-const extMapTitle = (t) => [t.type === "link" ? __`Bezdrátový spoj ${t.label} (cizí zařízení, jen čtení)` : __`${t.label} (cizí zařízení, jen čtení)`, t.sub, t.type === "link" ? extMapSub(t) : null,
+const extMapTitle = (t) => t.type === "sta" ? [__`Klient bezdrátového spoje ${t.label}`, extMapSub(t), t.bad ? __("Má upozornění.") : null].filter(Boolean).join("\n")
+  : t.ptmp ? [__`Vysílač bod–více bodů ${t.label}`, t.sub, t.bad ? __("Má upozornění.") : null, __("Kliknutím otevřeš Spoje.")].filter(Boolean).join("\n")
+  : [t.type === "link" ? __`Bezdrátový spoj ${t.label} (cizí zařízení, jen čtení)` : __`${t.label} (cizí zařízení, jen čtení)`, t.sub, t.type === "link" ? extMapSub(t) : null,
   t.uplink ? __`Uplink: ${t.uplink}` : null, (t.down || []).length ? __`Za porty: ${t.down.join(", ")}` : null, t.bad ? __("Má upozornění.") : null, t.type === "link" ? __("Kliknutím otevřeš kartu spoje.") : __("Kliknutím otevřeš cizí zařízení.")].filter(Boolean).join("\n");
-function extMapOpen(t) { if (t.type === "link") openExtLink(t.key); else openSub("devices", "ext"); }
+const extIcon = (t) => (t.type === "sta" ? "◦ " : t.type === "link" ? "≋ " : "▤ ");
+function extMapOpen(t) {
+  if (t.ptmp || t.type === "sta") { ext.sel = null; ext.data = null; wl.sel = null; openSub("links", "links"); }
+  else if (t.type === "link") openExtLink(t.key); else openSub("devices", "ext");
+}
 function openExtLink(key) { wl.sel = null; wl.data = null; ext.sel = key; ext.data = null; openSub("links", "links"); }
 
 async function loadExt() {
@@ -10677,7 +10747,7 @@ function drawInfra() {
       const t = n.xt, link = t.type === "link", box = g("hub xt clickable" + (t.bad ? " bad" : ""));
       box.appendChild(svgEl("title", {}, extMapTitle(t)));
       box.appendChild(svgEl("rect", { x: x - NW / 2, y: top + 8, width: NW, height: NH - 16, rx: 10, class: "card" }));
-      box.appendChild(svgEl("text", { x, y: top + 31, class: "title c" }, shortName((link ? "≋ " : "▤ ") + t.label, 22)));
+      box.appendChild(svgEl("text", { x, y: top + 31, class: "title c" }, shortName(extIcon(t) + t.label, 22)));
       box.appendChild(svgEl("text", { x, y: top + 48, class: "sub c" }, shortName(extMapSub(t), 30)));
       box.addEventListener("click", () => extMapOpen(t));
       nodes.appendChild(box);

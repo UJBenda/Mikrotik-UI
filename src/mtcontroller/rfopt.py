@@ -270,7 +270,9 @@ def _site(tx: Tx, site_id: Any, lower_tx: bool) -> tuple[dict, list[dict]]:
     if not aps:
         raise ServiceError("lokalita nemá řízená AP")
     invs = {str(d["id"]): inventory.load(tx, d["id"]) for d in aps}
-    radios = wificfg.site_radios(aps, invs)
+    from . import ptmp
+
+    radios = wificfg.site_radios(aps, invs, ptmp.backbone(tx, site_id))
     obs = load_scan(tx, site_id)
     p = plan(radios, {k: v for k, v in obs.items() if k in invs}, max_width=int(pol.get("max_width") or 80),
              dfs=bool(pol.get("dfs", True)), lower_tx=lower_tx, tx_mode=pol.get("tx_power") or "balanced")

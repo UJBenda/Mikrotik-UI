@@ -90,8 +90,9 @@ def _monitor(inv: dict) -> dict[str, dict]:
     return {str(m.get("name")): m for m in _rows(inv, "wifi_monitor")}
 
 
-def site_radios(aps: list[dict], invs: dict[str, dict]) -> list[dict]:
-    """Rádia AP lokality ve tvaru pro channels.plan (+ mac, std)."""
+def site_radios(aps: list[dict], invs: dict[str, dict], skip: set[tuple[str, str]] | None = None) -> list[dict]:
+    """Rádia AP lokality ve tvaru pro channels.plan (+ mac, std). `skip` = rádia bezdrátových spojů (ptmp.backbone)
+    – ta se nepřelaďují ani nedostávají SSID."""
     out = []
     for d in aps:
         inv = invs.get(str(d["id"]), {})
@@ -101,6 +102,8 @@ def site_radios(aps: list[dict], invs: dict[str, dict]) -> list[dict]:
             clients[str(c.get("interface"))] = clients.get(str(c.get("interface")), 0) + 1
         sig = txpower.signals(inv)
         for r in radios(inv):
+            if skip and (str(d["id"]), r["interface"]) in skip:
+                continue
             f_now, w_now = channels.parse_channel((mon.get(r["interface"]) or {}).get("channel"))
             out.append({"device_id": str(d["id"]), "device": d.get("identity") or d.get("serial"),
                         "interface": r["interface"], "mac": r["mac"], "std": r["std"],

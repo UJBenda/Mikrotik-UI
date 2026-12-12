@@ -294,6 +294,12 @@ def discover(db: Database) -> int:
                 ip = _ping_ip(invs.get(str(ln["a_device"])) or {}, invs.get(str(ln["b_device"])) or {})
                 if ip and ip != ln["ping_ip"]:
                     tx.execute("UPDATE wlink SET ping_ip = %(ip)s WHERE id = %(l)s", {"ip": ip, "l": str(ln["id"])})
+        # klienti vysílačů MikroTiků (PtMP) do evidence – i lokality s jedním MikroTikem a zvoleným režimem rádia
+        from . import ptmp
+
+        for r in tx.fetchall("""SELECT DISTINCT site_id, tenant_id FROM wlink WHERE kind <> 'foreign'
+                                UNION SELECT DISTINCT site_id, tenant_id FROM wradio WHERE ref LIKE 'dev:%%'"""):
+            ptmp.record_mikrotik(tx, r["tenant_id"], r["site_id"])
     return n
 
 
