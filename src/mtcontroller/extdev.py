@@ -571,11 +571,16 @@ def probe_snmp(db: Database, address: Any, community: Any, version: Any, templat
             raise NoAnswer("zařízení na SNMP neodpovídá na v1 ani v2c – zkontroluj community, jestli je SNMP zapnuté "
                            "a jestli ho firewall pustí z adresy controlleru") from None
         ver = other
+    generic = False
     if tpl is None:
         sug = snmptpl.suggest(tpls, bare["object_id"])
         tpl = next((t for t in tpls if t["id"] == sug), None)
+        if tpl is None:
+            # na zařízení nesedí žádná šablona (Cisco, HP, …): obecná vestavěná – porty a systém z IF-MIB umí každý switch
+            tpl = next((t for t in tpls if t.get("builtin") and not t.get("match_oid") and t.get("ports")), None)
+            generic = tpl is not None
     d = normalize_snmp(snmp_read(host, port, comm, ver, tpl, retries=1), tpl) if tpl else bare
-    return {"summary": _snmp_summary(d), "template": tpl["id"] if tpl else None, "snmp_version": ver}
+    return {"summary": _snmp_summary(d), "template": tpl["id"] if tpl else None, "generic": generic, "snmp_version": ver}
 
 
 def probe(kind: Any, address: Any, username: Any, password: Any, fingerprint: Any = None, *, db: Database,

@@ -9063,7 +9063,8 @@ function extFormRender() {
     two.append(vl, field(f.dev ? __("Nová community") : "Community", "password", "password", f.dev ? __("beze změny") : "public"));
     const tl = el("label", __("Šablona")), ts = el("select"), auto = el("option", __("Vybrat podle zařízení")); auto.value = ""; if (!f.dev) ts.appendChild(auto);
     for (const t of ext.tpls || []) { const o = el("option", extTplName(t)); o.value = t.id; ts.appendChild(o); }
-    ts.value = f.template; ts.addEventListener("change", () => { f.template = ts.value; reset(); }); tl.appendChild(ts);
+    // jiná šablona po zkoušce: zkusit hned znovu (ukáže hodnoty podle nové šablony), ne vracet formulář na začátek
+    ts.value = f.template; ts.addEventListener("change", () => { f.template = ts.value; const again = f.step === 2; reset(); if (again) extFormGo(); }); tl.appendChild(ts);
     body.append(two, tl, el("p", __("SNMP v1 a v2c posílají community sítí nešifrovaně. Použij community jen pro čtení a nech SNMP dostupné jen ze sítě správy. Uložená je šifrovaně."), "ext-hint"));
     if (f.step === 2 && f.summary) {
       const s = f.summary, ok = el("div", null, "ext-box ok");
@@ -9072,6 +9073,7 @@ function extFormRender() {
       if (f.switched) ok.append(el("br"), el("strong", f.switched === "1" ? __("Odpovídá jen na SNMP v1 – verze přepnuta.") : __("Odpovídá jen na SNMP v2c – verze přepnuta.")));
       for (const v of s.values || []) ok.append(el("br"), document.createTextNode(`${v.label}: ${v.state === "missing" ? __("zařízení nevrací") : extVal(v)}`));
       if (!f.template) ok.append(el("br"), el("span", __("Žádná šablona na tohle zařízení nesedí – vyber ji ručně, nebo ji nech založit v Systém → Šablony SNMP."), "wl-bad"));
+      else if (f.generic) ok.append(el("br"), el("span", __("Na tohle zařízení žádná zvláštní šablona nesedí – použije se obecná (porty a systém). Vlastní hodnoty (teplota, CPU) přidáš v Systém → Šablony SNMP."), "ext-hint"));
       body.appendChild(ok);
     }
   } else {
@@ -9119,7 +9121,7 @@ async function extFormGo() {
   try {
     if (snmp && f.dev) { await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, { password: f.password || null, snmp_version: Number(f.version), template_id: f.template }); extClose(); msg(__("Přístup uložen.")); return loadExt(); }
     else if (snmp && f.step < 2) {
-      const r = await api("POST", extBase() + "/probe", cred); f.summary = r.summary; if (!f.template && r.template) f.template = r.template;
+      const r = await api("POST", extBase() + "/probe", cred); f.summary = r.summary; f.generic = !!r.generic && !cred.template_id; if (!f.template && r.template) f.template = r.template;
       // zařízení odpovědělo jen na druhou verzi (SwOS a airOS umí jen v1): přepnout a říct to
       f.switched = r.snmp_version && String(r.snmp_version) !== f.version ? String(r.snmp_version) : null; if (f.switched) f.version = f.switched;
       f.step = 2;

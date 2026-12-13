@@ -3126,6 +3126,7 @@
 "Odpovídá jen na SNMP v2c – verze přepnuta.": "",
 "zařízení nevrací": "",
 "Žádná šablona na tohle zařízení nesedí – vyber ji ručně, nebo ji nech založit v Systém → Šablony SNMP.": "",
+"Na tohle zařízení žádná zvláštní šablona nesedí – použije se obecná (porty a systém). Vlastní hodnoty (teplota, CPU) přidáš v Systém → Šablony SNMP.": "",
 "Nové heslo": "",
 "Stačí účet jen pro čtení. Heslo se ukládá šifrovaně a v auditu ani logu se neobjeví.": "",
 "Certifikát zařízení": "",

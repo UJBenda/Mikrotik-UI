@@ -1163,6 +1163,7 @@
   "Na serveru zůstane nejvýš {0} záloh ({1}), nejstarší sahá asi {2} zpět. ": "At most {0} backups stay on the server ({1}); the oldest reaches about {2} back. ",
   "Na stejném portu visí i spravované zařízení – mezi nimi je nespravovaný switch nebo cizí spoj.": "A managed device hangs off the same port – there is an unmanaged switch or a foreign link between them.",
   "Na síti odpovídá cizí DHCP server – Nastavení lokality → Sítě.": "A rogue DHCP server answers on the network – Site settings → Networks.",
+  "Na tohle zařízení žádná zvláštní šablona nesedí – použije se obecná (porty a systém). Vlastní hodnoty (teplota, CPU) přidáš v Systém → Šablony SNMP.": "No specific template matches this device – the generic one (ports and system) will be used. Add your own values (temperature, CPU) in System → SNMP templates.",
   "Na tomto portu visí spravované zařízení i drátoví klienti zároveň – mezi nimi je něco, co větví\n(nespravovaný switch, cizí bezdrátový spoj). Controller ho nevidí, jen odvodil z tabulek MAC adres.": "A managed device and wired clients hang off this port at the same time – something branches between them\n(an unmanaged switch, a foreign wireless link). The controller cannot see it; it is inferred from the MAC tables.",
   "Na zařízení je {0} věcí jinak než v návrhu:": "{0} things on the device differ from the plan:",
   "Na zařízení se nic nezmění, dokud v Nastavení lokality → Wi-Fi nedáš „Nasadit Wi-Fi“.": "Nothing changes on the device until you press “Deploy Wi-Fi” in Site settings → Wi-Fi.",

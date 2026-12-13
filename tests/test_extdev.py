@@ -387,7 +387,7 @@ def test_store_poll_alerts_and_api(monkeypatch):
 
 from test_snmp import Agent  # noqa: E402
 
-from mtcontroller import snmptpl  # noqa: E402
+from mtcontroller import snmp, snmptpl  # noqa: E402
 
 UBNT = {"vendor": "Test", "model": "airMAX", "match_oid": "1.3.6.1.4.1.10002", "ports": True, "items": [
     {"label": "Frekvence", "oid": "1.3.6.1.4.1.41112.1.4.1.1.4.1", "unit": "MHz", "scale": 1, "min": None, "max": None},
@@ -488,6 +488,13 @@ def test_snmp_devices_templates_and_api(monkeypatch):
         assert r.status_code == 200, r.text
         ub = next(t for t in tl["templates"] if t["vendor"] == "Ubiquiti")
         assert r.json()["template"] == ub["id"] and r.json()["summary"]["name"] == "Statek-CL" and r.json()["summary"]["ports"] == 2
+        assert r.json()["generic"] is False
+        # zařízení, na které žádná šablona nesedí (Cisco): obecná vestavěná, ať jde hned přidat
+        a.table["1.3.6.1.2.1.1.2.0"] = snmp._oid("1.3.6.1.4.1.9.1.1208")
+        r = c.post(base + "/probe", json_body=body)
+        gen = next(t for t in tl["templates"] if t["vendor"] == "Obecné")
+        assert r.json()["template"] == gen["id"] and r.json()["generic"] is True and r.json()["summary"]["ports"] == 2
+        a.table["1.3.6.1.2.1.1.2.0"] = snmp._oid("1.3.6.1.4.1.10002.1")
         r = c.post(base + "/probe", json_body={**body, "template_id": t1["id"]})
         assert [v["label"] for v in r.json()["summary"]["values"]] == ["Frekvence", "Volná paměť", "GPS"]
         assert c.post(base + "/probe", json_body={**body, "password": "spatna"}).status_code == 400
