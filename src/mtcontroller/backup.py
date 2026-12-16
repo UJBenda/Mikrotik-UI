@@ -131,8 +131,15 @@ def store(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, text: st
             {"d": str(device_id)})
         changed = prev is None or prev["content_sha"] != content_sha
         if only_changes and not changed and reason == "scheduled":
+            # identical to the last version: only "checked, no change since …"; older identical versions are pruned
             tx.execute("UPDATE device SET backup_at = now(), backup_error = NULL, backup_retry_at = NULL WHERE id = %(d)s", {"d": str(device_id)})
-            return {"id": None, "changed": False, "skipped": True}
+            if policy:
+                from . import devbackup
+
+                devbackup.prune(tx, device_id, policy)
+            since = tx.fetchone("""SELECT max(taken_at) FILTER (WHERE changed) AS t FROM device_backup
+                                   WHERE device_id = %(d)s""", {"d": str(device_id)})
+            return {"id": None, "changed": False, "skipped": True, "unchanged_since": (since or {}).get("t")}
         row = tx.fetchone(
             """INSERT INTO device_backup (tenant_id, device_id, reason, size_bytes, sha256, content_sha,
                    changed, wrapped_key, ciphertext, key_version)

@@ -7,7 +7,9 @@ backed up; backups can be turned off per device (`device.backup_enabled`).
 The rules are one per customer (`device_backup_policy`):
 - `follow` – follow the controller backup schedule: devices are backed up at its time and the same retention applies,
 - `custom` – own interval (hours) and own retention (last N + weekly + monthly versions),
-- `only_changes` – store a new version only when the configuration changed since the last backup.
+- `only_changes` (default) – store a new version only when the configuration changed since the last backup; an
+  identical export only moves `device.backup_at` (= last check, "no change since …") and versions identical to the
+  previous one (scheduled, not the backups before a change) are pruned.
 
 Restore to the device is not started from here yet (the export cannot be loaded back without resetting the device
 and losing the tunnel certificates); comparing a version with the current state and downloading the export are
@@ -24,7 +26,7 @@ from .db import Database, Tx, operator_scope
 from .services import ServiceError, audit
 
 MODES = ("follow", "custom")
-DEFAULT = {"mode": "custom", "every_hours": 24, "only_changes": False, "keep": 365, "weekly": 0, "monthly": 0}
+DEFAULT = {"mode": "custom", "every_hours": 24, "only_changes": True, "keep": 365, "weekly": 0, "monthly": 0}
 
 
 def _row(r: dict | None) -> dict:
@@ -119,10 +121,16 @@ def cutoffs(db: Database, keep_default: int = 14, now: dt.datetime | None = None
 
 
 def prune(tx: Tx, device_id: Any, pol: dict) -> int:
-    """Prunes device versions by retention. The newest version always stays."""
-    rows = tx.fetchall("SELECT id, taken_at FROM device_backup WHERE device_id = %(d)s", {"d": str(device_id)})
-    kept = retention.select_dated([(r["taken_at"], r["id"]) for r in rows], pol["keep"], pol["weekly"], pol["monthly"])
-    drop = [r["id"] for r in rows if r["id"] not in kept]
+    """Prunes device versions by retention. The newest version always stays. With `only_changes` also the scheduled
+    versions identical to the previous one go first – the first version of each state stays (= "no change since")."""
+    rows = tx.fetchall("SELECT id, taken_at, changed, reason FROM device_backup WHERE device_id = %(d)s ORDER BY id",
+                       {"d": str(device_id)})
+    newest = rows[-1]["id"] if rows else None
+    same = {r["id"] for r in rows if pol.get("only_changes") and not r["changed"] and r["reason"] == "scheduled"
+            and r["id"] != newest}
+    rest = [r for r in rows if r["id"] not in same]
+    kept = retention.select_dated([(r["taken_at"], r["id"]) for r in rest], pol["keep"], pol["weekly"], pol["monthly"])
+    drop = sorted(same) + [r["id"] for r in rest if r["id"] not in kept]
     if drop:
         tx.execute("DELETE FROM device_backup WHERE device_id = %(d)s AND id = ANY(string_to_array(%(ids)s, ',')::bigint[])",
                    {"d": str(device_id), "ids": ",".join(str(i) for i in drop)})
@@ -137,7 +145,7 @@ def overview(tx: Tx, db: Database, tenant_id: Any, site_id: Any = None, keep_def
         """SELECT d.id, coalesce(nullif(d.identity, ''), d.serial) AS name, d.serial, d.model, d.state, d.site_id,
                   s.name AS site, d.backup_enabled, d.backup_at, d.backup_error, d.managed_at IS NOT NULL AS managed,
                   (d.tunnel_ip IS NOT NULL AND d.api_cert_fingerprint IS NOT NULL) AS reachable,
-                  b.n AS versions, b.changes, b.last_at, b.last_change, b.bytes
+                  b.n AS versions, b.changes, b.last_at, b.last_change, b.bytes, d.backup_at AS checked_at
            FROM device d LEFT JOIN site s ON s.id = d.site_id
            LEFT JOIN LATERAL (SELECT count(*) AS n, count(*) FILTER (WHERE changed) AS changes, max(taken_at) AS last_at,
                                      max(taken_at) FILTER (WHERE changed) AS last_change, sum(size_bytes) AS bytes
@@ -150,6 +158,8 @@ def overview(tx: Tx, db: Database, tenant_id: Any, site_id: Any = None, keep_def
         out.append({"id": str(d["id"]), "name": d["name"], "serial": d["serial"], "model": d["model"], "state": d["state"],
                     "site": d["site"], "managed": bool(d["managed"]), "enabled": d["backup_enabled"],
                     "reachable": bool(d["reachable"]), "backup_at": d["last_at"], "error": d["backup_error"],
+                    # last successful check (also without a new version) – "no change since last_change"
+                    "checked_at": d["checked_at"] if d["last_at"] else None,
                     "versions": int(d["versions"] or 0), "changes": int(d["changes"] or 0),
                     "last_change": d["last_change"], "bytes": int(d["bytes"] or 0)})
     return {"policy": pol, "effective": effective(pol, plan),

@@ -1600,8 +1600,10 @@ Modul `devbackup.py`, migrace 0033 (`device.backup_enabled`, `backup_error`, `ba
 - **Výběr:** u každého adoptovaného zařízení (řízeného i jen sledovaného) jde zálohování vypnout.
 - **Pravidla (jedna pro zákazníka):** `follow` = termín a retence podle plánu zálohy controlleru,
   `custom` = vlastní interval a retence (posledních N + týdenní + měsíční verze, `retention.select_dated`),
-  `only_changes` = nová verze jen při změně konfigurace. Výchozí (bez řádku) odpovídá dřívějšímu chování:
-  denně, 365 verzí. `worker.run_backups` bere jen vybraná zařízení starší než hranice zákazníka
+  `only_changes` (výchozí od migrace 0073, zapnuté všem zákazníkům) = nová verze jen při změně konfigurace: stejný
+  export jen posune `device.backup_at` (UI ukáže „bez změny od <poslední změna>“, sloupec „Poslední kontrola“) a `prune`
+  nejdřív smaže plánované verze stejné jako předchozí – první verze každého stavu, zálohy před změnou a nejnovější
+  zůstanou. Jinak výchozí: denně, 365 verzí. `worker.run_backups` bere jen vybraná zařízení starší než hranice zákazníka
   (`devbackup.cutoffs`), po uložení promaže verze (`prune`); chyba se zapíše k zařízení a další pokus je za hodinu.
 - **Verze:** `GET …/devices/{id}/backups`; `…/backups/{bid}/diff?against=latest` = co by se změnilo návratem
   k verzi (hesla maskovaná). Stažení exportu zůstává jen pro správce zákazníka a je auditované.

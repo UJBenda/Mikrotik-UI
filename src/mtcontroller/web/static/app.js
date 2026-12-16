@@ -9067,7 +9067,7 @@ function dbkSum() {
   for (const id of ["dbk-every", "dbk-keep", "dbk-weekly", "dbk-monthly"]) $(id).disabled = follow;
   const when = follow ? (pl.enabled ? __`ve stejný čas jako záloha controlleru (${pl.time})` : __("denně (plán zálohy controlleru je vypnutý)")) : $("dbk-every").selectedOptions && $("dbk-every").selectedOptions[0] ? $("dbk-every").selectedOptions[0].textContent : "";
   $("dbk-sum").textContent = __`Každé vybrané zařízení se zálohuje ${when}; u každého zůstane nejvýš ${k + (w || 0) + (m || 0)} verzí (${retText(k, w, m)}).`
-    + ($("dbk-changes").checked ? " " + __("Verze beze změny se neukládají, takže seznam verzí = seznam změn.") : "");
+    + ($("dbk-changes").checked ? " " + __("Záloha stejná jako poslední verze se neuloží – u zařízení se jen zapíše „bez změny od …“ a stejné starší verze se smažou, takže seznam verzí = seznam změn.") : "");
 }
 async function loadDevBackups(method, body) {
   if (!tenantId) return;
@@ -9091,7 +9091,9 @@ async function loadDevBackups(method, body) {
     cb.addEventListener("change", () => loadDevBackups("POST", { device_ids: [d.id], enabled: cb.checked }));
     const c0 = el("td"); c0.appendChild(cb);
     const nm = el("td"); nm.append(el("strong", d.name), el("small", " " + (d.model || ""), "muted"));
-    const st = el("td", !d.enabled ? __("nezálohuje se") : d.error ? __("chyba: ") + d.error : !d.reachable || d.state !== "adopted" ? __("zařízení není dostupné") : d.versions ? __("v pořádku") : __("čeká na první zálohu"),
+    const same = d.versions && d.last_change && d.checked_at && new Date(d.checked_at) > new Date(d.last_change);
+    const st = el("td", !d.enabled ? __("nezálohuje se") : d.error ? __("chyba: ") + d.error : !d.reachable || d.state !== "adopted" ? __("zařízení není dostupné")
+      : same ? __`bez změny od ${fmtTime(d.last_change)}` : d.versions ? __("v pořádku") : __("čeká na první zálohu"),
                   !d.enabled ? "muted" : d.error ? "sev-error" : d.versions && d.reachable ? "sev-ok" : "muted");
     const acts = el("td"), box = el("div", null, "bt-acts");
     const vb = el("button", __`Verze (${d.versions})`, "small secondary"); vb.type = "button"; vb.disabled = !d.versions;
@@ -9101,7 +9103,7 @@ async function loadDevBackups(method, body) {
       try { await api("POST", `/tenants/${tenantId}/devices/${d.id}/backup`, {}); msg(__`${d.name}: záloha proběhne do minuty`); } catch (e) { msg(e.message, true); }
     });
     box.append(vb, nb); acts.appendChild(box);
-    tr.append(c0, nm, el("td", d.managed ? __("řízené") : __("sledované"), "muted"), el("td", d.backup_at ? fmtTime(d.backup_at) : "–"),
+    tr.append(c0, nm, el("td", d.managed ? __("řízené") : __("sledované"), "muted"), el("td", d.checked_at || d.backup_at ? fmtTime(d.checked_at || d.backup_at) : "–"),
               el("td", d.versions ? `${d.versions}` + (d.bytes ? ` · ${fmtBytes(d.bytes)}` : "") : "–"), el("td", d.last_change ? fmtTime(d.last_change) : "–"), st, acts);
     tb.appendChild(tr);
   }

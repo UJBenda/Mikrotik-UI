@@ -1602,8 +1602,10 @@ Module `devbackup.py`, migration 0033 (`device.backup_enabled`, `backup_error`, 
 - **Selection:** backups can be turned off for each adopted device (managed and monitored-only alike).
 - **Rules (one per customer):** `follow` = the deadline and retention by the controller backup plan,
   `custom` = an own interval and retention (the last N + weekly + monthly versions, `retention.select_dated`),
-  `only_changes` = a new version only on a configuration change. The default (without a row) matches the earlier behaviour:
-  daily, 365 versions. `worker.run_backups` takes only selected devices older than the customer's cutoff
+  `only_changes` (default since migration 0073, turned on for all customers) = a new version only on a configuration change:
+  an identical export only moves `device.backup_at` (the UI shows "no change since <last change>", column "Last check")
+  and `prune` first drops scheduled versions identical to the previous one – the first version of each state, the
+  backups before a change and the newest stay. The default otherwise: daily, 365 versions. `worker.run_backups` takes only selected devices older than the customer's cutoff
   (`devbackup.cutoffs`), after storing it prunes versions (`prune`); an error is recorded at the device and the next attempt is after an hour.
 - **Versions:** `GET …/devices/{id}/backups`; `…/backups/{bid}/diff?against=latest` = what a revert to the version would
   change (passwords masked). Downloading the export stays only for the customer's admin and is audited.
