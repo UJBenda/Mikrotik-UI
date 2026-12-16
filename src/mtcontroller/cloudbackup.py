@@ -1,23 +1,22 @@
-"""Kopie záloh controlleru do cloudu: Nextcloud (WebDAV), Google Drive, OneDrive, Dropbox.
+"""Copies of controller backups to the cloud: Nextcloud (WebDAV), Google Drive, OneDrive, Dropbox.
 
-Záloha (.mtcbak) je šifrovaná heslem záloh už na serveru – cloud ji jen uchovává, nemusí být
-důvěryhodný. Cílů může být víc; každý má vlastní počet uchovávaných záloh (starší controller
-v cloudu sám smaže – jen své soubory `mtc-*.mtcbak`).
+The backup (.mtcbak) is already encrypted with the backup password on the server – the cloud only stores it and does
+not have to be trusted. There can be several targets; each has its own number of kept backups (the controller deletes
+older ones in the cloud itself – only its own files `mtc-*.mtcbak`).
 
-Přihlášení:
-- Nextcloud: uživatel + heslo aplikace (Nastavení → Zabezpečení → Vytvořit heslo aplikace).
-- Google Drive a OneDrive: OAuth „device code“ – administrace ukáže kód, správce ho zadá na
-  google.com/device / microsoft.com/devicelogin. Potřebuje vlastní registraci aplikace
-  (Google Cloud: OAuth klient „TVs and Limited Input devices“, scope drive.file – controller
-  vidí jen soubory, které sám vytvořil; Microsoft Entra: veřejný klient, Files.ReadWrite.AppFolder
-  – jen složka Aplikace/<název aplikace>). Postup je v docs/install.md.
-- Dropbox: OAuth s PKCE bez přesměrování – administrace ukáže odkaz, Dropbox po schválení zobrazí kód
-  a správce ho vloží zpět. Potřebuje vlastní aplikaci (App Console: „Scoped access“, „App folder“, práva
-  files.content.write a files.content.read); stačí App key, tajemství aplikace se nepoužívá.
+Login:
+- Nextcloud: user + app password (Settings → Security → Create new app password).
+- Google Drive and OneDrive: OAuth "device code" – the administration shows a code, the admin enters it at
+  google.com/device / microsoft.com/devicelogin. Needs its own app registration (Google Cloud: OAuth client "TVs and
+  Limited Input devices", scope drive.file – the controller sees only files it created itself; Microsoft Entra: public
+  client, Files.ReadWrite.AppFolder – only the folder Apps/<app name>). The procedure is in docs/install.md.
+- Dropbox: OAuth with PKCE without a redirect – the administration shows a link, after approval Dropbox shows a code
+  and the admin pastes it back. Needs its own app (App Console: "Scoped access", "App folder", permissions
+  files.content.write and files.content.read); the App key is enough, the app secret is not used.
 
-Tajemství (heslo aplikace, client secret, refresh token, rozpracovaný device code) jsou jen
-v `backup_target` šifrovaně (SecretBox, kontext `backup_target:<id>`). Nahrává worker (uživatel
-mtcontroller, zálohy čte přes skupinu) ve vlastním vlákně, ať velký upload nezdrží ostatní kroky.
+Secrets (app password, client secret, refresh token, a pending device code) are only in `backup_target`, encrypted
+(SecretBox, context `backup_target:<id>`). Uploads are done by the worker (user mtcontroller, reads backups via the
+group) in its own thread so a large upload does not delay the other steps.
 """
 
 from __future__ import annotations
@@ -47,14 +46,14 @@ log = logging.getLogger("mtcontroller.cloudbackup")
 KINDS = ("nextcloud", "gdrive", "onedrive", "dropbox")
 KIND_LABEL = {"nextcloud": "Nextcloud", "gdrive": "Google Drive", "onedrive": "OneDrive", "dropbox": "Dropbox"}
 OAUTH_KINDS = ("gdrive", "onedrive", "dropbox")
-DROPBOX_CHUNK = 8 * 1024 * 1024   # části relace musí být násobek 4 MiB
-DROPBOX_SMALL = 100 * 1024 * 1024  # menší soubor jedním voláním (limit Dropboxu je 150 MB)
+DROPBOX_CHUNK = 8 * 1024 * 1024   # session parts must be a multiple of 4 MiB
+DROPBOX_SMALL = 100 * 1024 * 1024  # a smaller file in one call (the Dropbox limit is 150 MB)
 NAME_RE = re.compile(r"^mtc-[A-Za-z0-9-]{1,40}-\d{8}-\d{6}\.mtcbak$")
-CHUNK = 10 * 1024 * 1024          # Nextcloud v2 ≥ 5 MiB; OneDrive násobek 320 KiB; Google násobek 256 KiB
-SMALL = CHUNK                     # menší soubor jedním PUT
+CHUNK = 10 * 1024 * 1024          # Nextcloud v2 ≥ 5 MiB; OneDrive a multiple of 320 KiB; Google a multiple of 256 KiB
+SMALL = CHUNK                     # a smaller file in one PUT
 TIMEOUT = 120
 
-# koncové body (testy je přesměrují na napodobené API)
+# endpoints (tests redirect them to a mock API)
 URLS = {
     "google_device": "https://oauth2.googleapis.com/device/code",
     "google_token": "https://oauth2.googleapis.com/token",
@@ -93,7 +92,7 @@ class Resp:
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    # 308 u Google znamená „pokračuj v nahrávání“, ne přesměrování
+    # 308 at Google means "continue uploading", not a redirect
     def redirect_request(self, *a, **kw):  # noqa: ANN002
         return None
 
@@ -107,7 +106,7 @@ def http(method: str, url: str, headers: dict | None = None, body: bytes | None 
         raise CloudError("jen HTTPS")
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     try:
-        with _opener.open(req, timeout=timeout) as r:  # noqa: S310 – URL z ověřené konfigurace
+        with _opener.open(req, timeout=timeout) as r:  # noqa: S310 – URL from a validated configuration
             return Resp(r.status, {k.lower(): v for k, v in r.headers.items()}, r.read())
     except urllib.error.HTTPError as e:
         return Resp(e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, e.read() or b"")
@@ -144,7 +143,7 @@ def _chunks(path: Path, size: int):
             off += len(b)
 
 
-# --- záznam cíle --------------------------------------------------------------------------
+# --- target record --------------------------------------------------------------------------
 
 
 @dataclass
@@ -201,7 +200,7 @@ def set_status(tx: Tx, tid: str, **kw) -> None:
     tx.execute("UPDATE backup_target SET status = status || %(s)s WHERE id = %(i)s", {"s": kw, "i": tid})
 
 
-# --- ověření vstupu z UI ------------------------------------------------------------------
+# --- validation of input from the UI ------------------------------------------------------------------
 
 _HOST_URL = re.compile(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~%/-]*)?$")
 _FOLDER = re.compile(r"^[^\x00-\x1f\\:*?\"<>|]{1,120}$")
@@ -217,7 +216,7 @@ def _folder(v: Any, default: str) -> str:
 
 
 def validate(kind: str, data: dict, old_secret: dict | None = None) -> tuple[dict, dict]:
-    """(config, secret) z formuláře. Prázdné heslo/secret při úpravě = ponechat původní."""
+    """(config, secret) from the form. An empty password/secret when editing = keep the original."""
     old = old_secret or {}
     if kind == "nextcloud":
         url = str(data.get("url") or "").strip().rstrip("/")
@@ -267,7 +266,7 @@ def needs_auth(t: Target) -> bool:
 
 
 def public(r: dict) -> dict:
-    """Pro UI – bez tajemství."""
+    """For the UI – without secrets."""
     st = r["status"] or {}
     return {"id": str(r["id"]), "kind": r["kind"], "kind_label": KIND_LABEL[r["kind"]], "name": r["name"],
             "enabled": r["enabled"], "keep": r["keep"], "weekly": int(r.get("keep_weekly") or 0),
@@ -348,7 +347,7 @@ def delete(db: Database, tid: str, user_id: Any = None, ip: str | None = None) -
 
 
 def request_upload(db: Database, tid: str, user_id: Any = None, ip: str | None = None) -> None:
-    """„Odeslat teď“ – worker nahraje poslední zálohu při nejbližším kole."""
+    """"Send now" – the worker uploads the last backup in the next round."""
     with operator_scope(db) as tx:
         _row(tx, tid)
         set_status(tx, tid, force=True, next_try=None)
@@ -364,7 +363,7 @@ def _ms(t: Target, path: str) -> str:
 
 def device_start(db: Database, box: SecretBox, tid: str, user_id: Any = None, ip: str | None = None,
                  req: Http = http) -> dict:
-    """Začne přihlášení: vrátí kód a adresu, kam ho zadat."""
+    """Starts the login: returns the code and the address where to enter it."""
     with operator_scope(db) as tx:
         t = load(tx, box, tid)
     if t.kind == "gdrive":
@@ -394,7 +393,7 @@ def device_start(db: Database, box: SecretBox, tid: str, user_id: Any = None, ip
 
 
 def _dropbox_start(db: Database, box: SecretBox, t: Target, user_id: Any, ip: str | None) -> dict:
-    """Dropbox neumí „device code“: správce otevře odkaz, schválí a Dropbox mu ukáže kód k vložení (PKCE)."""
+    """Dropbox cannot do "device code": the admin opens a link, approves and Dropbox shows them a code to paste (PKCE)."""
     import base64
     import hashlib
     import secrets as pysecrets
@@ -414,7 +413,7 @@ def _dropbox_start(db: Database, box: SecretBox, t: Target, user_id: Any, ip: st
 
 def auth_code(db: Database, box: SecretBox, tid: str, code: str, user_id: Any = None, ip: str | None = None,
               req: Http = http) -> dict:
-    """Dokončí přihlášení Dropboxu kódem, který Dropbox správci zobrazil."""
+    """Finishes the Dropbox login with the code Dropbox showed the admin."""
     code = str(code or "").strip()
     if not re.match(r"^[A-Za-z0-9_-]{10,200}$", code):
         raise ServiceError("vlož kód, který Dropbox zobrazil po schválení")
@@ -441,12 +440,12 @@ def auth_code(db: Database, box: SecretBox, tid: str, code: str, user_id: Any = 
 
 
 def device_poll(db: Database, box: SecretBox, tid: str, req: Http = http, now: float | None = None) -> dict:
-    """Dotaz, jestli už správce kód zadal. Vrací {state: pending|done|error, …}."""
+    """Asks whether the admin has entered the code yet. Returns {state: pending|done|error, …}."""
     now = now or time.time()
     with operator_scope(db) as tx:
         t = load(tx, box, tid)
     dev = t.status.get("device")
-    if t.kind == "dropbox":   # čeká se na vložení kódu, není co dotazovat
+    if t.kind == "dropbox":   # waiting for the code to be pasted, nothing to poll
         return {"state": "done"} if t.secret.get("refresh_token") else ({"state": "pending", **dev} if dev else {"state": "none"})
     if not dev or not t.secret.get("device_code"):
         return {"state": "done" if t.secret.get("refresh_token") else "none"}
@@ -517,7 +516,7 @@ def _access_token(db: Database, box: SecretBox, t: Target, req: Http) -> str:
                 set_status(tx, t.id, authorized=False)
             raise CloudError("přihlášení vypršelo nebo bylo odvoláno – přihlas cíl znovu")
         raise _err(r, "obnovení přístupu selhalo")
-    # Microsoft refresh token rotuje – nový hned uložit
+    # the Microsoft refresh token rotates – store the new one right away
     if j.get("refresh_token") and j["refresh_token"] != rt:
         t.secret = {**t.secret, "refresh_token": j["refresh_token"]}
         with operator_scope(db) as tx:
@@ -525,7 +524,7 @@ def _access_token(db: Database, box: SecretBox, t: Target, req: Http) -> str:
     return j["access_token"]
 
 
-# --- poskytovatelé ------------------------------------------------------------------------
+# --- providers ------------------------------------------------------------------------
 
 
 class Nextcloud:
@@ -565,7 +564,7 @@ class Nextcloud:
             if r.status not in (200, 201, 204):
                 raise _err(r, "nahrání selhalo")
             return
-        # chunked upload v2: uploads/<user>/<id>/<n>, pak MOVE .file → cíl
+        # chunked upload v2: uploads/<user>/<id>/<n>, then MOVE .file → target
         up = f"{self.base}/remote.php/dav/uploads/{self.user}/mtc-{uuid.uuid4().hex}"
         hdr = {**self.auth, "Destination": dest}
         r = self.req("MKCOL", up, hdr)
@@ -706,7 +705,7 @@ class OneDrive:
         try:
             for off, b in _chunks(path, CHUNK):
                 end = off + len(b) - 1
-                # uploadUrl je předem podepsaná – bez hlavičky Authorization
+                # uploadUrl is pre-signed – without the Authorization header
                 r = self.req("PUT", url, {"Content-Length": str(len(b)), "Content-Range": f"bytes {off}-{end}/{size}"}, b)
                 if end + 1 == size and r.status in (200, 201):
                     return
@@ -738,7 +737,7 @@ class OneDrive:
 
 
 class Dropbox:
-    """Složka aplikace na Dropboxu (kořen = Apps/<název aplikace>), volitelně podsložka."""
+    """The app folder on Dropbox (root = Apps/<app name>), optionally a subfolder."""
 
     def __init__(self, t: Target, req: Http, token: str):
         self.t, self.req = t, req
@@ -746,7 +745,7 @@ class Dropbox:
         self.dir = ("/" + t.config["folder"]) if t.config.get("folder") else ""
 
     def _rpc(self, path: str, arg: dict | None) -> Resp:
-        if arg is None:  # volání bez argumentů: tělo „null“
+        if arg is None:  # a call without arguments: body "null"
             return self.req("POST", f"{URLS['dropbox_api']}/{path}", {**self.auth, "Content-Type": "application/json"}, b"null")
         return self.req("POST", f"{URLS['dropbox_api']}/{path}", {**self.auth, "Content-Type": "application/json"},
                         json.dumps(arg).encode())
@@ -797,7 +796,7 @@ class Dropbox:
         r = self._rpc("files/list_folder", {"path": self.dir, "limit": 2000})
         out: list[dict] = []
         while True:
-            if r.status == 409:      # složka ještě neexistuje (vznikne prvním nahráním)
+            if r.status == 409:      # the folder does not exist yet (created by the first upload)
                 return out
             if r.status != 200:
                 raise _err(r, "výpis Dropboxu selhal")
@@ -829,7 +828,7 @@ def provider(db: Database, box: SecretBox, t: Target, req: Http = http):
 
 
 def check(db: Database, box: SecretBox, tid: str, req: Http = http) -> str:
-    """„Ověřit“ v UI: přihlášení a složka (bez nahrávání)."""
+    """"Verify" in the UI: login and folder (without uploading)."""
     with operator_scope(db) as tx:
         t = load(tx, box, tid)
     where = provider(db, box, t, req).check()
@@ -840,8 +839,8 @@ def check(db: Database, box: SecretBox, tid: str, req: Http = http) -> str:
 
 def verify(db: Database, box: SecretBox, tid: str, backup_dir: Path, req: Http = http,
            user_id: Any = None, ip: str | None = None) -> dict:
-    """„Ověřit zálohu“ v UI: vypíše úložiště a zkontroluje, že tam nejnovější záloha ze serveru opravdu je
-    a má stejnou velikost. Vrací {ok, count, newest, size_ok, missing, latest_remote, bytes}."""
+    """"Verify backup" in the UI: lists the storage and checks that the newest backup from the server is really there
+    and has the same size. Returns {ok, count, newest, size_ok, missing, latest_remote, bytes}."""
     with operator_scope(db) as tx:
         t = load(tx, box, tid)
     items = sorted(provider(db, box, t, req).list(), key=lambda x: x["name"][-22:])
@@ -857,7 +856,7 @@ def verify(db: Database, box: SecretBox, tid: str, backup_dir: Path, req: Http =
     return out
 
 
-# --- nahrávání (worker) -------------------------------------------------------------------
+# --- upload (worker) -------------------------------------------------------------------
 
 
 def _now() -> str:
@@ -875,7 +874,7 @@ def backoff(attempts: int) -> float:
 
 
 def upload_one(db: Database, box: SecretBox, t: Target, path: Path, req: Http = http) -> dict:
-    """Nahraje soubor a promaže v cíli staré zálohy podle retence cíle. Zapíše stav a audit."""
+    """Uploads a file and prunes old backups in the target by the target's retention. Records state and audit."""
     t0 = time.monotonic()
     try:
         p = provider(db, box, t, req)
@@ -931,8 +930,8 @@ _lock = threading.Lock()
 
 
 def sync(db: Database, box: SecretBox, backup_dir: Path, req: Http = http, background: bool = True) -> int:
-    """Krok workeru: nahraje nejnovější zálohu tam, kde ještě není. Velký upload běží ve vlákně
-    (krok hned vrátí); souběžně nikdy dva."""
+    """Worker step: uploads the newest backup where it is not yet. A large upload runs in a thread
+    (the step returns right away); never two at once."""
     todo = pending(db, box, backup_dir)
     if not todo:
         return 0

@@ -1,16 +1,16 @@
-"""Bezdrátový spoj bod–více bodů (PtMP, maketa 50): režim rádia, klienti vysílače, hlídání výpadku klienta.
+"""Point-to-multipoint wireless link (PtMP, mockup 50): radio mode, transmitter clients, client outage monitoring.
 
-Rádio = `ref`: `ext:<uuid>` (cizí zařízení – Ubiquiti airOS) nebo `dev:<uuid>:<rozhraní>` (rádio MikroTiku).
+Radio = `ref`: `ext:<uuid>` (a foreign device – Ubiquiti airOS) or `dev:<uuid>:<interface>` (a MikroTik radio).
 
-- **Režim** (`wradio.role`): auto / ptp / ptmp_ap (vysílač) / ptmp_sta (klient) / wifi. Auto = podle zařízení:
-  airOS AP s víc než jednou stanicí nebo v režimu ap-ptmp, MikroTik rozhraní, ke kterému se připojují dva a více
-  spravovaných klientů (wlink). Zvolený režim má přednost.
-- **Klienti vysílače** (`wstation`): viděné v registraci (u airOS každý dotaz, u MikroTiku hledání spojů) nebo
-  přiřazené ručně ze seznamu. U klienta jde vybrat jeho AP (`wradio.ap_ref`).
-- **Hlídání:** klient vysílače, který teď připojený není a naposledy byl vidět před víc než `lost_min` minutami
-  → upozornění `ptmp_lost`; klient s vybraným AP, který je připojený k jinému → `ptmp_wrong_ap`.
-- **Páteř:** rádia spojů (PtP, PtMP, klienti) se vyřadí z plánování kanálů Wi-Fi a z CAPsMANu – optimalizace by
-  je jinak mohla přeladit a spoje by spadly (`backbone`).
+- **Mode** (`wradio.role`): auto / ptp / ptmp_ap (transmitter) / ptmp_sta (client) / wifi. Auto = by device: an
+  airOS AP with more than one station or in ap-ptmp mode, a MikroTik interface to which two or more managed clients
+  connect (wlink). The chosen mode takes precedence.
+- **Transmitter clients** (`wstation`): seen in the registration (for airOS every poll, for MikroTik link discovery)
+  or assigned manually from the list. For a client its AP can be chosen (`wradio.ap_ref`).
+- **Monitoring:** a transmitter client that is not connected now and was last seen more than `lost_min` minutes ago
+  → alert `ptmp_lost`; a client with a chosen AP that is connected to another → `ptmp_wrong_ap`.
+- **Backbone:** link radios (PtP, PtMP, clients) are excluded from Wi-Fi channel planning and from CAPsMAN – the
+  optimization could otherwise retune them and the links would drop (`backbone`).
 """
 from __future__ import annotations
 
@@ -41,11 +41,11 @@ def roles(tx: Tx, site_id: Any) -> dict[str, dict]:
         "SELECT ref, role, ap_ref, lost_min FROM wradio WHERE site_id = %(s)s", {"s": str(site_id)})}
 
 
-# --- rádia lokality --------------------------------------------------------------------------------------------
+# --- site radios --------------------------------------------------------------------------------------------
 
 def radios(tx: Tx, site_id: Any) -> list[dict]:
-    """Všechna rádia lokality: cizí zařízení (airOS) a bezdrátová rozhraní MikroTiků.
-    [{ref, name, mac, kind, mode, model}] – podklad pro výběr AP / klienta ze seznamu."""
+    """All site radios: foreign devices (airOS) and MikroTik wireless interfaces.
+    [{ref, name, mac, kind, mode, model}] – the basis for choosing an AP / client from the list."""
     from . import inventory, wlink
 
     out = []
@@ -74,8 +74,8 @@ def _ext_rows(tx: Tx, site_id: Any) -> list[dict]:
 
 
 def connected(tx: Tx, site_id: Any) -> dict[str, dict[str, dict]]:
-    """Kdo je teď připojený k vysílačům: {ap_ref: {mac: {name, signal, cap, sta_ref}}}.
-    airOS: stanice z posledního dotazu AP (jen čerstvý stav); MikroTik: registrační tabulka z inventury."""
+    """Who is connected to the transmitters now: {ap_ref: {mac: {name, signal, cap, sta_ref}}}.
+    airOS: stations from the AP's last poll (fresh state only); MikroTik: the registration table from the inventory."""
     from . import extdev, inventory
 
     out: dict[str, dict[str, dict]] = {}
@@ -116,8 +116,8 @@ def connected(tx: Tx, site_id: Any) -> dict[str, dict[str, dict]]:
 
 
 def mikrotik_aps(tx: Tx, site_id: Any, rl: dict[str, dict] | None = None) -> set[str]:
-    """Rozhraní MikroTiků, která jsou vysílačem spoje: zvolený režim ptmp_ap / ptp, nebo AP strana dvou a více
-    spojů se spravovanými klienty (wlink)."""
+    """MikroTik interfaces that are a link transmitter: chosen mode ptmp_ap / ptp, or the AP side of two or more
+    links with managed clients (wlink)."""
     rl = rl if rl is not None else roles(tx, site_id)
     out = {r for r, x in rl.items() if r.startswith("dev:") and x["role"] in ("ptmp_ap", "ptp")}
     for r in tx.fetchall("""SELECT a_device, a_iface, count(*) AS n FROM wlink WHERE site_id = %(s)s AND kind <> 'foreign'
@@ -129,7 +129,7 @@ def mikrotik_aps(tx: Tx, site_id: Any, rl: dict[str, dict] | None = None) -> set
 
 
 def backbone(tx: Tx, site_id: Any) -> set[tuple[str, str]]:
-    """(zařízení, rozhraní) rádií spojů – nepatří do plánování kanálů Wi-Fi ani do CAPsMANu."""
+    """(device, interface) of link radios – they do not belong in Wi-Fi channel planning or CAPsMAN."""
     out = set()
     for r in tx.fetchall("""SELECT a_device, a_iface, b_device, b_iface FROM wlink WHERE site_id = %(s)s AND kind <> 'foreign'""",
                          {"s": str(site_id)}):
@@ -146,7 +146,7 @@ def backbone(tx: Tx, site_id: Any) -> set[tuple[str, str]]:
 
 
 def ap_role(ref: str, rl: dict[str, dict], data: dict | None, n_sta: int) -> str:
-    """Režim vysílače: zvolený, jinak podle zařízení (airOS ap-ptmp nebo víc stanic = PtMP)."""
+    """Transmitter mode: the chosen one, otherwise by device (airOS ap-ptmp or more stations = PtMP)."""
     r = (rl.get(ref) or {}).get("role") or "auto"
     if r != "auto":
         return r
@@ -158,10 +158,10 @@ def ap_role(ref: str, rl: dict[str, dict], data: dict | None, n_sta: int) -> str
     return "ptmp_ap" if n_sta >= 2 or (data is not None and data.get("mode") == "ap" and not data.get("ptp")) else "ptp"
 
 
-# --- zápis viděných klientů -----------------------------------------------------------------------------------
+# --- recording seen clients -----------------------------------------------------------------------------------
 
 def seen(tx: Tx, tenant_id: Any, site_id: Any, ap_ref: str, stations: list[dict]) -> None:
-    """Klienti, které vysílač právě vidí (každý dotaz airOS, u MikroTiku hledání spojů)."""
+    """Clients the transmitter sees right now (every airOS poll, for MikroTik link discovery)."""
     for s in stations:
         mac = _mac(s.get("mac"))
         if not MAC_RE.fullmatch(mac):
@@ -177,13 +177,13 @@ def seen(tx: Tx, tenant_id: Any, site_id: Any, ap_ref: str, stations: list[dict]
 
 
 def record_mikrotik(tx: Tx, tenant_id: Any, site_id: Any) -> None:
-    """Krok hledání spojů: klienti vysílačů MikroTiků do evidence (last_seen)."""
+    """Link discovery step: clients of MikroTik transmitters into the records (last_seen)."""
     for ap_ref, st in connected(tx, site_id).items():
         if ap_ref.startswith("dev:"):
             seen(tx, tenant_id, site_id, ap_ref, [{"mac": m, **v} for m, v in st.items()])
 
 
-# --- nastavení ---------------------------------------------------------------------------------------------
+# --- settings ---------------------------------------------------------------------------------------------
 
 def _radio_in_site(tx: Tx, site_id: Any, ref: str) -> dict:
     r = next((x for x in radios(tx, site_id) if x["ref"] == ref), None)
@@ -193,7 +193,7 @@ def _radio_in_site(tx: Tx, site_id: Any, ref: str) -> dict:
 
 
 def set_role(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """{ref, role, ap_ref?, lost_min?} – režim rádia; u klienta PtMP jeho AP."""
+    """{ref, role, ap_ref?, lost_min?} – radio mode; for a PtMP client its AP."""
     if not isinstance(data, dict):
         raise ServiceError("nastavení musí být objekt")
     ref = check_ref(data.get("ref"))
@@ -227,7 +227,7 @@ def set_role(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: Any
 
 
 def add_station(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """Ruční přiřazení klienta k vysílači: {ap_ref, sta_ref} (rádio ze seznamu) nebo {ap_ref, mac, name}."""
+    """Manual assignment of a client to a transmitter: {ap_ref, sta_ref} (radio from the list) or {ap_ref, mac, name}."""
     if not isinstance(data, dict):
         raise ServiceError("klient musí být objekt")
     ap_ref = check_ref(data.get("ap_ref"))
@@ -256,7 +256,7 @@ def add_station(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: 
 
 def remove_station(db: Database, tenant_id: Any, site_id: Any, ap_ref: Any, mac: Any, user_id: Any = None,
                    ip: str | None = None) -> None:
-    """Klient už k vysílači nepatří (přestane se hlídat; když ho AP uvidí znovu, objeví se zase)."""
+    """The client no longer belongs to the transmitter (stops being monitored; when the AP sees it again, it shows up again)."""
     ap_ref, mac = check_ref(ap_ref), _mac(mac)
     with tenant_scope(db, tenant_id) as tx:
         r = tx.fetchone("""DELETE FROM wstation WHERE site_id = %(s)s AND ap_ref = %(a)s AND sta_mac = %(m)s
@@ -267,10 +267,10 @@ def remove_station(db: Database, tenant_id: Any, site_id: Any, ap_ref: Any, mac:
               after={"ap_ref": ap_ref, "mac": mac, "name": r["name"]}, ip=ip)
 
 
-# --- pohled a upozornění ------------------------------------------------------------------------------------
+# --- view and alerts ------------------------------------------------------------------------------------
 
 def site_view(tx: Tx, site_id: Any) -> dict:
-    """Vysílače lokality s klienty (známí + teď připojení) a seznam rádií pro výběr."""
+    """Site transmitters with clients (known + connected now) and the list of radios for selection."""
     rl = roles(tx, site_id)
     conn = connected(tx, site_id)
     rad = radios(tx, site_id)
@@ -305,7 +305,7 @@ def site_view(tx: Tx, site_id: Any) -> dict:
 
 
 def lost(view: dict) -> list[dict]:
-    """Klienti vysílačů PtMP, kteří odpadli: [{ap, sta, minutes, manual}] (čisté, bez DB)."""
+    """PtMP transmitter clients that dropped off: [{ap, sta, minutes, manual}] (pure, no DB)."""
     out = []
     for ap in view["aps"]:
         if ap["role"] != "ptmp_ap":
@@ -314,7 +314,7 @@ def lost(view: dict) -> list[dict]:
             if s["connected"]:
                 continue
             ago = s["ago_min"]
-            if ago is None:            # ručně přiřazený, ještě nikdy neviděný – počítá se od přiřazení
+            if ago is None:            # manually assigned, never seen yet – counted from the assignment
                 continue
             if ago >= ap["lost_min"]:
                 out.append({"ap": ap, "sta": s, "minutes": ago})
@@ -322,7 +322,7 @@ def lost(view: dict) -> list[dict]:
 
 
 def wrong_ap(view: dict) -> list[dict]:
-    """Klient s vybraným AP, který je teď připojený k jinému vysílači."""
+    """A client with a chosen AP that is now connected to another transmitter."""
     where: dict[str, str] = {}
     for ap in view["aps"]:
         for s in ap["stations"]:
@@ -353,7 +353,7 @@ def alerts(tx: Tx) -> list[dict]:
         v = site_view(tx, site["id"])
         for x in lost(v):
             if x["ap"]["ref"].startswith("dev:") and str(x["sta"].get("sta_ref") or "").startswith("dev:"):
-                continue                # spoj mezi dvěma MikroTiky hlídá wlink („spoj je dole“)
+                continue                # a link between two MikroTiks is watched by wlink ("link is down")
             dev = _anchor(tx, site["id"], x["ap"]["ref"])
             if dev:
                 out.append({"tenant_id": site["tenant_id"], "device_id": dev, "kind": "ptmp_lost",

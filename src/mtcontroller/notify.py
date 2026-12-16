@@ -1,21 +1,21 @@
-"""Notifikace alertů: obecný JSON webhook a bot Nextcloud Talk.
+"""Alert notifications: generic JSON webhook and the Nextcloud Talk bot.
 
 Nextcloud Talk (bot API, Nextcloud 27+): POST
-  https://<cloud>/ocs/v2.php/apps/spreed/api/v1/bot/<token konverzace>/message
-s hlavičkami X-Nextcloud-Talk-Bot-Random a X-Nextcloud-Talk-Bot-Signature
-(HMAC-SHA256 tajemstvím bota nad random + text zprávy). Bot se v Nextcloudu
-registruje příkazem `occ talk:bot:install` a povolí v konverzaci.
+https://<cloud>/ocs/v2.php/apps/spreed/api/v1/bot/<conversation token>/message
+with the headers X-Nextcloud-Talk-Bot-Random and X-Nextcloud-Talk-Bot-Signature (HMAC-SHA256 with the bot secret
+over random + message text). The bot is registered in Nextcloud with `occ talk:bot:install` and enabled in the
+conversation.
 
-JSON webhook: tělo = alert v JSON, hlavička X-MTC-Signature: sha256=<HMAC těla>.
-Telegram: bot přes Bot API (sendMessage, prostý text); token bota je v secret_file, konverzace v chat_id.
-Slack: příchozí webhook {"text": …}; celá adresa webhooku je tajemství v secret_file (stejný formát berou
-i Mattermost a Rocket.Chat). U obou je tajemství součástí adresy, proto se adresa nikdy neloguje.
+JSON webhook: body = the alert in JSON, header X-MTC-Signature: sha256=<HMAC of the body>.
+Telegram: a bot via the Bot API (sendMessage, plain text); the bot token is in secret_file, the chat in chat_id.
+Slack: incoming webhook {"text": …}; the whole webhook URL is a secret in secret_file (Mattermost and Rocket.Chat
+take the same format). For both the secret is part of the URL, so the URL is never logged.
 
-Jazyk zpráv: `language` cíle, jinak `language` controlleru (config.toml). Texty alertů vznikají česky
-a překládají se až tady (translate.py); ve webhooku je `text` a `alert.message` přeložené, `alert.kind`
-a `alert.severity` jsou kódy nezávislé na jazyce.
+Message language: the target's `language`, otherwise the controller's `language` (config.toml). Alert texts are
+created in Czech and translated only here (translate.py); in the webhook `text` and `alert.message` are
+translated, `alert.kind` and `alert.severity` are language-independent codes.
 
-E-mail: smtps:// (TLS) nebo smtp:// s povinným STARTTLS, heslo v secret_file.
+E-mail: smtps:// (TLS) or smtp:// with mandatory STARTTLS, password in secret_file.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from .translate import _T, translator
 
 log = logging.getLogger("mtc.notify")
 
-# čekání na souvislosti (incidents.DEFAULTS["wait_s"]) a připomenutí trvajícího incidentu z nastavení lokality
+# waiting for correlation (incidents.DEFAULTS["wait_s"]) and reminding of an ongoing incident from the site settings
 _WAIT = """(CASE WHEN COALESCE((s.incident_conf->>'merge')::boolean, true)
                  THEN COALESCE((s.incident_conf->>'wait_s')::int, 90) ELSE 0 END)"""
 _REMIND = "COALESCE((s.incident_conf->>'remind_h')::int, 0)"
@@ -54,24 +54,24 @@ def _post(url: str, body: bytes, headers: dict[str, str], timeout: float = 10.0)
     req = urllib.request.Request(url, data=body, method="POST",
                                  headers={"Content-Type": "application/json", **headers})
     ctx = ssl.create_default_context()
-    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:  # noqa: S310 (URL z konfigurace)
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:  # noqa: S310 (URL from the configuration)
         return r.status
 
 
 TELEGRAM_API = "https://api.telegram.org"
-TELEGRAM_MAX = 4000            # Telegram bere nejvýš 4096 znaků na zprávu
+TELEGRAM_MAX = 4000            # Telegram takes at most 4096 characters per message
 _TG_TOKEN = re.compile(r"\d{3,20}:[A-Za-z0-9_-]{20,80}")
 
 
 def _secret_post(post, url: str, body: bytes, what: str) -> None:
-    """Odeslání na adresu, která sama obsahuje tajemství (token bota, webhook Slacku): chyba se hlásí bez
-    adresy, jen se stavem a krátkým popisem od služby, aby se tajemství nedostalo do logu."""
+    """Sending to a URL that itself contains a secret (bot token, Slack webhook): an error is reported without the URL,
+    only with the status and a short description from the service, so the secret does not get into the log."""
     try:
         post(url, body, {})
     except urllib.error.HTTPError as e:
         try:
             detail = e.read(300).decode("utf-8", "replace")
-        except Exception:  # tělo odpovědi není k dispozici
+        except Exception:  # the response body is not available
             detail = ""
         try:
             detail = str(json.loads(detail).get("description") or detail)
@@ -83,7 +83,7 @@ def _secret_post(post, url: str, body: bytes, what: str) -> None:
 
 
 def _slack_escape(text: str) -> str:
-    """Slack v textu vykládá &, < a > (odkazy, zmínky) – musí se zapsat jako entity."""
+    """Slack interprets &, < and > in the text (links, mentions) – they must be written as entities."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
@@ -98,7 +98,7 @@ def format_text(alert: dict, resolved: bool, t=_same) -> str:
 
 
 def _smtp_send(target: NotifyTarget, msg: EmailMessage) -> None:
-    """smtps:// = TLS od začátku, smtp:// = povinný STARTTLS (bez šifrování se neodešle)."""
+    """smtps:// = TLS from the start, smtp:// = mandatory STARTTLS (without encryption it is not sent)."""
     u = urlsplit(target.url)
     ctx = ssl.create_default_context()
     password = target.secret()
@@ -174,12 +174,12 @@ def send(target: NotifyTarget, alert: dict, resolved: bool, post=_post, smtp=_sm
 
 
 def _lang(settings: Settings, target: NotifyTarget):
-    """Překladová funkce pro cíl: jeho jazyk, jinak jazyk controlleru."""
+    """Translation function for the target: its language, otherwise the controller's language."""
     return translator(target.language or settings.language, settings.paths.data_dir)
 
 
 def all_targets(db: Database, settings: Settings, box=None) -> list[NotifyTarget]:
-    """Cíle z config.toml a zapnuté cíle z administrace (ty jen s klíčem `box` k rozšifrování tajemství)."""
+    """Targets from config.toml and enabled targets from the administration (those only with the `box` key to decrypt secrets)."""
     from . import notifytargets
 
     return [*settings.notify, *notifytargets.stored(db, box)]
@@ -192,7 +192,7 @@ def _targets_for(targets: list[NotifyTarget], alert: dict) -> list[NotifyTarget]
 
 
 def _send_all(db: Database, settings: Settings, targets: list[NotifyTarget], a: dict, resolved: bool, post, smtp, what: str) -> tuple[bool, int]:
-    """Pošle na všechny cíle, kterých se upozornění týká. Vrací (vše v pořádku, počet cílů)."""
+    """Sends to all targets the alert concerns. Returns (all fine, number of targets)."""
     from . import notifytargets
 
     mine = _targets_for(targets, a)
@@ -201,7 +201,7 @@ def _send_all(db: Database, settings: Settings, targets: list[NotifyTarget], a: 
         try:
             send(t, a, resolved, post, smtp, _lang(settings, t))
             notifytargets.mark(db, t, None)
-        except Exception as e:  # síť, 4xx/5xx
+        except Exception as e:  # network, 4xx/5xx
             ok = False
             notifytargets.mark(db, t, str(e) if isinstance(e, RuntimeError) else type(e).__name__)
             log.warning("notifikace %s přes %s selhala: %s", what, t.name, e)
@@ -209,10 +209,10 @@ def _send_all(db: Database, settings: Settings, targets: list[NotifyTarget], a: 
 
 
 def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send, box=None) -> int:
-    """Pošle čekající notifikace (otevření i uzavření). Vrací počet odeslaných.
+    """Sends pending notifications (opening and closing). Returns the number sent.
 
-    Ztlumené upozornění (alertmute) se neposílá a nezabírá místo ve frontě; když po skončení ztlumení
-    ještě trvá, odešle se."""
+    A muted alert (alertmute) is not sent and takes no place in the queue; when it is still ongoing after the mute
+    ends, it is sent."""
     every = all_targets(db, settings, box)
     if not every:
         return 0
@@ -229,8 +229,8 @@ def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send, box=N
                         AND (a.kind <> 'offline' OR a.opened_at <= now() - make_interval(secs => {_WAIT})))
                        OR (a.notified_open AND NOT a.notified_close AND a.resolved_at IS NOT NULL))
                 ORDER BY a.id LIMIT 50""")
-        # incidenty: jedna zpráva na začátku (po čekání na souvislosti) a jedna na konci; krátký výpadek,
-        # který skončil dřív, než se stihl ohlásit, se neposílá vůbec
+        # incidents: one message at the start (after waiting for correlation) and one at the end; a short outage
+        # that ended before it could be reported is not sent at all
         tx.execute("""UPDATE incident SET notified_open = true, notified_close = true
                       WHERE NOT notified_open AND resolved_at IS NOT NULL""")
         inc = tx.fetchall(
@@ -251,7 +251,7 @@ def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send, box=N
     for a in pending:
         resolved = a["resolved_at"] is not None
         if not resolved and a["site_id"] is not None and str(a["site_id"]) in quiet:
-            # servisní okno lokality: nový alert se zatím neposílá (po skončení okna ano, pokud trvá)
+            # site maintenance window: a new alert is not sent yet (after the window ends it is, if still ongoing)
             continue
         ok, targets = _send_all(db, settings, every, a, resolved, post, smtp, str(a["id"]))
         with operator_scope(db) as tx:
@@ -287,7 +287,7 @@ def deliver(db: Database, settings: Settings, post=_post, smtp=_smtp_send, box=N
 
 
 def test_message(settings: Settings, name: str) -> None:
-    """Zkušební zpráva (mtc-admin notify-test NAME)."""
+    """Test message (mtc-admin notify-test NAME)."""
     t = next((x for x in settings.notify if x.name == name), None)
     if not t:
         raise ValueError(f"cíl notifikací {name!r} není v konfiguraci")

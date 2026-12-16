@@ -1,21 +1,18 @@
-"""Sítě lokality (jako UniFi Settings → Networks) a ochrana proti cizím DHCP
-serverům (DHCP snooping s důvěryhodnými porty + DHCP alert na routerech).
+"""Site networks (like UniFi Settings → Networks) and protection against foreign DHCP servers (DHCP snooping with
+trusted ports + DHCP alert on routers).
 
-DHCP snooping na bridgi RouterOS zahodí odpovědi DHCP serveru (OFFER/ACK),
-které přijdou z portu bez `trusted=yes`. Důvěryhodný musí být každý port,
-za kterým leží *cesta k legitimnímu DHCP serveru* – na každém switchi jiný.
-Proto se plán počítá z topologie lokality:
+DHCP snooping on a RouterOS bridge drops DHCP server replies (OFFER/ACK) that arrive from a port without
+`trusted=yes`. Every port behind which lies *the path to a legitimate DHCP server* must be trusted – different on
+each switch. So the plan is computed from the site topology:
 
-1. zdroje DHCP: DHCP servery na spravovaných zařízeních, DHCP relay (relay
-   samotný i jeho cílový server, dohledaný podle IP mezi zařízeními a klienty),
-   DHCP klienti zařízení (vlastní správa switche/AP) a ručně zadané zdroje
-   (např. Windows DHCP na portu, který controller nezná),
-2. graf spravovaných zařízení ze sousedů MNDP/LLDP (port na obou koncích),
-3. pro každé zařízení: první port na cestě ke každému zdroji = trusted.
+1. DHCP sources: DHCP servers on managed devices, DHCP relays (the relay itself and its target server, found by IP
+   among devices and clients), DHCP clients of devices (own management of a switch/AP) and manually entered sources
+   (e.g. a Windows DHCP on a port the controller does not know),
+2. graph of managed devices from MNDP/LLDP neighbours (port at both ends),
+3. for each device: the first port on the path to each source = trusted.
 
-Pokud cesta k některému zdroji není známá, plán pro dané zařízení se
-nevytvoří – zapnutý snooping by DHCP odřízl. Existující trusted porty se
-nikdy neruší. Snooping se zapíná jen na bridgích, kudy DHCP opravdu teče.
+If the path to some source is not known, no plan is created for that device – snooping enabled would cut DHCP off.
+Existing trusted ports are never removed. Snooping is enabled only on bridges where DHCP really flows.
 """
 
 from __future__ import annotations
@@ -65,7 +62,7 @@ def _vids(spec: Any) -> set[int]:
 
 
 def iface_bridge(inv: dict, iface: str) -> str | None:
-    """Bridge, na kterém rozhraní leží: bridge sám, VLAN rozhraní na bridgi, nebo port bridge."""
+    """The bridge the interface lies on: the bridge itself, a VLAN interface on the bridge, or a bridge port."""
     bridges = {str(b.get("name")) for b in _rows(inv, "bridges") if not _true(b.get("disabled"))}
     if iface in bridges:
         return iface
@@ -85,10 +82,10 @@ def _wan_ifaces(inv: dict) -> set[str]:
     return out
 
 
-# --- sítě lokality ------------------------------------------------------------------------------
+# --- site networks ------------------------------------------------------------------------------
 
 def site_networks(devices: list[dict], invs: dict[str, dict]) -> dict:
-    """Tabulka sítí (L3 rozhraní s adresou) + nastavení bridgů napříč lokalitou."""
+    """Network table (L3 interfaces with an address) + bridge settings across the site."""
     nets: list[dict] = []
     vlan_on: dict[int, set[str]] = {}
     for d in devices:
@@ -183,7 +180,7 @@ def _phys(iface: Any) -> str | None:
 
 
 def site_graph(devices: list[dict], invs: dict[str, dict]) -> dict[str, dict[str, str | None]]:
-    """adj[a][b] = port na zařízení a vedoucí k sousedovi b (None = port neznámý)."""
+    """adj[a][b] = port on device a leading to neighbour b (None = port unknown)."""
     mac_owner: dict[str, str] = {}
     ident_owner: dict[str, str] = {}
     for d in devices:
@@ -203,7 +200,7 @@ def site_graph(devices: list[dict], invs: dict[str, dict]) -> dict[str, dict[str
             port = _phys(n.get("interface"))
             if port or b not in adj[a]:
                 adj[a][b] = port or adj[a].get(b)
-            # LLDP/MNDP hlásí i jméno portu na druhé straně
+            # LLDP/MNDP also report the port name on the other side
             remote = _phys(n.get("interface-name"))
             if remote and not adj[b].get(a):
                 adj[b][a] = remote
@@ -212,7 +209,7 @@ def site_graph(devices: list[dict], invs: dict[str, dict]) -> dict[str, dict[str
 
 
 def first_hop(adj: dict[str, dict[str, str | None]], src: str, dst: str) -> tuple[bool, str | None]:
-    """(cesta existuje, port na src). Port None při existující cestě = port neznámý."""
+    """(path exists, port on src). Port None with an existing path = port unknown."""
     if src == dst:
         return True, None
     prev: dict[str, str] = {src: src}
@@ -234,7 +231,7 @@ def first_hop(adj: dict[str, dict[str, str | None]], src: str, dst: str) -> tupl
 # --- zdroje DHCP --------------------------------------------------------------------------------
 
 def locate_ip(ip: str, devices: list[dict], invs: dict[str, dict], clients: dict[str, dict]) -> tuple[str, str | None] | None:
-    """Kde je IP: (device_id, None) = spravované zařízení, (device_id, port) = klient na portu."""
+    """Where an IP is: (device_id, None) = a managed device, (device_id, port) = a client on a port."""
     for d in devices:
         for a in _rows(invs.get(str(d["id"]), {}), "addresses"):
             if str(a.get("address") or "").split("/")[0] == ip:
@@ -247,7 +244,7 @@ def locate_ip(ip: str, devices: list[dict], invs: dict[str, dict], clients: dict
 
 def dhcp_sources(devices: list[dict], invs: dict[str, dict], clients: dict[str, dict],
                  manual: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
-    """Vrátí (zdroje, nedohledané). Zdroj: {device_id, port, label, only}; only = platí jen pro to zařízení."""
+    """Returns (sources, unresolved). Source: {device_id, port, label, only}; only = applies only to that device."""
     names = {str(d["id"]): _label(d) for d in devices}
     out: list[dict] = []
     missing: list[dict] = []
@@ -276,7 +273,7 @@ def dhcp_sources(devices: list[dict], invs: dict[str, dict], clients: dict[str, 
                 ip = ip.strip()
                 if ip:
                     add_ip(ip, f"DHCP server {ip} (cíl relay {r.get('name')} na {names[did]})")
-        # vlastní adresa zařízení z DHCP (switch/AP ve správní VLAN) – jen pokud jde přes bridge
+        # the device's own address from DHCP (switch/AP in the management VLAN) – only if it goes through the bridge
         for c in _rows(inv, "dhcp_client"):
             if _true(c.get("disabled")) or not c.get("dhcp-server") or not iface_bridge(inv, str(c.get("interface"))):
                 continue
@@ -285,16 +282,16 @@ def dhcp_sources(devices: list[dict], invs: dict[str, dict], clients: dict[str, 
         if str(m.get("device_id")) in names:
             out.append({"device_id": str(m["device_id"]), "port": m.get("port") or None, "only": None,
                         "label": str(m.get("label") or "ruční zdroj") + f" ({names[str(m['device_id'])]} {m.get('port') or ''})".rstrip()})
-    # ruční zdroj s IP nahrazuje nedohledaný server (např. Windows DHCP za nespravovaným switchem)
+    # a manual source with an IP replaces an unresolved server (e.g. a Windows DHCP behind an unmanaged switch)
     manual_ips = {str(m.get("ip")) for m in manual or [] if m.get("ip")}
     missing = [x for x in missing if x["ip"] not in manual_ips]
     return out, missing
 
 
-# --- plán DHCP snoopingu -------------------------------------------------------------------------
+# --- DHCP snooping plan -------------------------------------------------------------------------
 
 def basis(inv: dict) -> str:
-    """Otisk konfigurace, ze které plán vychází (bridge, trusted porty, DHCP alerty)."""
+    """Fingerprint of the configuration the plan is based on (bridges, trusted ports, DHCP alerts)."""
     data = {
         "br": sorted((str(b.get("name")), str(b.get("dhcp-snooping")), str(b.get("disabled")))
                      for b in _rows(inv, "bridges")),
@@ -314,7 +311,7 @@ def device_plan(d: dict, inv: dict, sources: list[dict], missing: list[dict], ad
                 rogue_alerts: bool = True) -> dict:
     try:
         return _device_plan(d, inv, sources, missing, adj, rogue_alerts)
-    except ValueError as e:  # jméno rozhraní, které nejde bezpečně vložit do skriptu
+    except ValueError as e:  # an interface name that cannot be put into a script safely
         return {"device_id": str(d["id"]), "device": _label(d), "status": "blocked", "trusted": [], "keep": [],
                 "bridges": [], "alerts": [], "warnings": [], "reasons": [str(e)], "apply": "", "revert": "",
                 "summary": ""}
@@ -322,7 +319,7 @@ def device_plan(d: dict, inv: dict, sources: list[dict], missing: list[dict], ad
 
 def _device_plan(d: dict, inv: dict, sources: list[dict], missing: list[dict], adj: dict,
                  rogue_alerts: bool) -> dict:
-    """Plán pro jedno zařízení: {status, trusted, keep, bridges, alerts, warnings, reasons, apply, revert, summary}."""
+    """Plan for one device: {status, trusted, keep, bridges, alerts, warnings, reasons, apply, revert, summary}."""
     did = str(d["id"])
     ports = {str(bp.get("interface")): bp for bp in _rows(inv, "bridge_ports")
              if not _true(bp.get("disabled")) and not _true(bp.get("dynamic"))}
@@ -353,13 +350,13 @@ def _device_plan(d: dict, inv: dict, sources: list[dict], missing: list[dict], a
     for m in missing:
         if not m["only"] or m["only"] == did:
             unknown.append(f"{m['label']}: nevím, kde v síti je – zadej ho ručně jako zdroj")
-    # lokální DHCP server / relay běží na bridgi (VLAN rozhraní) → snooping na tom bridgi
+    # a local DHCP server / relay runs on the bridge (VLAN interface) → snooping on that bridge
     for s in _rows(inv, "dhcp_servers") + _rows(inv, "dhcp_relays"):
         if not _true(s.get("disabled")):
             br = iface_bridge(inv, str(s.get("interface")))
             if br in bridges:
                 local_bridges.add(br)
-    # trusted jen porty v bridgi (routovaný uplink DHCP přes bridge nepouští, není co povolit)
+    # trusted only ports in the bridge (a routed uplink does not pass DHCP through the bridge, nothing to allow)
     trusted = {p: why for p, why in trusted.items() if p in ports}
     enable = {str(ports[p].get("bridge")) for p in trusted} | local_bridges
     enable = {b for b in enable if b in bridges}
@@ -388,7 +385,7 @@ def _device_plan(d: dict, inv: dict, sources: list[dict], missing: list[dict], a
         on = _true(bridges[b].get("dhcp-snooping"))
         out["bridges"].append({"bridge": b, "now": on})
         if not on:
-            # snooping až po nastavení trusted portů (opačně by na chvíli zahodil odpovědi serveru)
+            # snooping only after setting the trusted ports (the other way round it would drop server replies for a while)
             apply.append(f"/interface bridge set [find name={q(b)}] dhcp-snooping=yes")
             revert.append(f"/interface bridge set [find name={q(b)}] dhcp-snooping=no")
     if rogue_alerts:

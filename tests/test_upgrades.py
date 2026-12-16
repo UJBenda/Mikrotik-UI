@@ -1,4 +1,4 @@
-"""Postupná aktualizace lokality: pořadí, čekání na návrat, zastavení při chybě."""
+"""Staged site update: order, waiting for the return, stopping on error."""
 
 import datetime as dt
 
@@ -14,7 +14,7 @@ from mtcontroller.db import operator_scope, tenant_scope
 def _dev(db, box, tid, sid, serial, ip, ident, role, latest="7.20.5", backup=False):
     did = _adopted(db, box, tid, sid, serial, ip, ident)
     with tenant_scope(db, tid) as tx:
-        # zálohy vypnuté = krok zálohy před aktualizací se přeskočí (testuje se zvlášť v test_backup_before_upgrade)
+        # backups off = the backup step before the update is skipped (tested separately in test_backup_before_upgrade)
         tx.execute("UPDATE device SET role = %(r)s, backup_enabled = %(b)s WHERE id = %(d)s", {"r": role, "d": did, "b": backup})
     inventory.store(db, tid, did, {"update": {"channel": "stable", "latest-version": latest}}, [])
     return did
@@ -37,7 +37,7 @@ def _finish_cmd(db, did, status="done", version="7.20.5 (stable)"):
 
 
 def _fw_inv(db, tid, did, cur, up):
-    """Plná inventura po restartu (časově za potvrzením příkazu firmware + FW_SETTLE)."""
+    """Full inventory after the restart (timed after the firmware command confirmation + FW_SETTLE)."""
     inventory.store(db, tid, did, {"routerboard": {"current-firmware": cur, "upgrade-firmware": up}}, [])
     with operator_scope(db) as tx:
         tx.execute("UPDATE device SET inventory_full_at = now() + interval '3 minutes' WHERE id = %(d)s", {"d": did})
@@ -54,28 +54,28 @@ def test_rolling_upgrade_order_wait_and_stop():
         gw = _dev(db, box, tid, sid, "GW1", "10.200.1.1", "gw", "gateway")
         sw = _dev(db, box, tid, sid, "SW1", "10.200.1.2", "sw", "switch")
         ap = _dev(db, box, tid, sid, "AP1", "10.200.1.3", "ap", "ap")
-        _dev(db, box, tid, sid, "AP2", "10.200.1.4", "ap-bad", "ap", latest="7.24.2")  # kritický problém
+        _dev(db, box, tid, sid, "AP2", "10.200.1.4", "ap-bad", "ap", latest="7.24.2")  # critical issue
         res = upgrades.start(db, tid, sid)
         jid = res["job_id"]
-        assert [s["label"] for s in res["steps"]] == ["ap", "sw", "gw"]  # okraj první, gateway poslední
+        assert [s["label"] for s in res["steps"]] == ["ap", "sw", "gw"]  # edge first, gateway last
         with pytest.raises(services.ServiceError):
-            upgrades.start(db, tid, sid)  # jen jedna běžící v lokalitě
+            upgrades.start(db, tid, sid)  # only one running per site
 
         assert upgrades.advance(db) == 1
         assert _cmd(db, ap)["params"]["version"] == "7.20.5" and _cmd(db, sw) is None
-        assert upgrades.advance(db) == 0  # čeká na návrat AP
+        assert upgrades.advance(db) == 0  # waits for the AP to return
         _finish_cmd(db, ap)
         assert upgrades.advance(db) == 1
         steps = _job(db, jid)["steps"]
         assert [s["status"] for s in steps] == ["done", "running", "pending"]
-        # switch aktualizaci odmítne → zastavit, gateway nechat být
+        # the switch refuses the update → stop, leave the gateway alone
         _finish_cmd(db, sw, status="failed")
         upgrades.advance(db)
         j = _job(db, jid)
         assert j["status"] == "stopped" and "sw" in j["message"]
         assert [s["status"] for s in j["steps"]] == ["done", "failed", "pending"] and _cmd(db, gw) is None
 
-        # nová úloha: zbývá sw a gw; sw se nevrátí → timeout
+        # new job: sw and gw remain; sw does not return → timeout
         jid2 = upgrades.start(db, tid, sid)["job_id"]
         upgrades.advance(db)
         assert upgrades.advance(db, now=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=10)) == 0
@@ -87,7 +87,7 @@ def test_rolling_upgrade_order_wait_and_stop():
 
 
 def test_canary_soak():
-    """První zařízení se po aktualizaci sleduje; když není v pořádku, zbytek zůstane beze změny."""
+    """The first device is watched after the update; when it is not fine, the rest stays unchanged."""
     db, name, settings, box, app, tid, sid = _env()
     try:
         gw = _dev(db, box, tid, sid, "GW1", "10.200.1.1", "gw", "gateway")
@@ -100,8 +100,8 @@ def test_canary_soak():
         assert upgrades.advance(db, now=now) == 1
         st = _job(db, jid)["steps"]
         assert [s["status"] for s in st] == ["soak", "pending"] and "10 min" in st[0]["message"]
-        assert upgrades.advance(db, now=now + dt.timedelta(minutes=4)) == 0 and _cmd(db, gw) is None  # ještě se sleduje
-        # po uplynutí doby v pořádku → pokračuje bránou
+        assert upgrades.advance(db, now=now + dt.timedelta(minutes=4)) == 0 and _cmd(db, gw) is None  # still being watched
+        # after the time elapses fine → continues with the gateway
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET last_checkin_at = %(t)s WHERE id = %(d)s", {"t": now + dt.timedelta(minutes=10), "d": ap})
         assert upgrades.advance(db, now=now + dt.timedelta(minutes=11)) == 1
@@ -111,7 +111,7 @@ def test_canary_soak():
             tx.execute("UPDATE device_command SET status = 'failed', finished_at = now() WHERE device_id = %(d)s", {"d": gw})
             tx.execute("UPDATE device SET ros_version = '7.19 (stable)' WHERE id = %(d)s", {"d": ap})
 
-        # kanárek během sledování vypadne → stop, brána beze změny
+        # the canary drops out during watching → stop, the gateway unchanged
         jid = upgrades.start(db, tid, sid, canary=10)["job_id"]
         upgrades.advance(db, now=now)
         _finish_cmd(db, ap)
@@ -127,7 +127,7 @@ def test_canary_soak():
             assert tx.fetchone("SELECT count(*) AS n FROM device_command WHERE device_id = %(d)s AND kind = 'upgrade'", {"d": gw})["n"] == n
             tx.execute("UPDATE device SET state = 'adopted', ros_version = '7.19 (stable)' WHERE id = %(d)s", {"d": ap})
 
-        # kritický alert otevřený po aktualizaci → stop
+        # a critical alert opened after the update → stop
         jid = upgrades.start(db, tid, sid, canary=10)["job_id"]
         upgrades.advance(db, now=now)
         _finish_cmd(db, ap)
@@ -139,7 +139,7 @@ def test_canary_soak():
         upgrades.advance(db, now=now + dt.timedelta(minutes=2))
         j = _job(db, jid)
         assert j["status"] == "stopped" and "rádia neběží" in j["message"]
-        # jediné zařízení kanárka nepotřebuje; nesmyslná hodnota se odmítne
+        # a single device needs no canary; a nonsensical value is refused
         with pytest.raises(services.ServiceError):
             upgrades.start(db, tid, sid, canary="x")
     finally:
@@ -158,7 +158,7 @@ def test_api_skip_cancel_and_isolation():
         r = c.post(base)
         assert r.status_code == 201, r.text
         jid = r.json()["job_id"]
-        # zařízení mezitím aktualizované ručně → krok se přeskočí
+        # a device updated manually in the meantime → the step is skipped
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET ros_version = '7.20.5 (stable)' WHERE id = %(d)s", {"d": ap})
         upgrades.advance(db)
@@ -168,8 +168,8 @@ def test_api_skip_cancel_and_isolation():
         assert c.post(f"/api/admin/tenants/{tid}/upgrade-jobs/{jid}/cancel").status_code == 200
         assert _job(db, jid)["status"] == "cancelled"
         _finish_cmd(db, gw)
-        assert upgrades.advance(db) == 0  # zrušená úloha se už nehýbe
-        # jiný tenant úlohu nevidí ani nezruší
+        assert upgrades.advance(db) == 0  # a cancelled job no longer moves
+        # another tenant neither sees nor cancels the job
         other = services.create_tenant(db, settings, "Jina")
         with tenant_scope(db, other["id"]) as tx:
             assert tx.fetchall("SELECT id FROM upgrade_job") == []
@@ -181,7 +181,7 @@ def test_api_skip_cancel_and_isolation():
 
 
 def test_topology_order_and_manual():
-    """Od konce sítě podle sousedů (gateway → sw-core → sw-sklad → ap); ručně vlastní výběr a pořadí."""
+    """From the edge of the network by neighbours (gateway → sw-core → sw-sklad → ap); manually own selection and order."""
     db, name, settings, box, app, tid, sid = _env()
     try:
         gw = _dev(db, box, tid, sid, "GW1", "10.200.1.1", "gw", "gateway")
@@ -202,7 +202,7 @@ def test_topology_order_and_manual():
         with tenant_scope(db, tid) as tx:
             c = upgrades.candidates(tx, sid)
         assert [(x["identity"], x["depth"]) for x in c] == [("ap", 3), ("sw-sklad", 2), ("sw-core", 1), ("gw", 0)]
-        # ručně: jen dvě zařízení v mém pořadí
+        # manually: only two devices in my order
         res = upgrades.start(db, tid, sid, order=[core, ap])
         assert [s["label"] for s in res["steps"]] == ["sw-core", "ap"]
         with operator_scope(db) as tx:
@@ -211,7 +211,7 @@ def test_topology_order_and_manual():
             upgrades.start(db, tid, sid, order=[core, core])
         with pytest.raises(services.ServiceError):
             upgrades.start(db, tid, sid, order=["00000000-0000-0000-0000-000000000000"])
-        # API: pořadí v těle POST
+        # API: order in the POST body
         c2 = _login(app)
         r = c2.post(f"/api/admin/tenants/{tid}/sites/{sid}/upgrade", json_body={"order": [ap]})
         assert r.status_code == 201 and [s["label"] for s in r.json()["steps"]] == ["ap"]
@@ -228,7 +228,7 @@ def _fw_cmd(db, did):
 
 
 def test_firmware_follows_routeros_upgrade():
-    """RouterBOOT se dotáhne hned po RouterOS: příkaz firmware po ohlášení nové verze, úloha na něj počká."""
+    """RouterBOOT follows right after RouterOS: the firmware command after the new version is reported, the job waits for it."""
     db, name, settings, box, app, tid, sid = _env()
     try:
         gw = _dev(db, box, tid, sid, "GW1", "10.200.1.1", "gw", "gateway")
@@ -242,7 +242,7 @@ def test_firmware_follows_routeros_upgrade():
                 tx.execute("UPDATE device SET ros_version = %(v)s, last_checkin_at = now() WHERE id = %(d)s",
                            {"v": version, "d": did})
 
-        # změna verze bez aktualizace od controlleru (někdo ji udělal ručně) → nic se nevynucuje
+        # a version change without an update from the controller (someone did it manually) → nothing is forced
         report(gw, "7.19.1 (stable)")
         assert _fw_cmd(db, gw) is None
         jid = upgrades.start(db, tid, sid)["job_id"]
@@ -253,26 +253,26 @@ def test_firmware_follows_routeros_upgrade():
         report(ap, "7.20.5 (stable)")
         fw = _fw_cmd(db, ap)
         assert fw and fw["status"] == "queued" and fw["params"]["after_upgrade"] == _cmd(db, ap)["id"]
-        report(ap, "7.20.5 (stable)")                      # další check-in nic nepřidá
+        report(ap, "7.20.5 (stable)")                      # the next check-in adds nothing
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM device_command WHERE kind = 'firmware'")["n"] == 1
             assert tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'device.firmware_follow'")["n"] == 1
-        # úloha čeká, dokud firmware neproběhne a zařízení se po něm znovu neohlásí
+        # the job waits until the firmware runs and the device reports again after it
         assert upgrades.advance(db, now=now) == 0
         st = _job(db, jid)["steps"]
         assert st[0]["status"] == "running" and "RouterBOOT" in st[0]["message"] and _cmd(db, gw) is None
         with operator_scope(db) as tx:
             tx.execute("UPDATE device_command SET status = 'done', finished_at = now() WHERE id = %(i)s", {"i": fw["id"]})
-        assert upgrades.advance(db, now=now) == 0          # potvrzeno, ale restart ještě neproběhl
+        assert upgrades.advance(db, now=now) == 0          # confirmed, but the restart has not happened yet
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET last_checkin_at = now() + interval '2 minutes' WHERE id = %(d)s", {"d": ap})
-        assert upgrades.advance(db, now=now) == 0          # po restartu se čeká na inventuru s RouterBOOT
+        assert upgrades.advance(db, now=now) == 0          # after the restart it waits for an inventory with RouterBOOT
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT inventory_full_at FROM device WHERE id = %(d)s", {"d": ap})["inventory_full_at"] is None
         _fw_inv(db, tid, ap, "7.20.5", "7.20.5")
         assert upgrades.advance(db, now=now) == 1
         assert [s["status"] for s in _job(db, jid)["steps"]] == ["done", "running"]
-        # skript příkazu firmware restartuje jen při rozdílu verzí
+        # the firmware command script restarts only on a version difference
         from mtcontroller import routeros
         assert "current-firmware" in routeros.FIRMWARE_BODY and "/system reboot" in routeros.FIRMWARE_TAIL
     finally:
@@ -280,10 +280,10 @@ def test_firmware_follows_routeros_upgrade():
 
 
 def test_firmware_only_candidates_and_step():
-    """Zařízení s aktuálním RouterOS a starším RouterBOOT jde do úlohy jako krok „jen firmware“."""
+    """A device with current RouterOS and an older RouterBOOT goes into the job as a "firmware only" step."""
     db, name, settings, box, app, tid, sid = _env()
     try:
-        sw = _dev(db, box, tid, sid, "SW1", "10.200.1.2", "sw", "switch", latest="7.19")   # RouterOS aktuální
+        sw = _dev(db, box, tid, sid, "SW1", "10.200.1.2", "sw", "switch", latest="7.19")   # RouterOS current
         ok = _dev(db, box, tid, sid, "SW2", "10.200.1.4", "sw2", "switch", latest="7.19")
         inventory.store(db, tid, sw, {"routerboard": {"current-firmware": "7.15", "upgrade-firmware": "7.19"}}, [])
         inventory.store(db, tid, ok, {"routerboard": {"current-firmware": "7.19", "upgrade-firmware": "7.19"}}, [])
@@ -304,7 +304,7 @@ def test_firmware_only_candidates_and_step():
         with operator_scope(db) as tx:
             tx.execute("UPDATE device_command SET status = 'done', finished_at = now() WHERE id = %(i)s", {"i": fw["id"]})
             tx.execute("UPDATE device SET last_checkin_at = now() + interval '2 minutes' WHERE id = %(d)s", {"d": sw})
-        # po restartu inventura ukáže pořád starý RouterBOOT → krok „RouterBOOT neprošel“, úloha doběhne
+        # after the restart the inventory still shows the old RouterBOOT → step "RouterBOOT did not pass", the job finishes
         assert upgrades.advance(db, now=now) == 0
         _fw_inv(db, tid, sw, "7.15", "7.19")
         assert upgrades.advance(db, now=now) == 1
@@ -312,7 +312,7 @@ def test_firmware_only_candidates_and_step():
         assert st["status"] == "fw_failed" and "pořád 7.15 → 7.19" in st["message"]
         upgrades.advance(db, now=now)
         assert _job(db, res["job_id"])["status"] == "done"
-        # příkaz firmware selhal (zařízení ho odmítlo) → taky „RouterBOOT neprošel“, ne zastavení celé úlohy
+        # the firmware command failed (the device refused it) → also "RouterBOOT did not pass", not stopping the whole job
         res = upgrades.start(db, tid, sid)
         upgrades.advance(db, now=now)
         with operator_scope(db) as tx:
@@ -322,7 +322,7 @@ def test_firmware_only_candidates_and_step():
         assert st["status"] == "fw_failed" and "device-mode" in st["message"]
         upgrades.advance(db, now=now)
         assert _job(db, res["job_id"])["status"] == "done"
-        # bez inventury do 15 min po restartu: hotovo s poznámkou „neověřeno“
+        # without an inventory within 15 min after the restart: done with the note "unverified"
         res = upgrades.start(db, tid, sid)
         upgrades.advance(db, now=now)
         with operator_scope(db) as tx:
@@ -349,9 +349,9 @@ def test_autoupdate_window_delay_and_schedule():
         gw = _dev(db, box, tid, sid, "GW1", "10.200.1.1", "gw", "gateway")
         ap = _dev(db, box, tid, sid, "AP1", "10.200.1.3", "ap", "ap")
         now = dt.datetime.now(dt.timezone.utc)
-        wed_night = dt.datetime(2026, 11, 25, 2, 30)     # středa 02:30 místního času
+        wed_night = dt.datetime(2026, 11, 25, 2, 30)     # Wednesday 02:30 local time
         wed_day = dt.datetime(2026, 11, 25, 14, 0)
-        assert autoupdate.run(db, now, wed_night) == 0   # bez politiky nic
+        assert autoupdate.run(db, now, wed_night) == 0   # without a policy nothing
 
         c = _login(app)
         url = f"/api/admin/tenants/{tid}/sites/{sid}/autoupdate"
@@ -360,16 +360,16 @@ def test_autoupdate_window_delay_and_schedule():
             assert c.put(url, json_body=bad).status_code == 400, bad
         r = c.put(url, json_body={"enabled": True, "days": [2], "from": "02:00", "to": "05:00", "delay_days": 7})
         assert r.status_code == 200 and r.json()["enabled"] is True and r.json()["canary"] == 10
-        # okno přes půlnoc patří ke dni začátku
+        # a window across midnight belongs to the day it starts
         pol = {"days": [2], "from": "22:00", "to": "04:00"}
         assert autoupdate.in_window(pol, dt.datetime(2026, 11, 25, 23, 0)) and autoupdate.in_window(pol, dt.datetime(2026, 11, 26, 3, 0))
         assert not autoupdate.in_window(pol, dt.datetime(2026, 11, 25, 3, 0)) and not autoupdate.in_window(pol, dt.datetime(2026, 11, 26, 23, 0))
 
-        # verze je nabízená poprvé → odklad 7 dní: zatím nic, jen se zapamatuje
+        # the version is offered for the first time → 7-day delay: nothing yet, only remembered
         assert autoupdate.run(db, now, wed_night) == 0
         with tenant_scope(db, tid) as tx:
             assert list(autoupdate.get(tx, sid)["seen"]) == ["7.20.5"]
-        # po 8 dnech mimo okno nic, v okně se spustí (od konce sítě, s kanárkem)
+        # after 8 days nothing outside the window, inside the window it starts (from the edge of the network, with a canary)
         later = now + dt.timedelta(days=8)
         assert autoupdate.run(db, later, wed_day) == 0
         assert autoupdate.run(db, later, wed_night) == 1
@@ -378,13 +378,13 @@ def test_autoupdate_window_delay_and_schedule():
             acts = [x["action"] for x in tx.fetchall("SELECT action FROM audit_log ORDER BY id")]
         assert [s["label"] for s in job["steps"]] == ["ap", "gw"] and job["steps"][0]["canary"] == 10 and job["created_by"] is None
         assert "site.autoupdate" in acts and "site.autoupdate_run" in acts
-        assert autoupdate.run(db, later, wed_night) == 0           # běží → znovu ne
+        assert autoupdate.run(db, later, wed_night) == 0           # running → not again
         upgrades.cancel(db, tid, job["id"])
-        assert autoupdate.run(db, later + dt.timedelta(hours=1), wed_night) == 0   # nejvýš jednou za 20 h
+        assert autoupdate.run(db, later + dt.timedelta(hours=1), wed_night) == 0   # at most once per 20 h
         v = c.get(f"/api/admin/tenants/{tid}/sites/{sid}/upgrade").json()["auto"]
         assert "automatická aktualizace spuštěna (2 zařízení)" in v["last"]["result"]
 
-        # jednorázově naplánovaná aktualizace jen pro vybrané zařízení (automatika vypnutá)
+        # a one-off scheduled update only for the selected device (automation off)
         at = (now + dt.timedelta(hours=2)).isoformat()
         r = c.put(url, json_body={"enabled": False, "scheduled": {"at": at, "order": [gw]}})
         assert r.status_code == 200 and r.json()["scheduled"]["order"] == [gw]
@@ -397,7 +397,7 @@ def test_autoupdate_window_delay_and_schedule():
             pol = autoupdate.get(tx, sid)
         assert pol["scheduled"] is None and "naplánovaná aktualizace spuštěna" in pol["last"]["result"]
         upgrades.cancel(db, tid, job["id"])
-        # propadlý termín (controller neběžel) se nespustí
+        # a missed deadline (the controller was not running) does not start
         c.put(url, json_body={"enabled": False, "scheduled": {"at": at}})
         assert autoupdate.run(db, now + dt.timedelta(hours=9), wed_day) == 0
         with tenant_scope(db, tid) as tx:
@@ -408,7 +408,7 @@ def test_autoupdate_window_delay_and_schedule():
 
 
 def test_backup_before_upgrade():
-    """Před aktualizací RouterOS se stáhne záloha konfigurace; když se nepovede, úloha se zastaví a zařízení zůstane."""
+    """Before a RouterOS update the configuration backup is downloaded; when it fails, the job stops and the device stays."""
     db, name, settings, box, app, tid, sid = _env()
     try:
         ap = _dev(db, box, tid, sid, "AP1", "10.200.1.3", "ap", "ap", backup=True)
@@ -418,11 +418,11 @@ def test_backup_before_upgrade():
         assert all(s.get("backup") for s in res["steps"])
         assert upgrades.advance(db) == 1
         j = _job(db, jid)
-        assert j["steps"][0]["status"] == "backup" and _cmd(db, ap) is None   # bez zálohy žádný upgrade
+        assert j["steps"][0]["status"] == "backup" and _cmd(db, ap) is None   # no upgrade without a backup
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT backup_at FROM device WHERE id = %(d)s", {"d": ap})["backup_at"] is None
-        assert upgrades.advance(db) == 0                                        # čeká na zálohu
-        with operator_scope(db) as tx:                                          # worker zálohu stáhl
+        assert upgrades.advance(db) == 0                                        # waits for the backup
+        with operator_scope(db) as tx:                                          # the worker downloaded the backup
             tx.execute("UPDATE device SET backup_at = now() + interval '1 second' WHERE id = %(d)s", {"d": ap})
         assert upgrades.advance(db) == 1
         assert upgrades.advance(db) == 1
@@ -431,14 +431,14 @@ def test_backup_before_upgrade():
         upgrades.advance(db)
         upgrades.advance(db)
         assert _job(db, jid)["steps"][1]["status"] == "backup"
-        # záloha switche selže (worker zapíše chybu a odklad) → stop, switch se neaktualizuje
+        # the switch backup fails (the worker records the error and the delay) → stop, the switch is not updated
         with operator_scope(db) as tx:
             tx.execute("""UPDATE device SET backup_error = 'REST timeout', backup_retry_at = now() + interval '1 hour'
                           WHERE id = %(d)s""", {"d": sw})
         upgrades.advance(db)
         j = _job(db, jid)
         assert j["status"] == "stopped" and "záloha" in j["message"] and "REST timeout" in j["message"] and _cmd(db, sw) is None
-        # bez zálohy (volba vypnutá) jde rovnou na příkaz
+        # without a backup (option off) goes straight to the command
         jid2 = upgrades.start(db, tid, sid, backup=False)["job_id"]
         upgrades.advance(db)
         assert _cmd(db, sw)["status"] in ("queued", "sent") and _job(db, jid2)["steps"][0]["status"] == "running"

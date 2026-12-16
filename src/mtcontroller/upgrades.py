@@ -1,19 +1,18 @@
-"""Postupná aktualizace RouterOS v lokalitě (rolling upgrade).
+"""Staged RouterOS update in a site (rolling upgrade).
 
-Vždy jen jedno zařízení: další se spustí, až se předchozí vrátí online
-s cílovou verzí. Pořadí „od konce“: podle topologie (sousedé MNDP/LLDP) nejdřív
-zařízení nejdál od brány, gateway poslední – restart nikdy neodřízne cestu
-k ještě neaktualizovaným. Bez topologie podle role (AP, PtP, switche, gateway).
-Ručně: technik vybere zařízení a pořadí sám.
-Při chybě nebo když se zařízení do STEP_TIMEOUT nevrátí, se úloha zastaví
-a zbytek lokality zůstane beze změny.
+Always only one device: the next one starts once the previous one is back online with the target version. Order
+"from the edge": by topology (MNDP/LLDP neighbours) the devices farthest from the gateway first, the gateway last – a
+restart never cuts the path to devices not yet updated. Without topology by role (AP, PtP, switches, gateway).
+Manually: the technician chooses the devices and the order.
+On an error or when a device does not return within STEP_TIMEOUT, the job stops and the rest of the site stays
+unchanged.
 
-Kanárek: první zařízení se po aktualizaci nechá `canary` minut běžet (stav „soak“).
-Když během té doby vypadne, hlásí jinou verzi nebo se u něj otevře kritický alert,
-úloha se zastaví dřív, než se nová verze dostane na zbytek lokality.
+Canary: after the update the first device is left running for `canary` minutes (state "soak"). When it drops out
+during that time, reports another version or a critical alert opens on it, the job stops before the new version
+reaches the rest of the site.
 
-Každý krok jde přes services.request_command(kind="upgrade"), tedy se stejnými
-kontrolami jako ruční aktualizace (verze nabízená zařízením, kritické problémy).
+Every step goes through services.request_command(kind="upgrade"), i.e. with the same checks as a manual update
+(version offered by the device, critical issues).
 """
 
 from __future__ import annotations
@@ -30,10 +29,10 @@ log = logging.getLogger("mtc.upgrades")
 
 ROLE_ORDER = {"ap": 0, "ptp": 1, "unknown": 2, "switch": 3, "gateway": 4}
 STEP_TIMEOUT = dt.timedelta(minutes=30)
-CANARY_DEFAULT = 10   # minut sledování prvního zařízení (API); 0 = bez kanárka
+CANARY_DEFAULT = 10   # minutes of watching the first device (API); 0 = no canary
 CANARY_MAX = 120
 CHECKIN_STALE = dt.timedelta(minutes=5)
-BACKUP_TIMEOUT = dt.timedelta(minutes=10)   # záloha konfigurace před aktualizací zařízení
+BACKUP_TIMEOUT = dt.timedelta(minutes=10)   # configuration backup before updating the device
 
 
 def _now() -> dt.datetime:
@@ -41,7 +40,7 @@ def _now() -> dt.datetime:
 
 
 def candidates(tx, site_id: Any) -> list[dict]:
-    """Zařízení lokality s dostupnou aktualizací, v pořadí aktualizace."""
+    """Site devices with an available update, in update order."""
     rows = tx.fetchall(
         """SELECT d.id, d.identity, d.serial, d.role::text AS role, d.ros_version,
                   i.data->>'latest-version' AS latest, i.data->>'channel' AS channel
@@ -56,7 +55,7 @@ def candidates(tx, site_id: Any) -> list[dict]:
             continue
         r["kind"] = "upgrade"
         out.append(r)
-    # zařízení s aktuálním RouterOS, ale starším RouterBOOT (firmware se po dřívější aktualizaci nedotáhl)
+    # devices with current RouterOS but an older RouterBOOT (the firmware did not follow after an earlier update)
     have = {str(r["id"]) for r in out}
     for r in tx.fetchall(
             """SELECT d.id, d.identity, d.serial, d.role::text AS role, d.ros_version,
@@ -65,7 +64,7 @@ def candidates(tx, site_id: Any) -> list[dict]:
                         WHERE m.device_id = d.id AND m.section = 'device_mode') AS fw_dm
                FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'routerboard'
                WHERE d.site_id = %(s)s AND d.state = 'adopted'""", {"s": str(site_id)}):
-        # device-mode routerboard=no (výchozí od 7.17) může /system routerboard upgrade zablokovat
+        # device-mode routerboard=no (default since 7.17) can block /system routerboard upgrade
         r["fw_blocked"] = str(r.pop("fw_dm") or "").lower() in ("false", "no")
         if r["fw_from"] and r["fw_to"] and r["fw_from"] != r["fw_to"] and str(r["id"]) not in have:
             r.update(kind="firmware", latest=(r["ros_version"] or "").split(" ")[0], channel=ros_versions.channel(r["ros_version"] or ""))
@@ -73,15 +72,15 @@ def candidates(tx, site_id: Any) -> list[dict]:
     depth = depths(tx, site_id)
     for r in out:
         r["depth"] = depth.get(str(r["id"]))
-    # od konce sítě: nejvzdálenější od brány první, gateway vždy poslední; bez topologie podle role
+    # from the edge of the network: farthest from the gateway first, the gateway always last; without topology by role
     out.sort(key=lambda r: (r["role"] == "gateway", -(r["depth"] if r["depth"] is not None else -1),
                             ROLE_ORDER.get(r["role"], 2), r["identity"] or r["serial"]))
     return out
 
 
 def depths(tx, site_id: Any) -> dict[str, int]:
-    """Vzdálenost zařízení od brány lokality (počet skoků v grafu sousedů MNDP/LLDP).
-    Kořen = zařízení s rolí gateway; bez gateway prázdné (řadí se pak podle role)."""
+    """Distance of the device from the site gateway (number of hops in the MNDP/LLDP neighbour graph).
+    Root = the device with the gateway role; empty without a gateway (sorted by role then)."""
     from collections import deque
 
     from . import dhcpguard, inventory
@@ -104,9 +103,9 @@ def depths(tx, site_id: Any) -> dict[str, int]:
 
 def start(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: str | None = None,
           order: list[str] | None = None, canary: int = 0, backup: bool = True) -> dict:
-    """order = ruční výběr a pořadí (id zařízení); None = automaticky od konce sítě.
-    canary = kolik minut sledovat první zařízení, než se pokračuje (0 = hned dál).
-    backup = před každou aktualizací RouterOS stáhnout zálohu konfigurace (u zařízení se zapnutými zálohami)."""
+    """order = manual selection and order (device ids); None = automatically from the edge of the network.
+    canary = how many minutes to watch the first device before continuing (0 = continue right away).
+    backup = download a configuration backup before every RouterOS update (for devices with backups enabled)."""
     try:
         canary = max(0, min(CANARY_MAX, int(canary or 0)))
     except (TypeError, ValueError):
@@ -148,7 +147,7 @@ def start(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: s
 
 
 def cancel(db: Database, tenant_id: Any, job_id: int, user_id: Any = None, ip: str | None = None) -> None:
-    """Zastaví další kroky; právě běžící aktualizace zařízení doběhne."""
+    """Stops further steps; the device update currently running finishes."""
     with tenant_scope(db, tenant_id) as tx:
         n = tx.execute("""UPDATE upgrade_job SET status = 'cancelled', finished_at = now(),
                                  message = 'zrušeno uživatelem'
@@ -160,7 +159,7 @@ def cancel(db: Database, tenant_id: Any, job_id: int, user_id: Any = None, ip: s
 
 FW_MESSAGE = "RouterOS hotovo, aktualizuje se RouterBOOT (druhý restart)"
 FW_SETTLE = dt.timedelta(seconds=75)
-FW_VERIFY = dt.timedelta(minutes=15)      # tak dlouho po restartu se čeká na inventuru s novým RouterBOOT
+FW_VERIFY = dt.timedelta(minutes=15)      # how long after the restart to wait for an inventory with the new RouterBOOT
 FW_MSG = {
     "failed": "RouterBOOT se neaktualizoval – zařízení příkaz odmítlo (v /log hledej „mtc“; často device-mode routerboard=no)",
     "unverified": "RouterBOOT po restartu neověřen (inventura se do 15 min nenačetla)",
@@ -168,9 +167,10 @@ FW_MSG = {
 
 
 def _firmware_state(tx, step: dict, dev: dict | None, started: dt.datetime, now: dt.datetime | None = None) -> str:
-    """Stav aktualizace RouterBOOT u kroku: "wait", "ok", "failed" (příkaz selhal), "mismatch" (po restartu má
-    zařízení pořád starý RouterBOOT) nebo "unverified". Příkaz `firmware` potvrzuje před restartem, proto se čeká
-    na check-in aspoň FW_SETTLE po potvrzení a pak na plnou inventuru (RouterBOOT je v pomalých sekcích)."""
+    """RouterBOOT update state of a step: "wait", "ok", "failed" (the command failed), "mismatch" (after the restart the
+    device still has the old RouterBOOT) or "unverified". The `firmware` command confirms before the restart, so it
+    waits for a check-in at least FW_SETTLE after the confirmation and then for a full inventory (RouterBOOT is in the
+    slow sections)."""
     now = now or _now()
     if step.get("kind") == "firmware":
         fw = tx.fetchone("SELECT status::text AS status, finished_at FROM device_command WHERE id = %(c)s",
@@ -180,7 +180,7 @@ def _firmware_state(tx, step: dict, dev: dict | None, started: dt.datetime, now:
                             WHERE device_id = %(d)s AND kind = 'firmware' AND created_at >= %(t)s
                             ORDER BY id DESC LIMIT 1""", {"d": step["device_id"], "t": started})
     if not fw:
-        return "ok"  # bez RouterBOARD (CHR) nebo RouterBOOT už aktuální – příkaz se nezakládal
+        return "ok"  # without a RouterBOARD (CHR) or RouterBOOT already current – no command was created
     if fw["status"] == "failed":
         return "failed"
     if fw["status"] != "done" or not fw["finished_at"]:
@@ -189,7 +189,7 @@ def _firmware_state(tx, step: dict, dev: dict | None, started: dt.datetime, now:
     after = fw["finished_at"] + FW_SETTLE
     if not seen or seen < after:
         return "wait"
-    # ověření: inventura načtená až po restartu musí ukázat current-firmware = upgrade-firmware
+    # verification: an inventory read only after the restart must show current-firmware = upgrade-firmware
     tx.execute("""UPDATE device SET inventory_full_at = NULL
                   WHERE id = %(d)s AND inventory_full_at IS NOT NULL AND inventory_full_at < %(a)s""",
                {"d": step["device_id"], "a": after})
@@ -205,7 +205,7 @@ def _firmware_state(tx, step: dict, dev: dict | None, started: dt.datetime, now:
 
 
 def _fw_done(step: dict) -> dict:
-    """Konec kroku podle výsledku RouterBOOT: neprošel → „fw_failed“ s důvodem (úloha pokračuje), jinak hotovo."""
+    """End of a step by the RouterBOOT result: failed → "fw_failed" with a reason (the job continues), otherwise done."""
     res = step.get("fw_result")
     if res == "mismatch":
         return {"status": "fw_failed", "message": f"po restartu je RouterBOOT pořád {step.get('fw_now', '')} – zařízení "
@@ -229,7 +229,7 @@ def _ts(v: Any) -> dt.datetime | None:
 
 
 def advance(db: Database, now: dt.datetime | None = None) -> int:
-    """Krok workeru: posune všechny běžící úlohy. Vrací počet změněných úloh."""
+    """Worker step: advances all running jobs. Returns the number of changed jobs."""
     now = now or _now()
     with operator_scope(db) as tx:
         jobs = tx.fetchall("SELECT id, tenant_id, site_id, steps, created_by FROM upgrade_job WHERE status = 'running'")
@@ -249,7 +249,7 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
     cur = next((s for s in steps if s["status"] in ("running", "soak", "backup")), None)
     with tenant_scope(db, tid) as tx:
         if cur and cur["status"] == "backup":
-            # záloha konfigurace před aktualizací: čeká se, až ji worker stáhne (run_backups); bez ní se nepokračuje
+            # configuration backup before the update: wait until the worker downloads it (run_backups); no continuing without it
             dev = tx.fetchone("SELECT backup_at, backup_error, backup_retry_at FROM device WHERE id = %(d)s",
                               {"d": cur["device_id"]})
             req = _ts(cur.get("backup_req")) or now
@@ -265,7 +265,7 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
                 return True
             return False
         if cur and cur["status"] == "soak":
-            # kanárek: po aktualizaci musí zůstat v pořádku, než se pokračuje
+            # canary: after the update it must stay fine before continuing
             dev = tx.fetchone("SELECT state, ros_version, last_checkin_at FROM device WHERE id = %(d)s",
                               {"d": cur["device_id"]})
             bad = None
@@ -297,7 +297,7 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
             started = _ts(cur["started_at"]) or now
             on_target = dev and ros_versions.parse(dev["ros_version"] or "") == ros_versions.parse(cur["version"])
             if cmd and cmd["status"] == "failed" and cur.get("kind") == "firmware":
-                # samotný RouterBOOT: zařízení dál běží na stejném RouterOS, úloha pokračuje dalším zařízením
+                # RouterBOOT alone: the device keeps running the same RouterOS, the job continues with the next device
                 cur.update(status="fw_failed", message=FW_MSG["failed"])
                 tx.execute("UPDATE upgrade_job SET steps = %(st)s WHERE id = %(j)s", {"st": steps, "j": job["id"]})
                 return True
@@ -327,7 +327,7 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
                 _finish(tx, job, steps, "stopped", f"{cur['label']}: {cur['message']}")
                 return True
             else:
-                return False  # čekáme
+                return False  # waiting
         nxt = next((s for s in steps if s["status"] == "pending"), None)
         if nxt is None:
             _finish(tx, job, steps, "done", None)
@@ -345,14 +345,14 @@ def _advance_one(db: Database, job: dict, now: dt.datetime) -> bool:
         if nxt.get("backup") and not nxt.get("backup_done") and not fw_only:
             on = tx.fetchone("SELECT backup_enabled FROM device WHERE id = %(d)s", {"d": nxt["device_id"]})
             if on and on["backup_enabled"]:
-                # vyžádaná záloha (backup_at NULL) jde ve workeru hned; krok počká ve stavu „backup“
+                # a requested backup (backup_at NULL) goes in the worker right away; the step waits in the "backup" state
                 tx.execute("""UPDATE device SET backup_at = NULL, backup_retry_at = NULL, backup_error = NULL
                               WHERE id = %(d)s""", {"d": nxt["device_id"]})
                 nxt.update(status="backup", backup_req=now.isoformat(), message="stahuje se záloha konfigurace")
                 tx.execute("UPDATE upgrade_job SET steps = %(st)s WHERE id = %(j)s", {"st": steps, "j": job["id"]})
                 return True
-            nxt["backup_done"] = "off"   # zálohy zařízení jsou vypnuté – nic se nestahuje, jen se to ukáže
-    # příkaz mimo transakci výše – request_command si otevře vlastní (se stejnými kontrolami jako v UI)
+            nxt["backup_done"] = "off"   # device backups are turned off – nothing is downloaded, it is only shown
+    # the command outside the transaction above – request_command opens its own (with the same checks as in the UI)
     try:
         if fw_only:
             cid = services.request_command(db, tid, nxt["device_id"], "firmware", job["created_by"], None)

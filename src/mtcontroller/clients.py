@@ -1,10 +1,9 @@
-"""Klienti lokality: korelace DHCP, ARP, MAC tabulek bridge a wifi registrací.
+"""Site clients: correlation of DHCP, ARP, bridge MAC tables and wifi registrations.
 
-Poloha drátového klienta: MAC je v bridge host tabulkách vidět na mnoha
-portech (uplinky). Skutečný port je ten, kde MAC je a který NENÍ uplink
-(port, na kterém má zařízení souseda z MNDP/LLDP). Když je MAC jen na uplinkách,
-klient je za nespravovaným zařízením – vybere se okrajový port s nejvíc MAC.
-Wifi klient má přesnou polohu z registration table (AP, rozhraní, SSID, signál).
+Location of a wired client: in the bridge host tables a MAC is seen on many ports (uplinks). The real port is the one
+where the MAC is and which is NOT an uplink (a port on which the device has an MNDP/LLDP neighbour). When the MAC is
+only on uplinks, the client is behind an unmanaged device – the edge port with the most MACs is chosen.
+A wifi client has an exact location from the registration table (AP, interface, SSID, signal).
 """
 
 from __future__ import annotations
@@ -14,11 +13,11 @@ from typing import Any
 
 from .db import Database, operator_scope, tenant_scope
 
-# sekce inventury, které korelace potřebuje (worker nenačítá zbytek)
+# inventory sections the correlation needs (the worker does not load the rest)
 SECTIONS = ["interfaces", "neighbors", "dhcp_leases", "arp", "bridge_hosts", "wifi_clients", "wireless_clients",
             "wifi", "wifi_radios"]
 RETENTION_DAYS = 90
-SESSION_STALE_MIN = 20  # relace nepotvrzená déle (worker stál, lokalita offline) končí posledním potvrzením
+SESSION_STALE_MIN = 20  # a session unconfirmed for longer (the worker stopped, the site offline) ends at the last confirmation
 
 
 def _rows(inv: dict, key: str) -> list[dict]:
@@ -35,7 +34,7 @@ def _mac(v: Any) -> str:
 
 
 def uplink_ports(inv: dict, infra_macs: set[str]) -> set[str]:
-    """Porty vedoucí ke spravovaným zařízením (soused z MNDP/LLDP je náš)."""
+    """Ports leading to managed devices (the MNDP/LLDP neighbour is ours)."""
     out = set()
     for n in _rows(inv, "neighbors"):
         if _mac(n.get("mac-address")) not in infra_macs:
@@ -47,12 +46,12 @@ def uplink_ports(inv: dict, infra_macs: set[str]) -> set[str]:
 
 
 def port_kinds(devices: list[dict], invs: dict[str, dict], owner: dict[str, str]) -> tuple[dict, dict]:
-    """Z tabulek MAC adres: ({(zařízení, port): spravovaná zařízení viděná za portem}, {zařízení: port nahoru}).
+    """From the MAC address tables: ({(device, port): managed devices seen behind the port}, {device: upward port}).
 
-    Port „nahoru“ je ten, kterým zařízení vidí bránu (kořen sítě). Takový port nikdy není portem klienta –
-    zařízení přes něj vidí celou síť. Stejné pravidlo používá mapa; sousedé z MNDP/LLDP na to nestačí
-    (AP za nespravovaným switchem nebo cizím bezdrátovým spojem žádné spravované zařízení „neslyší“).
-    Bez známé brány se bere port, za kterým je vidět nejvíc spravovaných zařízení."""
+    The "upward" port is the one through which the device sees the gateway (the network root). Such a port is never a
+    client port – the device sees the whole network through it. The map uses the same rule; MNDP/LLDP neighbours are not
+    enough for it (an AP behind an unmanaged switch or a foreign wireless link does not "hear" any managed device).
+    Without a known gateway the port behind which the most managed devices are seen is taken."""
     infra_seen: dict[tuple[str, str], set[str]] = defaultdict(set)
     for d in devices:
         did = str(d["id"])
@@ -81,11 +80,12 @@ def port_kinds(devices: list[dict], invs: dict[str, dict], owner: dict[str, str]
 
 
 def site_hints(tx: Any, site_id: Any) -> dict:
-    """Co o portech ví mapa lokality (infra.site_infra s pamětí): port nahoru každého zařízení, porty, za kterými
-    je spravované zařízení připojené přímo ({(rodič, port): dítě}), a porty, za kterými mapa ví o nespravovaném
-    switchi (uzel hub).
-    MAC tabulky z jedné inventury na to nestačí – zařízení ne vždy vidí MAC brány na svém uplinku (CRS s bondem,
-    starší AP) a zařízení se čtou v různou dobu, takže klient, který downstream už vypršel, „visí“ jen výš."""
+    """What the site map (infra.site_infra with memory) knows about ports: each device's upward port, ports behind which a
+    managed device is connected directly ({(parent, port): child}), and ports behind which the map knows of an unmanaged
+    switch (hub node).
+    MAC tables from a single inventory are not enough for that – a device does not always see the gateway MAC on its
+    uplink (CRS with a bond, older APs) and devices are read at different times, so a client that already expired
+    downstream "hangs" only higher up."""
     from . import infra, inventory
 
     devs = tx.fetchall("""SELECT id, serial, identity, model, role::text AS role, state::text AS state, ros_version
@@ -113,7 +113,7 @@ def site_hints(tx: Any, site_id: Any) -> dict:
 
 
 def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = None) -> list[dict]:
-    """`hints` = site_hints: porty nahoru a přímá spojení podle mapy (bez nich jen z MAC tabulek)."""
+    """`hints` = site_hints: upward ports and direct links by the map (without them only from MAC tables)."""
     hints = hints or {}
     hint_up: dict[str, str] = hints.get("up") or {}
     direct: dict = hints.get("direct") or {}
@@ -127,8 +127,8 @@ def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = N
                 infra_macs.add(_mac(i["mac-address"]))
                 owner.setdefault(_mac(i["mac-address"]), str(d["id"]))
     infra_seen, upstream = port_kinds(devices, invs, owner)
-    # bezdrátový spoj mezi spravovanými zařízeními: (zařízení, rozhraní) → protistrana. Za takovým „portem“
-    # nemůže být switch – MAC viděná jen na spoji patří někam za jeho vzdálenější konec.
+    # a wireless link between managed devices: (device, interface) → peer. Behind such a "port"
+    # there cannot be a switch – a MAC seen only on the link belongs somewhere behind its far end.
     link_peer: dict[tuple[str, str], str] = {}
     for d in devices:
         did = str(d["id"])
@@ -162,8 +162,8 @@ def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = N
                 c = get(mac)
                 c["ip"] = c["ip"] or a.get("address")
 
-    # 2) poloha: wifi (přesně)
-    #    S CAPsMANem je tabulka připojených klientů na správci – klient ale patří AP, jehož rádio ho drží.
+    # 2) location: wifi (exact)
+    # With CAPsMAN the table of connected clients is on the manager – but the client belongs to the AP whose radio holds it.
     from .wifidiag import iface_map
 
     cap_of = iface_map(devices, invs)
@@ -190,10 +190,10 @@ def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = N
             c["ip"] = c["ip"] or r.get("last-ip")
             wifi_seen.add(mac)
 
-    # 3) poloha: drát z bridge host tabulek. Druh portu, kde je MAC vidět:
-    #    edge   – za portem není žádné spravované zařízení → tady klient opravdu je,
-    #    shared – za portem je i spravované zařízení (klient visí na nespravovaném switchi mezi nimi),
-    #    up     – port nahoru k bráně; přes něj zařízení vidí celou síť, klient tam nikdy není.
+    # 3) location: wire from the bridge host tables. Kind of port where the MAC is seen:
+    # edge   – no managed device behind the port → the client really is here,
+    # shared – a managed device is behind the port too (the client hangs on an unmanaged switch between them),
+    # up     – the upward port to the gateway; the device sees the whole network through it, the client is never there.
     port_count: dict[tuple[str, str], int] = defaultdict(int)
     seen: dict[str, list[tuple[str, str, Any, str]]] = defaultdict(list)
     for d in devices:
@@ -214,7 +214,7 @@ def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = N
     for mac, places in seen.items():
         c = get(mac)
         if mac in wifi_seen:
-            # VLAN wifi klienta doplníme z bridge host tabulky AP
+            # the VLAN of a wifi client is filled in from the AP's bridge host table
             for did, port, vid, _ in places:
                 if did == c["device_id"] and vid:
                     c["vlan"] = vid
@@ -225,37 +225,37 @@ def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = N
             pick = min(edge, key=lambda p: port_count[(p[0], p[1])])
             c["candidates"] = len(edge)
             if len({p[0] for p in edge}) > 1:
-                # koncový port na dvou zařízeních zároveň: klient se stěhuje, smyčka nebo vadný switch
+                # an edge port on two devices at once: the client is moving, a loop or a faulty switch
                 c["uncertain"] = True
         elif shared:
-            # nejhlouběji = port, za kterým je nejméně spravovaných zařízení (a nejméně MAC)
+            # deepest = the port behind which the fewest managed devices are (and the fewest MACs)
             pick = min(shared, key=lambda p: (len(infra_seen.get((p[0], p[1]), ())), port_count[(p[0], p[1])]))
             child = direct.get((pick[0], pick[1]))
             if child and (pick[0], pick[1]) in cables:
-                # port je prokazatelně kabel k jedinému sousedovi (vzájemné LLDP/MNDP): switch tam není, klient je
-                # někde za dítětem, i když ho jeho tabulka zrovna ukazuje na portu nahoru nebo vůbec
+                # the port is provably a cable to a single neighbour (mutual LLDP/MNDP): there is no switch, the client is
+                # somewhere behind the child, even if its table currently shows it on the upward port or not at all
                 c["uncertain"] = True
             elif child and (pick[0], pick[1]) not in hubs and not any(p[0] == child and p[3] == "up" for p in places):
-                # mapa ví, že za portem je spravované zařízení připojené přímo, a to klienta vůbec nevidí: klient je
-                # někde za ním, jen ho jeho tabulka zrovna neukázala – to není nespravovaný switch. Kdyby ho dítě
-                # vidělo na svém portu nahoru, je klient mezi nimi (opravdový switch) a nález platí.
+                # the map knows a managed device is connected directly behind the port, and that one does not see the client at all: the client is
+                # somewhere behind it, its table just did not show it right now – that is not an unmanaged switch. If the child
+                # saw it on its upward port, the client is between them (a real switch) and the finding stands.
                 c["uncertain"] = True
             else:
                 c["shared"] = True
         else:
-            # MAC je vidět jen na portech nahoru (klient právě odpojený, neúplné tabulky) – nejméně špatný odhad
+            # the MAC is seen only on upward ports (client just disconnected, incomplete tables) – the least bad guess
             pick = min(places, key=lambda p: port_count[(p[0], p[1])])
             c["uncertain"] = True
         did, port, vid, _ = pick
         far = link_peer.get((did, port))
         if far and pick[3] != "edge":
-            # jen na bezdrátovém spoji: klient je někde za protistranou, přesný port neznáme
+            # only on a wireless link: the client is somewhere behind the peer, the exact port is unknown
             c.pop("shared", None)
             c.update(device_id=far, device=names[far], port="?", vlan=vid, uncertain=True, via_link=True)
             continue
         c.update(device_id=did, device=names[did], port=port, vlan=vid)
-    # kolik drátových klientů sdílí port: víc než jeden (nebo port sdílený se spravovaným zařízením)
-    # znamená nespravovaný switch za portem
+    # how many wired clients share a port: more than one (or a port shared with a managed device)
+    # means an unmanaged switch behind the port
     per_port: dict[tuple[str, str], int] = defaultdict(int)
     for c in clients.values():
         if c["device_id"] and not c["wifi"] and not c.get("via_link") and not c.get("uncertain"):
@@ -269,7 +269,7 @@ def correlate(devices: list[dict], invs: dict[str, dict], hints: dict | None = N
 
 
 def present(c: dict) -> bool:
-    """Je klient opravdu připojený? (vidět na portu / ve wifi nebo platný DHCP lease)"""
+    """Is the client really connected? (seen on a port / in wifi or a valid DHCP lease)"""
     return bool(c.get("port")) or c.get("dhcp_status") == "bound"
 
 
@@ -300,13 +300,13 @@ def _row(c: dict) -> dict:
     return {"mac": c["mac"], "ip": t(c.get("ip"), 45), "hostname": t(c.get("hostname"), 255),
             "device_id": c.get("device_id"), "device": t(c.get("device"), 200), "port": t(c.get("port"), 100),
             "vlan": t(c.get("vlan"), 20), "ssid": t(w.get("ssid"), 64), "signal": t(w.get("signal"), 20),
-            # jistá poloha = koncový port; odhad na sdíleném / páteřním portu se do přeskakování MAC nepočítá
+            # a certain location = an edge port; an estimate on a shared / backbone port does not count into MAC flapping
             "firm": not (c.get("shared") or c.get("uncertain") or c.get("via_link")),
             "loc": "link" if c.get("via_link") else "uncertain" if c.get("uncertain") else "shared" if c.get("shared") else "edge"}
 
 
 def record(db: Database) -> int:
-    """Krok workeru: aktuální klienty všech lokalit uloží do historie. Vrací počet."""
+    """Worker step: stores the current clients of all sites into history. Returns the count."""
     import re
 
     from . import inventory
@@ -324,29 +324,29 @@ def record(db: Database) -> int:
             found = correlate(devs, invs, site_hints(tx, s["site_id"]))
             rows = [_row(c) for c in found
                     if present(c) and re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", c["mac"])]
-            # nespravované switche: evidence portů, kde něco větví (nové hlásí alert)
+            # unmanaged switches: records of ports where something branches (new ones raise an alert)
             from . import unmanaged
 
             unmanaged.record(tx, s["tenant_id"], s["site_id"], unmanaged.detect(found), have_clients=bool(rows))
             if rows:
                 tx.execute(_UPSERT, {"t": str(s["tenant_id"]), "s": str(s["site_id"]), "rows": rows})
             _sessions(tx, s["tenant_id"], s["site_id"], rows)
-            # přesuny klientů mezi porty / AP: poloha v čase (cestování v čase) a přeskakování MAC
+            # client moves between ports / APs: location over time (time travel) and MAC flapping
             from . import timemachine
 
             timemachine.record_moves(tx, s["tenant_id"], s["site_id"], rows)
             n += len(rows)
     with operator_scope(db) as tx:
-        # lokality, které se přestaly hlásit: relace končí, kdy byly naposledy potvrzené
+        # sites that stopped reporting: sessions end when they were last confirmed
         tx.execute("""UPDATE client_session SET ended_at = seen_at
                       WHERE ended_at IS NULL AND seen_at < now() - make_interval(mins => %(m)s)""", {"m": SESSION_STALE_MIN})
     return n
 
 
 def _sessions(tx, tenant_id: Any, site_id: Any, rows: list[dict]) -> None:
-    """Relace klientů lokality: přítomným otevřít / potvrdit, ostatním ukončit."""
+    """Site client sessions: open / confirm for those present, end for the others."""
     macs = ",".join(r["mac"] for r in rows)
-    # worker stál déle než SESSION_STALE_MIN → staré relace skončily tehdy, ne teď
+    # the worker stopped longer than SESSION_STALE_MIN → old sessions ended then, not now
     tx.execute("""UPDATE client_session SET ended_at = seen_at WHERE site_id = %(s)s AND ended_at IS NULL
                   AND seen_at < now() - make_interval(mins => %(m)s)""", {"s": str(site_id), "m": SESSION_STALE_MIN})
     tx.execute("""UPDATE client_session SET ended_at = now() WHERE site_id = %(s)s AND ended_at IS NULL
@@ -364,7 +364,7 @@ def _sessions(tx, tenant_id: Any, site_id: Any, rows: list[dict]) -> None:
 
 
 def timeline(tx, site_id: Any, hours: int = 24, now: Any = None) -> dict:
-    """Počet připojených klientů v čase: {from, to, step_min, points: [{t, total, wifi}]}."""
+    """Number of connected clients over time: {from, to, step_min, points: [{t, total, wifi}]}."""
     import datetime as dt
 
     hours = max(1, min(24 * RETENTION_DAYS, int(hours)))
@@ -387,7 +387,7 @@ def timeline(tx, site_id: Any, hours: int = 24, now: Any = None) -> dict:
 
 
 def at(tx, site_id: Any, when: Any) -> list[dict]:
-    """Klienti připojení v daný okamžik (podle relací), s údaji z historie klientů."""
+    """Clients connected at a given moment (by sessions), with data from the client history."""
     return tx.fetchall(
         """SELECT s.mac, c.ip, c.hostname, c.device_id, s.device, s.port, s.vlan, s.ssid, NULL AS signal,
                   c.first_seen, c.last_seen, s.wifi AS was_wifi, s.started_at, s.ended_at,
@@ -412,7 +412,7 @@ def history(tx, site_id: Any, days: int = 30) -> list[dict]:
 
 
 def search(tx, q: str, limit: int = 100) -> list[dict]:
-    """Hledání klienta ve všech lokalitách tenanta (MAC, IP, jméno)."""
+    """Searching for a client in all sites of the tenant (MAC, IP, name)."""
     q = q.strip()
     if len(q) < 2:
         return []

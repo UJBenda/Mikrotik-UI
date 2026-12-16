@@ -1,16 +1,17 @@
-"""Incidenty: výpadky zařízení sloučené podle topologie.
+"""Incidents: device outages merged by topology.
 
-Když spadne switch, přestane se hlásit i všechno za ním a dřív přišlo upozornění za každé zařízení zvlášť.
-Tady se z otevřených upozornění „offline“ jedné lokality udělá incident:
+When a switch goes down, everything behind it stops reporting too, and previously an alert came for every device
+separately. Here the open "offline" alerts of one site become an incident:
 
-- **příčina** = nedostupné zařízení nejblíž k bráně (jeho rodič v mapě je dostupný, nebo žádného nemá),
-- **následky** = nedostupná zařízení pod ním (cesta k bráně vede přes příčinu),
-- incident vzniká až od dvou zařízení; osamocený výpadek zůstává obyčejným upozorněním.
+- **cause** = the unreachable device closest to the gateway (its parent in the map is reachable, or it has none),
+- **consequences** = unreachable devices below it (the path to the gateway goes through the cause),
+- an incident is created only from two devices; a lone outage stays an ordinary alert.
 
-K příčině se přečte port na zařízení nad ní: linka dole = kabel, modul nebo napájení; linka nahoře a zařízení
-mlčí = zamrznutí nebo konfigurace. Když je příčinou kořen mapy (brána), jde o internet, napájení nebo bránu.
-Upozornění v incidentu se samostatně neposílají – jde jedna notifikace na začátku a jedna na konci (notify.py).
-Když incident skončí a některé zařízení se nevrátilo, uvolní se a ohlásí se zvlášť (nebo v novém incidentu).
+For the cause the port on the device above it is read: link down = cable, module or power; link up and the device
+silent = freeze or configuration. When the cause is the root of the map (gateway), it is the internet, power or the
+gateway. Alerts in an incident are not sent separately – one notification goes at the start and one at the end
+(notify.py). When an incident ends and some device has not returned, it is released and reported separately (or in
+a new incident).
 """
 
 from __future__ import annotations
@@ -19,15 +20,15 @@ from typing import Any
 
 from .db import Database, Tx, operator_scope
 
-# merge = slučovat; wait_s = jak dlouho se s notifikací výpadku čeká na souvislosti; effects = hlásit následky
-# i zvlášť; remind_h = připomenout trvající incident po tolika hodinách (0 = nepřipomínat)
+# merge = merge; wait_s = how long the outage notification waits for correlation; effects = report consequences
+# separately too; remind_h = remind of an ongoing incident after this many hours (0 = no reminder)
 DEFAULTS: dict[str, Any] = {"merge": True, "wait_s": 90, "effects": False, "remind_h": 0}
 LIMITS = {"wait_s": (0, 600), "remind_h": (0, 48)}
-MAX_NAMES = 6          # kolik jmen následků se vypíše do zprávy, zbytek jen počtem (+3)
+MAX_NAMES = 6          # how many consequence names are listed in the message, the rest only by count (+3)
 
 
 def settings(raw: Any) -> dict:
-    """Uložené nastavení doplněné o výchozí hodnoty; nesmyslné hodnoty se nahradí výchozími."""
+    """Stored settings completed with default values; nonsensical values are replaced by defaults."""
     raw = raw if isinstance(raw, dict) else {}
     out = dict(DEFAULTS)
     for k, v in raw.items():
@@ -39,7 +40,7 @@ def settings(raw: Any) -> dict:
 
 
 def clean(data: Any) -> dict:
-    """Ověří nastavení z formuláře; ukládají se jen hodnoty odlišné od výchozích."""
+    """Validates the settings from the form; only values different from the defaults are stored."""
     from .services import ServiceError
 
     if not isinstance(data, dict):
@@ -61,9 +62,10 @@ def clean(data: Any) -> dict:
 
 
 def plan(nodes: list[dict], offline: set[str]) -> list[dict]:
-    """Skupiny výpadků ze stromu lokality. nodes: [{id, parent, parent_port, …}], offline: id nedostupných zařízení.
+    """Outage groups from the site tree. nodes: [{id, parent, parent_port, …}], offline: ids of unreachable devices.
 
-    Vrací [{root, effects: [id…]}] jen pro skupiny s aspoň jedním následkem; následky jsou seřazené od příčiny dolů."""
+    Returns [{root, effects: [id…]}] only for groups with at least one consequence; consequences are sorted from the
+    cause down."""
     by_id = {n["id"]: n for n in nodes}
     top: dict[str, str] = {}
     depth: dict[str, int] = {}
@@ -75,7 +77,7 @@ def plan(nodes: list[dict], offline: set[str]) -> list[dict]:
             par = by_id[cur].get("parent")
             if not par or par not in offline or par not in by_id:
                 break
-            if par in seen:                 # cyklus v datech mapy: všichni v něm dostanou stejnou příčinu
+            if par in seen:                 # a cycle in the map data: all in it get the same cause
                 cur = min(seen)
                 break
             cur = par
@@ -96,7 +98,7 @@ def plan(nodes: list[dict], offline: set[str]) -> list[dict]:
 
 
 def cause_of(root: dict, parent: dict | None, port_running: bool | None) -> str:
-    """gateway = příčinou je kořen mapy; link_down / no_response podle portu nad příčinou; unknown = nejde určit."""
+    """gateway = the cause is the map root; link_down / no_response by the port above the cause; unknown = cannot tell."""
     if not root.get("parent"):
         return "gateway"
     if parent is None or parent.get("kind") == "hub" or port_running is None:
@@ -111,7 +113,7 @@ def _names(labels: list[str]) -> str:
 
 
 def describe(cause: str, root: str, parent: str | None, port: str | None, effects: list[str], clients: int) -> tuple[str, str]:
-    """(titulek, zpráva) incidentu – česky, překládá se až při zobrazení a odeslání."""
+    """(title, message) of an incident – in Czech, translated only when shown and sent."""
     n = len(effects)
     title = f"{root} je nedostupný a s ním {n} zařízení za ním" if cause != "gateway" else f"Lokalita je nedostupná – {root} a {n} zařízení za ním"
     if cause == "gateway":
@@ -122,7 +124,7 @@ def describe(cause: str, root: str, parent: str | None, port: str | None, effect
         why = f"port {port} na {parent} linku má, ale {root} neodpovídá – zamrznutí, konfigurace nebo síť správy"
     else:
         why = f"{root} je z nedostupných zařízení nejblíž k bráně – stav spoje nad ním zatím není znám"
-    # celé věty v jednom kuse (ne skládané po částech), aby šly přeložit podle šablony
+    # whole sentences in one piece (not composed from parts) so they can be translated by template
     if clients:
         return title, f"Příčina: {why}. Nedostupné kvůli tomu: {_names(effects)}. Klientů za nimi: {clients}."
     return title, f"Příčina: {why}. Nedostupné kvůli tomu: {_names(effects)}."
@@ -143,7 +145,7 @@ def _port_running(inv: dict, port: str | None) -> bool | None:
 
 
 def _site_groups(tx: Tx, site_id: str, offline: set[str], since: Any) -> list[dict]:
-    """Skupiny výpadků lokality i s popisem příčiny."""
+    """Site outage groups including the cause description."""
     from . import infra, inventory
 
     devs = tx.fetchall("""SELECT id, serial, identity, model, role::text AS role, state::text AS state, ros_version, inventory_at
@@ -157,7 +159,7 @@ def _site_groups(tx: Tx, site_id: str, offline: set[str], since: Any) -> list[di
         root = by_id[g["root"]]
         parent = by_id.get(root.get("parent") or "")
         running = None
-        # stav portu nad příčinou se počítá, jen když ho rodič četl až po začátku výpadku
+        # the state of the port above the cause counts only when the parent read it after the outage began
         if parent and parent.get("kind") != "hub" and inv_at.get(parent["id"]) and since.get(g["root"]) \
                 and inv_at[parent["id"]] > since[g["root"]]:
             running = _port_running(invs.get(parent["id"], {}), root.get("parent_port"))
@@ -176,7 +178,7 @@ def _site_groups(tx: Tx, site_id: str, offline: set[str], since: Any) -> list[di
 
 
 def _release(tx: Tx, where: str, params: dict) -> None:
-    """Otevřená upozornění vyřadí z incidentu; ta, která kvůli němu mlčela, se ohlásí zvlášť."""
+    """Removes open alerts from the incident; those that were silent because of it are reported separately."""
     tx.execute(f"""UPDATE alert SET incident_id = NULL, incident_role = NULL,
                        notified_open = CASE WHEN incident_quiet THEN false ELSE notified_open END,
                        notified_close = CASE WHEN incident_quiet THEN false ELSE notified_close END,
@@ -185,7 +187,7 @@ def _release(tx: Tx, where: str, params: dict) -> None:
 
 
 def reconcile(db: Database) -> tuple[int, int]:
-    """Založí, aktualizuje a uzavře incidenty podle otevřených upozornění „offline“. Vrací (otevřeno, uzavřeno)."""
+    """Creates, updates and closes incidents by the open "offline" alerts. Returns (opened, closed)."""
     opened = closed = 0
     with operator_scope(db) as tx:
         rows = tx.fetchall(
@@ -206,7 +208,7 @@ def reconcile(db: Database) -> tuple[int, int]:
             alert_of = {str(a["device_id"]): a for a in alerts}
             for g in _site_groups(tx, sid, set(since), since):
                 wanted[g["root"]] = g | {"site_id": sid, "tenant_id": str(alerts[0]["tenant_id"]), "conf": conf, "alert_of": alert_of}
-        # incidenty, jejichž příčina pominula (nebo už nemá následky), se uzavřou
+        # incidents whose cause has passed (or no longer has consequences) are closed
         for root, inc in existing.items():
             if root in wanted:
                 continue
@@ -236,11 +238,11 @@ def reconcile(db: Database) -> tuple[int, int]:
                      "d": g["detail"], "o": first})["id"]
                 opened += 1
             ids = {g["alert_of"][root]["id"]: "root"} | {g["alert_of"][m]["id"]: "effect" for m in g["effects"]}
-            # co do incidentu už nepatří (zařízení se vrátilo do jiné větve), se uvolní
+            # what no longer belongs to the incident (the device returned into another branch) is released
             _release(tx, "incident_id = %(i)s AND NOT (id = ANY(string_to_array(%(ids)s, ',')::bigint[]))",
                      {"i": iid, "ids": ",".join(str(x) for x in ids)})
             for aid, role in ids.items():
-                # následky smí jít i zvlášť (nastavení); příčinu vždy nahrazuje notifikace incidentu
+                # consequences may also go separately (setting); the cause is always replaced by the incident notification
                 quiet = role == "root" or not g["conf"]["effects"]
                 tx.execute(
                     """UPDATE alert SET incident_id = %(i)s, incident_role = %(r)s,
@@ -252,7 +254,7 @@ def reconcile(db: Database) -> tuple[int, int]:
 
 
 def listing(tx: Tx, all_: bool = False) -> list[dict]:
-    """Incidenty tenanta (otevřené, s all_ i uzavřené za 7 dní) včetně členů."""
+    """Tenant incidents (open, with all_ also closed within 7 days) including members."""
     rows = tx.fetchall(
         f"""SELECT i.id, i.site_id, s.name AS site, i.root_device_id, i.cause, i.severity::text AS severity, i.title, i.message,
                    i.resolution, i.detail, i.opened_at, i.resolved_at, i.acknowledged_at, u.email AS acknowledged_by, i.notified_open
@@ -273,7 +275,7 @@ def listing(tx: Tx, all_: bool = False) -> list[dict]:
 
 
 def acknowledge(tx: Tx, incident_id: int, user_id: Any) -> dict:
-    """Potvrdí incident i všechna jeho otevřená upozornění."""
+    """Acknowledges the incident and all its open alerts."""
     from .services import NotFound
 
     r = tx.fetchone("""UPDATE incident SET acknowledged_by = %(u)s, acknowledged_at = now()

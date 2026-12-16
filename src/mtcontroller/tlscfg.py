@@ -1,23 +1,23 @@
-"""Certifikáty HTTPS pro nginx: vždy něco platného pro start, Let's Encrypt nebo vlastní až potom.
+"""HTTPS certificates for nginx: always something valid to start with, Let's Encrypt or custom only after that.
 
-Zásada: nginx nesmí zůstat bez certifikátu. Při instalaci se vždy nejdřív vydá certifikát
-z vlastní CA controlleru (zařízení si ji stáhnou a ověří otiskem), nginx naběhne. Let's Encrypt
-nebo nahraný certifikát se nastaví potom – v průvodci, `mtc-admin tls …` nebo v administraci
-(Systém → Certifikát HTTPS); když se nepovede, zůstane běžet ten předchozí.
+Principle: nginx must not be left without a certificate. At installation a certificate from the controller's own CA
+is always issued first (devices download it and verify it by fingerprint), and nginx starts. Let's Encrypt or an
+uploaded certificate is set up afterwards – in the wizard, `mtc-admin tls …` or in the administration (System → HTTPS
+certificate); when it fails, the previous one keeps running.
 
-Sloty (soubory, na které ukazuje nginx; klíče jen root):
-- `admin`   – administrace (u lokálního režimu i check-in – jedna adresa),
-- `checkin` – check-in a adopce zařízení (vzdálená správa).
+Slots (files nginx points to; keys root only):
+- `admin`   – administration (in local mode also check-in – one address),
+- `checkin` – check-in and device adoption (remote management).
 
-Zařízení ověřují certifikát check-inu: CA controlleru znají (z adopce), veřejné CA jen pokud
-je RouterOS má v důvěryhodných (7.19+ vestavěné kořenové CA, /certificate/settings builtin-trust-store). Proto se u vzdálené správy
-doporučuje Let's Encrypt jen pro administraci a check-in nechat na CA controlleru.
+Devices verify the check-in certificate: they know the controller CA (from adoption), public CAs only if RouterOS has
+them as trusted (7.19+ built-in root CAs, /certificate/settings builtin-trust-store). So for remote management Let's
+Encrypt is recommended only for the administration and check-in stays on the controller CA.
 
-Let's Encrypt (`certbot --webroot`, ACME přes port 80, který nginx obsluhuje vždy) má deploy hook
-`mtc-admin tls-sync`: po každém obnovení zkopíruje nový certifikát do slotu a přenačte nginx.
+Let's Encrypt (`certbot --webroot`, ACME over port 80, which nginx always serves) has the deploy hook
+`mtc-admin tls-sync`: after every renewal it copies the new certificate into the slot and reloads nginx.
 
-Privilegované kroky dělá root (`mtc-admin tls-apply`, `mtc-tls.path` nad `tls-request.json`
-od webu); web jen ověří vstup a zapíše žádost.
+Privileged steps are done by root (`mtc-admin tls-apply`, `mtc-tls.path` over `tls-request.json` from the web); the
+web only validates the input and writes the request.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ SLOTS = ("admin", "checkin")
 
 
 def device_slot(local: bool) -> str:
-    """Slot, jehož certifikát ověřují zařízení (lokální režim: jedna adresa pro obojí)."""
+    """The slot whose certificate devices verify (local mode: one address for both)."""
     return "admin" if local else "checkin"
 KINDS = ("own_ca", "letsencrypt", "custom")
 _EMAIL = re.compile(r"^[^@\s<>,;\"]+@[^@\s<>,;\"]+\.[^@\s<>,;\"]+$")
@@ -65,7 +65,7 @@ def _write(path: Path, data: bytes, mode: int) -> None:
     w(path, data, mode)
 
 
-# --- rozbor certifikátu ---------------------------------------------------------------------
+# --- certificate analysis ---------------------------------------------------------------------
 
 
 def _load_chain(pem: bytes) -> list:
@@ -81,7 +81,7 @@ def _load_chain(pem: bytes) -> list:
 
 
 def inspect(pem: bytes, kind: str | None = None) -> dict:
-    """Přehled certifikátu pro UI: jména, vydavatel, platnost, zda je od vlastní CA / self-signed."""
+    """Certificate overview for the UI: names, issuer, validity, whether it is from the own CA / self-signed."""
     from cryptography import x509
     from cryptography.x509.oid import NameOID
 
@@ -111,7 +111,7 @@ def covers(info: dict, host: str) -> bool:
 
 
 def validate_pair(cert_pem: bytes, key_pem: bytes) -> dict:
-    """Nahraný certifikát: platné PEM, klíč patří k certifikátu, platí teď."""
+    """Uploaded certificate: valid PEM, the key belongs to the certificate, valid now."""
     from cryptography.hazmat.primitives import serialization
 
     if len(cert_pem) > MAX_PEM or len(key_pem) > MAX_PEM:
@@ -133,7 +133,7 @@ def validate_pair(cert_pem: bytes, key_pem: bytes) -> dict:
     return info
 
 
-# --- stav a žádosti ----------------------------------------------------------------------------
+# --- state and requests ----------------------------------------------------------------------------
 
 
 def marker(public: Path = PUBLIC) -> dict:
@@ -151,7 +151,7 @@ def _set_marker(public: Path, slot: str, kind: str, extra: dict | None = None) -
 
 
 def status(public: Path | None = None) -> dict:
-    """Pro UI (čte uživatel webu): veřejné kopie certifikátů slotů a jejich druh."""
+    """For the UI (read by the web user): public copies of the slot certificates and their kind."""
     public = public or PUBLIC
     m = marker(public)
     out = {}
@@ -183,7 +183,7 @@ def _is_ip(v: str) -> bool:
 
 
 def check_request(req: dict, *, local: bool, hosts: dict[str, str]) -> dict:
-    """Ověření žádosti (web i root): {action, slots, email | cert, key}."""
+    """Request validation (web and root): {action, slots, email | cert, key}."""
     action = req.get("action")
     if action not in ("own_ca", "letsencrypt", "custom"):
         raise TlsError("neznámá akce")
@@ -216,7 +216,7 @@ def check_request(req: dict, *, local: bool, hosts: dict[str, str]) -> dict:
     return out
 
 
-# --- provedení (root) ------------------------------------------------------------------------
+# --- execution (root) ------------------------------------------------------------------------
 
 
 def _run(*cmd: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -237,13 +237,13 @@ def install(slot: str, cert_pem: bytes, key_pem: bytes, kind: str, *, ssl_dir: P
 
 
 def hsts_glob(slot: str, ssl_dir: Path = SSL) -> str:
-    """Cesta pro `include` v nginx – se zástupným znakem, aby chybějící soubor nevadil."""
+    """Path for `include` in nginx – with a wildcard so a missing file does not matter."""
     return str(ssl_dir / f"hsts-{slot}*.conf")
 
 
 def write_hsts(slot: str, kind: str, cert_pem: bytes, ssl_dir: Path = SSL) -> None:
-    """HSTS jen u certifikátu, kterému prohlížeče věří: s CA controlleru (nebo self-signed)
-    by HSTS znemožnilo udělit výjimku a do administrace by se nedalo dostat."""
+    """HSTS only for a certificate browsers trust: with the controller CA (or self-signed) HSTS would make it impossible
+    to grant an exception and the administration could not be reached."""
     p = ssl_dir / f"hsts-{slot}.conf"
     trusted = kind == "letsencrypt"
     if kind == "custom":
@@ -259,7 +259,7 @@ def write_hsts(slot: str, kind: str, cert_pem: bytes, ssl_dir: Path = SSL) -> No
 
 def own_ca(slot: str, hosts: list[str], *, ssl_dir: Path = SSL, public: Path = PUBLIC,
            device_ca: Path | None = None) -> None:
-    """Certifikát z CA controlleru pro slot (CA se použije stávající, ať jí zařízení dál věří)."""
+    """Certificate from the controller CA for the slot (the existing CA is used so devices keep trusting it)."""
     from .firstrun import DEVICE_CA, ensure_own_ca
 
     crt, key = ensure_own_ca(hosts, ssl_dir, device_ca or DEVICE_CA, public / "ca.crt")
@@ -268,9 +268,9 @@ def own_ca(slot: str, hosts: list[str], *, ssl_dir: Path = SSL, public: Path = P
 
 def bootstrap(settings, *, ssl_dir: Path = SSL, public: Path = PUBLIC, live: Path = LE_LIVE,
               device_ca: Path | None = None) -> list[str]:
-    """`mtc-admin tls bootstrap` (install.sh, aktualizace): sloty bez certifikátu doplní.
-    Starší instalace skriptem měla jeden Let's Encrypt `mtcontroller` pro obě jména – převezme se
-    (obnovy dál přes deploy hook); jinak certifikát z CA controlleru. Vrací popis změn."""
+    """`mtc-admin tls bootstrap` (install.sh, updates): fills in slots without a certificate.
+    An older script installation had one Let's Encrypt `mtcontroller` for both names – it is taken over (renewals keep
+    going via the deploy hook); otherwise a certificate from the controller CA. Returns a description of the changes."""
     legacy = live / "mtcontroller"
     names = {"admin": [settings.web.ui_host], "checkin": [settings.web.checkin_host]}
     if settings.tunnel.local:
@@ -297,7 +297,7 @@ def bootstrap(settings, *, ssl_dir: Path = SSL, public: Path = PUBLIC, live: Pat
 
 def letsencrypt(slot: str, host: str, email: str, *, run: Callable = _run, ssl_dir: Path = SSL,
                 public: Path = PUBLIC, live: Path = LE_LIVE, webroot: str = "/var/www/html") -> None:
-    # obnovu do slotu přenese /etc/letsencrypt/renewal-hooks/deploy/mtcontroller (`mtc-admin tls-sync`)
+    # the renewal into the slot is carried over by /etc/letsencrypt/renewal-hooks/deploy/mtcontroller (`mtc-admin tls-sync`)
     name = f"mtc-{slot}"
     r = run("certbot", "certonly", "--webroot", "-w", webroot, "--non-interactive", "--agree-tos",
             "-m", email, "-d", host, "--cert-name", name, "--keep-until-expiring")
@@ -310,7 +310,7 @@ def letsencrypt(slot: str, host: str, email: str, *, run: Callable = _run, ssl_d
 
 
 def sync(*, ssl_dir: Path = SSL, public: Path = PUBLIC, live: Path = LE_LIVE, run: Callable = _run) -> list[str]:
-    """Deploy hook certbotu: obnovené certifikáty LE do slotů a přenačíst nginx."""
+    """Certbot deploy hook: renewed LE certificates into the slots and reload nginx."""
     done = []
     for slot, meta in marker(public).items():
         if slot not in SLOTS or (meta or {}).get("kind") != "letsencrypt":
@@ -341,7 +341,7 @@ def reload_nginx(run: Callable = _run) -> None:
 
 def apply(req: dict, *, local: bool, hosts: dict[str, str], ip: str, ssl_dir: Path = SSL, public: Path = PUBLIC,
           run: Callable = _run, live: Path = LE_LIVE, device_ca: Path | None = None) -> dict:
-    """Provede ověřenou žádost. Při chybě nginx -t vrátí předchozí certifikáty slotů."""
+    """Carries out a validated request. On an nginx -t error the previous slot certificates are restored."""
     r = check_request(req, local=local, hosts=hosts)
     backup = {}
     for slot in r["slots"]:
@@ -371,7 +371,7 @@ def apply(req: dict, *, local: bool, hosts: dict[str, str], ip: str, ssl_dir: Pa
 
 def apply_request(settings, *, ssl_dir: Path = SSL, public: Path = PUBLIC, run: Callable = _run,
                   live: Path = LE_LIVE) -> int:
-    """`mtc-admin tls-apply` (root, mtc-tls.path): žádost z webu → provedení → stav pro web."""
+    """`mtc-admin tls-apply` (root, mtc-tls.path): request from the web → execution → state for the web."""
     data_dir = settings.paths.data_dir
     req_p = request_path(data_dir)
     if not req_p.exists():
@@ -387,7 +387,7 @@ def apply_request(settings, *, ssl_dir: Path = SSL, public: Path = PUBLIC, run: 
         _status(data_dir, state="done", **res)
         _audit(settings, "system.tls", {"action": res["action"], "slots": res["slots"], "by": who})
         return 0
-    except Exception as e:  # noqa: BLE001 – stav musí dostat web
+    except Exception as e:  # noqa: BLE001 – the web must get the state
         log.exception("certifikát se nepodařilo nastavit")
         _status(data_dir, state="error", error=str(e)[:500])
         _audit(settings, "system.tls_failed", {"error": str(e)[:300], "by": who})
@@ -424,12 +424,12 @@ def _audit(settings, action: str, after: dict) -> None:
 
         with operator_scope(get_db()) as tx:
             audit(tx, action, target="system:tls", after=after)
-    except Exception as e:  # noqa: BLE001 – audit nesmí shodit výměnu certifikátu
+    except Exception as e:  # noqa: BLE001 – an audit must not break the certificate exchange
         log.warning("audit certifikátu se nezapsal: %s", e)
 
 
 def write_request(data_dir: Path, req: dict) -> None:
-    """Web (uživatel mtcontroller): žádost pro root. Soubor jen pro vlastníka (může nést klíč)."""
+    """Web (user mtcontroller): a request for root. File owner-only (it may carry a key)."""
     p = request_path(data_dir)
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as fh:

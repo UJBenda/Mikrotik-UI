@@ -1,30 +1,30 @@
-"""Administrační příkazy: `python3 -m mtcontroller.cli <příkaz>` (alias `mtc-admin`).
+"""Administration commands: `python3 -m mtcontroller.cli <command>` (alias `mtc-admin`).
 
-  migrate                       aplikuje migrace (spouští root, role mtc_owner)
-  gen-master-key                vypíše nový master klíč (base64)
-  create-superadmin EMAIL       založí superadmina (heslo interaktivně)
-  create-user EMAIL ROLE TENANT založí uživatele s rolí v tenantovi
-  create-tenant NAME            založí tenanta (přidělí tunelový blok)
-  create-site TENANT NAME       založí lokalitu
-  token TENANT [SITE]           vygeneruje adopční příkaz pro MikroTik
-  devices TENANT                vypíše zařízení
-  approve TENANT DEVICE SITE    schválí zařízení
-  concentrator-script NAME      vypíše .rsc pro nastavení koncentrátoru
-  concentrator-check            ověří REST spojení na všechny koncentrátory
-  notify-test NAME              pošle zkušební notifikaci na cíl z [[notify]]
-  doctor                        zkontroluje instalaci (konfigurace, DB, síť, koncentrátory)
-  device-check TENANT DEVICE    diagnostika REST přes tunel (identita, otisk, porty, aktualizace)
-  setup-code                    vypíše kód webového průvodce prvního spuštění (root)
-  setup-apply                   provede nastavení z průvodce (root; spouští mtc-setup-apply.path)
-  backup                        šifrovaná záloha controlleru (root; timer mtc-backup a žádost z UI)
-  restore SOUBOR [--force]      obnova controlleru ze zálohy .mtcbak (root; zastaví služby)
-  restore SOUBOR --check        jen posoudí zálohu (verze, migrace, PostgreSQL, adresy) – nic nezmění
-  recovery-kit                  vypíše záchranné údaje (heslo záloh, DB, cesty) (root)
-  tls [status|own|letsencrypt EMAIL|custom CERT KEY|bootstrap] [--slot admin|checkin]
-                                certifikát HTTPS pro nginx (root; jinak Systém → Certifikát HTTPS)
-  nginx-repair                  konfigurace nginx znovu z plánu průvodce (instalace balíčkem)
-  tls-apply                     provede žádost o certifikát z UI (root; spouští mtc-tls.path)
-  tls-sync                      deploy hook certbotu: obnovený Let's Encrypt do nginx (root)
+migrate                       applies migrations (run by root, role mtc_owner)
+gen-master-key                prints a new master key (base64)
+create-superadmin EMAIL       creates a superadmin (password interactively)
+create-user EMAIL ROLE TENANT creates a user with a role in the tenant
+create-tenant NAME            creates a tenant (assigns a tunnel block)
+create-site TENANT NAME       creates a site
+token TENANT [SITE]           generates the adoption command for a MikroTik
+devices TENANT                lists devices
+approve TENANT DEVICE SITE    approves a device
+concentrator-script NAME      prints the .rsc for setting up a concentrator
+concentrator-check            verifies the REST connection to all concentrators
+notify-test NAME              sends a test notification to a target from [[notify]]
+doctor                        checks the installation (configuration, DB, network, concentrators)
+device-check TENANT DEVICE    REST diagnostics through the tunnel (identity, fingerprint, ports, updates)
+setup-code                    prints the first-run web wizard code (root)
+setup-apply                   applies the settings from the wizard (root; run by mtc-setup-apply.path)
+backup                        encrypted controller backup (root; timer mtc-backup and request from the UI)
+restore FILE [--force]        restores the controller from a .mtcbak backup (root; stops the services)
+restore FILE --check          only assesses the backup (version, migrations, PostgreSQL, addresses) – changes nothing
+recovery-kit                  prints the recovery data (backup password, DB, paths) (root)
+tls [status|own|letsencrypt EMAIL|custom CERT KEY|bootstrap] [--slot admin|checkin]
+HTTPS certificate for nginx (root; otherwise System → HTTPS certificate)
+nginx-repair                  nginx configuration again from the wizard plan (package installation)
+tls-apply                     carries out the certificate request from the UI (root; run by mtc-tls.path)
+tls-sync                      certbot deploy hook: renewed Let's Encrypt into nginx (root)
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def cmd_migrate(a) -> int:
 
 
 def cmd_geoip_import(a) -> int:
-    """Nahraje databázi zemí / sítí (DB-IP Lite, CSV nebo CSV.gz) ze souboru."""
+    """Loads the country / network database (DB-IP Lite, CSV or CSV.gz) from a file."""
     from . import geoip
     from .db import PsycopgDatabase
     db = PsycopgDatabase(get_settings().database.dsn)
@@ -90,7 +90,7 @@ def cmd_geoip_import(a) -> int:
 
 
 def cmd_geoip_download(a) -> int:
-    """Stáhne aktuální databázi z db-ip.com a nahraje ji. Controller se ven připojí jen tímto příkazem."""
+    """Downloads the current database from db-ip.com and loads it. The controller connects outward only with this command."""
     import datetime
     import os
     import tempfile
@@ -192,7 +192,7 @@ def cmd_devices(a) -> int:
 
 
 def device_check(db, box, tid: str, ref: str, out=print) -> int:
-    """Diagnostika REST přes tunel: identita, otisk certifikátu, monitor portů, aktualizace."""
+    """REST diagnostics through the tunnel: identity, certificate fingerprint, port monitor, updates."""
     from . import inventory
     from .db import tenant_scope
     from .rosapi import PinMismatch, RosApiError
@@ -238,7 +238,7 @@ def device_check(db, box, tid: str, ref: str, out=print) -> int:
 
 
 def cmd_device_trust(a) -> int:
-    """Příkaz pro terminál zařízení, které přestalo věřit check-inu (nová CA controlleru)."""
+    """Command for the terminal of a device that stopped trusting the check-in (new controller CA)."""
     from . import routeros
     opts = routeros.fetch_opts(get_settings())
     body = routeros.trust_ca_body(opts)
@@ -318,7 +318,7 @@ def cmd_setup_apply(a) -> int:
 
 
 def _audit_system(action: str, after: dict) -> None:
-    """Audit systémové akce; selhání auditu (DB dole) nesmí shodit zálohu."""
+    """Audit of a system action; an audit failure (DB down) must not break the backup."""
     try:
         from .db import operator_scope
         from .services import audit
@@ -332,7 +332,7 @@ def _backup_plan(s) -> dict:
     from . import backupplan
     try:
         return backupplan.load(_db(), s.backup.keep)
-    except Exception as e:  # noqa: BLE001 – DB dole: záloha podle výchozího plánu
+    except Exception as e:  # noqa: BLE001 – DB down: backup by the default plan
         print(f"plán záloh z DB nejde načíst ({e}) – výchozí", file=sys.stderr)
         return backupplan.defaults(s.backup.keep)
 
@@ -363,10 +363,10 @@ def cmd_backup(a) -> int:
         req.unlink(missing_ok=True)
         reason = "request"
     elif a.from_path:
-        return 0  # path jednotka bez žádosti (už vyřízená)
+        return 0  # path unit without a request (already handled)
     plan = _backup_plan(s)
     if reason == "scheduled" and not a.now and not _backup_due(s, plan):
-        return 0  # timer běží co 15 minut, plán z administrace rozhodne
+        return 0  # the timer runs every 15 minutes, the plan from the administration decides
     sysbackup.write_status(s.paths.data_dir, state="running", reason=reason)
     try:
         f = sysbackup.create(s, PsycopgDatabase(s.database.migrate_dsn), reason=reason, keep=plan["keep"],
@@ -383,7 +383,7 @@ def cmd_backup(a) -> int:
 
 
 def _local_addrs() -> set[str]:
-    """IP adresy tohoto stroje (pro kontrolu, kam vedou adresy ze zálohy)."""
+    """IP addresses of this machine (to check where the addresses from the backup lead)."""
     import subprocess
     try:
         out = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, timeout=10).stdout.decode()
@@ -421,7 +421,7 @@ def cmd_restore(a) -> int:
     try:
         with operator_scope(_db()) as tx:
             n = tx.fetchone("SELECT count(*) AS n FROM app_user")["n"]
-    except Exception:  # noqa: BLE001 – DB ještě neexistuje
+    except Exception:  # noqa: BLE001 – the DB does not exist yet
         n = 0
     if n and not a.force and not a.check:
         raise SystemExit("tento controller už má data – obnova je přepíše; potvrď --force")
@@ -438,7 +438,7 @@ def cmd_restore(a) -> int:
     if rep["problems"]:
         raise SystemExit("obnova nezačala – na systém se nesáhlo")
     if n and not a.no_safety_backup:
-        # pojistka: stav, který obnova přepíše, se nejdřív zazálohuje (dosavadním heslem záloh)
+        # safeguard: the state the restore overwrites is backed up first (with the current backup password)
         try:
             keep = len(sysbackup.listing(Path(s.backup.dir))) + 1
             f = sysbackup.create(s, PsycopgDatabase(s.database.migrate_dsn), reason="pre-restore", keep=max(keep, s.backup.keep))
@@ -540,7 +540,7 @@ def cmd_tls(a) -> int:
 
 
 def cmd_nginx_repair(a) -> int:
-    """Konfigurace nginx znovu z plánu průvodce (s nginx -t a návratem při chybě)."""
+    """nginx configuration again from the wizard plan (with nginx -t and revert on error)."""
     from . import firstrun
     _tls_log()
     if not (firstrun.ETC / "setup-plan.json").is_file():
@@ -559,7 +559,7 @@ def cmd_tls_apply(a) -> int:
 
 
 def cmd_netsvc_apply(a) -> int:
-    """Root (mtc-netsvc.path, postinst): chrony podle Systém → Čas a DNS."""
+    """Root (mtc-netsvc.path, postinst): chrony per System → Time and DNS."""
     from . import netsvc
     _tls_log()
     return netsvc.apply_request(_db(), get_settings())
@@ -632,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         return a.fn(a)
-    except Exception as e:  # čitelná chyba místo tracebacku
+    except Exception as e:  # a readable error instead of a traceback
         from .services import ServiceError
         if isinstance(e, ServiceError):
             raise SystemExit(f"Chyba: {e}")

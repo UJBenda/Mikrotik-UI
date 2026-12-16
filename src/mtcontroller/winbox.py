@@ -1,25 +1,27 @@
-"""WinBox přes controller: dočasný přístup na zařízení na žádost, který po čase sám zanikne.
+"""WinBox through the controller: temporary access to a device on request that expires by itself.
 
-Průběh relace:
-1. Technik nebo správce klikne „Otevřít WinBox“ a napíše důvod (audit `winbox.open`).
-2. Controller na zařízení založí dočasného uživatele `mtc-wbx-<jméno>-<náhoda>`:
-   - skupina `full` pro správce, `read` pro technika (vypnutelné);
-   - přihlásit se smí jen z adresy controlleru (`address=`), WinBox na zařízení je i tak povolený jen pro
-     controller;
-   - náhodné heslo se uloží jen do konce relace, zapečetěné (`SecretBox`, kontext vázaný na relaci).
-3. Na zařízení se založí pojistka: plánovač, který uživatele po nejdelší možné délce relace sám odhlásí
-   a smaže, i kdyby controller vypadl.
-4. Služba `mtc-winbox` (`wbrelay.py`) otevře na controlleru TCP port z rozsahu. Port přijme spojení jen
-   z veřejné adresy, odkud o relaci požádal, a přeposílá ho tunelem na port 8291 zařízení. WinBox je šifrovaný
-   od klienta až na zařízení, controller vidí jen šifrovaný proud.
-5. Relace končí:
-   - po vypršení (výchozí 30 min, prodloužit lze nejvýš na 4 h);
-   - po nečinnosti (10 min bez otevřeného spojení);
-   - tlačítkem „Ukončit“.
-   Pak relay zavře port i spojení a worker (`reap`) smaže uživatele a pojistku na zařízení, vyžádá zálohu
-   a inventuru (změny z relace se ukážou v historii konfigurace) a zapíše audit `winbox.closed`.
+Session flow:
+1. A technician or admin clicks "Open WinBox" and writes a reason (audit `winbox.open`).
+2. The controller creates a temporary user `mtc-wbx-<name>-<random>` on the device:
+   - group `full` for admins, `read` for technicians (can be turned off);
+   - login is allowed only from the controller's address (`address=`), WinBox on the device is allowed only for the
+     controller anyway;
+   - the random password is stored only until the session ends, sealed (`SecretBox`, context bound to the session).
+3. A safeguard is created on the device: a scheduler that logs out and deletes the user by itself after the longest
+   possible session length, even if the controller goes down.
+4. The `mtc-winbox` service (`wbrelay.py`) opens a TCP port from the range on the controller. The port accepts
+   connections only from the public address that requested the session and forwards them through the tunnel to port
+   8291 of the device. WinBox is encrypted from the client all the way to the device, the controller sees only an
+   encrypted stream.
+5. The session ends:
+   - after expiry (default 30 min, can be extended to at most 4 h);
+   - after inactivity (10 min without an open connection);
+   - with the "End" button.
+   Then the relay closes the port and the connections and the worker (`reap`) deletes the user and the safeguard on the
+   device, requests a backup and an inventory (changes from the session show in the configuration history) and writes
+   the audit `winbox.closed`.
 
-Nastavení (Nastavení → Vzdálený přístup, klíč `winbox` v `system_setting`, jen provozovatel) je ve výchozím stavu vypnuté.
+The setting (Settings → Remote access, key `winbox` in `system_setting`, operator only) is off by default.
 """
 
 from __future__ import annotations
@@ -99,7 +101,7 @@ def save_settings(db: Database, data: dict, user_id: Any = None, ip: str | None 
     return new
 
 
-# --- pomocné --------------------------------------------------------------------
+# --- helpers --------------------------------------------------------------------
 
 
 def _ctx(session_id: Any) -> bytes:
@@ -124,8 +126,8 @@ def _ip(v: str | None) -> str:
 
 
 def device_clock_plus(clock: dict, delta: dt.timedelta) -> tuple[str, str]:
-    """Čas na zařízení + delta jako (start-date, start-time) pro plánovač, ve formátu, který zařízení
-    samo používá (RouterOS 7.10+ ISO `2026-12-05`, starší `dec/05/2026`)."""
+    """Device time + delta as (start-date, start-time) for the scheduler, in the format the device itself uses
+    (RouterOS 7.10+ ISO `2026-12-05`, older `dec/05/2026`)."""
     d, t = str(clock.get("date") or ""), str(clock.get("time") or "")
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", d)
     old = re.fullmatch(r"([a-z]{3})/(\d{2})/(\d{4})", d.lower())
@@ -155,7 +157,7 @@ def _find_id(api, path: str, name: str) -> str | None:
 
 
 def _remove_on_device(api, user: str) -> None:
-    """Uživatel a pojistka pryč (co už není, nevadí)."""
+    """User and safeguard gone (what is already gone does not matter)."""
     for path in ("/system/scheduler", "/user"):
         rid = _find_id(api, path, user)
         if rid:
@@ -182,7 +184,7 @@ def view(r: dict, password: str | None = None) -> dict:
 
 def open_session(db: Database, box: SecretBox, settings, tenant_id: Any, device_id: Any, *, user_id: Any, email: str,
                  manage: bool, allow_ip: str | None, connect_host: str, reason: str | None) -> dict:
-    """Založí relaci (nebo vrátí běžící relaci téhož uživatele na tomtéž zařízení)."""
+    """Creates a session (or returns the running session of the same user on the same device)."""
     cfg = load_settings(db)
     if not cfg["enabled"]:
         raise ServiceError("WinBox přes controller je vypnutý (Nastavení → Vzdálený přístup)")
@@ -203,7 +205,7 @@ def open_session(db: Database, box: SecretBox, settings, tenant_id: Any, device_
             pw = box.open(SealedSecret(bytes(cur["wrapped_key"]), bytes(cur["ciphertext"]), cur["key_version"]),
                           _ctx(cur["id"])).decode()
             return view({k: v for k, v in cur.items() if k not in ("wrapped_key", "ciphertext", "key_version")}, pw)
-    # volný port: obsazenost napříč zákazníky zná jen provozovatel (jen čísla portů, žádná data zákazníků)
+    # free port: occupancy across customers is known only to the operator (only port numbers, no customer data)
     with operator_scope(db) as tx:
         used = {r["port"] for r in tx.fetchall("SELECT port FROM winbox_session WHERE status IN ('open', 'closing')")}
     free = [p for p in range(cfg["port_from"], cfg["port_to"] + 1) if p not in used]
@@ -225,18 +227,18 @@ def open_session(db: Database, box: SecretBox, settings, tenant_id: Any, device_
                                           "on-event": routeros.winbox_cleanup(user),
                                           "comment": "mtc winbox - pojistka smaze docasneho uzivatele"})
         except Exception:
-            _remove_on_device(api, user)                # bez pojistky uživatele nenechat
+            _remove_on_device(api, user)                # do not leave the user without a safeguard
             raise
     except ServiceError:
         raise
-    except Exception as e:  # noqa: BLE001 – chybu zařízení předat uživateli
+    except Exception as e:  # noqa: BLE001 – pass the device error to the user
         raise ServiceError(f"WinBox na {d['identity'] or d['serial']} nejde připravit: {str(e)[:200]}") from e
     finally:
         close = getattr(api, "close", None)
         if close:
             close()
     sid = None
-    for port in free[:5]:                               # souběžná žádost může port zabrat dřív
+    for port in free[:5]:                               # a concurrent request may take the port first
         try:
             with tenant_scope(db, tenant_id) as tx:
                 r = tx.fetchone(
@@ -257,10 +259,10 @@ def open_session(db: Database, box: SecretBox, settings, tenant_id: Any, device_
                              "reason": reason or None, "expires_at": expires.isoformat()}, ip=ip)
                 row = tx.fetchone(f"SELECT {_COLS} {_FROM} WHERE s.id = %(id)s", {"id": sid})
             return view(row, pw)
-        except Exception as e:  # noqa: BLE001 – kolize portu → další
+        except Exception as e:  # noqa: BLE001 – port collision → next
             if "winbox_session_port" not in str(e):
                 break
-    # relaci nejde uložit: uživatele na zařízení hned smazat
+    # the session cannot be stored: delete the user on the device right away
     with tenant_scope(db, tenant_id) as tx:
         api = device_api(tx, box, d, timeout=10.0)
     try:
@@ -273,7 +275,7 @@ def open_session(db: Database, box: SecretBox, settings, tenant_id: Any, device_
 
 
 def get_session(db: Database, box: SecretBox, tenant_id: Any, sid: Any, user_id: Any) -> dict:
-    """Relace s heslem – jen pro toho, kdo ji založil, a jen dokud běží."""
+    """Session with the password – only for whoever created it, and only while it runs."""
     with tenant_scope(db, tenant_id) as tx:
         r = tx.fetchone(f"SELECT {_COLS}, s.wrapped_key, s.ciphertext, s.key_version {_FROM} WHERE s.id = %(id)s",
                         {"id": str(sid)})
@@ -286,7 +288,7 @@ def get_session(db: Database, box: SecretBox, tenant_id: Any, sid: Any, user_id:
 
 
 def list_sessions(db: Database, tenant_id: Any | None, device_id: Any = None, limit: int = 50) -> dict:
-    """Běžící relace a posledních `limit` skončených (u zákazníka, zařízení, nebo všech pro provozovatele)."""
+    """Running sessions and the last `limit` ended ones (for a customer, a device, or all for the operator)."""
     where, args = [], {"l": limit}
     if device_id:
         where.append("s.device_id = %(d)s")
@@ -326,7 +328,7 @@ def extend(db: Database, tenant_id: Any, sid: Any, user_id: Any, manage: bool, i
 
 def close(db: Database, box: SecretBox, tenant_id: Any, sid: Any, reason: str, user_id: Any = None,
           ip: str | None = None) -> bool:
-    """Ukončí relaci: port zavře relay (stav), uživatele a pojistku smaže ze zařízení, vyžádá zálohu."""
+    """Ends a session: the relay closes the port (state), the user and the safeguard are deleted from the device, a backup is requested."""
     with tenant_scope(db, tenant_id) as tx:
         r = tx.fetchone("""UPDATE winbox_session SET status = 'closing', close_reason = coalesce(close_reason, %(r)s),
                                   wrapped_key = NULL, ciphertext = NULL, key_version = NULL
@@ -342,8 +344,8 @@ def close(db: Database, box: SecretBox, tenant_id: Any, sid: Any, reason: str, u
 
 
 def finish(db: Database, box: SecretBox, tenant_id: Any, sid: Any) -> bool:
-    """Relace ve stavu closing: smazat uživatele na zařízení. Nedostupné zařízení = zkusí se příště
-    (pojistka na zařízení ho smaže tak jako tak)."""
+    """Sessions in the closing state: delete the user on the device. An unreachable device = try next time
+    (the safeguard on the device deletes it anyway)."""
     with tenant_scope(db, tenant_id) as tx:
         r = tx.fetchone("SELECT id, device_id, username, close_reason, created_at FROM winbox_session WHERE id = %(id)s AND status = 'closing'",
                         {"id": str(sid)})
@@ -367,13 +369,13 @@ def finish(db: Database, box: SecretBox, tenant_id: Any, sid: Any) -> bool:
                 close_()
     with tenant_scope(db, tenant_id) as tx:
         if not removed:
-            # zařízení nedostupné: po půl hodině to vzdát – uživatele smaže pojistka na zařízení
+            # device unreachable: give up after half an hour – the safeguard on the device deletes the user
             if r["created_at"] > dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24) and \
                     not tx.fetchone("SELECT 1 FROM winbox_session WHERE id = %(id)s AND closed_at IS NULL "
                                     "AND expires_at < now() - interval '30 minutes'", {"id": str(sid)}):
                 return False
         tx.execute("UPDATE winbox_session SET status = 'closed', closed_at = now() WHERE id = %(id)s", {"id": str(sid)})
-        # změny z relace: záloha a inventura hned → historie konfigurace
+        # changes from the session: backup and inventory right away → configuration history
         tx.execute("UPDATE device SET backup_at = NULL, backup_retry_at = NULL, inventory_at = NULL WHERE id = %(d)s AND state = 'adopted'",
                    {"d": str(r["device_id"])})
         audit(tx, "winbox.closed", tenant_id=tenant_id, target=f"device:{r['device_id']}",
@@ -383,7 +385,7 @@ def finish(db: Database, box: SecretBox, tenant_id: Any, sid: Any) -> bool:
 
 
 def reap(db: Database, box: SecretBox) -> int:
-    """Krok workeru: vypršelé a nečinné relace ukončit, rozpracované dokončit. Vrací počet ukončených."""
+    """Worker step: end expired and idle sessions, finish the ones in progress. Returns the number ended."""
     cfg = load_settings(db)
     with operator_scope(db) as tx:
         due = tx.fetchall(
@@ -392,7 +394,7 @@ def reap(db: Database, box: SecretBox) -> int:
                WHERE status = 'open' AND (expires_at <= now()
                      OR coalesce(last_active, created_at) < now() - make_interval(mins => %(i)s))
                RETURNING id, tenant_id""", {"i": cfg["idle_min"]})
-        # vypnutá funkce: běžící relace končí
+        # feature turned off: running sessions end
         if not cfg["enabled"]:
             due += tx.fetchall("""UPDATE winbox_session SET status = 'closing', close_reason = 'disabled',
                                          wrapped_key = NULL, ciphertext = NULL, key_version = NULL
@@ -403,6 +405,6 @@ def reap(db: Database, box: SecretBox) -> int:
         try:
             if finish(db, box, r["tenant_id"], r["id"]):
                 n += 1
-        except Exception:  # noqa: BLE001 – jedna relace nesmí zastavit ostatní
+        except Exception:  # noqa: BLE001 – one session must not stop the others
             log.exception("winbox %s: ukončení selhalo", r["id"])
     return n

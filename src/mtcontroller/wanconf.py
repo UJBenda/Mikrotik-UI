@@ -1,17 +1,17 @@
-"""Linky k internetu a směrování na bráně: jak je to dnes nastavené (jen čtení z inventury).
+"""Internet links and routing on the gateway: how it is set up today (read-only from the inventory).
 
-Z inventury brány poskládá:
+From the gateway inventory it assembles:
 
-- **linky** (`wans`) – rozhraní s výchozí trasou, DHCP / PPPoE klient nebo člen seznamu rozhraní WAN; druh, adresa,
-  brána poskytovatele, stav;
-- **způsob výběru linky** (`mode`) – jedna linka, záloha podle vzdálenosti, dělení zátěže (stejná vzdálenost, PCC);
-- **hlídání** linek – check-gateway, rekurzivní trasa přes vzdálený cíl, sondy Netwatch se skriptem;
-- **kdo jde kudy** (`policies`) – routovací pravidla a značky z mangle → tabulka → pořadí linek v ní;
-- **nálezy** (`findings`) – co v nastavení nefunguje tak, jak to vypadá (záloha bez hlídání, linka bez NAT,
-  odpovědi na přesměrované porty odchází jinou linkou, FastTrack obchází značky…).
+- **links** (`wans`) – interfaces with a default route, DHCP / PPPoE client or member of the WAN interface list; kind,
+  address, provider gateway, state;
+- **link selection method** (`mode`) – single link, failover by distance, load balancing (equal distance, PCC);
+- **link monitoring** – check-gateway, recursive route via a remote target, Netwatch probes with a script;
+- **who goes where** (`policies`) – routing rules and marks from mangle → table → order of links in it;
+- **findings** (`findings`) – what in the configuration does not work the way it looks (backup without monitoring, a
+  link without NAT, replies to forwarded ports leaving via another link, FastTrack bypassing marks…).
 
-Nic na zařízení neposílá. Inventura čte jen statické trasy a výchozí trasy (dynamické z DHCP/PPPoE), ne připojené
-sítě ani BGP – tabulka může mít tisíce řádků.
+Sends nothing to the device. The inventory reads only static routes and default routes (dynamic from DHCP/PPPoE),
+not connected networks or BGP – the table can have thousands of rows.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ SECTIONS = ["interfaces", "addresses", "if_lists", "if_list_members", "routes_de
             "routing_tables", "routing_rules", "fw_mangle", "fw_filter", "fw_nat", "dhcp_client", "dhcp_client_tables",
             "pppoe_client", "pppoe_client_tables", "netwatch", "dns"]
 TUNNELS = {"wg", "wireguard", "sstp-out", "ovpn-out", "l2tp-out", "pptp-out", "gre", "ipip", "eoip"}
-ACTS = {"route", "interface", "firewall", "script"}     # skript sondy, který může přepnout linku
+ACTS = {"route", "interface", "firewall", "script"}     # a probe script that can switch the link
 SEV = {"critical": 0, "warning": 1, "info": 2}
 
 
@@ -54,7 +54,7 @@ def _on(r: dict) -> bool:
 
 
 class _Inv:
-    """Pohled na inventuru: rozhraní, adresy, seznamy rozhraní a statické trasy po ruce."""
+    """A view of the inventory: interfaces, addresses, interface lists and static routes at hand."""
 
     def __init__(self, inv: dict):
         self.inv = inv
@@ -84,7 +84,7 @@ class _Inv:
         return set(self.lists.get(n, set()))
 
     def iface_of_ip(self, ip) -> str | None:
-        """Rozhraní, v jehož připojené síti adresa leží (nebo PPP protistrana)."""
+        """The interface in whose connected network the address lies (or the PPP peer)."""
         for iface, nets in self.addrs.items():
             if any(ip in n.network and n.network.prefixlen < n.max_prefixlen for n in nets):
                 return iface
@@ -94,7 +94,7 @@ class _Inv:
         return None
 
     def resolve(self, route: dict, depth: int = 0) -> tuple[str | None, dict | None]:
-        """Rozhraní, kterým trasa vede, a pomocná trasa, přes kterou se rekurzivně dohledala (nebo None)."""
+        """The interface the route goes through, and the helper route it was resolved through recursively (or None)."""
         imm = str(route.get("immediate-gw") or "")
         gw = str(route.get("gateway") or "").split(",")[0].strip()
         via = None
@@ -102,10 +102,10 @@ class _Inv:
             return gw.split("%", 1)[1], None
         ip = _ip(gw)
         if ip is None:
-            return (gw or None), None                                   # brána je jméno rozhraní (pppoe-out1)
+            return (gw or None), None                                   # the gateway is an interface name (pppoe-out1)
         iface = self.iface_of_ip(ip)
         if iface is None and depth < 3:
-            # rekurzivní trasa: brána je vzdálený cíl, ke kterému vede jiná (statická) trasa
+            # recursive route: the gateway is a remote target reached by another (static) route
             best = None
             for r in self.statics:
                 n = _net(r.get("dst-address"))
@@ -135,7 +135,7 @@ def _kind(v: _Inv, iface: str) -> str:
 
 
 def _covers(rule: dict, iface: str, v: _Inv, direction: str) -> bool:
-    """Platí pravidlo (NAT, mangle) pro provoz na rozhraní? direction = "in" / "out"."""
+    """Does the rule (NAT, mangle) apply to traffic on the interface? direction = "in" / "out"."""
     one, lst = rule.get(f"{direction}-interface"), rule.get(f"{direction}-interface-list")
     if one:
         neg = str(one).startswith("!")
@@ -154,25 +154,25 @@ WHO_KEYS = ("src-address", "src-address-list", "in-interface", "in-interface-lis
 
 
 def _who(r: dict) -> str:
-    """Kterého provozu se pravidlo týká – podmínky tak, jak je píše RouterOS (nezávislé na jazyku rozhraní)."""
+    """Which traffic the rule concerns – conditions as RouterOS writes them (independent of the UI language)."""
     return " ".join(f"{k}={r[k]}" for k in WHO_KEYS if r.get(k)) or "*"
 
 
 def _is_local_dst(r: dict, local: list) -> bool:
-    """Vynechává pravidlo provoz do vnitřních sítí (dst-address-type=!local, dst-address=!…, seznam s !)?"""
+    """Does the rule exclude traffic to internal networks (dst-address-type=!local, dst-address=!…, a list with !)?"""
     if str(r.get("dst-address-type") or "").startswith("!"):
         return True
     d = str(r.get("dst-address") or "")
     if d.startswith("!"):
         return True
     if r.get("dst-address-list"):
-        return True                 # jen vyjmenované cíle (nebo vše kromě seznamu vnitřních sítí)
+        return True                 # only listed destinations (or everything except the list of internal networks)
     n = _net(d)
     return n is not None and n.prefixlen > 0 and not any(n.overlaps(x) for x in local)
 
 
 def analyze(inv: dict) -> dict | None:
-    """Rozbor linek a směrování brány. None = v inventuře nejsou trasy (zařízení ještě nebylo přečteno)."""
+    """Analysis of the gateway's links and routing. None = no routes in the inventory (the device has not been read yet)."""
     if "routes_default" not in inv and "dhcp_client" not in inv:
         return None
     v = _Inv(inv)
@@ -181,7 +181,7 @@ def analyze(inv: dict) -> dict | None:
     def add(code: str, sev: str, text: str, **ref: Any) -> None:
         findings.append({"code": code, "severity": sev, "text": text, **ref})
 
-    # --- výchozí trasy po tabulkách --------------------------------------------------------------------------
+    # --- default routes per table --------------------------------------------------------------------------
     defaults: list[dict] = []
     for r in _rows(inv, "routes_default"):
         if not _on(r) or str(r.get("comment") or "") == "mtc mgmt":
@@ -235,7 +235,7 @@ def analyze(inv: dict) -> dict | None:
                      "dhcp_check": v.dhcp_tables.get(name, {}).get("check-gateway") or None})
     wan_names = {w["name"] for w in wans}
 
-    # --- hlavní tabulka: kudy jde provoz bez pravidel -----------------------------------------------------------
+    # --- main table: where traffic goes without rules -----------------------------------------------------------
     main = [d for d in defaults if d["table"] == "main" and d["wan"]]
     main_wans: list[str] = []
     for d in main:
@@ -273,7 +273,7 @@ def analyze(inv: dict) -> dict | None:
             wan = next((iface for iface, nets in v.addrs.items() if any(a.ip == src for a in nets)), None)
             pinned = "src" if wan else None
         if wan is None and ip is not None and v.iface_of_ip(ip):
-            wan, pinned = v.iface_of_ip(ip), "connected"            # cíl v připojené síti (brána poskytovatele)
+            wan, pinned = v.iface_of_ip(ip), "connected"            # target in a connected network (provider gateway)
         if wan is None and ip is not None:
             for r in v.statics:
                 dn = _net(r.get("dst-address"))
@@ -295,12 +295,12 @@ def analyze(inv: dict) -> dict | None:
                        "type": n.get("type") or "simple", "status": n.get("status"), "since": n.get("since"),
                        "loss": n.get("loss-percent"), "rtt": n.get("rtt-avg"), "disabled": _true(n.get("disabled")),
                        "wan": wan if wan in wan_names else None, "pinned": pinned,
-                       # cíl ve vnitřní síti (server, tiskárna) neměří žádnou linku k internetu
+                       # a target in an internal network (server, printer) does not measure any internet link
                        "internal": pinned == "connected" and wan not in wan_names, "acts": acts,
                        "scripts": {k: list(x) for k, x in scripts.items()}})
     live_probes = [p for p in probes if not p["disabled"]]
 
-    # --- hlídání linek v hlavní tabulce ---------------------------------------------------------------------------
+    # --- link monitoring in the main table ---------------------------------------------------------------------------
     for w in wans:
         mine = [d for d in main if d["wan"] == w["name"]]
         rec = next((d for d in mine if d["recursive"] and d["check"]), None)
@@ -342,20 +342,20 @@ def analyze(inv: dict) -> dict | None:
             f"Provoz se dělí mezi linky {', '.join(main_wans)} (stejná vzdálenost výchozích tras). "
             f"Jedno spojení zůstane na jedné lince, ale různá spojení téhož počítače můžou odejít z různých adres.")
 
-    # --- NAT na linkách ---------------------------------------------------------------------------------------
+    # --- NAT on links ---------------------------------------------------------------------------------------
     nat = [(i, r) for i, r in enumerate(_rows(inv, "fw_nat")) if _on(r) and r.get("chain") == "srcnat"
            and r.get("action") in ("masquerade", "src-nat") and not str(r.get("src-address-list") or "").startswith("!")]
     for w in wans:
         hits = [i for i, r in nat if _covers(r, w["name"], v, "out")]
         w["nat"] = hits
         if not hits and w["kind"] != "tunnel" and (len(wans) > 1 or w["role"] == "active"):
-            # jediná linka s neveřejnou adresou může být směrovaná (NAT dělá router poskytovatele) – jen varování
+            # a single link with a non-public address may be routed (the provider's router does NAT) – only a warning
             routed = len(wans) == 1 and (_ip(w["address"]) is None or not _ip(w["address"]).is_global)
             add("no_nat", "critical" if w["role"] in ("active", "backup") and not routed else "warning",
                 f"Na lince {w['name']} chybí překlad adres (maškaráda). Provoz z vnitřní sítě, který tudy odejde, "
                 f"nedostane odpověď.", wan=w["name"])
 
-    # --- kdo jde kudy: pravidla a značky ---------------------------------------------------------------------
+    # --- who goes where: rules and marks ---------------------------------------------------------------------
     tables = {str(t.get("name")): t for t in _rows(inv, "routing_tables") if t.get("name")}
     local = [a.network for nets in v.addrs.values() for a in nets if a.network.prefixlen < a.network.max_prefixlen
              and not a.ip.is_global]
@@ -438,7 +438,7 @@ def analyze(inv: dict) -> dict | None:
             add("table_empty", "critical",
                 f"Provoz se značkou {t} smí jen do tabulky {t}, ale v ní není výchozí trasa – nemá internet.", **where)
 
-    # FastTrack přeskočí mangle: označená spojení po prvních paketech jdou podle hlavní tabulky
+    # FastTrack skips mangle: marked connections follow the main table after the first packets
     if marks:
         ft = [i for i, r in enumerate(_rows(inv, "fw_filter")) if _on(r) and r.get("action") == "fasttrack-connection"
               and str(r.get("connection-mark") or "") not in ("no-mark",)]
@@ -449,7 +449,7 @@ def analyze(inv: dict) -> dict | None:
                 f"na spojení bez značky (connection-mark=no-mark), nebo směrujte routovacími pravidly.",
                 section="fw_filter", index=ft[0])
 
-    # Přesměrované porty na lince, která není aktivní: odpověď musí odejít stejnou linkou
+    # Forwarded ports on a link that is not active: the reply must leave via the same link
     if len(wans) > 1 and active:
         conn_marked = {w for w in wan_names
                        if any(_on(r) and r.get("action") == "mark-connection" and (r.get("in-interface") or r.get("in-interface-list"))
@@ -484,7 +484,7 @@ def analyze(inv: dict) -> dict | None:
                 f"Cíl sondy {p['name']} ({p['host']}) je zároveň DNS server routeru. Trasa, která sondu drží na jedné "
                 f"lince, tam drží i dotazy DNS.", probe=p["index"])
 
-    # --- stav: linka mimo provoz -----------------------------------------------------------------------------
+    # --- state: link out of service -----------------------------------------------------------------------------
     for w in wans:
         if not w["up"] and w["role"] in ("active", "backup"):
             sev = "warning" if w["role"] == "active" else "info"

@@ -1,4 +1,4 @@
-"""Infrastruktura: strom od gateway, porty na spojích, WAN (aktivní/záloha), STP root."""
+"""Infrastructure: tree from the gateway, ports on links, WAN (active/backup), STP root."""
 
 from mtcontroller import infra
 
@@ -45,12 +45,12 @@ def test_tree_ports_wan_stp():
     assert r["nodes"][0]["id"] == GW and n[GW]["parent"] is None and n[GW]["cpu"] == 19 and n[GW]["mem"] == 67
     assert (n[SW]["parent"], n[SW]["parent_port"], n[SW]["uplink_port"]) == (GW, "ether3", "ether24")
     assert (n[AP]["parent"], n[AP]["parent_port"], n[AP]["level"]) == (SW, "ether1", 2)
-    assert n[AP]["uplink_port"] is None  # offline AP nemá inventuru sousedů
-    assert n[LOST]["parent"] is None  # nepropojené zařízení = další kořen
+    assert n[AP]["uplink_port"] is None  # an offline AP has no neighbour inventory
+    assert n[LOST]["parent"] is None  # an unconnected device = another root
     assert n[SW]["stp_root"] and n[SW]["stp_priority"] == 0x7000 and n[SW]["poe_w"] == 10.3
     assert [p["cls"] for p in n[SW]["ports"]] == ["fe", "gbe", "down"]  # ether1, ether24, sfp
     wans = [(w["interface"], w["active"], w["address"]) for w in r["wans"] if w["device_id"] == GW]
-    assert wans == [("ether1", True, "81.2.3.4"), ("ether2", False, "192.168.8.100")]  # vpn tabulka ignorována
+    assert wans == [("ether1", True, "81.2.3.4"), ("ether2", False, "192.168.8.100")]  # the vpn table is ignored
     assert r["externals"] == [{"parent": GW, "port": "ether1", "label": "isp-modem", "platform": None, "address": None, "version": None}]
     assert any("ap-hala: offline" in w["text"] for w in r["warnings"])
 
@@ -66,8 +66,8 @@ def _sw(mac):
 
 
 def test_unmanaged_switch_hub_upstream_and_lonely_stp_roots():
-    """Situace z labu: 4 MikroTiky za nespravovaným switchem, MNDP je ukazuje všechny na uplinku,
-    mgmt přes DHCP na bridgi (to není WAN) a každý se považuje za STP root."""
+    """A lab situation: 4 MikroTiks behind an unmanaged switch, MNDP shows them all on the uplink,
+    mgmt via DHCP on the bridge (that is not WAN) and each considers itself the STP root."""
     ids = ["ax", "cm", "sw", "ac"]
     macs = {"ax": "10:00:00:00:00:01", "cm": "10:00:00:00:00:02", "sw": "10:00:00:00:00:03", "ac": "10:00:00:00:00:04"}
     devs = [{"id": i, "identity": i.upper(), "role": "switch", "state": "adopted"} for i in ids]
@@ -89,18 +89,18 @@ def test_unmanaged_switch_hub_upstream_and_lonely_stp_roots():
     hub = r["nodes"][0]
     assert hub["kind"] == "hub" and hub["parent"] is None and sorted(hub["members"]) == sorted(ids)
     assert all(n[i]["parent"] == hub["id"] and n[i]["uplink_port"] == "ether1" for i in ids)
-    # DHCP na bridgi není WAN; brána mimo správu nad hubem, router zákazníka jen jednou pod hubem
+    # DHCP on the bridge is not WAN; an unmanaged gateway above the hub, the customer router only once below the hub
     assert r["wans"] == [{"interface": None, "port": None, "gateway": "192.168.77.1", "address": None, "distance": None,
                           "active": True, "dhcp": None, "comment": None, "device_id": hub["id"], "upstream": True}]
     assert [e["label"] for e in r["externals"]] == ["router-zakaznika"] and r["externals"][0]["parent"] == hub["id"]
-    # STP: korunka jen tomu, koho vidí i ostatní (AX má za root i AC); CM a SW jen sami pro sebe
+    # STP: the crown only for the one the others see too (AX has AC as root too); CM and SW only for themselves
     assert [i for i in ids if n[i]["stp_root"]] == ["ax"]
     assert any("jen sám pro sebe" in w["text"] for w in r["warnings"])
     assert any("nespravovaný switch" in w["text"] for w in r["warnings"])
 
 
 def test_chain_with_mndp_flooding_is_direct():
-    """GW → SW1 → SW2 v řadě: MNDP projde bridgem, GW vidí na ether3 obě, ale přímý spoj je jen GW–SW1."""
+    """GW → SW1 → SW2 in a row: MNDP passes through the bridge, GW sees both on ether3, but the direct link is only GW–SW1."""
     devs = [{"id": "gw", "identity": "GW", "role": "gateway", "state": "adopted"},
             {"id": "s1", "identity": "S1", "role": "switch", "state": "adopted"},
             {"id": "s2", "identity": "S2", "role": "switch", "state": "adopted"}]
@@ -116,7 +116,7 @@ def test_chain_with_mndp_flooding_is_direct():
 
 
 def test_uplinks_endpoint_parent_and_rate():
-    """Seznam zařízení: k čemu je zařízení připojené (rodič + port) a rychlost uplinku (jako UniFi)."""
+    """Device list: what the device is connected to (parent + port) and the uplink speed (like UniFi)."""
     from helpers import drop_db
     from test_flow import _login
     from test_modules import _adopted, _env
@@ -142,10 +142,10 @@ def test_uplinks_endpoint_parent_and_rate():
         drop_db(name)
 
 
-# --- paměť mapy: zařízení nesmí skákat mezi spoji, když se žádný kabel nepohnul -------------------------------
+# --- map memory: devices must not jump between links when no cable moved -------------------------------
 
 def _chain():
-    """gw → s1 → s2 → ap v řadě, MNDP zaplavuje přes bridge (každý vidí všechny za svým portem) + tabulky MAC."""
+    """gw → s1 → s2 → ap in a row, MNDP floods through the bridge (each sees everyone behind its port) + MAC tables."""
     devs = [{"id": "gw", "identity": "GW", "role": "gateway", "state": "adopted"},
             {"id": "s1", "identity": "S1", "role": "switch", "state": "adopted"},
             {"id": "s2", "identity": "S2", "role": "switch", "state": "adopted"},
@@ -167,34 +167,34 @@ def _parents(out):
 
 
 def test_missing_view_does_not_reparent_children():
-    """Když jedno zařízení při inventuře nevrátí sousedy ani tabulku MAC, jeho potomci s pamětí zůstanou na místě."""
+    """When one device returns neither neighbours nor a MAC table in an inventory, its descendants with memory stay in place."""
     devs, invs = _chain()
     full = infra.site_infra(devs, invs)
     assert _parents(full) == {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}
-    # paměť tak, jak ji uloží learn(): pohled každého zařízení + ustálený rodič
+    # memory as learn() stores it: each device's view + the settled parent
     state = {d: {"seen": full["_learn"]["contrib"][d], "pinned": True, "parent": (full["_learn"]["tree"].get(d) or [None])[0],
                  "parent_port": (full["_learn"]["tree"].get(d) or [None, None])[1], "uplink_port": (full["_learn"]["tree"].get(d) or [None, None, None])[2]}
              for d in ("gw", "s1", "s2", "ap")}
     for blind in ("s1", "s2"):
         thin = {**invs, blind: {"interfaces": invs[blind]["interfaces"], "neighbors": [], "bridge_hosts": []}}
-        # bez paměti: potomek slepého zařízení přeskočí o patro výš (to je ta chyba)
+        # without memory: the descendant of the blind device jumps one level up (that is the bug)
         jumped = _parents(infra.site_infra(devs, thin))
         assert jumped != {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}, blind
-        # s pamětí: strom drží, slepé zařízení je označené a mapa to řekne
+        # with memory: the tree holds, the blind device is marked and the map says so
         out = infra.site_infra(devs, thin, state)
         assert _parents(out) == {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}, blind
         node = {n["id"]: n for n in out["nodes"]}[blind]
         assert node["uncertain"] == "stale" and any("nevrátil sousedy" in w["text"] for w in out["warnings"])
-        # syrový pohled slepého zařízení je prázdný → paměť se jím nepřepíše
+        # the blind device's raw view is empty → memory is not overwritten by it
         assert blind not in out["_learn"]["contrib"]
-    # jen pohled z paměti (bez ustáleného rodiče) stačí taky – chybějící data = nevím, ne „nikoho nevidím“
+    # a view from memory alone (without a settled parent) is enough too – missing data = don't know, not "I see nobody"
     only_seen = {d: {"seen": v["seen"]} for d, v in state.items()}
     thin = {**invs, "s1": {"interfaces": invs["s1"]["interfaces"], "neighbors": [], "bridge_hosts": []}}
     assert _parents(infra.site_infra(devs, thin, only_seen)) == {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}
 
 
 def test_parent_is_held_until_new_one_wins_three_times():
-    """Ustálený rodič přebíjí jednorázový jiný výsledek; skutečné přepojení se projeví po HOLD shodných krocích."""
+    """The settled parent beats a one-off different result; a real reconnection shows after HOLD matching steps."""
     from helpers import drop_db
     from test_modules import _adopted, _env
 
@@ -218,8 +218,8 @@ def test_parent_is_held_until_new_one_wins_three_times():
 
         put(invs)
         want = {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}
-        assert step()[0] == want and step()[0] == want            # dva kroky: paměť je naplněná
-        # AP přepojený ze s2 na s1 (skutečná změna kabelu): s2 ho přestane vidět za sebou, s1 ho vidí na jiném portu
+        assert step()[0] == want and step()[0] == want            # two steps: the memory is filled
+        # AP reconnected from s2 to s1 (a real cable change): s2 stops seeing it behind itself, s1 sees it on another port
         m = {"gw": "20:00:00:00:00:01", "s1": "20:00:00:00:00:02", "s2": "20:00:00:00:00:03", "ap": "20:00:00:00:00:04"}
         nb = lambda iface, o: {"interface": iface, "mac-address": m[o], "identity": o.upper()}       # noqa: E731
         fdb = lambda iface, o: {"mac-address": m[o], "on-interface": iface}                          # noqa: E731
@@ -230,8 +230,8 @@ def test_parent_is_held_until_new_one_wins_three_times():
         put(moved)
         new = {"gw": None, "s1": "gw", "s2": "s1", "ap": "s1"}
         p1, u1 = step()
-        assert p1 == want and u1["ap"] == "held"                  # 1. krok s jiným výsledkem: drží
-        # … ale změna je vidět hned: topologie ji kreslí jako možné nové zapojení (pending) a obrázek nepřeskupí
+        assert p1 == want and u1["ap"] == "held"                  # 1st step with a different result: holds
+        # … but the change is visible right away: the topology draws it as a possible new connection (pending) and does not rearrange the picture
         with tenant_scope(db, tid) as tx:
             topo = infra.topology_view(tx, sid)
         pair = lambda e: (e["a"], e["b"])                                                            # noqa: E731
@@ -239,24 +239,24 @@ def test_parent_is_held_until_new_one_wins_three_times():
         assert topo["root"] == ids["gw"] and solid == {(ids["gw"], ids["s1"]), (ids["s1"], ids["s2"]), (ids["s2"], ids["ap"])}
         pend = [e for e in topo["edges"] if e.get("pending")]
         assert [pair(e) for e in pend] == [(ids["s1"], ids["ap"])] and pend[0]["ports"][ids["s1"]] == "ether5"
-        # původní rodič (s2) má čerstvý pohled a AP za starým portem už nevidí → jistá změna, stačí 2. krok
-        assert step()[0] == want                                   # 2. krok: paměť se přepnula (výstup ještě starý)
+        # the original parent (s2) has a fresh view and no longer sees the AP behind the old port → a certain change, the 2nd step is enough
+        assert step()[0] == want                                   # 2nd step: the memory switched (output still old)
         p3, u3 = step()
-        assert p3 == new and u3["ap"] is None                      # 3. krok: AP je pod s1
+        assert p3 == new and u3["ap"] is None                      # 3rd step: the AP is under s1
         with tenant_scope(db, tid) as tx:
             topo = infra.topology_view(tx, sid)
         assert not [e for e in topo["edges"] if e.get("pending")] and (ids["s1"], ids["ap"]) in {pair(e) for e in topo["edges"]}
-        # slepý rodič jistou změnu nedělá: s1 nevrátí nic → s2 by „přeskočil“ pod bránu, ale drží se dál (ani po 3 krocích)
+        # a blind parent makes no certain change: s1 returns nothing → s2 would "jump" under the gateway, but it keeps holding (even after 3 steps)
         put({"s1": {"interfaces": invs["s1"]["interfaces"], "neighbors": [], "bridge_hosts": []}})
         for _ in range(4):
             assert step()[0] == new
         put({"s1": moved["s1"]})
-        # jednorázový výkyv zpět (jedna inventura se starým zapojením) už nic nezmění
+        # a one-off swing back (one inventory with the old connection) no longer changes anything
         put({k: invs[k] for k in ("s1", "s2", "ap")})
         assert step()[0] == new
         put(moved)
         assert step()[0] == new and step()[0] == new
-        # čtení z API paměť nemění
+        # reading from the API does not change the memory
         with operator_scope(db) as tx:
             before = tx.fetchall("SELECT device_id, parent, cand_count FROM infra_state ORDER BY device_id")
         with tenant_scope(db, tid) as tx:
@@ -268,18 +268,18 @@ def test_parent_is_held_until_new_one_wins_three_times():
 
 
 def test_flooded_external_neighbour_is_drawn_once():
-    """Rádio na spoji mezi dvěma switchi ohlašuje samo sebe celé síti – každý switch ho „vidí“. V mapě smí být jednou."""
+    """A radio on a link between two switches announces itself to the whole network – every switch "sees" it. It may be in the map once."""
     info = lambda i, parent=None, pp=None, up=None, level=0: {"id": i, "parent": parent, "parent_port": pp, "uplink_port": up, "level": level}
     infos = {"gw": info("gw"), "mlyn": info("mlyn", "gw", "ether2", "ether1", 1), "kravin": info("kravin", "mlyn", "ether5", "ether1", 2),
              "statek": info("statek", "kravin", "ether8", "ether1", 3)}
     e = lambda parent, port, label: {"parent": parent, "port": port, "label": label}
-    ext = [e("gw", "ether2", "Kravin-CL"), e("mlyn", "ether5", "Kravin-CL"), e("kravin", "ether1", "Kravin-CL"), e("statek", "ether1", "Kravin-CL"),   # na spoji mlyn–kravin
-           e("gw", "ether2", "tiskarna"), e("mlyn", "ether5", "tiskarna"), e("kravin", "ether4", "tiskarna"), e("statek", "ether1", "tiskarna"),     # na koncovém portu
-           e("gw", "ether1", "isp-modem"),                                                                                                          # viděný jednou
-           e("mlyn", "ether1", "nad-koren"), e("kravin", "ether1", "nad-koren"), e("statek", "ether1", "nad-koren")]                                   # jen přes uplinky
+    ext = [e("gw", "ether2", "Kravin-CL"), e("mlyn", "ether5", "Kravin-CL"), e("kravin", "ether1", "Kravin-CL"), e("statek", "ether1", "Kravin-CL"),   # on the mlyn–kravin link
+           e("gw", "ether2", "tiskarna"), e("mlyn", "ether5", "tiskarna"), e("kravin", "ether4", "tiskarna"), e("statek", "ether1", "tiskarna"),     # on the edge port
+           e("gw", "ether1", "isp-modem"),                                                                                                          # seen once
+           e("mlyn", "ether1", "nad-koren"), e("kravin", "ether1", "nad-koren"), e("statek", "ether1", "nad-koren")]                                   # only via uplinks
     got = [(x["label"], x["parent"], x["port"]) for x in infra.dedupe_externals(ext, infos)]
     assert got == [("Kravin-CL", "mlyn", "ether5"), ("tiskarna", "kravin", "ether4"), ("isp-modem", "gw", "ether1"), ("nad-koren", "mlyn", "ether1")]
-    # cizí zařízení, které kreslíme jako spoj, mezi „dalšími zařízeními“ nezůstane
+    # a foreign device we draw as a link does not stay among "other devices"
     out = {"nodes": [{"id": "mlyn", "kind": None, "parent": None, "parent_port": None, "level": 0, "clients": []}],
            "externals": [e("mlyn", "ether5", "Kravin-CL"), e("mlyn", "ether4", "tiskarna"), dict(e("mlyn", "ether5", "68:D7:9A:BE:0D:09"), address="192.168.93.50")]}
     infra.place_ext(out, {"links": [{"key": "K", "label": "MLtoKR", "sub": "a ↔ b", "where": {"device_id": "mlyn", "port": "ether5"}, "macs": [],
@@ -288,8 +288,8 @@ def test_flooded_external_neighbour_is_drawn_once():
 
 
 def test_neighbours_reported_on_vlan_interface_get_port_from_mac_table():
-    """Discovery jen v síti správy (interface list = VLAN rozhraní na bridge): soused je hlášen na „vlan93-bridge“ na
-    každém zařízení. Port se bere z tabulky MAC adres a soused se nakreslí jednou, na koncovém portu."""
+    """Discovery only in the management network (interface list = VLAN interface on the bridge): the neighbour is reported on
+    "vlan93-bridge" on every device. The port is taken from the MAC address table and the neighbour is drawn once, on the edge port."""
     A, B = "a", "b"
     devs = [{"id": A, "identity": "KR-TELE-SW", "role": "gateway", "state": "adopted"}, {"id": B, "identity": "KR-TELE-SW2", "role": "switch", "state": "adopted"}]
     vlan = lambda mac: {"name": "vlan93-bridge", "type": "vlan", "mac-address": mac, "running": "true", "disabled": "false"}
@@ -306,6 +306,6 @@ def test_neighbours_reported_on_vlan_interface_get_port_from_mac_table():
     n = {x["id"]: x for x in r["nodes"]}
     assert (n[B]["parent"], n[B]["parent_port"], n[B]["uplink_port"]) == (A, "ether8", "ether1")
     got = sorted((e["label"], e["parent"], e["port"]) for e in r["externals"])
-    # rádio visí na B:ether4 (koncový port); tiskárna je vidět jen přes spoj A–B → u portu směrem dolů; bez MAC v tabulce jednou a bez portu
+    # the radio hangs on B:ether4 (edge port); the printer is seen only via the A–B link → at the port going down; without a MAC in the table once and without a port
     assert got == [("Kravin-AP", B, "ether4"), ("bez-mac-v-tabulce", A, ""), ("tiskarna", A, "ether8")]
     assert all("_mac" not in e for e in r["externals"]) and not any(e["port"] == "vlan93-bridge" for e in r["externals"])

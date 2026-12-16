@@ -1,4 +1,4 @@
-"""Řízená brána (gateway mode, krok 1): model, čistá konfigurace, sladění, převzetí přes API."""
+"""Managed gateway (gateway mode, step 1): model, clean configuration, reconcile, takeover via the API."""
 
 import copy
 import re
@@ -12,7 +12,7 @@ INTENT_RAW = {"networks": [
     {"name": "Kamery", "vlan_id": 30, "purpose": "kamery"}]}
 INTENT = intent.validate(INTENT_RAW)
 
-# tovární router: ether1 WAN (DHCP klient), ostatní porty v bridgi, defconf firewall
+# factory router: ether1 WAN (DHCP client), other ports in the bridge, defconf firewall
 INV = {
     "identity": {"name": "MikroTik"},
     "interfaces": [{"name": n, "type": "ether"} for n in ("ether1", "ether2", "ether3", "ether4", "ether5")]
@@ -43,7 +43,7 @@ def test_model():
     m = _build()
     assert m["blockers"] == [], m["blockers"]
     g = m["gw"]
-    # WAN = port dnešní výchozí routy, není v bridgi; soused na ether3 je trunk
+    # WAN = the port of today's default route, not in the bridge; the neighbour on ether3 is a trunk
     assert g["wan"]["port"] == "ether1" and g["wan"]["iface"] == "ether1"
     ports = {p["port"]: p["mode"] for p in m["ports"]}
     assert "ether1" not in ports and ports["ether3"] == "trunk" and ports["ether2"] == "access"
@@ -57,7 +57,7 @@ def test_model():
     pol = {(p["src"], p["dst"]) for p in g["policies"]}
     assert ("GUEST", "WAN") in pol and ("LAN", "GUEST") in pol and ("GUEST", "LAN") not in pol and ("MGMT", "LAN") in pol
     assert g["admin"] == ["10.99.0.0/24"] and g["admin_zone"] == "MGMT"
-    # bridge je tagovaný člen VLAN s adresou na vlan<id>, mgmt VLAN má netagovaně
+    # the bridge is a tagged member of VLANs with an address on vlan<id>, has the mgmt VLAN untagged
     vl = {v["vid"]: v for v in m["vlans"]}
     assert "bridge" in vl[10]["tagged"] and "bridge" in vl[99]["untagged"] and "bridge" not in vl[30]["tagged"]
 
@@ -69,7 +69,7 @@ def test_blockers_and_ranges():
     assert any("překrývá" in b for b in _build(it=bad)["blockers"])
     m = _build(gw={"device_id": "x", "wan": {"mode": "dhcp", "port": "ether9", "vlan": None}, "dhcp": {}})
     assert any("ether9" in b for b in m["blockers"])
-    # brána uprostřed rozsahu se vynechá; rozsah mimo síť je chyba
+    # the gateway in the middle of the range is skipped; a range outside the network is an error
     net = __import__("ipaddress").IPv4Network("10.0.0.0/24")
     ip = __import__("ipaddress").IPv4Address
     assert gwcfg._ranges(net, ip("10.0.0.150"), {}) == "10.0.0.100-10.0.0.149,10.0.0.151-10.0.0.254"
@@ -106,8 +106,8 @@ def _ascii(script):
 def test_config_body():
     s = switchcfg.config_body(_build())
     _ascii(s)
-    assert "interface=ether1" not in s.split("# --- brana")[0]          # WAN není port bridge
-    # rozhraní vlan<id> nad bridgem posílají tagované rámce – bridge je nesmí zahazovat
+    assert "interface=ether1" not in s.split("# --- brana")[0]          # WAN is not a bridge port
+    # vlan<id> interfaces above the bridge send tagged frames – the bridge must not drop them
     assert "/interface bridge add name=bridge" in s and "pvid=99 frame-types=admit-all" in s
     assert '/ip dhcp-client add interface="ether1" use-peer-dns=yes' in s and 'comment="mtc WAN"' in s
     assert '/interface vlan add name="vlan10" interface=bridge vlan-id=10' in s
@@ -119,7 +119,7 @@ def test_config_body():
     assert s.index("vlan-filtering=yes") < s.index("# --- brana") < s.index("input vychozi zakaz")
     assert "allow-remote-requests=yes" in s and "allow-remote-requests=no" not in s
     assert 'mac-winbox set allowed-interface-list="MGMT"' in s
-    # PPPoE ve VLAN: heslo jen z tajemství, v náhledu maska
+    # PPPoE in a VLAN: the password only from the secret, masked in the preview
     gw = {"device_id": "x", "wan": {"mode": "pppoe", "vlan": 848, "user": "o2@o2"}, "dhcp": {}}
     m = _build(gw=gw, dns=["1.1.1.1"])
     assert m["gw"]["zones"]["WAN"] == ["ether1", "wan-vlan", "pppoe-wan"] and "tajne" not in str(m)
@@ -139,7 +139,7 @@ def test_config_body():
 
 
 def managed_inv(m=None):
-    """Inventura brány po převzetí podle modelu."""
+    """Gateway inventory after takeover by the model."""
     m = m or _build()
     inv = copy.deepcopy(INV)
     g = m["gw"]
@@ -176,7 +176,7 @@ def test_reconcile():
     strict = copy.deepcopy(inv)
     strict["bridges"][0]["frame-types"] = "admit-only-untagged-and-priority-tagged"
     assert "/interface bridge set bridge frame-types=admit-all" in switchcfg.reconcile(strict, _build(strict))["apply"]
-    # nová síť s novou zónou + změna rozsahu DHCP + zrušení sítě hostů
+    # a new network with a new zone + DHCP range change + removing the guest network
     raw = copy.deepcopy(INTENT_RAW)
     raw["networks"][3]["subnet"] = "10.30.0.0/24"
     raw["networks"].pop(2)
@@ -192,17 +192,17 @@ def test_reconcile():
     assert '/interface vlan add name="vlan30" interface=bridge vlan-id=30' in a and "mtc-v30" in a
     assert 'in-interface-list="CAM" out-interface-list="WAN" comment="mtc-fw: CAM -> WAN" place-before=' in a
     assert '/ip pool set [find name=mtc-v10] ranges="10.10.0.50-10.10.0.99"' in a
-    # zrušená síť: DHCP server dřív než pool, rozhraní nakonec; politiky zóny GUEST pryč
+    # removed network: the DHCP server before the pool, the interface last; GUEST zone policies gone
     assert a.index("dhcp-server remove [find name=mtc-v20]") < a.index("pool remove [find name=mtc-v20]") \
         < a.index('/interface vlan remove [find name="vlan20"]')
     assert '/ip firewall filter remove [find comment="mtc-fw: GUEST -> WAN"]' in a
-    # návrat: pool se vrátí dřív než DHCP server, nová zóna zmizí až po svých pravidlech a členech
+    # revert: the pool comes back before the DHCP server, the new zone disappears only after its rules and members
     assert rv.index("/ip pool add name=mtc-v20") < rv.index("/ip dhcp-server add name=mtc-v20")
     assert rv.index('member remove [find list="CAM"') < rv.index('/interface list remove [find name="CAM"]')
     assert rv.index('/interface vlan add name="vlan20"') < rv.index("/ip pool add name=mtc-v20")
     assert '/ip pool set [find name=mtc-v10] ranges="10.10.0.100-10.10.0.254"' in rv
-    assert "192.168.88" not in a and "dhcp-client" not in a      # WAN a cizí objekty se nemění
-    # změna účelu sítě = jiná zóna; adresa správy routeru se drží se sítí managementu
+    assert "192.168.88" not in a and "dhcp-client" not in a      # WAN and foreign objects do not change
+    # changing a network's purpose = another zone; the router management address stays with the management network
     raw = copy.deepcopy(INTENT_RAW)
     raw["networks"][1]["purpose"] = "iot"
     raw["networks"][0]["subnet"], raw["networks"][0]["gateway"] = "10.98.0.0/24", "10.98.0.1"
@@ -216,7 +216,7 @@ def test_reconcile():
 
 
 def test_reconcile_legacy_default_config():
-    """Brána z výchozí konfigurace role firewall (LAN 192.168.88.0/24, server mtc-lan) přejde na sítě lokality."""
+    """A gateway from the firewall role default configuration (LAN 192.168.88.0/24, server mtc-lan) moves to the site networks."""
     inv = managed_inv()
     inv["dhcp_servers"] = [{"name": "mtc-lan", "interface": "bridge", "address-pool": "mtc-lan", "lease-time": "8h"}]
     inv["ip_pools"] = [{"name": "mtc-lan", "ranges": "192.168.88.10-192.168.88.254"}]
@@ -228,13 +228,13 @@ def test_reconcile_legacy_default_config():
     assert a.index("dhcp-server remove [find name=mtc-lan]") < a.index("/ip dhcp-server add name=mtc-v99")
     assert 'network remove [find address="192.168.88.0/24"]' in a
     assert '/ip address set [find interface="bridge" address="192.168.88.1/24"] address="10.99.0.1/24"' in a
-    # bez firewallu brány (zařízení nepřevzaté jako brána) se L3 neslaďuje naslepo
+    # without the gateway firewall (a device not taken over as a gateway) L3 is not reconciled blindly
     inv["fw_filter"] = []
     assert "dhcp-server" not in switchcfg.reconcile(inv, _build(inv))["apply"]
 
 
 def test_gateway_takeover_flow():
-    """API: nastavení brány (PPPoE, heslo jen v tajemství) → převzetí → řízená brána → sladění."""
+    """API: gateway settings (PPPoE, password only in the secret) → takeover → managed gateway → reconcile."""
     from helpers import drop_db
     from test_flow import _device_post, _login
     from test_modules import _adopted, _env
@@ -254,7 +254,7 @@ def test_gateway_takeover_flow():
         v = c.get(base + f"/devices/{gw}/gateway").json()
         assert v["configured"] is False and v["wan_guess"] == "ether1" and v["zones"]["GUEST"] == ["vlan20"], v
         assert [n["plan"] is not None for n in v["networks"]] == [True, True, False, True]
-        # PPPoE bez hesla nejde; heslo se uloží jako tajemství, ne do nastavení ani do plánu
+        # PPPoE without a password is not allowed; the password is stored as a secret, not in the settings or the plan
         body = {"wan": {"mode": "pppoe", "port": "ether1", "vlan": 848, "user": "o2@o2"}, "dhcp": {"20": {"lease": "1h"}}}
         r = c.put(base + f"/devices/{gw}/gateway", json_body=body)
         assert r.status_code == 400 and "heslo" in r.json()["detail"]
@@ -285,7 +285,7 @@ def test_gateway_takeover_flow():
         _ascii(b)
         assert 'user="o2@o2" password="Tajne-Heslo-77"' in b and "mtc-fw: forward vychozi zakaz" in b
         assert 'lease-time=1h' in b and "mtc-checkin" in b
-        # správa controllerem (pravidla mtc:) se zakládá až po firewallu brány – přesune se nad výchozí zákaz
+        # controller management (mtc: rules) is created only after the gateway firewall – moved above the default deny
         assert b.index("mtc-fw: input vychozi zakaz") < b.index("mtc: sprava REST")
         _device_post(app, f"/api/checkin/ack?id={cid}&status=done", "key-GW1")
         s = _device_post(app, "/api/checkin", "key-GW1", {"sstp": "up", "tk": 1, "fp": "cd" * 32}).text
@@ -294,7 +294,7 @@ def test_gateway_takeover_flow():
         with operator_scope(db) as tx:
             d = tx.fetchone("SELECT managed_at, role::text AS role FROM device WHERE id = %(d)s", {"d": gw})
         assert d["managed_at"] is not None and d["role"] == "gateway"
-        # řízená brána: inventura podle modelu → nic; nová síť s podsítí → plán ke schválení (ne automaticky)
+        # managed gateway: inventory by the model → nothing; a new network with a subnet → a plan for approval (not automatic)
         gwi = {"device_id": gw, "wan": {"mode": "pppoe", "port": "ether1", "vlan": 848, "user": "o2@o2"},
                "dhcp": {"20": {"enabled": True, "lease": "1h"}}}
         inv = managed_inv(_build(gw=gwi))
@@ -308,11 +308,11 @@ def test_gateway_takeover_flow():
         assert c.put(base + f"/sites/{sid}/intent", json_body=more).status_code == 200
         r = c.post(base + f"/sites/{sid}/intent/reconcile", json_body={}).json()
         assert r["devices"][0]["result"] == "plan" and "zóna CAM" in r["devices"][0]["summary"], r
-        # WAN řízené brány za provozu měnit nejde (zatím)
+        # the WAN of a managed gateway cannot be changed in operation (yet)
         body["wan"]["mode"] = "dhcp"
         r = c.put(base + f"/devices/{gw}/gateway", json_body=body)
         assert r.status_code == 400 and "WAN" in r.json()["detail"]
-        # matice zón: náhled (nic neuloží), uložení s výjimkou = plán s řetězcem a automatickým návratem, audit
+        # zone matrix: preview (saves nothing), saving with an exception = a plan with a chain and automatic revert, audit
         Z = base + f"/sites/{sid}/zone-policy"
         zp = c.get(Z).json()
         assert zp["editable"] and zp["gateway"]["id"] == gw and zp["cells"]["GUEST>LAN"]["action"] == "drop", zp
@@ -338,7 +338,7 @@ def test_gateway_takeover_flow():
             au = tx.fetchone("SELECT before::text AS b, after::text AS a FROM audit_log WHERE action = 'firewall.zone_cell'")
         assert pl["revert_script"] and pl["confirm_minutes"] and '"GUEST>LAN": null' in au["b"] and "print" in au["a"]
         assert c.get(Z).json()["cells"]["GUEST>LAN"]["custom"] is True
-        # formulář brány úpravy matice nesmaže
+        # the gateway form does not delete matrix edits
         assert c.get(base + f"/devices/{gw}/gateway").status_code == 200
         for bad in ({"src": "WAN", "dst": "LAN", "cell": {"action": "accept"}},
                     {"src": "GUEST", "dst": "LAN", "cell": {"action": "drop", "exceptions": [{"service": "telnet"}]}},
@@ -362,7 +362,7 @@ def _plan_script(db, pid):
 
 
 def _fw_rows(script: str) -> list[dict]:
-    """Řádky `/ip firewall filter add …` → řádky inventury (jak je vrátí REST API)."""
+    """Lines `/ip firewall filter add …` → inventory rows (as the REST API returns them)."""
     rows = []
     for ln in script.splitlines():
         if not ln.startswith("/ip firewall filter add "):
@@ -396,21 +396,21 @@ def test_zone_exceptions_render_and_read_back():
     assert 'chain=mtc-GUEST-LAN action=accept protocol=icmp comment="mtc-fw: GUEST -> LAN vyjimka 2"' in body
     assert 'chain=mtc-GUEST-LAN action=drop comment="mtc-fw: GUEST -> LAN vychozi"' in body
     assert "tiskárna" not in body and "LAN -> WAN" not in body.replace("MGMT -> WAN", "").replace("GUEST -> WAN", "")
-    # řetězce až za výchozím zákazem forward (pořadí uvnitř forward se jimi nemění)
+    # chains after the forward default deny (they do not change the order inside forward)
     assert body.index("forward vychozi zakaz") < body.index("chain=mtc-GUEST-LAN")
-    # zpětné čtení: matice z firewall.analyze ukazuje totéž, co je nastavené
+    # reading back: the matrix from firewall.analyze shows what is set
     inv = managed_inv(m)
     inv["fw_filter"] = _fw_rows(body)
     a = firewall.analyze(inv)
     mx = a["matrix"]
     idx = {r.get("comment"): i for i, r in enumerate(inv["fw_filter"])}
-    # skok pro celou dvojici = pokračuje se v řetězci; výjimky jsou jeho pravidla, rozhodne „vychozi“
+    # a jump for the whole pair = continues in the chain; the exceptions are its rules, "vychozi" decides
     assert mx["GUEST"]["LAN"] == {"decision": "block", "rule": idx["mtc-fw: GUEST -> LAN vychozi"], "note": None,
                                   "exceptions": [idx["mtc-fw: GUEST -> LAN vyjimka 1"], idx["mtc-fw: GUEST -> LAN vyjimka 2"]]}
     assert mx["MGMT"]["LAN"]["decision"] == "allow" and mx["MGMT"]["LAN"]["exceptions"] == [idx["mtc-fw: MGMT -> LAN vyjimka 1"]]
     assert mx["LAN"]["WAN"]["decision"] == "block" and mx["GUEST"]["WAN"]["decision"] == "allow"
     assert mx["WAN"]["LAN"]["decision"] == "block"
-    # sladění téhož stavu nic nemění
+    # reconciling the same state changes nothing
     r = switchcfg.reconcile(inv, m)
     assert not any("firewall" in c for c in r["changes"]), r["changes"]
     # validace
@@ -429,10 +429,10 @@ def test_zone_exceptions_render_and_read_back():
             raise AssertionError((s, d))
         except gwcfg.GatewayError:
             pass
-    # formulář WAN/DHCP úpravy matice nesmaže; vrácení buňky na výchozí
+    # the WAN/DHCP form does not delete matrix edits; resetting a cell to default
     assert gwcfg.validate({"wan": {"mode": "dhcp"}}, gw)["policy"] == gw["policy"]
     assert "LAN>WAN" not in gwcfg.set_cell(gw, "LAN", "WAN", None)["policy"]
-    # zóna, která na bráně není: úprava se nepoužije, jen varování
+    # a zone that is not on the gateway: the edit is not used, only a warning
     m2 = _build(gw=gwcfg.set_cell(gw, "IOT", "WAN", {"action": "drop"}))
     assert any("IOT → WAN" in w for w in m2["warnings"])
     assert fwmatrix.service_parts("udp:5000-5100,6000") == [("udp", "5000-5100,6000")]
@@ -441,7 +441,7 @@ def test_zone_exceptions_render_and_read_back():
 def test_reconcile_zone_exceptions_with_revert():
     base = _build()
     inv = managed_inv(base)
-    # přidat výjimky: z plného pravidla accept se stane skok do řetězce
+    # adding exceptions: a full accept rule becomes a jump into a chain
     gw = gwcfg.set_cell({"device_id": "x", "wan": {"mode": "dhcp", "vlan": None}, "dhcp": {}}, "LAN", "GUEST",
                         {"action": "accept", "exceptions": [{"src": "10.10.0.0/25", "service": "smb"}]})
     m = _build(inv, gw=gw)
@@ -452,10 +452,10 @@ def test_reconcile_zone_exceptions_with_revert():
     assert a.index('remove [find comment="mtc-fw: LAN -> GUEST"]') < a.index("chain=mtc-LAN-GUEST action=drop") \
         < a.index("action=jump jump-target=mtc-LAN-GUEST")
     assert 'action=jump jump-target=mtc-LAN-GUEST in-interface-list="LAN" out-interface-list="GUEST" comment="mtc-fw: LAN -> GUEST" place-before=' in a
-    # návrat: nové pryč, staré pravidlo zpět na místo před výchozí zákaz
+    # revert: new ones out, the old rule back in place before the default deny
     assert rv.index('remove [find comment="mtc-fw: LAN -> GUEST"]') < rv.index('remove [find chain="mtc-LAN-GUEST"]') \
         < rv.index('chain=forward action=accept in-interface-list="LAN" out-interface-list="GUEST" comment="mtc-fw: LAN -> GUEST" place-before=')
-    # po nasazení: stejný stav = žádná změna; změna výjimky vymění celý řetězec a návrat vrátí původní řetězec
+    # after deployment: the same state = no change; an exception change replaces the whole chain and revert restores the original chain
     inv2 = copy.deepcopy(inv)
     inv2["fw_filter"] = [x for x in inv2["fw_filter"] if x.get("comment") != "mtc-fw: LAN -> GUEST"]
     inv2["fw_filter"].insert(-1, {"chain": "forward", "action": "jump", "jump-target": "mtc-LAN-GUEST",
@@ -470,12 +470,12 @@ def test_reconcile_zone_exceptions_with_revert():
     assert 'remove [find chain="mtc-LAN-GUEST"]' in a and "dst-port=3389" in a and a.count("action=jump") == 1
     assert rv.index('remove [find chain="mtc-LAN-GUEST"]') < rv.index('chain=mtc-LAN-GUEST action=drop src-address="10.10.0.0/25" protocol=tcp dst-port="445"') \
         < rv.index('chain=mtc-LAN-GUEST action=accept comment="mtc-fw: LAN -> GUEST vychozi"') < rv.index("action=jump jump-target=")
-    # zákaz bez výjimek: pravidlo i řetězec pryč (platí výchozí zákaz)
+    # deny without exceptions: rule and chain gone (the default deny applies)
     gw4 = gwcfg.set_cell(gw, "LAN", "GUEST", {"action": "drop"})
     r = switchcfg.reconcile(inv2, _build(inv2, gw=gw4))
     assert r["changes"] == ["firewall: zrušit pravidlo LAN → GUEST"]
     assert 'remove [find chain="mtc-LAN-GUEST"]' in r["apply"] and "add chain=" not in r["apply"]
-    # jen změna akce bez výjimek: set jako dřív
+    # only an action change without exceptions: set as before
     gw5 = gwcfg.set_cell(gw, "GUEST", "WAN", {"action": "drop"})
     gw5 = gwcfg.set_cell(gw5, "LAN", "GUEST", None)
     r = switchcfg.reconcile(inv, _build(inv, gw=gw5))

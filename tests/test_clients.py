@@ -6,7 +6,7 @@ def _iface(name, mac):
 
 
 def test_client_location_wired_wifi_and_identity():
-    # gw (ether1 → sw) ── sw (ether1 uplink, ether5 klient, ether8 nespravovaný switch) ── ap (wifi)
+    # gw (ether1 → sw) ── sw (ether1 uplink, ether5 client, ether8 unmanaged switch) ── ap (wifi)
     gw = {"interfaces": [_iface("ether1", "AA:00:00:00:00:01")],
           "neighbors": [{"interface": "ether1", "mac-address": "BB:00:00:00:00:01", "identity": "sw"}],
           "bridge_hosts": [{"mac-address": "11:11:11:11:11:11", "on-interface": "ether1", "vid": "10", "local": "false"},
@@ -28,21 +28,21 @@ def test_client_location_wired_wifi_and_identity():
           "bridge_hosts": [{"mac-address": "33:33:33:33:33:33", "on-interface": "wifi1", "vid": "20", "local": "false"}]}
     devs = [{"id": "gw", "identity": "gw"}, {"id": "sw", "identity": "sw"}, {"id": "ap", "identity": "ap"}]
     cl = {c["mac"]: c for c in correlate(devs, {"gw": gw, "sw": sw, "ap": ap})}
-    # infrastruktura se mezi klienty neobjeví
+    # infrastructure does not show up among clients
     assert "BB:00:00:00:00:01" not in cl
-    # drátový klient na koncovém portu switche, ne na uplinku gatewaye
+    # a wired client on the switch's edge port, not on the gateway uplink
     assert (cl["11:11:11:11:11:11"]["device"], cl["11:11:11:11:11:11"]["port"]) == ("sw", "ether5")
     assert cl["11:11:11:11:11:11"]["hostname"] == "tiskarna" and cl["11:11:11:11:11:11"]["vlan"] == "10"
-    # klient za nespravovaným switchem = port k tomuto switchi
+    # a client behind an unmanaged switch = the port to that switch
     assert cl["22:22:22:22:22:22"]["port"] == "ether8" and cl["22:22:22:22:22:22"]["ip"] == "10.0.20.9"
-    # wifi klient: AP, SSID, signál, VLAN z bridge host tabulky AP
+    # wifi client: AP, SSID, signal, VLAN from the AP's bridge host table
     w = cl["33:33:33:33:33:33"]
     assert w["device"] == "ap" and w["wifi"]["ssid"] == "Firma" and w["vlan"] == "20" and w["hostname"] == "telefon"
 
 
 def test_ap_behind_unmanaged_switch_does_not_attract_wired_clients():
-    """gw ── sw (ether7) ── [hloupý switch + cizí bezdrátový spoj] ── ap (ether1). Počítače visí na hloupém switchi.
-    AP přes ether1 vidí celou síť; sousedy (MNDP) přes cizí spoj neslyší – přesto jeho port nahoru není port klienta."""
+    """gw ── sw (ether7) ── [dumb switch + foreign wireless link] ── ap (ether1). Computers hang on the dumb switch.
+    The AP sees the whole network via ether1; it does not hear neighbours (MNDP) over the foreign link – still its upward port is not a client port."""
     pcs = ["50:00:00:00:00:01", "50:00:00:00:00:02", "50:00:00:00:00:03"]
     host = lambda mac, port: {"mac-address": mac, "on-interface": port, "local": "false"}  # noqa: E731
     gw = {"interfaces": [_iface("ether1", "AA:00:00:00:00:01")],
@@ -52,24 +52,24 @@ def test_ap_behind_unmanaged_switch_does_not_attract_wired_clients():
                            host("60:00:00:00:00:09", "ether3")] + [host(m, "ether7") for m in pcs]}
     ap = {"interfaces": [_iface("ether1", "CC:00:00:00:00:01")],
           "wifi_clients": [{"interface": "wifi1", "mac-address": "70:00:00:00:00:07", "ssid": "Firma", "signal": "-60"}],
-          # AP vidí bránu, switch i všechny počítače na svém jediném ethernetu; žádní sousedé
+          # the AP sees the gateway, the switch and all computers on its single ethernet; no neighbours
           "bridge_hosts": [host("AA:00:00:00:00:01", "ether1"), host("BB:00:00:00:00:01", "ether1"), host("60:00:00:00:00:09", "ether1"),
                            host("70:00:00:00:00:07", "wifi1")] + [host(m, "ether1") for m in pcs]}
     devs = [{"id": "ap", "identity": "ap"}, {"id": "gw", "identity": "gw", "role": "gateway"}, {"id": "sw", "identity": "sw"}]
     cl = {c["mac"]: c for c in correlate(devs, {"gw": gw, "sw": sw, "ap": ap})}
     for m in pcs:
-        assert (cl[m]["device"], cl[m]["port"]) == ("sw", "ether7"), cl[m]      # ne pod AP
+        assert (cl[m]["device"], cl[m]["port"]) == ("sw", "ether7"), cl[m]      # not under the AP
         assert cl[m]["shared"] and cl[m]["unmanaged"] and cl[m]["port_clients"] == 3 and not cl[m].get("uncertain")
     assert (cl["60:00:00:00:00:09"]["device"], cl["60:00:00:00:00:09"]["port"]) == ("sw", "ether3")
     assert not cl["60:00:00:00:00:09"]["unmanaged"]
     assert cl["70:00:00:00:00:07"]["device"] == "ap" and cl["70:00:00:00:00:07"]["wifi"]["ssid"] == "Firma"
-    assert [c["mac"] for c in cl.values() if c["device"] == "ap"] == ["70:00:00:00:00:07"]   # pod AP jen jeho Wi-Fi klient
-    # i bez označené brány: nahoru vede port, za kterým je vidět nejvíc spravovaných zařízení
+    assert [c["mac"] for c in cl.values() if c["device"] == "ap"] == ["70:00:00:00:00:07"]   # under the AP only its Wi-Fi client
+    # even without a marked gateway: up leads the port behind which the most managed devices are seen
     for d in devs:
         d.pop("role", None)
     cl = {c["mac"]: c for c in correlate(devs, {"gw": gw, "sw": sw, "ap": ap})}
     assert all(cl[m]["device"] != "ap" for m in pcs)
-    # stejná MAC na koncovém portu dvou zařízení = nejistá poloha
+    # the same MAC on the edge port of two devices = uncertain location
     sw2 = {"interfaces": [_iface("ether1", "DD:00:00:00:00:01")], "bridge_hosts": [host("60:00:00:00:00:09", "ether4")]}
     cl = {c["mac"]: c for c in correlate(devs + [{"id": "sw2", "identity": "sw2"}], {"gw": gw, "sw": sw, "ap": ap, "sw2": sw2})}
     assert cl["60:00:00:00:00:09"]["uncertain"] and cl["60:00:00:00:00:09"]["candidates"] == 2
@@ -94,11 +94,11 @@ def test_map_inserts_unmanaged_switch_node():
     assert n["ap"]["parent"] == "usw-sw-ether7" and n["ap"]["parent_port"] is None and n["ap"]["level"] == 3 and n["ap2"]["level"] == 4
     assert [c["port"] for c in n["sw"]["clients"]] == ["ether3"] and len(n["ap"]["clients"]) == 1
     assert [x["id"] for x in out["nodes"]][:3] == ["gw", "sw", "usw-sw-ether7"]
-    assert infra.insert_unmanaged(out) == 0                                    # podruhé už není co vkládat
+    assert infra.insert_unmanaged(out) == 0                                    # the second time there is nothing to insert
 
 
 def test_wireless_link_is_not_an_unmanaged_switch():
-    """ap (wlan1) ≋ sta: MAC viděná jen na rádiu AP patří někam za stanici – ve vzduchu žádný switch není."""
+    """ap (wlan1) ≋ sta: a MAC seen only on the AP radio belongs somewhere behind the station – there is no switch in the air."""
     from mtcontroller import infra, unmanaged
 
     host = lambda mac, port: {"mac-address": mac, "on-interface": port, "local": "false"}  # noqa: E731
@@ -114,11 +114,11 @@ def test_wireless_link_is_not_an_unmanaged_switch():
     assert (pc["device"], pc["port"]) == ("sta", "?") and pc["uncertain"] and pc["via_link"] and not pc.get("shared"), pc
     assert not pc["wifi"] and not pc["unmanaged"]
     assert unmanaged.detect(found) == {}
-    # stejná MAC na koncovém portu stanice má přednost před rádiem
+    # the same MAC on the station's edge port takes precedence over the radio
     sta["bridge_hosts"] = [host("50:00:00:00:00:01", "ether1")]
     pc = {c["mac"]: c for c in correlate(devs, {"ap": ap, "sta": sta})}["50:00:00:00:00:01"]
     assert (pc["device"], pc["port"]) == ("sta", "ether1") and not pc.get("via_link")
-    # mapa: na rádiu AP se uzel nespravovaného switche nevkládá ani se dvěma stanicemi
+    # map: no unmanaged switch node is inserted on the AP radio, even with two stations
     out = {"nodes": [{"id": "ap", "parent": None, "level": 0, "parent_port": None, "clients": []},
                      {"id": "s1", "parent": "ap", "level": 1, "parent_port": "wlan1", "clients": []},
                      {"id": "s2", "parent": "ap", "level": 1, "parent_port": "wlan1", "clients": []}]}
@@ -130,9 +130,9 @@ def test_unmanaged_detect():
     from mtcontroller import unmanaged
 
     c = lambda port, **kw: {"device_id": "sw", "port": port, "wifi": None, **kw}  # noqa: E731
-    found = unmanaged.detect([c("ether1"), c("ether1"),                               # telefon + počítač = nic
-                              c("ether2"), c("ether2"), c("ether2"),                  # tři klienti = switch
-                              c("ether3", shared=True),                               # klient + spravované zařízení
+    found = unmanaged.detect([c("ether1"), c("ether1"),                               # phone + computer = nothing
+                              c("ether2"), c("ether2"), c("ether2"),                  # three clients = switch
+                              c("ether3", shared=True),                               # client + managed device
                               c("?", via_link=True, uncertain=True), {"device_id": "ap", "port": "wifi1", "wifi": {"ssid": "x"}}])
     assert found == {("sw", "ether2"): {"clients": 3, "shared": False}, ("sw", "ether3"): {"clients": 1, "shared": True}}
     assert unmanaged.what({"clients": 3, "shared": False}) == "3 klienti"
@@ -140,12 +140,12 @@ def test_unmanaged_detect():
 
 
 def test_capsman_clients_belong_to_their_ap():
-    """S CAPsMANem je tabulka klientů na správci; klient se má přiřadit AP, jehož rádio ho drží."""
+    """With CAPsMAN the client table is on the manager; the client should be assigned to the AP whose radio holds it."""
     devs = [{"id": "gw", "serial": "GW", "identity": "GW"}, {"id": "ap1", "serial": "A1", "identity": "AP-Velin"},
             {"id": "ap2", "serial": "A2", "identity": "AP-Sklad"}]
     invs = {
         "gw": {"interfaces": [{"name": "ether1", "mac-address": "AA:00:00:00:00:01"}],
-               # cap-wifi1: MAC sedí s rádiem AP-Velin; cap-wifi2: MAC nesedí, pozná se podle jména CAP v rádiích
+               # cap-wifi1: the MAC matches the AP-Velin radio; cap-wifi2: the MAC does not match, recognized by the CAP name in the radios
                "wifi": [{"name": "cap-wifi1", "mac-address": "BB:00:00:00:00:01"},
                         {"name": "cap-wifi1-host", "mac-address": "BE:00:00:00:00:99", "master-interface": "cap-wifi1"},
                         {"name": "cap-wifi2", "mac-address": "02:00:00:00:00:77"},
@@ -166,52 +166,52 @@ def test_capsman_clients_belong_to_their_ap():
     got = {c["mac"]: c for c in correlate(devs, invs)}
     assert (got["50:00:00:00:00:01"]["device"], got["50:00:00:00:00:01"]["port"]) == ("AP-Velin", "wifi1")
     assert got["50:00:00:00:00:01"]["vlan"] == "20" and got["50:00:00:00:00:01"]["wifi"]["signal"] == "-55"
-    assert got["50:00:00:00:00:02"]["device"] == "AP-Velin"                 # další SSID na stejném rádiu
-    assert got["50:00:00:00:00:03"]["device"] == "AP-Sklad"                 # podle jména CAP
-    assert (got["50:00:00:00:00:04"]["device"], got["50:00:00:00:00:04"]["port"]) == ("GW", "wifi1")   # vlastní rádio správce
-    # dvě zařízení se stejnou identitou: podle jména se nehádá
+    assert got["50:00:00:00:00:02"]["device"] == "AP-Velin"                 # another SSID on the same radio
+    assert got["50:00:00:00:00:03"]["device"] == "AP-Sklad"                 # by the CAP name
+    assert (got["50:00:00:00:00:04"]["device"], got["50:00:00:00:00:04"]["port"]) == ("GW", "wifi1")   # the manager's own radio
+    # two devices with the same identity: no guessing by name
     devs2 = devs + [{"id": "ap3", "serial": "A3", "identity": "AP-Sklad"}]
     got2 = {c["mac"]: c for c in correlate(devs2, dict(invs, ap3={}))}
     assert got2["50:00:00:00:00:03"]["device"] == "GW"
 
 
 def test_map_hints_stop_false_unmanaged_switches():
-    """Revize 12/2026: v seznamu „Nespravované switche“ byly uplinky (CORE bond1, AP ether1) a porty k přímo
-    připojeným spravovaným zařízením. Příčina: MAC tabulky z jedné inventury – switch ne vždy vidí MAC brány
-    na uplinku a klient, který downstream už vypršel, „visel“ jen výš. Mapa (s pamětí) to ví líp."""
+    """Revision 12/2026: the "Unmanaged switches" list contained uplinks (CORE bond1, AP ether1) and ports to directly
+    connected managed devices. Cause: MAC tables from a single inventory – a switch does not always see the gateway MAC
+    on the uplink and a client that had already expired downstream "hung" only higher up. The map (with memory) knows better."""
     from mtcontroller import unmanaged
 
     h = lambda mac, port: {"mac-address": mac, "on-interface": port, "local": "false"}  # noqa: E731
     gw = {"interfaces": [_iface("ether4", "AA:00:00:00:00:04")],
-          # brána vidí klienty za portem ke COREs; spravovaný CORE je tam taky
+          # the gateway sees clients behind the port to COREs; the managed CORE is there too
           "bridge_hosts": [h("C0:00:00:00:00:01", "ether4"), h("D0:00:00:00:00:01", "ether4"), h("BB:00:00:00:00:01", "ether4")]}
     core = {"interfaces": [_iface("bond1", "BB:00:00:00:00:01")],
-            # CORE na bond1 nevidí MAC brány (tabulka bez ní), jen klienty odjinud z celé sítě
+            # CORE on bond1 does not see the gateway MAC (table without it), only clients from elsewhere in the whole network
             "bridge_hosts": [h("E0:00:00:00:00:0%d" % i, "bond1") for i in range(1, 6)]
             + [h("CC:00:00:00:00:01", "ether17"), h("D0:00:00:00:00:01", "ether17")]}
-    lhg = {"interfaces": [_iface("ether1", "CC:00:00:00:00:01")], "bridge_hosts": []}   # klienta D0 zrovna nevidí
+    lhg = {"interfaces": [_iface("ether1", "CC:00:00:00:00:01")], "bridge_hosts": []}   # it does not see client D0 right now
     devs = [{"id": "gw", "identity": "GW", "role": "gateway"}, {"id": "core", "identity": "CORE01"}, {"id": "lhg", "identity": "LHG"}]
     invs = {"gw": gw, "core": core, "lhg": lhg}
     bad = unmanaged.detect(correlate(devs, invs))
-    assert ("core", "bond1") in bad and ("core", "ether17") in bad          # dřív: plané nálezy
+    assert ("core", "bond1") in bad and ("core", "ether17") in bad          # before: false findings
     hints = {"up": {"core": "bond1", "lhg": "ether1"}, "direct": {("gw", "ether4"): "core", ("core", "ether17"): "lhg"},
              "hub": set()}
     cl = {c["mac"]: c for c in correlate(devs, invs, hints)}
     assert cl["D0:00:00:00:00:01"]["uncertain"] and not cl["D0:00:00:00:00:01"].get("shared")
-    assert cl["E0:00:00:00:00:01"]["uncertain"]                              # jen na uplinku = poloha nejistá
+    assert cl["E0:00:00:00:00:01"]["uncertain"]                              # only on the uplink = location uncertain
     assert unmanaged.detect(list(cl.values())) == {}
-    # LHG klienta vidí na svém portu nahoru → klient je mezi CORE a LHG, tedy opravdu nespravovaný switch
+    # the LHG sees the client on its upward port → the client is between CORE and LHG, so really an unmanaged switch
     lhg["bridge_hosts"] = [h("D0:00:00:00:00:01", "ether1")]
     assert ("core", "ether17") in unmanaged.detect(correlate(devs, invs, hints))
     lhg["bridge_hosts"] = []
-    # mapa ví o nespravovaném switchi mezi CORE a LHG → nález zůstane
+    # the map knows of an unmanaged switch between CORE and LHG → the finding stays
     hints["hub"] = {("core", "ether17")}
     assert ("core", "ether17") in unmanaged.detect(correlate(devs, invs, hints))
 
 
 def test_cable_pair_is_not_an_unmanaged_switch():
-    """GW ether4 ↔ CORE01 ether21: navzájem jediný soused v LLDP → kabel; klienti, kteří na GW ether4 „visí“
-    (MAC tabulka CORE01 je zrovna nemá), nejsou důvod kreslit mezi ně nespravovaný switch."""
+    """GW ether4 ↔ CORE01 ether21: each other's only LLDP neighbour → cable; clients that "hang" on GW ether4
+    (the CORE01 MAC table does not have them right now) are no reason to draw an unmanaged switch between them."""
     from mtcontroller import infra
     devs = [{"id": "gw", "identity": "GW"}, {"id": "core", "identity": "CORE01"}, {"id": "sw", "identity": "SW"}]
     invs = {
@@ -225,34 +225,34 @@ def test_cable_pair_is_not_an_unmanaged_switch():
         "sw": {"interfaces": [{"name": "ether16", "mac-address": "F4:1E:57:D1:79:D3"}],
                "neighbors": [{"interface": "ether16", "mac-address": "38:32:7A:A0:6F:44", "identity": "CORE01"}]},
     }
-    # core ether18 vidí i cizí AP → tam kabel prokázaný není (může tam být switch)
+    # core ether18 also sees a foreign AP → a cable is not proven there (there may be a switch)
     assert infra.cable_pairs(devs, invs) == {("gw", "ether4"), ("core", "ether21")}
     pc = lambda mac: {"mac": mac, "port": "ether4", "ssid": None}  # noqa: E731
     out = {"nodes": [
         {"id": "gw", "parent": None, "level": 0, "parent_port": None, "clients": [pc("50:00:00:00:00:01"), pc("50:00:00:00:00:02")]},
         {"id": "core", "parent": "gw", "level": 1, "parent_port": "ether4", "clients": []}]}
     assert infra.insert_unmanaged(out, None, infra.cable_pairs(devs, invs)) == 0
-    assert infra.insert_unmanaged(out) == 1                                    # bez důkazu kabelu odhad zůstává
+    assert infra.insert_unmanaged(out) == 1                                    # without proof of a cable the estimate stays
 
-    # korelace: klient vidět jen na GW ether4 (dítě ho nemá) s nápovědou kabelu → nejistý, ne nespravovaný switch
+    # correlation: a client seen only on GW ether4 (the child does not have it) with a cable hint → uncertain, not an unmanaged switch
     hints = {"up": {"core": "ether21"}, "direct": {("gw", "ether4"): "core"}, "hub": set(), "cable": {("gw", "ether4"), ("core", "ether21")}}
     invs["gw"]["bridge_hosts"] = [{"mac-address": "50:00:00:00:00:0%d" % i, "on-interface": "ether4", "vid": "90"} for i in (1, 2, 3)]
     invs["core"]["bridge_hosts"] = [{"mac-address": "50:00:00:00:00:01", "on-interface": "ether21", "vid": "90"}]
     cl = {c["mac"]: c for c in correlate(devs, invs, hints)}
     assert all(cl["50:00:00:00:00:0%d" % i].get("uncertain") and not cl["50:00:00:00:00:0%d" % i].get("shared") for i in (1, 2, 3))
     hints["cable"] = set()
-    assert correlate(devs, invs, hints)[0].get("shared")                       # bez důkazu: klient mezi nimi = switch
+    assert correlate(devs, invs, hints)[0].get("shared")                       # without proof: a client between them = switch
 
 
 def test_unmanaged_guess_needs_lasting_shared_clients():
-    """Odhad switche jen z klientů, které vidí rodič na portu i potomek nahoru (shared), několik inventur po sobě."""
+    """A switch estimate only from clients the parent sees on the port and the child upward (shared), several inventories in a row."""
     from mtcontroller import infra
 
     def tree(clients):
         return {"nodes": [{"id": "gw", "label": "GW", "parent": None, "level": 0, "parent_port": None, "clients": clients},
                           {"id": "sw", "parent": "gw", "level": 1, "parent_port": "ether4", "clients": []}]}
     c = lambda mac, loc, runs: {"mac": mac, "port": "ether4", "ssid": None, "loc": loc, "loc_runs": runs}  # noqa: E731
-    # jen „visící“ klienti (potomek je nemá) nebo shared teprve chvíli → žádný switch
+    # only "hanging" clients (the child does not have them) or shared only briefly → no switch
     assert infra.insert_unmanaged(tree([c("50:00:00:00:00:01", "uncertain", 9), c("50:00:00:00:00:02", "edge", 9)])) == 0
     assert infra.insert_unmanaged(tree([c("50:00:00:00:00:01", "shared", 2)])) == 0
     out = tree([c("50:00:00:00:00:01", "shared", 3), c("50:00:00:00:00:02", "uncertain", 9)])
@@ -264,9 +264,9 @@ def test_unmanaged_guess_needs_lasting_shared_clients():
 def test_unmanaged_detect_counts_vm_host_once():
     from mtcontroller import unmanaged
     cl = lambda mac, port: {"mac": mac, "device_id": "sw", "port": port}  # noqa: E731
-    # Hyper-V hostitel se třemi virtuály na jednom portu = jeden klient, ne switch
+    # a Hyper-V host with three VMs on one port = one client, not a switch
     vm = [cl("00:15:5D:01:A6:0%d" % i, "ether5") for i in range(3)] + [cl("AC:B4:80:2B:7D:A3", "ether5")]
     assert unmanaged.detect(vm) == {}
-    # tři různé fyzické počítače na portu = něco větví
+    # three different physical computers on a port = something branches
     pcs = [cl("AC:B4:80:2B:7D:A%d" % i, "ether6") for i in range(3)]
     assert unmanaged.detect(pcs) == {("sw", "ether6"): {"clients": 3, "shared": False}}

@@ -1,15 +1,15 @@
-"""Zónový firewall („malý Fortinet“) pro RouterOS v7.
+"""Zone firewall ("a small Fortinet") for RouterOS v7.
 
-- zóna = /interface list (WAN, LAN, později HOSTE, IOT…),
-- objekt = /ip firewall address-list (např. mtc-admin = kdo smí spravovat router),
-- politika = dvojice zón zdroj → cíl s akcí accept/drop; na konci výchozí zákaz,
-- výjimky dvojice = vlastní řetězec `mtc-ZDROJ-CÍL` (jump z forward), v něm výjimky s opačnou akcí a na konci
-  výchozí akce buňky; dvojice bez výjimek je jedno pravidlo ve forward.
+- zone = /interface list (WAN, LAN, later HOSTE, IOT…),
+- object = /ip firewall address-list (e.g. mtc-admin = who may manage the router),
+- policy = a pair of zones source → destination with an accept/drop action; a default deny at the end,
+- exceptions of a pair = its own chain `mtc-SRC-DST` (jump from forward), in it the exceptions with the opposite
+  action and at the end the cell's default action; a pair without exceptions is one rule in forward.
 
-Před maticí obecná pravidla podle defconf MikroTiku (navázaná spojení, neplatné
-pakety, ICMP, WAN bez dstnat). Pravidla mají komentář `mtc-fw: …` – pohled
-„Matice zón“ v UI (firewall.py) je čte stejně jako ruční konfiguraci.
-Pozor: prefix `mtc:` patří pravidlům tunelu (provisioning), proto `mtc-fw:`.
+Before the matrix general rules following the MikroTik defconf (established connections, invalid packets, ICMP, WAN
+without dstnat). Rules have the comment `mtc-fw: …` – the "Zone matrix" view in the UI (firewall.py) reads them the
+same way as a manual configuration.
+Note: the `mtc:` prefix belongs to tunnel rules (provisioning), hence `mtc-fw:`.
 """
 
 from __future__ import annotations
@@ -25,11 +25,11 @@ ACTIONS = ("accept", "drop")
 ADMIN_LIST = "mtc-admin"
 VPN_ZONE_PREFIX = "VPN-"
 LIST_RE = re.compile(r"^list:([a-z0-9][a-z0-9-]{0,62})$")
-# služby routeru pro vnitřní zóny: DNS, DHCP, NTP
+# router services for internal zones: DNS, DHCP, NTP
 SERVICES = (("udp", "53,67,123"), ("tcp", "53"))
 
 
-# služby pro výjimky: klíč → [(protokol, porty)]; prázdný seznam = jakýkoli provoz
+# services for exceptions: key → [(protocol, ports)]; an empty list = any traffic
 SERVICE_PRESETS: dict[str, list[tuple[str, str | None]]] = {
     "any": [],
     "web": [("tcp", "80,443")],
@@ -52,7 +52,7 @@ class MatrixError(ValueError):
 
 
 def service_parts(key: str) -> list[tuple[str, str | None]]:
-    """Služba výjimky → [(protokol, porty)]. Vlastní: „tcp:8080“, „udp:5000-5100“, „tcp:80,443“."""
+    """Exception service → [(protocol, ports)]. Custom: "tcp:8080", "udp:5000-5100", "tcp:80,443"."""
     if key in SERVICE_PRESETS:
         return SERVICE_PRESETS[key]
     if CUSTOM_RE.match(key):
@@ -66,7 +66,7 @@ def service_parts(key: str) -> list[tuple[str, str | None]]:
 
 
 def _cidr(v: object, i: int, side: str) -> str | None:
-    """IPv4 adresa / síť, nebo seznam adres `list:jmeno` (klient nebo server VPN)."""
+    """IPv4 address / network, or an address list `list:name` (VPN client or server)."""
     if v in (None, ""):
         return None
     if LIST_RE.match(str(v).strip()):
@@ -81,8 +81,9 @@ def _cidr(v: object, i: int, side: str) -> str | None:
 
 
 def clean_cell(data: dict) -> dict:
-    """Nastavení jedné buňky matice z UI → uložená podoba {action, exceptions[{src, dst, service, note}]}.
-    Výjimka má opačnou akci než buňka (zakázat s výjimkami = povolené cíle, povolit s výjimkami = zakázané)."""
+    """Settings of one matrix cell from the UI → stored form {action, exceptions[{src, dst, service, note}]}.
+    An exception has the opposite action of the cell (deny with exceptions = allowed destinations, allow with
+    exceptions = denied ones)."""
     action = str(data.get("action") or "")
     if action not in ACTIONS:
         raise MatrixError("akce accept nebo drop")
@@ -112,9 +113,9 @@ def chain_name(src: str, dst: str) -> str:
 
 
 def pair_lines(p: dict, place: str = "") -> tuple[list[str], str]:
-    """Pravidla jedné dvojice zón: (řádky vlastního řetězce, pravidlo ve forward). Bez výjimek je to jedno
-    pravidlo ve forward; s výjimkami skok do řetězce mtc-ZDROJ-CÍL, v něm výjimky v pořadí a nakonec výchozí akce
-    buňky. Každý řetězec končí vlastním rozhodnutím – nic z něj nepropadne zpět do forward."""
+    """Rules of one zone pair: (lines of its own chain, rule in forward). Without exceptions it is one rule in forward;
+    with exceptions a jump into the chain mtc-SRC-DST, in it the exceptions in order and finally the cell's default
+    action. Every chain ends with its own decision – nothing falls back from it into forward."""
     f = "/ip firewall filter add"
     src, dst, act = p["src"], p["dst"], p["action"]
     c = f"mtc-fw: {src} -> {dst}"
@@ -151,7 +152,7 @@ def _row_addr(r: dict, side: str) -> str | None:
 
 
 def pair_signature(p: dict | None) -> tuple:
-    """Porovnatelná podoba dvojice (z modelu) – stejná jako `rows_signature` z inventury."""
+    """Comparable form of a pair (from the model) – the same as `rows_signature` from the inventory."""
     if p is None:
         return ()
     exc = p.get("exceptions") or []
@@ -167,7 +168,7 @@ def pair_signature(p: dict | None) -> tuple:
 
 
 def rows_signature(fwd: dict | None, chain: list[dict]) -> tuple:
-    """Porovnatelná podoba dvojice z inventury: pravidlo ve forward + pravidla jejího řetězce v pořadí."""
+    """Comparable form of a pair from the inventory: the rule in forward + the rules of its chain in order."""
     if fwd is None:
         return ()
     act = str(fwd.get("action") or "accept")
@@ -188,7 +189,7 @@ def _norm_addr(v: object) -> str | None:
 
 
 def row_line(r: dict, place: str = "") -> str:
-    """Pravidlo z inventury zpět jako příkaz (pro návrat). Jen pole, která controller sám zapisuje."""
+    """A rule from the inventory back as a command (for revert). Only fields the controller writes itself."""
     parts = ["/ip firewall filter add"]
     for k in ("chain", "action", "jump-target", "in-interface-list", "out-interface-list", "src-address", "dst-address",
               "src-address-list", "dst-address-list", "protocol", "dst-port"):
@@ -232,9 +233,9 @@ V6_PREFIX = "mtc-fw: v6"
 
 
 def v6_lines(zones: dict[str, list[str]], policies: list[dict], wan: str = "WAN", intra_allow: bool = True) -> list[str]:
-    """Firewall IPv6 brány: router jen ICMPv6, DHCPv6 klient a služby (DNS, NTP) z vnitřních zón, jinak zákaz;
-    forward podle matice zón (akce buňky – výjimky s adresami IPv4 platí jen pro IPv4), z WAN nic.
-    Komentáře `mtc-fw: v6 …` jsou jedinečné – sladění (ipv6gw.py) porovnává jejich pořadí."""
+    """IPv6 firewall of the gateway: the router only ICMPv6, DHCPv6 client and services (DNS, NTP) from internal zones,
+    otherwise deny; forward by the zone matrix (cell actions – exceptions with IPv4 addresses apply to IPv4 only),
+    nothing from WAN. The `mtc-fw: v6 …` comments are unique – the reconcile (ipv6gw.py) compares their order."""
     g = "/ipv6 firewall filter add"
     inner = [z for z in zones if z != wan]
     L = [f'{g} chain=input action=accept connection-state=established,related,untracked comment="{V6_PREFIX} input navazana"',
@@ -267,10 +268,10 @@ def v6_lines(zones: dict[str, list[str]], policies: list[dict], wan: str = "WAN"
 
 def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], wan: str = "WAN",
            intra_allow: bool = True) -> str:
-    """Celý firewall pro čistou konfiguraci (výchozí konfigurace role firewall).
+    """The whole firewall for a clean configuration (default configuration of the firewall role).
 
     zones: {"WAN": ["ether1"], "LAN": ["bridge"]}; policies: [{"src", "dst", "action"}];
-    admin: sítě, odkud smí správa (Winbox, SSH, WebFig); intra_allow: provoz uvnitř zóny povolen."""
+    admin: networks management is allowed from (Winbox, SSH, WebFig); intra_allow: traffic inside a zone allowed."""
     validate(zones, policies, admin, wan)
     inner = [z for z in zones if z != wan]
     L: list[str] = ["# --- zony (interface listy) ---"]
@@ -291,7 +292,7 @@ def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], 
           f'comment="mtc-fw: input sprava z {ADMIN_LIST}"']
     for z in inner:
         if z.startswith(VPN_ZONE_PREFIX):
-            continue        # služby brány pro VPN řídí server (gwcfg._vpn_fw_pairs)
+            continue        # gateway services for VPN are controlled by the server (gwcfg._vpn_fw_pairs)
         for proto, ports in SERVICES:
             L.append(f'{f} chain=input action=accept in-interface-list={q(z)} protocol={proto} dst-port={ports} '
                      f'comment="mtc-fw: input sluzby {z}"')
@@ -311,7 +312,7 @@ def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], 
     if intra_allow:
         for z in inner:
             if z.startswith(VPN_ZONE_PREFIX):
-                continue        # klienti VPN na sebe navzájem nevidí
+                continue        # VPN clients do not see each other
             L.append(f'{f} chain=forward action=accept in-interface-list={q(z)} out-interface-list={q(z)} '
                      f'comment="mtc-fw: {z} -> {z}"')
     L.append(f'{f} chain=forward action=drop comment="mtc-fw: forward vychozi zakaz"')
@@ -327,7 +328,7 @@ def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], 
 
 
 def matrix(zones: dict[str, list[str]], policies: list[dict], wan: str = "WAN", intra_allow: bool = True) -> dict:
-    """Matice pro zobrazení: {zdroj: {cíl: accept|drop}} včetně výchozího zákazu (výjimky se tu neukazují)."""
+    """Matrix for display: {source: {destination: accept|drop}} including the default deny (exceptions are not shown here)."""
     pol = {(p["src"], p["dst"]): p["action"] for p in policies}
     out: dict[str, dict[str, str]] = {}
     for s in zones:

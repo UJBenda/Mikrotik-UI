@@ -1,16 +1,15 @@
-"""Wi-Fi řízené lokality (F5b): CAPsMAN na jednom řízeném zařízení, AP jako CAP.
+"""Wi-Fi of managed sites (F5b): CAPsMAN on one managed device, APs as CAPs.
 
-- Wi-Fi sítě (SSID) jsou navázané na sítě záměru (VLAN); heslo je v DB jen šifrované
-  a do skriptu plánu se ukládá jen zástupný token MTCPSK<id>, skutečné heslo se
-  dosadí až při doručení na zařízení (services.render_command).
-- Manager: objekty `mtc-*` (komentář "mtc") se při každém nasazení nahradí celé –
-  změna Wi-Fi nemůže přerušit správu (AP jsou na drátě), proto bez návratu.
-- Rádia AP se provisionují podle radio-mac: master konfigurace per rádio
-  (kanál z plánu kanálů), další SSID jako slave konfigurace.
-- Roaming: 802.11r (FT, FT over DS) – funguje jen mezi AP jedné instance CAPsMANu;
-  802.11k/v přes steering (rrm, wnm).
+- Wi-Fi networks (SSIDs) are bound to the intent networks (VLANs); the password is in the DB only encrypted and the
+  plan script stores only a placeholder token MTCPSK<id>, the real password is substituted only on delivery to the
+  device (services.render_command).
+- Manager: `mtc-*` objects (comment "mtc") are replaced as a whole on every deployment – a Wi-Fi change cannot
+  interrupt management (APs are wired), hence no revert.
+- AP radios are provisioned by radio-mac: a master configuration per radio (channel from the channel plan), further
+  SSIDs as slave configurations.
+- Roaming: 802.11r (FT, FT over DS) – works only between APs of one CAPsMAN instance; 802.11k/v via steering (rrm, wnm).
 
-Jen čisté funkce, vše do skriptu přes routeros.q().
+Only pure functions, everything into the script via routeros.q().
 """
 
 from __future__ import annotations
@@ -41,7 +40,7 @@ def _true(v: Any) -> bool:
 
 
 def _std(bands: list[str], band: str) -> str:
-    """Nejvyšší standard rádia v pásmu: 5ghz-ax > ac > n > a; 2ghz-ax > n > g."""
+    """The highest radio standard in a band: 5ghz-ax > ac > n > a; 2ghz-ax > n > g."""
     prefix = "2ghz" if band == "2.4" else "5ghz"
     order = ["ax", "ac", "n", "a"] if band == "5" else ["ax", "n", "g"]
     have = {b.split("-", 1)[1] for b in bands if b.startswith(prefix + "-")}
@@ -52,7 +51,7 @@ def _std(bands: list[str], band: str) -> str:
 
 
 def radios(inv: dict) -> list[dict]:
-    """Rádia zařízení s novým balíkem wifi: [{interface, mac, band, std}]."""
+    """Device radios with the new wifi package: [{interface, mac, band, std}]."""
     out = []
     for r in _rows(inv, "wifi_radios"):
         bands = [b for b in str(r.get("bands") or "").split(",") if b]
@@ -64,7 +63,7 @@ def radios(inv: dict) -> list[dict]:
             out.append({"interface": str(r.get("interface") or ""), "mac": mac, "band": band, "std": _std(bands, band)})
     if out:
         return sorted(out, key=lambda r: r["interface"])
-    # starší výpis bez /interface/wifi/radio: jen rádia s pevně známým pásmem
+    # an older listing without /interface/wifi/radio: only radios with a fixed known band
     for w in _rows(inv, "wifi"):
         if w.get("master-interface") or _true(w.get("dynamic")):
             continue
@@ -78,7 +77,7 @@ def radios(inv: dict) -> list[dict]:
 
 
 def supports_wifi(inv: dict) -> bool | None:
-    """True = rádia s balíkem wifi (wifi-qcom / wifi-qcom-ac), False = jen starý wireless, None = bez rádií."""
+    """True = radios with the wifi package (wifi-qcom / wifi-qcom-ac), False = only old wireless, None = no radios."""
     if _rows(inv, "wifi") or _rows(inv, "wifi_radios"):
         return True
     if _rows(inv, "wireless"):
@@ -91,8 +90,8 @@ def _monitor(inv: dict) -> dict[str, dict]:
 
 
 def site_radios(aps: list[dict], invs: dict[str, dict], skip: set[tuple[str, str]] | None = None) -> list[dict]:
-    """Rádia AP lokality ve tvaru pro channels.plan (+ mac, std). `skip` = rádia bezdrátových spojů (ptmp.backbone)
-    – ta se nepřelaďují ani nedostávají SSID."""
+    """Site AP radios in the shape for channels.plan (+ mac, std). `skip` = wireless link radios (ptmp.backbone)
+    – those are not retuned and get no SSID."""
     out = []
     for d in aps:
         inv = invs.get(str(d["id"]), {})
@@ -120,7 +119,7 @@ def _width_arg(w: int, band: str) -> str:
 
 
 def _applies(s: dict, r: dict, band: str) -> bool:
-    """Vysílá se SSID na tomto rádiu? (pásmo, skupina AP)"""
+    """Is the SSID broadcast on this radio? (band, AP group)"""
     if band not in s["bands"].split(","):
         return False
     groups = s.get("groups") or []
@@ -129,14 +128,14 @@ def _applies(s: dict, r: dict, band: str) -> bool:
 
 def manager(ssids: list[dict], site_radio_list: list[dict], policy: dict, *, host_has_radios: bool,
             rf: dict | None = None) -> dict:
-    """Konfigurace CAPsMANu: {script, summary, radios, notes, blockers, config_map, channel_plan}.
+    """CAPsMAN configuration: {script, summary, radios, notes, blockers, config_map, channel_plan}.
 
-    ssids: [{id, ssid, vlan_id, bands, isolation, ft, enabled, groups, ppsk: [{name, vlan_id}]}] – bez hesel.
-    Rádia: + group (skupina AP), chip (ax / ac).
+    ssids: [{id, ssid, vlan_id, bands, isolation, ft, enabled, groups, ppsk: [{name, vlan_id}]}] – without passwords.
+    Radios: + group (AP group), chip (ax / ac).
 
-    VLAN klientů neřeší datapath (802.11ac ji neumí), ale skript mtc-wifi-vlan na AP podle MAC
-    (cap_vlan_script) – stejně pro ax i ac. Více hesel (multi-passphrase) jen na ax (wifi-qcom):
-    na ac by se klient s heslem s VLAN nepřipojil, takové SSID se tam nevysílá."""
+    Client VLANs are not handled by the datapath (802.11ac cannot do it), but by the mtc-wifi-vlan script on the AP by
+    MAC (cap_vlan_script) – the same for ax and ac. Multiple passwords (multi-passphrase) only on ax (wifi-qcom): on ac a
+    client with a VLAN password would not connect, so such an SSID is not broadcast there."""
     blockers: list[str] = []
     notes: list[str] = []
     active = [s for s in ssids if s.get("enabled")]
@@ -159,7 +158,7 @@ def manager(ssids: list[dict], site_radio_list: list[dict], policy: dict, *, hos
     ]
     steering = bool(policy.get("steering", True))
     if steering:
-        # steering (802.11k/v) je doplněk: když ho RouterOS neumí, Wi-Fi musí běžet i bez něj
+        # steering (802.11k/v) is an add-on: when RouterOS cannot do it, Wi-Fi must run without it
         lines.append(f':do {{ /interface wifi steering add name="{STEERING}" rrm=yes wnm=yes comment="mtc" }} '
                      'on-error={ :log warning "mtc: steering (802.11k/v) se nepodarilo nastavit" }')
     names: dict[str, int] = {}
@@ -169,7 +168,7 @@ def manager(ssids: list[dict], site_radio_list: list[dict], policy: dict, *, hos
         ft = "ft=yes ft-over-ds=yes" if s.get("ft", True) else "ft=no"
         pp = s.get("ppsk") or []
         if pp:
-            # více hesel: jen WPA2-PSK (multi-passphrase WPA3 neumí); hlavní heslo = VLAN SSID
+            # multiple passwords: WPA2-PSK only (multi-passphrase cannot do WPA3); the main password = the SSID VLAN
             lines.append(f'/interface wifi security add name="mtc-sec{n}" authentication-types=wpa2-psk '
                          f'passphrase={token(s["id"])} multi-passphrase-group="mtc-mp{n}" {ft} comment="mtc"')
             for k, e in enumerate(pp):
@@ -178,7 +177,7 @@ def manager(ssids: list[dict], site_radio_list: list[dict], policy: dict, *, hos
         else:
             lines.append(f'/interface wifi security add name="mtc-sec{n}" authentication-types=wpa2-psk,wpa3-psk '
                          f'passphrase={token(s["id"])} {ft} management-protection=allowed comment="mtc"')
-        # bez bridge a vlan-id: do bridge s VLAN dá rozhraní skript mtc-wifi-vlan na AP (podle MAC)
+        # without bridge and vlan-id: the mtc-wifi-vlan script on the AP puts the interface into the bridge with the VLAN (by MAC)
         lines.append(f'/interface wifi datapath add name="mtc-dp{n}" client-isolation={"yes" if s.get("isolation") else "no"} '
                      'comment="mtc"')
         lines.append(f'/interface wifi configuration add name="mtc-s{n}" ssid={q(s["ssid"])} country={q(country)} '
@@ -205,7 +204,7 @@ def manager(ssids: list[dict], site_radio_list: list[dict], policy: dict, *, hos
             notes.append(f"{r['device']} {r['interface']}: {len(mine)} SSID v pásmu {band} GHz – nad 4 klesá "
                          "propustnost (každé SSID vysílá beacony)")
         freq, width = (it["new"]["freq"], it["new"]["width"]) if it else (None, 20)
-        # optimalizace podle měření (rfopt) má přednost před plánem podle počtu AP
+        # optimization by measurement (rfopt) takes precedence over the plan by AP count
         from . import rfopt
 
         pin = rfopt.pin_for(rf, r["device_id"], r["interface"], band, policy)
@@ -246,7 +245,7 @@ def manager(ssids: list[dict], site_radio_list: list[dict], policy: dict, *, hos
         '/interface wifi capsman set enabled=yes interfaces=bridge upgrade-policy=none require-peer-certificate=no',
     ]
     if host_has_radios:
-        # vlastní rádia manageru řídí stejný CAPsMAN (ověřit v labu)
+        # the manager's own radios are controlled by the same CAPsMAN (verify in the lab)
         lines.append(':do { /interface wifi cap set enabled=yes caps-man-addresses=127.0.0.1 lock-to-caps-man=yes } on-error={}')
     lines.append(":do { /interface wifi radio provision [find] } on-error={}")
     if not site_radio_list:
@@ -272,8 +271,8 @@ PPSK_RE = re.compile(r"MTCMP([0-9a-f]{32})X(\d{1,5})")
 
 
 def fill_secrets(script: str, psk_for, ppsk_for=None) -> str:
-    """Dosadí hesla za tokeny (při doručení na zařízení).
-    psk_for(ssid_hex) → heslo SSID; ppsk_for(ssid_hex, index) → heslo multi-passphrase."""
+    """Substitutes passwords for tokens (on delivery to the device).
+    psk_for(ssid_hex) → SSID password; ppsk_for(ssid_hex, index) → multi-passphrase password."""
     def rep(m: re.Match) -> str:
         psk = psk_for(m.group(1))
         if not psk:
@@ -286,19 +285,19 @@ def fill_secrets(script: str, psk_for, ppsk_for=None) -> str:
             raise ValueError("heslo multi-passphrase chybí")
         return q(psk)
 
-    # jeden průchod: dosazené heslo se už znovu neprohledává (heslo může vypadat jako token)
+    # a single pass: a substituted password is not searched again (a password can look like a token)
     return re.sub(f"{TOKEN_RE.pattern}|{PPSK_RE.pattern}",
                   lambda m: rep(TOKEN_RE.fullmatch(m.group(0))) if m.group(1) else rep_mp(PPSK_RE.fullmatch(m.group(0))),
                   script)
 
 
-# --- VLAN rádií na AP podle MAC (nezávisle na jménech rozhraní) ---------------------------------------
+# --- radio VLANs on the AP by MAC (independent of interface names) ---------------------------------------
 
 def cap_table(host_inv: dict, ap_inv: dict, config_map: dict[str, str], ssids: dict[str, dict]) -> list[dict]:
-    """Rozhraní tohoto AP (podle MAC) → VLAN: [{mac, ssid, pvid, tagged}].
+    """Interfaces of this AP (by MAC) → VLAN: [{mac, ssid, pvid, tagged}].
 
-    CAPsMAN (hostitel) ví, kterou konfiguraci (a tím SSID) má každé vzdálené rozhraní;
-    AP zná jen MAC. Jména rozhraní na AP se mění (wifi3/wifi4…), MAC ne."""
+    CAPsMAN (the host) knows which configuration (and thus SSID) each remote interface has; the AP knows only the MAC.
+    Interface names on the AP change (wifi3/wifi4…), MACs do not."""
     macs = {str(w.get("mac-address") or "").upper() for w in _rows(ap_inv, "wifi")} - {""}
     by_ssid_name = {s["ssid"]: sid for sid, s in ssids.items()}
     out: dict[str, dict] = {}
@@ -324,8 +323,8 @@ def table_sha(table: list[dict]) -> str:
 
 
 def cap_vlan_source(table: list[dict]) -> str:
-    """Zdroj skriptu na AP: každé Wi-Fi rozhraní (najde podle MAC) do bridge s VLAN svého SSID,
-    tagovaně do VLAN z více hesel; porty mtc-wifi rozhraní, která nejsou v tabulce, pryč."""
+    """Source of the script on the AP: every Wi-Fi interface (found by MAC) into the bridge with its SSID's VLAN,
+    tagged into the VLANs from multiple passwords; ports of mtc-wifi interfaces that are not in the table are removed."""
     if any(not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", e["mac"]) for e in table):
         raise ValueError("neplatná MAC")
     pairs = ";".join(f'"{e["mac"]}"="{int(e["pvid"])}|{",".join(str(int(v)) for v in e["tagged"])}"' for e in table)
@@ -364,7 +363,7 @@ def cap_vlan_source(table: list[dict]) -> str:
 
 
 def cap_vlan_body(table: list[dict]) -> str:
-    """Instalace skriptu mtc-wifi-vlan (spouští se po startu a každých 20 s) a první běh."""
+    """Installation of the mtc-wifi-vlan script (runs after boot and every 20 s) and the first run."""
     from .routeros import SCRIPT_POLICY, q_source
 
     sha = table_sha(table)
@@ -386,23 +385,23 @@ def installed_table_sha(inv: dict) -> str | None:
 
 
 def table_basis(inv: dict) -> str:
-    """Základ plánu wifitable: otisk nainstalované tabulky (i „nic“) – 64 znaků jako ostatní základy."""
+    """Base of the wifitable plan: fingerprint of the installed table ("nothing" too) – 64 characters like other bases."""
     return hashlib.sha256(str(installed_table_sha(inv)).encode()).hexdigest()
 
 
 def cap_body(manager_identity: str) -> str:
-    """Nastavení CAP na řízeném AP: hledá CAPsMAN na bridgi (management) a drží se jen našeho."""
+    """CAP settings on a managed AP: looks for CAPsMAN on the bridge (management) and sticks only to ours."""
     return (f"/interface wifi cap set enabled=yes discovery-interfaces=bridge caps-man-names={q(manager_identity)} "
-            # slaves-static: virtuální rozhraní SSID zůstanou (stálé MAC) a skript mtc-wifi-vlan je dá do bridge
+            # slaves-static: the SSID virtual interfaces stay (stable MACs) and the mtc-wifi-vlan script puts them into the bridge
             "lock-to-caps-man=yes slaves-static=yes\n"
-            # fyzická rádia musí řídit CAPsMAN (po resetu bez defconf jsou „local“ a výchozí konfigurace je vypíná)
+            # physical radios must be controlled by CAPsMAN (after a reset without defconf they are "local" and the default configuration turns them off)
             ':do { /interface wifi set [find where default-name~"^wifi" and !master-interface] '
-            # bez datapath.bridge: dynamický port by nešel nastavit – port v bridgi dělá skript mtc-wifi-vlan
+            # without datapath.bridge: the dynamic port could not be configured – the port in the bridge is made by the mtc-wifi-vlan script
             "configuration.manager=capsman disabled=no } on-error={}\n")
 
 
 def radios_need_capsman(inv: dict) -> bool:
-    """Fyzické rádio, které neřídí CAPsMAN (manager local) nebo je vypnuté."""
+    """A physical radio not controlled by CAPsMAN (manager local) or turned off."""
     for w in _rows(inv, "wifi"):
         if w.get("master-interface") or _true(w.get("dynamic")) or not str(w.get("default-name") or "").startswith("wifi"):
             continue

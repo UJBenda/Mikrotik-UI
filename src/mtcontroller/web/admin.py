@@ -1,9 +1,9 @@
-"""Admin API (`/api/admin/…`) a statické admin UI (`/`).
+"""Admin API (`/api/admin/…`) and the static admin UI (`/`).
 
-Každý požadavek kromě přihlášení vyžaduje platnou relaci s dokončeným MFA.
-Změnové požadavky (POST) navíc vyžadují hlavičku X-CSRF-Token.
-Oprávnění se kontrolují per tenant (Principal.can) a data se čtou v tenant_scope,
-takže i chyba v kontrole oprávnění nepustí k datům jiného tenanta (RLS).
+Every request except login requires a valid session with completed MFA.
+Changing requests (POST) additionally require the X-CSRF-Token header.
+Permissions are checked per tenant (Principal.can) and data are read in tenant_scope,
+so even a bug in the permission check does not give access to another tenant's data (RLS).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 _STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript",
                  ".css": "text/css"}
 
-# --- rate limit přihlášení (v paměti procesu) -----------------------------------
+# --- login rate limit (in process memory) -----------------------------------
 
 _attempts: dict[str, deque] = defaultdict(deque)
 LOGIN_PER_MINUTE = 10
@@ -42,7 +42,7 @@ LOGIN_PER_MINUTE = 10
 def _rate_limited(key: str) -> bool:
     now = time.monotonic()
     if len(_attempts) > 5000:
-        # mnoho různých adres: staré klíče zahodit, ať slovník neroste bez omezení
+        # many different addresses: drop old keys so the dictionary does not grow without bound
         for k in [k for k, v in _attempts.items() if not v or now - v[-1] > 60]:
             del _attempts[k]
     q = _attempts[key]
@@ -54,7 +54,7 @@ def _rate_limited(key: str) -> bool:
     return False
 
 
-# --- pomocné ------------------------------------------------------------------
+# --- helpers ------------------------------------------------------------------
 
 
 def _err(status: int, detail: str) -> Response:
@@ -79,7 +79,7 @@ async def _principal(request: Request) -> Principal | None:
 
 
 def endpoint(action: str | None, mfa: bool = True) -> Callable:
-    """Dekorátor: ověří relaci, MFA, CSRF a (je-li v cestě tenant) oprávnění."""
+    """Decorator: verifies the session, MFA, CSRF and (if the path has a tenant) permissions."""
 
     def deco(fn: Callable) -> Callable:
         async def wrapper(request: Request) -> Response:
@@ -97,7 +97,7 @@ def endpoint(action: str | None, mfa: bool = True) -> Callable:
                 except NotFound:
                     return _err(404, "nenalezeno")
                 if action and not p.can(tid, action):
-                    return _err(404, "nenalezeno")  # neprozrazujeme existenci cizích tenantů
+                    return _err(404, "nenalezeno")  # we do not reveal the existence of other tenants
             try:
                 return await fn(request, p, tid)
             except NotFound as e:
@@ -110,7 +110,7 @@ def endpoint(action: str | None, mfa: bool = True) -> Callable:
     return deco
 
 
-# --- přihlášení -----------------------------------------------------------------
+# --- login -----------------------------------------------------------------
 
 
 async def login(request: Request) -> Response:
@@ -223,7 +223,7 @@ _BACKUP_NAME = re.compile(r"^mtc-[A-Za-z0-9-]{1,40}-\d{8}-\d{6}\.mtcbak$")
 
 @endpoint(None)
 async def system_backups(request: Request, p: Principal, _t) -> Response:
-    """Zálohy controlleru (superadmin): seznam, stav, žádost o zálohu teď."""
+    """Controller backups (superadmin): list, state, request a backup now."""
     from .. import sysbackup
 
     if not p.superadmin:
@@ -259,7 +259,7 @@ async def system_backups(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_backup_plan(request: Request, p: Principal, _t) -> Response:
-    """Plán záloh controlleru (čas, dny, kolik nechat) – timer se podle něj řídí sám."""
+    """Controller backup plan (time, days, how many to keep) – the timer follows it by itself."""
     from .. import backupplan
 
     if not p.superadmin:
@@ -273,7 +273,7 @@ async def system_backup_plan(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_backup_targets(request: Request, p: Principal, _t) -> Response:
-    """Cíle záloh v cloudu: seznam / přidání."""
+    """Cloud backup targets: list / add."""
     from .. import cloudbackup
 
     if not p.superadmin:
@@ -288,7 +288,7 @@ async def system_backup_targets(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_backup_target(request: Request, p: Principal, _t) -> Response:
-    """Jeden cíl: úprava, smazání a akce (přihlášení, ověření, odeslat teď)."""
+    """One target: edit, delete and actions (login, verify, send now)."""
     from .. import cloudbackup
 
     if not p.superadmin:
@@ -309,7 +309,7 @@ async def system_backup_target(request: Request, p: Principal, _t) -> Response:
     if action == "poll":
         return json_response(await run_in_threadpool(cloudbackup.device_poll, st.db, st.box, tid))
     if action == "code":
-        # Dropbox: kód, který správce opsal ze stránky Dropboxu po schválení
+        # Dropbox: the code the admin copied from the Dropbox page after approval
         data = await _json(request)
         try:
             return json_response(await run_in_threadpool(cloudbackup.auth_code, st.db, st.box, tid, data.get("code"),
@@ -336,7 +336,7 @@ async def system_backup_target(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_notify_targets(request: Request, p: Principal, _t) -> Response:
-    """Cíle notifikací (Telegram, Slack, Talk, e-mail, webhook): seznam / přidání. Jen provozovatel."""
+    """Notification targets (Telegram, Slack, Talk, e-mail, webhook): list / add. Operator only."""
     from .. import notifytargets
 
     if not p.superadmin:
@@ -358,7 +358,7 @@ async def system_notify_targets(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_notify_target(request: Request, p: Principal, _t) -> Response:
-    """Jeden cíl notifikací: úprava, smazání, zkušební zpráva (POST …/test)."""
+    """One notification target: edit, delete, test message (POST …/test)."""
     from .. import notifytargets
 
     if not p.superadmin:
@@ -401,7 +401,7 @@ async def system_backup_download(request: Request, p: Principal, _t) -> Response
 
 @endpoint(None)
 async def system_tls(request: Request, p: Principal, _t) -> Response:
-    """Certifikát HTTPS (superadmin): stav slotů; POST = žádost pro root (mtc-tls.path)."""
+    """HTTPS certificate (superadmin): slot state; POST = a request for root (mtc-tls.path)."""
     from .. import tlscfg
 
     if not p.superadmin:
@@ -433,7 +433,7 @@ async def system_tls(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_winbox(request: Request, p: Principal, _t) -> Response:
-    """WinBox přes controller (superadmin): nastavení a běžící relace všech zákazníků."""
+    """WinBox through the controller (superadmin): settings and running sessions of all customers."""
     from .. import winbox
 
     if not p.superadmin:
@@ -450,7 +450,7 @@ async def system_winbox(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_cmdcheck(request: Request, p: Principal, _t) -> Response:
-    """Kontrola příkazů proti slovníku konzole (superadmin): block / warn / off."""
+    """Command check against the console dictionary (superadmin): block / warn / off."""
     from .. import cmdcheck
 
     if not p.superadmin:
@@ -465,7 +465,7 @@ async def system_cmdcheck(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_netsvc(request: Request, p: Principal, _t) -> Response:
-    """Čas a DNS pro řízená zařízení (superadmin): NTP controlleru (odkud si bere čas), DNS zařízení."""
+    """Time and DNS for managed devices (superadmin): controller NTP (where it gets time from), device DNS."""
     from .. import netsvc
 
     if not p.superadmin:
@@ -485,7 +485,7 @@ async def system_netsvc(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def snmp_templates(request: Request, p: Principal, _t) -> Response:
-    """Šablony SNMP pro cizí zařízení. Číst je smí každý přihlášený (výběr při přidání zařízení), měnit jen superadmin.
+    """SNMP templates for foreign devices. Any logged-in user may read them (selection when adding a device), only a superadmin may change them.
     POST {vendor, model, match_oid?, ports, items: [{label, oid, unit, scale, min, max}]}."""
     from .. import snmptpl
 
@@ -501,7 +501,7 @@ async def snmp_templates(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def snmp_template(request: Request, p: Principal, _t) -> Response:
-    """PUT = změna šablony (změna obsahu zvedne verzi), DELETE = smazání nepoužívané šablony. Jen superadmin."""
+    """PUT = change a template (a content change bumps the version), DELETE = delete an unused template. Superadmin only."""
     from .. import snmptpl
 
     if not p.superadmin:
@@ -521,7 +521,7 @@ async def snmp_template(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None)
 async def system_status(request: Request, p: Principal, _t) -> Response:
-    """Stav controlleru pro superadmina: worker (heartbeat), fronty, alerty, verze."""
+    """Controller state for the superadmin: worker (heartbeat), queues, alerts, version."""
     from .. import heartbeat
 
     if not p.superadmin:
@@ -583,8 +583,8 @@ async def tenants(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(MANAGE)
 async def site_auto_adopt(request: Request, p: Principal, tid: str) -> Response:
-    """Automatická adopce lokality: {"enabled": true|false, "hours": 1–168, "serials": [..] | "A, B"} – jen na omezenou
-    dobu a volitelně jen pro vyjmenovaná sériová čísla."""
+    """Automatic site adoption: {"enabled": true|false, "hours": 1–168, "serials": [..] | "A, B"} – only for a limited
+    time and optionally only for listed serial numbers."""
     st = get_state(request)
     data = await _json(request)
     out = await run_in_threadpool(lambda: services.set_site_auto_adopt(
@@ -595,7 +595,7 @@ async def site_auto_adopt(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def groups_view(request: Request, p: Principal, tid: str) -> Response:
-    """Skupiny zákazníka i s členy. POST {name, site_id?, color?, watch?, members?} založí novou."""
+    """Customer groups with members. POST {name, site_id?, color?, watch?, members?} creates a new one."""
     from .. import groups
 
     st = get_state(request)
@@ -642,7 +642,7 @@ async def group_members(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_flow_watch(request: Request, p: Principal, tid: str) -> Response:
-    """Hlídání provozu lokality: vypínače a prahy zjištění. PUT {klíč: hodnota}."""
+    """Site traffic watch: switches and detection thresholds. PUT {key: value}."""
     from .. import flowwatch
     from ..services import audit
 
@@ -673,8 +673,8 @@ async def site_flow_watch(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_flow_findings(request: Request, p: Principal, tid: str) -> Response:
-    """Aktuální zjištění Hlídání provozu (Firewall → Zabezpečení): skenování, hádání hesel, pravidla skupin,
-    nezvyklý objem a vytížené porty. Jen čte."""
+    """Current Traffic watch detections (Firewall → Security): scanning, password guessing, group rules,
+    unusual volume and busy ports. Read-only."""
     from .. import flowwatch, portstats
 
     st = get_state(request)
@@ -693,7 +693,7 @@ async def site_flow_findings(request: Request, p: Principal, tid: str) -> Respon
 
 @endpoint(READ)
 async def site_incident_conf(request: Request, p: Principal, tid: str) -> Response:
-    """Slučování výpadků do incidentů: zapnutí, čekání na souvislosti, následky zvlášť, připomenutí. PUT {klíč: hodnota}."""
+    """Merging outages into incidents: on/off, waiting for correlation, consequences separately, reminder. PUT {key: value}."""
     from .. import incidents
     from ..services import audit
 
@@ -724,7 +724,7 @@ async def site_incident_conf(request: Request, p: Principal, tid: str) -> Respon
 
 @endpoint(READ)
 async def site_flow_conf(request: Request, p: Principal, tid: str) -> Response:
-    """Sběr provozu lokality: uchování, audit nahlížení, sítě se zvláštním režimem. PUT {klíč: hodnota}."""
+    """Site traffic collection: retention, viewing audit, networks with a special mode. PUT {key: value}."""
     from .. import flow
     from ..services import audit
 
@@ -755,7 +755,7 @@ async def site_flow_conf(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_data(request: Request, p: Principal, tid: str) -> Response:
-    """Kolik provozních dat lokalita v databázi má (počty, nejstarší záznam)."""
+    """How much operational data the site has in the database (counts, oldest record)."""
     from .. import datacare
 
     st = get_state(request)
@@ -770,7 +770,7 @@ async def site_data(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_data_purge(request: Request, p: Principal, tid: str) -> Response:
-    """POST {type, older_than_days}: smaže záznamy daného druhu starší než zadaný počet dní."""
+    """POST {type, older_than_days}: deletes records of the given kind older than the given number of days."""
     from .. import datacare
 
     st = get_state(request)
@@ -781,7 +781,7 @@ async def site_data_purge(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_polling(request: Request, p: Principal, tid: str) -> Response:
-    """Intervaly čtení lokality a zátěž zařízení čtením. PUT {"traffic_s", "inventory_min"}."""
+    """Site polling intervals and device load from polling. PUT {"traffic_s", "inventory_min"}."""
     from .. import polling
 
     st = get_state(request)
@@ -835,7 +835,7 @@ async def adoption_tokens(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def adoption_rejections(request: Request, p: Principal, tid: str) -> Response:
-    """Odmítnutá ohlášení od ?since= (dialog Přidat zařízení ukáže, proč se zařízení neobjevilo)."""
+    """Rejected reports since ?since= (the Add device dialog shows why a device did not appear)."""
     import datetime as dt
 
     st = get_state(request)
@@ -861,7 +861,7 @@ async def adoption_rejections(request: Request, p: Principal, tid: str) -> Respo
     return json_response(await run_in_threadpool(q))
 
 
-# --- zařízení ----------------------------------------------------------------------
+# --- devices ----------------------------------------------------------------------
 
 _DEVICE_COLS = """d.id, d.serial, d.identity, d.note, d.model, d.managed_at IS NOT NULL AS managed, d.adopt_flow,
                   (SELECT c.params->>'name' FROM device_command c WHERE c.device_id = d.id AND c.kind = 'set_identity'
@@ -896,7 +896,7 @@ async def devices(request: Request, p: Principal, tid: str) -> Response:
                              for i in ros_versions.issues_for(r.get("ros_version") or "")]
             lv = r.get("latest_version")
             r["update_available"] = bool(lv) and ros_versions.parse(lv) > ros_versions.parse(r.get("ros_version") or "")
-            # z inventury jen pár čísel pro sloupce přehledu (uptime, CPU, paměť, teplota)
+            # from the inventory only a few numbers for the overview columns (uptime, CPU, memory, temperature)
             res = r.pop("resource", None) or {}
             res = res if isinstance(res, dict) else {}
             r["uptime"] = res.get("uptime")
@@ -928,7 +928,7 @@ async def approve(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def adopt_decide(request: Request, p: Principal, tid: str) -> Response:
-    """Adopce zařízení s vlastní konfigurací: {"action": "overwrite" | "monitor" | "retry"}."""
+    """Adoption of a device with its own configuration: {"action": "overwrite" | "monitor" | "retry"}."""
     from .. import adoptflow
 
     st = get_state(request)
@@ -941,7 +941,7 @@ async def adopt_decide(request: Request, p: Principal, tid: str) -> Response:
     def run():
         with tenant_scope(st.db, tid) as tx:
             if action == "manage":
-                # sledované zařízení → řízené stejným řetězcem jako při adopci (od inventury)
+                # a monitored device → managed by the same chain as at adoption (from the inventory)
                 d = tx.fetchone("SELECT state, managed_at FROM device WHERE id = %(d)s", {"d": did})
                 if not d or d["state"] != "adopted" or d["managed_at"] is not None:
                     raise ServiceError("převzít jde jen sledované zařízení, které je online")
@@ -963,14 +963,14 @@ async def adopt_decide(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def device_identity(request: Request, p: Principal, tid: str) -> Response:
-    """Přejmenování zařízení v RouterOS ({"name": "..."})."""
+    """Renaming the device in RouterOS ({"name": "..."})."""
     st = get_state(request)
     data = await _json(request)
     did = _uuid(request.path_params["device_id"])
     out = await run_in_threadpool(services.set_identity, st.db, tid, did, data.get("name"), p.user_id,
                                   client_ip(request))
     if not out.get("unchanged"):
-        # AP nejdřív (dostanou staré i nové jméno CAPsMANu), samotné zařízení o chvilku později
+        # APs first (they get the old and the new CAPsMAN name), the device itself a little later
         for ap in out.get("aps") or []:
             services.kick(st.db, st.settings, st.box, tid, ap)
         services.kick(st.db, st.settings, st.box, tid, did, delay=8.0 if out.get("aps") else 0.0)
@@ -985,7 +985,7 @@ async def command(request: Request, p: Principal, tid: str) -> Response:
     params = {k: str(data[k])[:40] for k in ("version", "port") if data.get(k)} or None
     cid = await run_in_threadpool(services.request_command, st.db, tid, did, str(data.get("kind", "")),
                                   p.user_id, client_ip(request), params)
-    services.kick(st.db, st.settings, st.box, tid, did)  # doručit hned, ne až scheduler
+    services.kick(st.db, st.settings, st.box, tid, did)  # deliver right away, not via the scheduler
     return json_response({"command_id": cid}, 201)
 
 
@@ -1025,7 +1025,7 @@ async def audit_log(request: Request, p: Principal, tid: str) -> Response:
     return json_response(await run_in_threadpool(q))
 
 
-# --- statické UI ---------------------------------------------------------------------
+# --- static UI ---------------------------------------------------------------------
 
 
 async def static(request: Request) -> Response:
@@ -1036,24 +1036,24 @@ async def static(request: Request) -> Response:
     return Response(path.read_bytes(), media_type=_STATIC_TYPES[path.suffix])
 
 
-# --- překlady ------------------------------------------------------------------------
-# Zdrojový jazyk rozhraní je čeština. Slovníky jsou v balíčku (mtcontroller/i18n/<kód>.json)
-# a vlastní / upravené v <data_dir>/i18n/<kód>.json (mají přednost, doplní i nový jazyk).
+# --- translations ------------------------------------------------------------------------
+# The source language of the interface is Czech. Dictionaries are in the package (mtcontroller/i18n/<code>.json)
+# and custom / modified ones in <data_dir>/i18n/<code>.json (they take precedence, can add a new language too).
 
 I18N_DIR = Path(__file__).resolve().parent.parent / "i18n"
 _LANG_RE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
 
 
 def _i18n_load(settings, code: str) -> dict | None:
-    """Slovník jazyka: balíčkový, přes něj vlastní ze `<data_dir>/i18n`; co jazyk nemá, doplní angličtina.
-    None = jazyk neexistuje."""
+    """Language dictionary: the packaged one, the custom one from `<data_dir>/i18n` over it; what the language lacks is filled in by English.
+    None = the language does not exist."""
     from .. import translate
 
     return translate.load_dict(code, settings.paths.data_dir)
 
 
 async def i18n_file(request: Request) -> Response:
-    """Veřejné (potřebuje je už přihlašovací stránka): seznam jazyků a slovník jazyka."""
+    """Public (the login page already needs them): the list of languages and the language dictionary."""
     settings = get_state(request).settings
     name = request.path_params["name"]
     if name == "index.json":

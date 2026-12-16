@@ -1,12 +1,13 @@
-"""STP/RSTP/MSTP lokality (jen čtení): root bridge, role portů, rizika smyček.
+"""Site STP/RSTP/MSTP (read-only): root bridge, port roles, loop risks.
 
-Zdroj: inventura – /interface/bridge (protocol-mode), /interface/bridge/monitor
-once (root-bridge, root-bridge-id, root-port), /interface/bridge/port (role,
-forwarding) a sousedé (MNDP/LLDP) pro rozpoznání linek mezi spravovanými zařízeními.
+Source: the inventory – /interface/bridge (protocol-mode), /interface/bridge/monitor once (root-bridge,
+root-bridge-id, root-port), /interface/bridge/port (role, forwarding) and neighbours (MNDP/LLDP) for recognizing
+links between managed devices.
 
-Zdraví stromu: počítadlo `topology-changes` z monitoru bridge. Každá změna topologie znamená, že switche zahodí
-naučené MAC adresy a provoz se chvíli rozesílá na všechny porty – v klidné síti počítadlo stojí. Při uložení
-inventury se z přírůstku počítadla skládají desetiminutové součty za posledních 24 hodin (sekce `stp_health`).
+Tree health: the `topology-changes` counter from the bridge monitor. Every topology change means switches flush
+learned MAC addresses and traffic is flooded to all ports for a while – in a calm network the counter stands still.
+When the inventory is stored, ten-minute sums over the last 24 hours are composed from the counter increment
+(section `stp_health`).
 """
 
 from __future__ import annotations
@@ -20,11 +21,11 @@ from .clients import uplink_ports
 _BLOCKING_ROLES = {"alternate-port", "backup-port"}
 _MAC = re.compile(r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})")
 
-TC_BUCKET_S = 600           # šířka jednoho součtu změn topologie
-TC_KEEP_S = 86400           # jak dlouho se součty drží
-TC_GAP_S = 3600             # delší mezera mezi inventurami: přírůstek nejde přiřadit času, bere se jen nový základ
-TC_WARN_HOUR = 6            # změn topologie za hodinu: varování
-TC_CRIT_HOUR = 60           # … kritické (strom se přestavuje v průměru každou minutu)
+TC_BUCKET_S = 600           # width of one topology change sum
+TC_KEEP_S = 86400           # how long the sums are kept
+TC_GAP_S = 3600             # a longer gap between inventories: the increment cannot be assigned to a time, only a new baseline is taken
+TC_WARN_HOUR = 6            # topology changes per hour: warning
+TC_CRIT_HOUR = 60           # … critical (the tree rebuilds itself every minute on average)
 
 
 def _rows(inv: dict, key: str) -> list[dict]:
@@ -50,11 +51,11 @@ def _int(v: Any) -> int | None:
 
 
 def health(prev: Any, data: dict, now: float) -> dict:
-    """Nový obsah sekce `stp_health` z předchozího a z čerstvé inventury (čistá funkce).
+    """New contents of the `stp_health` section from the previous one and the fresh inventory (pure function).
 
-    {"bridges": {jméno: {"n": počítadlo, "at": čas, "last_s": sekund od poslední změny, "b": {desetiminutovka: přírůstek}}},
-     "ports": {rozhraní: {"n": počítadlo, "at": čas, "d": přírůstek od minulého čtení, "span": za kolik sekund}}}
-    Počítadlo menší než minule = restart zařízení; přírůstek je pak celé nové počítadlo."""
+    {"bridges": {name: {"n": counter, "at": time, "last_s": seconds since the last change, "b": {ten-minute slot: increment}}},
+    "ports": {interface: {"n": counter, "at": time, "d": increment since the last read, "span": over how many seconds}}}
+    A counter lower than last time = device restart; the increment is then the whole new counter."""
     from .wlink import parse_duration
 
     prev = prev if isinstance(prev, dict) else {}
@@ -90,7 +91,7 @@ def health(prev: Any, data: dict, now: float) -> dict:
 
 
 def tc_stats(h: Any, bridge: str, now: float) -> dict:
-    """Změny topologie jednoho bridge: {tc_total, tc_hour, tc_day, tc_last_s}; bez dat samé None."""
+    """Topology changes of one bridge: {tc_total, tc_hour, tc_day, tc_last_s}; all None without data."""
     b = ((h or {}).get("bridges") or {}).get(bridge) if isinstance(h, dict) else None
     if not isinstance(b, dict) or now - (b.get("at") or 0) > TC_KEEP_S:
         return {"tc_total": None, "tc_hour": None, "tc_day": None, "tc_last_s": None}
@@ -107,7 +108,7 @@ def tc_stats(h: Any, bridge: str, now: float) -> dict:
 
 
 def top_port(h: Any) -> dict | None:
-    """Port, kterým za poslední čtení přišlo nejvíc změn topologie: {port, d, span}."""
+    """The port through which most topology changes came since the last read: {port, d, span}."""
     ports = (h or {}).get("ports") if isinstance(h, dict) else None
     best = None
     for iface, p in (ports or {}).items() if isinstance(ports, dict) else []:
@@ -117,8 +118,8 @@ def top_port(h: Any) -> dict | None:
 
 
 def flapping(rows: list[dict]) -> list[dict]:
-    """Strom, který se nepřestává přestavovat. rows: [{device, bridge, tc_hour, tc_port}] → žádné nebo jedno varování
-    za lokalitu (změnu topologie vidí a počítá každý switch stromu, takže jich hlásí víc najednou)."""
+    """A tree that keeps rebuilding. rows: [{device, bridge, tc_hour, tc_port}] → no or one warning per site (every
+    switch of the tree sees and counts a topology change, so several report it at once)."""
     bad = sorted((r for r in rows if (r.get("tc_hour") or 0) >= TC_WARN_HOUR), key=lambda r: (-r["tc_hour"], r["device"]))
     if not bad:
         return []
@@ -133,7 +134,7 @@ def flapping(rows: list[dict]) -> list[dict]:
 
 
 def _groups(bridges: list[dict], key: str) -> str:
-    """'mstp: sw1, sw2 · rstp: sw3' – kdo má jakou hodnotu (prázdná = „nenastaveno“)."""
+    """'mstp: sw1, sw2 · rstp: sw3' – who has which value (empty = "not set")."""
     by: dict[str, list[str]] = {}
     for b in bridges:
         by.setdefault(b[key] or "nenastaveno", []).append(b["device"])
@@ -141,13 +142,13 @@ def _groups(bridges: list[dict], key: str) -> str:
 
 
 def consistency(bridges: list[dict]) -> list[dict]:
-    """Nastavení STP, které musí být na všech switchích lokality stejné, jinak se strom rozpadne nebo počítá špatně.
+    """STP settings that must be the same on all site switches, otherwise the tree falls apart or computes wrongly.
 
-    - protokol: MSTP a RSTP spolu mluví jen přes hranici regionu (každý RSTP switch je vlastní region),
-    - MSTP region: jméno i revize musí sedět; switch s jiným (nebo prázdným) jménem je pro ostatní cizí region,
-      jeho instance (MSTI) se nepropojí a blokování portů pak neodpovídá záměru,
-    - způsob počítání ceny portu (short / long): při míchání vychází cena cest v jiných řádech a kořenový port
-      i blokovaný port se zvolí jinak, než kdyby byly ceny srovnatelné."""
+    - protocol: MSTP and RSTP talk to each other only across a region boundary (each RSTP switch is its own region),
+    - MSTP region: both the name and the revision must match; a switch with another (or empty) name is a foreign region
+      for the others, its instances (MSTI) do not connect and port blocking then does not match the intent,
+    - port cost method (short / long): when mixed, path costs come out in different orders of magnitude and the root
+      port and the blocked port are chosen differently than if the costs were comparable."""
     act = [b for b in bridges if b["protocol"] != "none"]
     out: list[dict] = []
     if len({b["protocol"] for b in act}) > 1:
@@ -255,9 +256,9 @@ def site_stp(devices: list[dict], invs: dict[str, dict], now: float | None = Non
 
 
 def alerts(tx: Any, now: float | None = None) -> list[dict]:
-    """Nesoulad nastavení STP mezi switchi lokality a strom, který se pořád přestavuje, jako alerty (k bráně lokality,
-    jinak k prvnímu zařízení): [{tenant_id, device_id, kind, subject, severity, message}].
-    Čte jen sekce `bridges`, `bridge_cost` a `stp_health`."""
+    """STP settings mismatch between site switches and a tree that keeps rebuilding, as alerts (on the site gateway,
+    otherwise on the first device): [{tenant_id, device_id, kind, subject, severity, message}].
+    Reads only the sections `bridges`, `bridge_cost` and `stp_health`."""
     now = time.time() if now is None else now
     rows = tx.fetchall(
         """SELECT d.tenant_id, d.site_id, d.id, coalesce(nullif(d.identity, ''), d.serial) AS label, d.role::text AS role,

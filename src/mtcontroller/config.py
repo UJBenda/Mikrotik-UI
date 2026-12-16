@@ -1,7 +1,7 @@
-"""Načítání konfigurace z config.toml s přepisem z prostředí.
+"""Loading the configuration from config.toml with overrides from the environment.
 
-Pořadí: výchozí hodnoty < config.toml < proměnné MTC_<SEKCE>__<KLÍČ>.
-Cesta ke config.toml: $MTC_CONFIG, jinak /etc/mtcontroller/config.toml.
+Order: defaults < config.toml < variables MTC_<SECTION>__<KEY>.
+Path to config.toml: $MTC_CONFIG, otherwise /etc/mtcontroller/config.toml.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ def _hostname(v: str) -> str:
 
 
 class DatabaseConfig(BaseModel):
-    # libpq conninfo; přes unix socket a peer autentizaci (bez hesla po síti)
+    # libpq conninfo; over a unix socket and peer authentication (no password over the network)
     dsn: str = "dbname=mtcontroller user=mtc_app host=/run/postgresql"
     migrate_dsn: str = "dbname=mtcontroller user=mtc_owner host=/run/postgresql"
     app_role: str = "mtc_app"
@@ -52,14 +52,14 @@ class WebConfig(BaseModel):
 class SecurityConfig(BaseModel):
     master_key_file: Path = Path("/etc/mtcontroller/master.key")
     adoption_token_ttl_minutes: int = Field(default=60, ge=5, le=24 * 60)
-    # RouterOS fetch: "yes-without-crl" (doporučeno), "yes", nebo "no" jen pro laboratoř
+    # RouterOS fetch: "yes-without-crl" (recommended), "yes", or "no" only for a lab
     device_check_certificate: str = "yes-without-crl"
-    # vlastní CA controlleru (lokální režim / bez Let's Encrypt): PEM, který si zařízení stáhne
-    # z http://<checkin_host>/mtc-ca.crt a ponechá jen při shodě otisku; prázdné = veřejná CA
+    # the controller's own CA (local mode / without Let's Encrypt): PEM the device downloads
+    # from http://<checkin_host>/mtc-ca.crt and keeps only when the fingerprint matches; empty = public CA
     device_ca_file: Path | None = None
-    # moduly, jejichž plány musí schválit jiný uživatel než autor
-    # sítě, Wi-Fi a porty řízených zařízení se nasazují hned po uložení (s automatickým návratem);
-    # modul přidaný sem (např. "switch", "capsman") pak čeká na schválení druhým správcem
+    # modules whose plans must be approved by a user other than the author
+    # networks, Wi-Fi and ports of managed devices are deployed right after saving (with automatic revert);
+    # a module added here (e.g. "switch", "capsman") then waits for approval by a second admin
     four_eyes_modules: list[str] = Field(default_factory=lambda: ["firewall"])
 
     @field_validator("device_check_certificate")
@@ -76,15 +76,15 @@ class PathsConfig(BaseModel):
 
 class ConcentratorConfig(BaseModel):
     name: str
-    # hostname, na který se připojují SSTP klienti (musí sedět s certifikátem SSTP serveru)
+    # hostname SSTP clients connect to (must match the SSTP server certificate)
     connect_host: str
-    # REST API koncentrátoru z pohledu controlleru, např. https://10.10.0.1:8443 (443 patří SSTP)
+    # the concentrator REST API as seen from the controller, e.g. https://10.10.0.1:8443 (443 belongs to SSTP)
     api_url: str
     api_user: str = "mtc-controller"
     api_password_file: Path
-    # SHA-256 otisk certifikátu www-ssl koncentrátoru (pinning), hex bez dvojteček
+    # SHA-256 fingerprint of the concentrator's www-ssl certificate (pinning), hex without colons
     api_fingerprint: str
-    # brána na tunely v síti controlleru (pro tunnel.manage_routes); výchozí = host z api_url
+    # the gateway to the tunnels in the controller network (for tunnel.manage_routes); default = host from api_url
     route_via: str | None = None
 
     @field_validator("route_via")
@@ -117,16 +117,16 @@ class ConcentratorConfig(BaseModel):
 
 
 class TunnelConfig(BaseModel):
-    # "mikrotik" = vzdálená správa přes SSTP koncentrátory; "none" = lokální režim
-    # (controller ve stejné síti, správa zařízení přímo na jejich LAN adresu, bez tunelů)
+    # "mikrotik" = remote management via SSTP concentrators; "none" = local mode
+    # (controller in the same network, devices managed directly on their LAN address, no tunnels)
     provider: str = "mikrotik"
     pool: str = "10.200.0.0/16"
     tenant_block_prefix: int = 24
-    # adresa controlleru, ze které chodí správa do tunelů (zařízení ji vidí jako zdroj)
+    # the controller address management into the tunnels comes from (devices see it as the source)
     controller_ip: str = "10.10.0.10"
     concentrators: list[ConcentratorConfig] = Field(default_factory=list)
-    # worker udržuje routy /32 na zařízení přes koncentrátor, ke kterému jsou
-    # připojená (failover mezi koncentrátory); potřebuje CAP_NET_ADMIN
+    # the worker maintains /32 routes to devices via the concentrator they are
+    # connected to (failover between concentrators); needs CAP_NET_ADMIN
     manage_routes: bool = False
 
     @field_validator("provider")
@@ -138,7 +138,7 @@ class TunnelConfig(BaseModel):
 
     @property
     def local(self) -> bool:
-        """Lokální režim: žádné tunely, správa přímo na adresu, ze které se zařízení hlásí."""
+        """Local mode: no tunnels, management directly to the address the device reports from."""
         return self.provider == "none"
 
     @field_validator("pool")
@@ -172,25 +172,25 @@ class TunnelConfig(BaseModel):
 
 class NotifyTarget(BaseModel):
     name: str
-    # "nextcloud_talk" (bot Talk), "json" (obecný webhook s HMAC podpisem), "email", "telegram" (bot)
-    # nebo "slack" (příchozí webhook; stejný formát berou i Mattermost a Rocket.Chat)
+    # "nextcloud_talk" (Talk bot), "json" (generic webhook with an HMAC signature), "email", "telegram" (bot)
+    # or "slack" (incoming webhook; Mattermost and Rocket.Chat take the same format)
     kind: str = "json"
-    # webhook: https://…; email: smtps://uživatel@server:465 nebo smtp://uživatel@server:587 (STARTTLS povinně);
-    # telegram: nepovinné (výchozí https://api.telegram.org, jinak vlastní Bot API server); slack: nevyplňuje se
+    # webhook: https://…; email: smtps://user@server:465 or smtp://user@server:587 (STARTTLS mandatory);
+    # telegram: optional (default https://api.telegram.org, otherwise a custom Bot API server); slack: not filled in
     url: str = ""
-    # webhook: tajemství podpisu; email: heslo k SMTP (prázdné = bez přihlášení); telegram: token bota;
-    # slack: celá adresa webhooku (sama je tajemstvím, proto není v url)
+    # webhook: signing secret; email: SMTP password (empty = no login); telegram: bot token;
+    # slack: the whole webhook URL (it is a secret itself, so it is not in url)
     secret_file: Path
-    # jen telegram: id konverzace (číslo, u skupin záporné) nebo @jméno kanálu; thread_id = téma ve skupině
+    # telegram only: chat id (a number, negative for groups) or @channel name; thread_id = topic in a group
     chat_id: str = ""
     thread_id: int | None = None
     min_severity: str = "warning"
-    # prázdné = všichni tenanti; jinak seznam UUID tenantů
+    # empty = all tenants; otherwise a list of tenant UUIDs
     tenants: list[str] = Field(default_factory=list)
-    # jen email
+    # email only
     mail_from: str = ""
     mail_to: list[str] = Field(default_factory=list)
-    # jazyk zpráv tohoto cíle (kód slovníku, např. "en"); prázdné = jazyk controlleru (`language`)
+    # message language of this target (dictionary code, e.g. "en"); empty = the controller language (`language`)
     language: str = ""
 
     @field_validator("language")
@@ -255,14 +255,14 @@ class NotifyTarget(BaseModel):
 
 
 class FlowConfig(BaseModel):
-    """Příjem NetFlow v9 / IPFIX z bran (UDP přes tunel; běží ve službě mtc-syslog)."""
+    """Receiving NetFlow v9 / IPFIX from gateways (UDP through the tunnel; runs in the mtc-syslog service)."""
     port: int = 2055
-    # adresa, na které služba poslouchá; prázdné = tunnel.controller_ip
+    # the address the service listens on; empty = tunnel.controller_ip
     listen: str = ""
     retention_days: int = 30
-    # pojistka proti zahlcení: víc datagramů za minutu od jednoho zařízení se zahodí
+    # flood safeguard: more datagrams per minute from one device are dropped
     max_packets_per_minute: int = 6000
-    # kolik různých řádků (klient × protistrana × služba) si nechat na bránu a hodinu; zbytek jde do „ostatní“
+    # how many distinct rows (client × peer × service) to keep per gateway and hour; the rest goes to "other"
     max_rows_per_hour: int = 500
 
     @field_validator("port")
@@ -288,14 +288,14 @@ class FlowConfig(BaseModel):
 
 
 class SyslogConfig(BaseModel):
-    """Příjem logů ze zařízení (UDP syslog přes tunel; služba mtc-syslog)."""
+    """Receiving logs from devices (UDP syslog through the tunnel; service mtc-syslog)."""
     port: int = 5514
-    # adresa, na které služba poslouchá; prázdné = tunnel.controller_ip
+    # the address the service listens on; empty = tunnel.controller_ip
     listen: str = ""
     retention_days: int = 14
-    # pojistka proti zahlcení: víc řádků za minutu od jednoho zařízení se zahodí (a započítá)
+    # flood safeguard: more lines per minute from one device are dropped (and counted)
     max_lines_per_minute: int = 600
-    # volitelně přeposlat (UDP syslog) dál, např. do SIEM: "host:port"
+    # optionally forward (UDP syslog) further, e.g. to a SIEM: "host:port"
     forward: str = ""
 
     @field_validator("port")
@@ -325,9 +325,9 @@ _COUNTRY = re.compile(r"^[A-Za-z][A-Za-z .'-]{1,39}$")
 
 
 class SiteDefaults(BaseModel):
-    """Výchozí hodnoty pro lokality a výchozí konfiguraci zařízení (nastaví průvodce)."""
+    """Defaults for sites and the default device configuration (set by the wizard)."""
     timezone: str = "Europe/Prague"
-    # země pro regulaci Wi-Fi – jméno, jak ho zná RouterOS (/interface wifi … country=)
+    # country for Wi-Fi regulation – the name as RouterOS knows it (/interface wifi … country=)
     country: str = "Czech Republic"
     ntp: list[str] = Field(default_factory=lambda: ["tik.cesnet.cz", "tak.cesnet.cz"])
 
@@ -354,14 +354,14 @@ class SiteDefaults(BaseModel):
 
 
 class BackupConfig(BaseModel):
-    """Zálohy controlleru (DB + konfigurace + klíče), šifrované heslem zálohy."""
+    """Controller backups (DB + configuration + keys), encrypted with the backup password."""
     dir: Path = Path("/var/backups/mtcontroller")
     keep: int = Field(default=14, ge=1, le=365)
     passphrase_file: Path = Path("/etc/mtcontroller/backup.key")
 
 
 class Settings(BaseModel):
-    # jazyk textů, které controller posílá sám (notifikace, záchranné údaje): "cs" nebo kód slovníku
+    # language of the texts the controller sends itself (notifications, recovery data): "cs" or a dictionary code
     language: str = "cs"
 
     @field_validator("language")

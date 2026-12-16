@@ -1,8 +1,8 @@
-"""Malý klient SNMP v1 a v2c – jen čtení (GET, GETNEXT, GETBULK) přes UDP.
+"""A small SNMP v1 and v2c client – read-only (GET, GETNEXT, GETBULK) over UDP.
 
-Jen stdlib: BER kódování je pár desítek řádků a v Debianu tak nepřibývá závislost. SNMPv3 (šifrování
-a přihlášení uživatelem) tu není; community jde u v1/v2c sítí nešifrovaně, proto se používá jen ke čtení
-a v síti správy. Všechny délky a počty se hlídají – odpověď je cizí vstup.
+Only stdlib: BER encoding is a few dozen lines, so no dependency is added in Debian. SNMPv3 (encryption and user
+authentication) is not here; with v1/v2c the community goes over the network unencrypted, so it is used only for
+reading and in the management network. All lengths and counts are checked – the response is foreign input.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ def _oid(oid: str) -> bytes:
 
 def encode_request(version: int, community: str, pdu: int, req_id: int, oids: list[str], non_rep: int = 0,
                    max_rep: int = 0) -> bytes:
-    """Zpráva SNMP. `version` 1 nebo 2 (v2c); u GETBULK jdou místo chybových polí non-repeaters a max-repetitions."""
+    """SNMP message. `version` 1 or 2 (v2c); for GETBULK non-repeaters and max-repetitions go instead of the error fields."""
     binds = b"".join(_tlv(0x30, _oid(o) + b"\x05\x00") for o in oids)
     body = _int(req_id) + _int(non_rep) + _int(max_rep) + _tlv(0x30, binds)
     return _tlv(0x30, _int(0 if version == 1 else 1) + _tlv(0x04, community.encode()) + _tlv(pdu, body))
@@ -123,7 +123,7 @@ def _value(tag: int, b: bytes) -> Any:
         return MISSING
     if tag == 0x82:
         return END
-    return None                                          # NULL a neznámé typy
+    return None                                          # NULL and unknown types
 
 
 def decode_response(data: bytes) -> tuple[int, int, int, list[tuple[str, Any]]]:
@@ -161,7 +161,7 @@ def decode_response(data: bytes) -> tuple[int, int, int, list[tuple[str, Any]]]:
     return nums[0], nums[1], nums[2], out
 
 
-# --- pomocné převody ------------------------------------------------------------------------------------------
+# --- helper conversions ------------------------------------------------------------------------------------------
 
 
 def text(v: Any) -> str:
@@ -186,16 +186,16 @@ def _key(oid: str) -> tuple[int, ...]:
 
 
 class Snmp:
-    """Klient pro jedno zařízení. Počítá s tím, že malá zařízení (SwOS, UPS, rádia) odpovídají pomalu, občas dotaz
-    zahodí a na větší dotaz neodpoví vůbec nebo chybou:
+    """Client for one device. It counts with small devices (SwOS, UPS, radios) answering slowly, sometimes dropping a
+    query and not answering a larger query at all or with an error:
 
-    - nezodpovězený dotaz se opakuje s delším čekáním (timeout × 1, 1,5, 2…),
-    - po první ztrátě se mezi dotazy vkládá krátká pauza (zahlcený agent zahazuje dávky),
-    - poškozený paket se bere jako ztracený, ne jako chyba,
-    - dotaz na víc hodnot, který zařízení odmítne (příliš velká odpověď, obecná chyba) nebo zodpoví neúplně,
-      se rozdělí na menší – až po jednu hodnotu na dotaz,
-    - celé čtení má strop `budget` sekund, aby jedno zařízení nezdrželo ostatní.
-    `requests` a `lost` říkají, kolik dotazů odešlo a kolik zůstalo bez odpovědi."""
+    - an unanswered query is repeated with a longer wait (timeout × 1, 1.5, 2…),
+    - after the first loss a short pause is inserted between queries (a flooded agent drops batches),
+    - a damaged packet is taken as lost, not as an error,
+    - a multi-value query the device refuses (response too big, general error) or answers incompletely is split into
+      smaller ones – down to one value per query,
+    - the whole read has a cap of `budget` seconds so one device does not delay the others.
+    `requests` and `lost` say how many queries went out and how many stayed unanswered."""
 
     def __init__(self, host: str, port: int = 161, community: str = "public", version: int = 2, timeout: float = 2.0,
                  retries: int = 1, budget: float = 60.0) -> None:
@@ -204,7 +204,7 @@ class Snmp:
         self.version, self.community, self.timeout, self.retries = version, community, timeout, retries
         fam = socket.AF_INET6 if ":" in host else socket.AF_INET
         self._sock = socket.socket(fam, socket.SOCK_DGRAM)
-        self._sock.connect((host, port))                 # spojený UDP soket: jiné odesílatele jádro zahodí
+        self._sock.connect((host, port))                 # connected UDP socket: the kernel drops other senders
         self.requests = self.lost = 0
         self._deadline = time.monotonic() + budget
         self._pause = 0.0
@@ -236,8 +236,8 @@ class Snmp:
                     try:
                         got, err, idx, binds = decode_response(self._sock.recv(MAX_PACKET))
                     except SnmpError:
-                        continue                         # poškozený paket: čekat dál na správnou odpověď
-                    if got == rid:                       # starší opožděné odpovědi (jiné request-id) se přeskočí
+                        continue                         # damaged packet: keep waiting for the right response
+                    if got == rid:                       # older late responses (another request-id) are skipped
                         return err, idx, binds
             except socket.timeout:
                 pass
@@ -248,7 +248,7 @@ class Snmp:
         raise Timeout("zařízení na SNMP neodpovídá (špatná community, verze, nebo filtr)")
 
     def get(self, oids: list[str]) -> dict[str, Any]:
-        """Hodnoty pro daná OID; co zařízení nemá, ve výsledku chybí."""
+        """Values for the given OIDs; what the device does not have is missing from the result."""
         out: dict[str, Any] = {}
         todo = [clean_oid(o) for o in oids]
         size = 20
@@ -259,31 +259,31 @@ class Snmp:
                 if err == 0 and (len(binds) >= len(chunk) or len(chunk) == 1):
                     out.update({o: v for o, v in binds if v is not MISSING and v is not END})
                     break
-                if err == 2 and 1 <= idx <= len(chunk):  # v1: jedno chybějící OID shodí celý dotaz – vyřadit a zopakovat
+                if err == 2 and 1 <= idx <= len(chunk):  # v1: one missing OID breaks the whole query – drop it and repeat
                     chunk.pop(idx - 1)
                     continue
-                if len(chunk) > 1:                       # příliš velká odpověď, obecná chyba, neúplná odpověď: po menších
+                if len(chunk) > 1:                       # response too big, general error, incomplete response: in smaller pieces
                     size = max(1, len(chunk) // 2)
                     todo = chunk[size:] + todo
                     chunk = chunk[:size]
                     continue
-                if err in (2, 5):                        # jednotlivá hodnota, kterou zařízení nemá nebo neumí vrátit
+                if err in (2, 5):                        # a single value the device does not have or cannot return
                     break
                 raise SnmpError(f"zařízení vrátilo chybu SNMP: {ERRORS.get(err, err)}")
         return out
 
     def table(self, columns: dict[str, str], limit: int = 256, chunk: int = 8) -> dict[str, dict[str, Any]]:
-        """Tabulka po řádcích: {index řádku: {klíč sloupce: hodnota}} pro sloupce `columns` (klíč → OID sloupce).
+        """Table by rows: {row index: {column key: value}} for the columns `columns` (key → column OID).
 
-        Na jeden dotaz se ptá na několik sloupců najednou (GETNEXT, u v2c GETBULK) – proti procházení sloupec po
-        sloupci je to u malých zařízení řádově méně paketů. Sloupec, který zařízení nemá, se prostě vynechá.
-        Když zařízení tak široký dotaz nezvládne, zúží se (až na jeden sloupec na dotaz) a čte se dál."""
+        One query asks for several columns at once (GETNEXT, for v2c GETBULK) – compared with walking column by column it
+        is an order of magnitude fewer packets on small devices. A column the device does not have is simply skipped.
+        When the device cannot handle such a wide query, it is narrowed (down to one column per query) and reading goes on."""
         out: dict[str, dict[str, Any]] = {}
         items = [(k, clean_oid(o)) for k, o in columns.items()]
         queue = [[[k, base, base] for k, base in items[at:at + chunk]] for at in range(0, len(items), chunk)]
         reps = 10
         while queue:
-            active = queue.pop(0)                        # [klíč, sloupec, poslední OID]
+            active = queue.pop(0)                        # [key, column, last OID]
             guard = 0
             while active and guard < limit + 8:
                 guard += 1
@@ -292,14 +292,14 @@ class Snmp:
                 else:
                     err, idx, binds = self._ask(GETBULK, [a[2] for a in active], 0, reps)
                 if err == 2:
-                    # v1: sloupec (nebo vše za ním) neexistuje – vyřadit ten, na který chyba ukazuje, jinak skončit
+                    # v1: the column (or everything after it) does not exist – drop the one the error points at, otherwise stop
                     if 1 <= idx <= len(active):
                         active.pop(idx - 1)
                         continue
                     break
-                short = not err and self.version == 1 and len(binds) < len(active)     # v1 musí vrátit všechny sloupce
+                short = not err and self.version == 1 and len(binds) < len(active)     # v1 must return all columns
                 if err or short:
-                    if len(active) > 1:                  # užší dotaz: druhá půlka sloupců se dočte potom
+                    if len(active) > 1:                  # narrower query: the second half of the columns is read afterwards
                         half = len(active) // 2
                         queue.insert(0, active[half:])
                         active = active[:half]
@@ -307,7 +307,7 @@ class Snmp:
                     if self.version != 1 and reps > 1:
                         reps = max(1, reps // 2)
                         continue
-                    if err == 5:                         # sloupec, který zařízení neumí vrátit, se vynechá
+                    if err == 5:                         # a column the device cannot return is skipped
                         break
                     if err:
                         raise SnmpError(f"zařízení vrátilo chybu SNMP: {ERRORS.get(err, err)}")
@@ -332,7 +332,7 @@ class Snmp:
         return out
 
     def walk(self, base: str, limit: int = 1024) -> list[tuple[str, Any]]:
-        """Podstrom `base` (jeden sloupec tabulky): [(oid, hodnota)]; nejvýš `limit` řádků."""
+        """Subtree `base` (one table column): [(oid, value)]; at most `limit` rows."""
         base = clean_oid(base)
         out: list[tuple[str, Any]] = []
         cur = base
@@ -344,7 +344,7 @@ class Snmp:
                 err, _idx, binds = self._ask(GETBULK, [cur], 0, reps)
             if err == 2 or (not binds and not err):
                 break
-            if err and self.version != 1 and reps > 1:   # příliš velká odpověď: méně řádků na dotaz
+            if err and self.version != 1 and reps > 1:   # response too big: fewer rows per query
                 reps = max(1, reps // 2)
                 continue
             if err:

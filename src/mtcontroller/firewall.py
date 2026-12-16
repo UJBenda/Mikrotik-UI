@@ -1,15 +1,14 @@
-"""Firewall jako zone-based firewall UniFi (zatím jen čtení).
+"""The firewall as a UniFi zone-based firewall (read-only so far).
 
-Zóna = seznam rozhraní (/interface list, např. LAN, WAN, GUEST). Matice zón
-ukazuje pro každou dvojici zdroj → cíl (chain forward) a zdroj → router
-(chain input), co se stane s NOVÝM spojením: první pravidlo, které pro dvojici
-platí bez dalších podmínek, rozhodne (accept → povoleno, drop/reject → blokováno);
-pravidla s podmínkou (port, protokol, adresa, čas…) před ním jsou výjimky.
-Bez rozhodujícího pravidla platí výchozí accept RouterOS. Skoky (jump) do vlastních řetězců se procházejí
-(`_cell`), seznamy rozhraní skládané přes include/exclude se rozvinou (`zones`).
+Zone = interface list (/interface list, e.g. LAN, WAN, GUEST). The zone matrix shows for each pair source →
+destination (chain forward) and source → router (chain input) what happens to a NEW connection: the first rule that
+applies to the pair without further conditions decides (accept → allowed, drop/reject → blocked); rules with a
+condition (port, protocol, address, time…) before it are exceptions.
+Without a deciding rule the RouterOS default accept applies. Jumps into custom chains are followed (`_cell`), interface
+lists composed via include/exclude are expanded (`zones`).
 
-Návratový provoz (connection-state=established,related) a zahazování invalid
-se do matice nepočítají – ukazují se zvlášť, stejně jako v UniFi.
+Return traffic (connection-state=established,related) and dropping invalid are not counted into the matrix – they
+are shown separately, as in UniFi.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from typing import Any
 BUILTIN = {"all", "none", "dynamic", "static"}
 SKIP_ACTIONS = {"passthrough", "log", "add-src-to-address-list", "add-dst-to-address-list", "fasttrack-connection"}
 ALLOW, BLOCK = {"accept"}, {"drop", "reject", "tarpit"}
-# podmínky, které z pravidla dělají výjimku (neplatí pro celou dvojici zón)
+# conditions that make a rule an exception (it does not apply to the whole zone pair)
 COND_KEYS = ("protocol", "src-port", "dst-port", "port", "src-address", "src-address-list", "dst-address",
              "dst-address-list", "dst-address-type", "src-address-type", "time", "ipsec-policy", "connection-mark",
              "packet-mark", "routing-mark", "src-mac-address", "layer7-protocol", "content", "icmp-options",
@@ -44,11 +43,11 @@ def zones(inv: dict) -> tuple[list[str], dict[str, list[str]]]:
         if _true(m.get("disabled")) or str(m.get("list")) not in members:
             continue
         members[str(m["list"])].append(str(m.get("interface")))
-    # člen může být i další seznam – rozvinout o jednu úroveň
+    # a member can also be another list – expand one level
     for z, ifs in members.items():
         extra = [i for x in ifs if x in members for i in members[x]]
         members[z] = sorted(set([i for i in ifs if i not in members] + extra))
-    # skládání seznamů: include=LAN,GUEST přidá jejich členy, exclude=… je ubere (jedna úroveň, jako v RouterOS)
+    # composing lists: include=LAN,GUEST adds their members, exclude=… removes them (one level, as in RouterOS)
     base = {z: set(m) for z, m in members.items()}
     for z in _rows(inv, "if_lists"):
         name = str(z.get("name") or "")
@@ -61,9 +60,9 @@ def zones(inv: dict) -> tuple[list[str], dict[str, list[str]]]:
     return names, members
 
 
-# --- kam pravidlo míří: zóny podle seznamu rozhraní, rozhraní, adresy i address-listu ---------------------------
-# Úroveň shody pravidla se zónou: FULL = pravidlo pokrývá celou zónu, PART = jen její část (jedno rozhraní z více,
-# jedna adresa z podsítě), 0 = zóny se netýká. Podmínky na jedné straně se kombinují jako průnik (minimum).
+# --- what a rule targets: zones by interface list, interface, address and address list ---------------------------
+# Match level of a rule with a zone: FULL = the rule covers the whole zone, PART = only part of it (one interface of several,
+# one address from a subnet), 0 = does not concern the zone. Conditions on one side combine as an intersection (minimum).
 FULL, PART = 2, 1
 SIDE_KEYS = {"in": ("in-interface-list", "in-interface", "src-address", "src-address-list"),
              "out": ("out-interface-list", "out-interface", "dst-address", "dst-address-list")}
@@ -71,7 +70,7 @@ LOCATION_KEYS = {k for ks in SIDE_KEYS.values() for k in ks}
 
 
 def _nets(value: Any) -> list:
-    """Adresa pravidla (IP, CIDR, rozsah a–b) → seznam sítí; IPv6 a jména se přeskočí."""
+    """Rule address (IP, CIDR, range a–b) → list of networks; IPv6 and names are skipped."""
     out = []
     for part in str(value or "").split(","):
         part = part.strip()
@@ -87,7 +86,7 @@ def _nets(value: Any) -> list:
 
 
 class Ctx:
-    """Co je o zónách potřeba vědět k zařazení pravidla: členové, podsítě, rozhraní k internetu, address-listy."""
+    """What needs to be known about zones to classify a rule: members, subnets, internet interfaces, address lists."""
 
     def __init__(self, inv: dict, zl: list[str], members: dict[str, list[str]]):
         self.zones, self.members = zl, members
@@ -108,7 +107,7 @@ class Ctx:
                 try:
                     ipaddress.ip_address(gw)
                 except ValueError:
-                    wan_if.add(gw)                       # brána je jméno rozhraní (pppoe-out1, lte1, wireguard)
+                    wan_if.add(gw)                       # the gateway is an interface name (pppoe-out1, lte1, wireguard)
         for d in _rows(inv, "dhcp_client"):
             if d.get("interface") and not _true(d.get("disabled")):
                 wan_if.add(str(d["interface"]))
@@ -142,18 +141,18 @@ class Ctx:
                 out[z] = PART
             local = local or z in out
         if not local:
-            # adresa mimo všechny místní podsítě = někde za linkou k internetu
+            # an address outside all local subnets = somewhere behind the internet link
             out = {z: PART for z in self.wan}
         return out
 
 
 def _invert(hit: dict[str, int], zl: list[str]) -> dict[str, int]:
-    """Negace (!): co pravidlo pokrývalo celé, vypadne; co částečně, zůstává částečně; ostatní zóny celé."""
+    """Negation (!): what the rule covered fully drops out; what partially stays partial; other zones fully."""
     return {z: (PART if hit.get(z) == PART else FULL) for z in zl if hit.get(z) != FULL}
 
 
 def _side(rule: dict, side: str, ctx: Ctx, addresses: bool = True) -> tuple[dict[str, int], bool]:
-    """({zóna: úroveň shody}, je_pravidlo_na_této_straně_omezené_místem)."""
+    """({zone: match level}, is_the_rule_on_this_side_limited_by_location)."""
     lst_k, if_k, addr_k, al_k = SIDE_KEYS[side]
     cur = {z: FULL for z in ctx.zones}
     scoped = False
@@ -173,7 +172,7 @@ def _side(rule: dict, side: str, ctx: Ctx, addresses: bool = True) -> tuple[dict
             hit = ctx.by_nets(_nets(val))
         else:
             if ctx.lists is None or val not in ctx.lists:
-                # seznam adres neznáme (ještě není v inventuře, dynamický, jména) – může se týkat kterékoli zóny
+                # we do not know the address list (not in the inventory yet, dynamic, names) – it can concern any zone
                 hit, neg = {z: PART for z in ctx.zones}, False
             else:
                 hit = ctx.by_nets(ctx.lists[val])
@@ -185,7 +184,7 @@ def _side(rule: dict, side: str, ctx: Ctx, addresses: bool = True) -> tuple[dict
 
 
 def _states(rule: dict) -> set[str]:
-    """Stavy spojení, kterých se pravidlo týká. Negace (!established,related) = všechny ostatní stavy."""
+    """Connection states the rule concerns. Negation (!established,related) = all other states."""
     raw = str(rule.get("connection-state") or "")
     st = {s for s in raw.lstrip("!").split(",") if s}
     if raw.startswith("!"):
@@ -194,8 +193,8 @@ def _states(rule: dict) -> set[str]:
 
 
 def _has_cond(rule: dict) -> bool:
-    """Má pravidlo podmínku mimo určení místa (port, protokol, čas…)? U input je cílová adresa podmínka.
-    connection-nat-state=dstnat platí jen pro přesměrované porty – podmínka; negace (!dstnat) ne (viz _cell)."""
+    """Does the rule have a condition other than location (port, protocol, time…)? For input the destination address is a condition.
+    connection-nat-state=dstnat applies only to forwarded ports – a condition; the negation (!dstnat) is not (see _cell)."""
     if any(rule.get(k) for k in COND_KEYS if k not in LOCATION_KEYS or rule.get("chain") == "input" and k.startswith("dst-")):
         return True
     nat = str(rule.get("connection-nat-state") or "")
@@ -203,7 +202,7 @@ def _has_cond(rule: dict) -> bool:
 
 
 def describe(rule: dict) -> str:
-    """Čitelný popis podmínek pravidla."""
+    """Readable description of the rule's conditions."""
     parts = []
     for side, label in (("in", "z"), ("out", "do")):
         if rule.get(f"{side}-interface-list"):
@@ -239,7 +238,7 @@ def describe(rule: dict) -> str:
 
 
 def _kind(rule: dict) -> str:
-    """return / invalid / skip / cond / jump / uncond (pro nová spojení)."""
+    """return / invalid / skip / cond / jump / uncond (for new connections)."""
     if _true(rule.get("disabled")) or _true(rule.get("invalid")):
         return "skip"
     act = str(rule.get("action") or "accept")
@@ -251,7 +250,7 @@ def _kind(rule: dict) -> str:
     if st == {"invalid"}:
         return "invalid"
     if st and "new" not in st:
-        return "skip"                                    # nová spojení se ho netýkají
+        return "skip"                                    # new connections are not concerned
     if _has_cond(rule):
         return "cond"
     return "jump" if act == "jump" else "uncond"
@@ -261,13 +260,13 @@ MAX_DEPTH = 8
 
 
 def _cell(chains: dict[str, list[dict]], sides: dict[int, tuple], start: str, src: str, dst: str | None) -> dict:
-    """Co se stane s novým spojením src → dst: první pravidlo, které dvojici pokrývá celou a bez dalších podmínek,
-    rozhodne. Před ním jsou výjimky – jen pravidla, která se místem (rozhraním, adresou) vážou právě k těmto zónám;
-    pravidla bez určení místa (např. „povol ICMP odkudkoli“) platí všude a vedou se zvlášť jako obecná.
+    """What happens to a new connection src → dst: the first rule that covers the pair fully and without further
+    conditions decides. Before it are exceptions – only rules bound by location (interface, address) to exactly these
+    zones; rules without a location (e.g. "allow ICMP from anywhere") apply everywhere and are listed separately as general.
 
-    Skoky do vlastních řetězců se procházejí: nepodmíněný skok pro celou dvojici = pokračuje se v cílovém řetězci
-    (a po `return` nebo jeho konci zase za skokem); podmíněný skok je výjimka a pravidla v cíli, která se dvojice
-    týkají, také. Pravidla v řetězci, kam vede skok vázaný na místo, se místem vážou také."""
+    Jumps into custom chains are followed: an unconditional jump for the whole pair = continues in the target chain (and
+    after `return` or its end again after the jump); a conditional jump is an exception, and so are the rules in the target
+    that concern the pair. Rules in a chain reached by a location-bound jump are bound to the location too."""
     exceptions: list[int] = []
 
     def level(r: dict) -> int:
@@ -275,7 +274,7 @@ def _cell(chains: dict[str, list[dict]], sides: dict[int, tuple], start: str, sr
         return min(ins.get(src, 0), outs.get(dst, 0) if dst is not None else FULL)
 
     def collect(name: str, stack: tuple) -> list[int]:
-        """Pravidla řetězce (i vnořených), která o dvojici můžou rozhodnout – pro podmíněný skok."""
+        """Rules of a chain (nested ones too) that can decide about the pair – for a conditional jump."""
         found = []
         for r in chains.get(name, []):
             if r["_kind"] in ("skip", "return", "invalid") or not level(r):
@@ -288,7 +287,7 @@ def _cell(chains: dict[str, list[dict]], sides: dict[int, tuple], start: str, sr
         return found
 
     def walk(name: str, stack: tuple, inherited: bool) -> dict | None:
-        """Rozhodnutí, nebo None (řetězec skončil nebo `return` – pokračuje se u volajícího)."""
+        """A decision, or None (the chain ended or `return` – continue at the caller)."""
         for r in chains.get(name, []):
             lv = level(r)
             if not lv:
@@ -310,8 +309,8 @@ def _cell(chains: dict[str, list[dict]], sides: dict[int, tuple], start: str, sr
                 else:
                     inner = collect(tgt, stack + (tgt,))
                     if not scoped:
-                        # skok bez určení místa je obecné pravidlo; k dvojici se vážou jen pravidla uvnitř,
-                        # která sama místo určují (jinak by se počítala do každé buňky matice)
+                        # a jump without a location is a general rule; only the rules inside
+                        # that determine a location themselves are bound to the pair (otherwise it would count into every matrix cell)
                         inner = [x for x in inner if sides[x][1] or sides[x][3]]
                     if scoped or inner:
                         exceptions.extend([r["index"]] + [x for x in inner if x not in exceptions])
@@ -342,7 +341,7 @@ def _cell(chains: dict[str, list[dict]], sides: dict[int, tuple], start: str, sr
 
 
 def _reach(chains: dict[str, list[dict]], start: str, only_plain: bool) -> list[str]:
-    """Řetězce dosažitelné skokem z `start` (only_plain = jen nepodmíněné skoky bez určení místa)."""
+    """Chains reachable by a jump from `start` (only_plain = only unconditional jumps without a location)."""
     seen, todo = [start], [start]
     while todo:
         for r in chains.get(todo.pop(), []):
@@ -371,20 +370,20 @@ def analyze(inv: dict) -> dict | None:
     chains: dict[str, list[dict]] = {}
     for r in rules:
         chains.setdefault(str(r.get("chain") or ""), []).append(r)
-    # vlastní řetězec se vyhodnocuje jako ten, odkud na něj vede skok (forward: cíl je zóna, input: router)
+    # a custom chain is evaluated like the one the jump comes from (forward: the destination is a zone, input: the router)
     base_of = {c: b for b in ("input", "forward") for c in _reach(chains, b, False)}
     sides: dict[int, tuple] = {}
     for r in rules:
         fwd = base_of.get(str(r.get("chain") or ""), "forward") == "forward"
         ins, in_sc = _side(r, "in", ctx)
-        # do routeru (input) cílová adresa neurčuje zónu – je to podmínka
+        # into the router (input) the destination address does not determine a zone – it is a condition
         outs, out_sc = _side(r, "out", ctx) if fwd else ({z: FULL for z in zl}, False)
         sides[r["index"]] = (ins, in_sc, outs, out_sc)
         scope[r["index"]] = {"src": sorted(ins) if in_sc else None, "dst": sorted(outs) if out_sc else None}
     for chain in ("forward", "input"):
-        # pravidla řetězce a vlastních řetězců, kam z něj vede skok pro všechno (bez podmínky a místa)
+        # rules of the chain and of custom chains reached from it by a jump for everything (without condition and location)
         plain = [r for c in _reach(chains, chain, True) for r in chains.get(c, [])]
-        # obecná pravidla: mají podmínku, ale žádné určení místa – platí pro všechny dvojice zón
+        # general rules: they have a condition but no location – they apply to all zone pairs
         out["general"][chain] = [r["index"] for r in plain if r["_kind"] == "cond" and not sides[r["index"]][1]
                                  and not sides[r["index"]][3]]
         out["return_traffic"][chain] = any(r["_kind"] == "return" and r.get("action") in ("accept", "fasttrack-connection")
