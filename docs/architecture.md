@@ -1,38 +1,40 @@
-# MikroTik Controller – návrh architektury
+# MikroTik Controller – architecture design
 
-Stav k 2026-10-18. Živá verze dokumentu je v Claude Docs; tento soubor je verzovaná kopie u kódu.
+> Czech version: [cs/architecture.md](cs/architecture.md).
 
-## Cíl a přijatá rozhodnutí
+State as of 2026-10-18. The living version of the document is in Claude Docs; this file is the versioned copy next to the code.
 
-Stavíme vlastní webový controller pro MikroTik ve stylu UniFi: víc firem (tenantů), každá s mnoha lokalitami, lokalita klidně se 40 zařízeními (routery, switche, AP, PtP spoje). Cílem je centrální správa, topologická mapa, sledování klientů, VLAN a provozu, statistiky a hlídání chyb.
+## Goal and decisions taken
 
-| Oblast | Rozhodnutí |
+We are building our own UniFi-style web controller for MikroTik: multiple companies (tenants), each with many sites, a site easily with 40 devices (routers, switches, APs, PtP links). The goal is central management, a topology map, client tracking, VLANs and traffic, statistics and error monitoring.
+
+| Area | Decision |
 | --- | --- |
-| Konektivita | Výhradně odchozí spojení ze zařízení na TCP 443 |
-| Hlavní kanál | SSTP tunel (skutečné TLS), jeden tunel na každé zařízení |
-| Záložní kanál | HTTPS check-in přes `/tool fetch` ze scheduleru |
-| Koncentrátor | Fyzický MikroTik; v kódu abstrakce pro pozdější accel-ppp + RADIUS na Linuxu |
-| Běh controlleru | Nativně na Debianu, bez Dockeru (systemd, PostgreSQL, nginx) |
-| Jazyk | Python (FastAPI, SQLAlchemy/Alembic) |
-| Změny konfigurace | Desired state + automatický rollback |
-| RouterOS | Pouze v7 (REST API); v6 nepodporujeme |
-| Měřítko | Stovky zařízení, s rezervou na víc |
-| Web UI | Jen pro administrátory, dostupné z VPN / admin sítě |
-| CA | Vlastní CA pro klientské certifikáty, generovaná na serveru, root uložený offline |
-| Retence | Měsíce (metriky, IPFIX, audit) kvůli dohledání incidentů |
-| Redundance | Druhý koncentrátor se připraví v návrhu od začátku |
+| Connectivity | Exclusively outbound connections from the device to TCP 443 |
+| Main channel | SSTP tunnel (real TLS), one tunnel per device |
+| Backup channel | HTTPS check-in via `/tool fetch` from the scheduler |
+| Concentrator | A physical MikroTik; an abstraction in the code for a later accel-ppp + RADIUS on Linux |
+| Controller runtime | Natively on Debian, without Docker (systemd, PostgreSQL, nginx) |
+| Language | Python (FastAPI, SQLAlchemy/Alembic) |
+| Configuration changes | Desired state + automatic rollback |
+| RouterOS | v7 only (REST API); we do not support v6 |
+| Scale | Hundreds of devices, with headroom for more |
+| Web UI | Administrators only, reachable from the VPN / admin network |
+| CA | Own CA for client certificates, generated on the server, root kept offline |
+| Retention | Months (metrics, IPFIX, audit) for tracing incidents |
+| Redundancy | A second concentrator is prepared in the design from the start |
 
-## Architektura
+## Architecture
 
-Controller je sada systemd služeb na jednom Debianu; koncentrátor je samostatný fyzický MikroTik v DMZ s vlastní veřejnou IP a hostname. Zařízení v terénu nemají otevřený žádný port.
+The controller is a set of systemd services on one Debian; the concentrator is a separate physical MikroTik in the DMZ with its own public IP and hostname. Devices in the field have no port open.
 
 ```
-Zařízení v terénu                       Koncentrátor (DMZ)            Controller (Debian)
+Devices in the field                    Concentrator (DMZ)            Controller (Debian)
 ┌──────────────────────┐  SSTP 443     ┌────────────────────┐  API  ┌──────────────────────┐
-│ Firma A · lokalita 1 │──────────────►│ MikroTik SSTP      │◄──────│ nginx · TLS          │
-│ Firma A · lokalita 2 │               │ tunel↔tunel drop   │       │ mtc-web · UI + API   │
-│ Firma B · lokalita 1 │               └────────────────────┘       │ mtc-worker           │
-│ (žádný otevřený port)│──────── HTTPS check-in 443 (záložní) ─────►│ mtc-collector        │
+│ Company A · site 1   │──────────────►│ MikroTik SSTP      │◄──────│ nginx · TLS          │
+│ Company A · site 2   │               │ tunnel↔tunnel drop │       │ mtc-web · UI + API   │
+│ Company B · site 1   │               └────────────────────┘       │ mtc-worker           │
+│ (no open port)       │──────── HTTPS check-in 443 (backup) ──────►│ mtc-collector        │
 └──────────────────────┘                                            │ PostgreSQL+Timescale │
                                                                     └──────────┬───────────┘
                                                                                │ syslog, audit
@@ -41,2967 +43,2967 @@ Zařízení v terénu                       Koncentrátor (DMZ)            Contr
                                                                         └─────────────┘
 ```
 
-Zařízení otevírají jen odchozí spojení; správu začíná vždy controller a do tunelů vede jen přes koncentrátor.
+Devices open only outbound connections; management is always started by the controller and goes into the tunnels only via the concentrator.
 
-| Balíček (.deb) | Služba | Obsah |
+| Package (.deb) | Service | Contents |
 | --- | --- | --- |
-| `mtc-core` | `mtc-web` | Web UI, REST API, tenanti, uživatelé, adopce, DB migrace |
-| `mtc-worker` | `mtc-worker` | Polling, fronta změn, rollback, firmware rollout |
-| `mtc-collector` | `mtc-collector` | IPFIX kolektor, příjem syslogu; lze přesunout na jiný stroj |
-| `mtc-backup` | součást workeru | Příjem, šifrování a verzování záloh, diffy |
-| moduly v aplikaci | — | VLAN, CAPsMAN, PtP, topologie; zapínají se per tenant |
+| `mtc-core` | `mtc-web` | Web UI, REST API, tenants, users, adoption, DB migrations |
+| `mtc-worker` | `mtc-worker` | Polling, change queue, rollback, firmware rollout |
+| `mtc-collector` | `mtc-collector` | IPFIX collector, syslog reception; can be moved to another machine |
+| `mtc-backup` | part of the worker | Receiving, encrypting and versioning backups, diffs |
+| modules in the application | — | VLAN, CAPsMAN, PtP, topology; enabled per tenant |
 
-Adresáře:
+Directories:
 
-- `/opt/mtcontroller/` – aplikace + Python venv
-- `/etc/mtcontroller/` – `config.toml`, certifikáty, master klíč (root:mtcontroller, 0640)
-- `/var/lib/mtcontroller/` – zálohy, exporty, uploady z check-inů
+- `/opt/mtcontroller/` – application + Python venv
+- `/etc/mtcontroller/` – `config.toml`, certificates, master key (root:mtcontroller, 0640)
+- `/var/lib/mtcontroller/` – backups, exports, uploads from check-ins
 
-Pravidla pro přenositelnost: konfigurace jen z `config.toml` / env, žádné natvrdo zadané hostitele, data jen ve vyjmenovaných adresářích. Služby běží pod uživatelem `mtcontroller`, ne jako root.
+Portability rules: configuration only from `config.toml` / env, no hard-coded hosts, data only in the listed directories. Services run as the `mtcontroller` user, not as root.
 
-Tunelový pool (např. 10.200.0.0/16) je mimo všechny sítě zákazníků. Na controlleru je jedna statická routa na pool přes koncentrátor.
+The tunnel pool (e.g. 10.200.0.0/16) is outside all customer networks. The controller has one static route to the pool via the concentrator.
 
-## Konektivita
+## Connectivity
 
-Každé zařízení si samo otevře dvě odchozí spojení na 443 a obě musí být skutečné TLS, aby prošla i přes DPI.
+Each device opens two outbound connections to 443 by itself, and both must be real TLS so they get through DPI as well.
 
-1. **SSTP tunel** (`/interface sstp-client`) na hostname koncentrátoru. Platný certifikát a `verify-server-certificate=yes`. Přes tunel controller mluví s REST/API-SSL/SSH zařízení.
-2. **HTTPS check-in** (scheduler + `/tool fetch`) na `https://<checkin-host>/api/checkin` každé 1–5 min. Posílá heartbeat a stav tunelu, stahuje frontu příkazů, nahrává zálohy. Funguje i bez tunelu, takže přes něj jde tunel opravit.
-   Skript posílá svou verzi (`sv`, `routeros.CHECKIN_REV`); starší controller jednou přeinstaluje
-   (příkaz `checkin_update`). Když fetch selže, skript znovu dosadí CA controlleru – stáhne ji
-   přes HTTP a ponechá jen se shodným otiskem, nastaví `trusted=yes` (smazaná / nedůvěryhodná CA
-   by jinak check-in zastavila natrvalo). Zařízení, které už CA nemá a staré skripty tu opravu
-   neumí: `mtc-admin device-trust` vypíše příkaz pro jeho terminál; `mtc-admin doctor` hlásí,
-   když nginx předkládá zařízením certifikát mimo CA controlleru.
+1. **SSTP tunnel** (`/interface sstp-client`) to the concentrator hostname. A valid certificate and `verify-server-certificate=yes`. Through the tunnel the controller talks to the device's REST/API-SSL/SSH.
+2. **HTTPS check-in** (scheduler + `/tool fetch`) to `https://<checkin-host>/api/checkin` every 1–5 min. Sends a heartbeat and the tunnel state, downloads the command queue, uploads backups. Works even without the tunnel, so the tunnel can be repaired through it.
+   The script sends its version (`sv`, `routeros.CHECKIN_REV`); the controller reinstalls an older one once
+   (command `checkin_update`). When fetch fails, the script puts the controller CA back – it downloads it
+   over HTTP and keeps it only with a matching fingerprint, sets `trusted=yes` (a deleted / untrusted CA
+   would otherwise stop the check-in for good). For a device that no longer has the CA and whose old scripts cannot
+   do that repair: `mtc-admin device-trust` prints a command for its terminal; `mtc-admin doctor` reports
+   when nginx presents devices a certificate outside the controller CA.
 
-Jeden tunel na každé zařízení, ne jen na gateway lokality. Důvod: zákazníci mají překrývající se LAN (192.168.88.0/24 všude) a s vlastní tunelovou IP má každé zařízení unikátní management adresu bez NATu a bez sahání do LAN zákazníka.
+One tunnel per device, not only per site gateway. Reason: customers have overlapping LANs (192.168.88.0/24 everywhere) and with its own tunnel IP every device has a unique management address without NAT and without touching the customer's LAN.
 
-Adresní plán poolu: `10.200.0.0/16` rozdělený na /24 bloky přidělované tenantům (254 zařízení na blok, tenant může mít víc bloků). Bloky jsou jen pro přehlednost, izolaci vynucuje firewall. Pro stovky až tisíce zařízení pool stačí; v případě potřeby lze přidat další /16.
+Pool address plan: `10.200.0.0/16` split into /24 blocks assigned to tenants (254 devices per block, a tenant can have more blocks). Blocks are only for clarity, isolation is enforced by the firewall. The pool is enough for hundreds to thousands of devices; another /16 can be added if needed.
 
-Omezení: SSTP je TCP-over-TCP, propustnost je nižší. Pro správu, polling a zálohy to stačí; IPFIX z velkých gatewayí může tunel vytížit (viz Sběr dat). Při stovkách tunelů je potřeba koncentrátor s dostatečným CPU na TLS (RB5009 / CCR2004 a výš).
+Limitations: SSTP is TCP-over-TCP, throughput is lower. That is enough for management, polling and backups; IPFIX from big gateways can load the tunnel (see Data collection). With hundreds of tunnels a concentrator with enough CPU for TLS is needed (RB5009 / CCR2004 and up).
 
-Redundance: SSTP klient míří na hostname, ne IP. Druhý koncentrátor se stejnou konfigurací PPP secretů (synchronizuje controller) a skript na zařízení, který při výpadku přepne `connect-to` na záložní hostname.
+Redundancy: the SSTP client points to a hostname, not an IP. A second concentrator with the same PPP secret configuration (synchronized by the controller) and a script on the device that switches `connect-to` to the backup hostname on an outage.
 
-## Bezpečnost
+## Security
 
-Princip: zařízení se nevidí navzájem, zařízení nevidí controller jinak než přes dvě definované služby a controller je jediné místo, odkud jde zařízení spravovat. Kompromitace jednoho zařízení nebo jednoho tenanta nesmí otevřít cestu dál.
+Principle: devices do not see each other, devices see the controller only through two defined services, and the controller is the only place from which a device can be managed. Compromising one device or one tenant must not open the way further.
 
-### Koncentrátor (vrstva 1)
+### Concentrator (layer 1)
 
-- PPP profil: `interface-list=TUNNELS`, `only-one=yes`, `change-tcp-mss=yes`, žádný bridge, /32 point-to-point.
-- Forward: povolit jen `src=<controller>` → pool na portech 443 (REST), 8729 (API-SSL), 22 (SSH), 8291 (Winbox); established/related; všechno ostatní z `TUNNELS` drop, včetně tunel↔tunel a tunel→internet.
-- Input z `TUNNELS`: drop (koncentrátor se z tunelů nedá spravovat).
-- Autentizace: unikátní jméno + dlouhé náhodné heslo per zařízení **a** klientský certifikát z vlastní CA controlleru. Odebrání zařízení = zakázání secretu + revokace certifikátu (CRL).
-- Správa koncentrátoru jen z management sítě controlleru, ne z internetu. Rate-limit nových TLS spojení na 443 proti brute-force a DoS.
+- PPP profile: `interface-list=TUNNELS`, `only-one=yes`, `change-tcp-mss=yes`, no bridge, /32 point-to-point.
+- Forward: allow only `src=<controller>` → pool on ports 443 (REST), 8729 (API-SSL), 22 (SSH), 8291 (Winbox); established/related; everything else from `TUNNELS` drop, including tunnel↔tunnel and tunnel→internet.
+- Input from `TUNNELS`: drop (the concentrator cannot be managed from the tunnels).
+- Authentication: a unique name + a long random password per device **and** a client certificate from the controller's own CA. Removing a device = disabling the secret + revoking the certificate (CRL).
+- Concentrator management only from the controller's management network, not from the internet. Rate-limiting of new TLS connections on 443 against brute force and DoS.
 
-### Zařízení (vrstva 2)
+### Device (layer 2)
 
-- `/ip service`: www-ssl, api-ssl, ssh, winbox s `address=<controller>/32`; telnet, ftp, www, api (plaintext) vypnuté.
-- Input firewall: management povolený jen ze SSTP rozhraní a jen od IP controlleru; zbytek podle role zařízení.
-- Uživatelé: servisní účet controlleru se skupinou s minimálními právy, lokální admin účet zákazníka zůstává, ale je auditovaný.
-- Vypnout MAC-server / MAC-Winbox a neighbor discovery na klientských a WAN portech; zapnuté jen na infrastrukturních.
-- `/ip ssh strong-crypto=yes`, `/tool bandwidth-server` vypnout, `/ip proxy`, `/ip socks`, `/ip upnp` vypnuté, pokud nejsou potřeba.
-- Tyto položky jsou **baseline profil**, který controller pravidelně kontroluje a odchylky hlásí.
+- `/ip service`: www-ssl, api-ssl, ssh, winbox with `address=<controller>/32`; telnet, ftp, www, api (plaintext) turned off.
+- Input firewall: management allowed only from the SSTP interface and only from the controller IP; the rest by device role.
+- Users: the controller service account with a group with minimal rights; the customer's local admin account stays but is audited.
+- Turn off MAC-server / MAC-Winbox and neighbor discovery on client and WAN ports; on only on infrastructure ones.
+- `/ip ssh strong-crypto=yes`, turn off `/tool bandwidth-server`, `/ip proxy`, `/ip socks`, `/ip upnp` off unless needed.
+- These items are a **baseline profile** that the controller checks regularly, reporting deviations.
 
-### Controller host (vrstva 3)
+### Controller host (layer 3)
 
-- Debian minimal, `unattended-upgrades`, nftables default drop. Z internetu jen 443 pro check-in přes nginx; web UI a SSH jen z admin sítě / VPN.
-- Postgres poslouchá jen na localhost / unix socketu; služby pod vlastním uživatelem, systemd sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, `PrivateTmp`, `CapabilityBoundingSet=`).
-- Web UI a check-in API na **různých hostname** a v nginx na různých `server` blocích; UI má `allow <admin síť>; deny all;`.
+- Debian minimal, `unattended-upgrades`, nftables default drop. From the internet only 443 for check-in via nginx; web UI and SSH only from the admin network / VPN.
+- Postgres listens only on localhost / unix socket; services under their own user, systemd sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, `PrivateTmp`, `CapabilityBoundingSet=`).
+- Web UI and the check-in API on **different hostnames** and in different nginx `server` blocks; the UI has `allow <admin network>; deny all;`.
 
-### Aplikace a víc firem (vrstva 4)
+### Application and multiple companies (layer 4)
 
-- Hierarchie tenant → lokalita → zařízení. Každý dotaz filtruje `tenant_id` v aplikaci a Postgres **row-level security** to vynucuje podruhé (`SET app.tenant_id` per transakce, aplikace se připojuje rolí bez `BYPASSRLS`).
-- Role: superadmin (provozovatel), tenant-admin, technik, read-only; práva lze omezit na lokality.
-- Povinné MFA (TOTP nebo WebAuthn) pro všechny přihlašovací účty; session cookies `Secure`, `HttpOnly`, `SameSite=Strict`; CSRF ochrana.
-- Check-in API: každé zařízení má vlastní token (v DB jen hash), požadavek podepsaný HMAC s časovou značkou proti replay; volitelně mTLS stejným klientským certifikátem jako SSTP.
-- Příkazy z fronty smí obsahovat jen předem definované akce, ne libovolný skript z webu, pokud uživatel nemá výslovné právo.
+- Hierarchy tenant → site → device. Every query filters `tenant_id` in the application and Postgres **row-level security** enforces it a second time (`SET app.tenant_id` per transaction, the application connects with a role without `BYPASSRLS`).
+- Roles: superadmin (operator), tenant-admin, technician, read-only; rights can be limited to sites.
+- Mandatory MFA (TOTP or WebAuthn) for all login accounts; session cookies `Secure`, `HttpOnly`, `SameSite=Strict`; CSRF protection.
+- Check-in API: every device has its own token (only a hash in the DB), the request is signed with HMAC with a timestamp against replay; optionally mTLS with the same client certificate as SSTP.
+- Commands from the queue may contain only predefined actions, not an arbitrary script from the web, unless the user has an explicit right.
 
-### Tajemství
+### Secrets
 
-- Hesla zařízení, API tokeny a zálohy `show-sensitive` šifrované v DB/na disku (envelope encryption, master klíč mimo DB v `/etc/mtcontroller/`, později HSM/TPM nebo Vault).
-- Pravidelná rotace hesel servisních účtů na zařízeních, řízená controllerem.
-- Vlastní CA: root CA vygenerovaná na serveru, poté přesunutá offline (šifrovaný USB / trezor); na serveru zůstává jen intermediate CA, která podepisuje klientské certifikáty zařízení.
+- Device passwords, API tokens and `show-sensitive` backups encrypted in the DB/on disk (envelope encryption, master key outside the DB in `/etc/mtcontroller/`, later HSM/TPM or Vault).
+- Regular rotation of the service account passwords on devices, driven by the controller.
+- Own CA: the root CA generated on the server, then moved offline (encrypted USB / safe); only an intermediate CA stays on the server, signing the devices' client certificates.
 
 ### Audit
 
-- Každá akce (kdo, kdy, na čem, diff před/po) do neměnného audit logu v DB (append-only, trigger brání UPDATE/DELETE) a zároveň jako syslog do Wazuhu.
-- Alerty: nové přihlášení do zařízení mimo controller, změna konfigurace mimo controller (drift), opakované selhání SSTP autentizace, neznámý klient na management VLAN.
+- Every action (who, when, on what, diff before/after) into an immutable audit log in the DB (append-only, a trigger prevents UPDATE/DELETE) and at the same time as syslog to Wazuh.
+- Alerts: a new login to a device outside the controller, a configuration change outside the controller (drift), repeated SSTP authentication failures, an unknown client on the management VLAN.
 
-## Adopce zařízení
+## Device adoption
 
-Adopce je jeden řádek vložený do terminálu MikroTiku; zařízení pak čeká ve stavu „pending“, dokud ho technik v controlleru neschválí a nepřiřadí k lokalitě.
+Adoption is one line pasted into the MikroTik terminal; the device then waits in the "pending" state until a technician approves it in the controller and assigns it to a site.
 
-1. Technik v controlleru vygeneruje **jednorázový adopční token** pro tenanta/lokalitu (platnost např. 1 h, jedno použití).
-2. Na zařízení: `/tool fetch url="https://<checkin-host>/adopt/<token>" dst-path=adopt.rsc; /import adopt.rsc`.
-3. Bootstrap skript pošle identitu zařízení (sériové číslo, model, verze RouterOS, MAC) a dostane zpět jen dočasný check-in klíč.
-4. Controller zobrazí zařízení jako pending; technik ověří sériové číslo a schválí.
-5. Po schválení controller přes check-in doručí konfiguraci: klientský certifikát + klíč, SSTP klienta (hostname, uživatel, heslo, `verify-server-certificate=yes`), servisní účet API, omezení `/ip service`, input firewall pro management, scheduler check-inu. Na koncentrátoru založí `/ppp/secret` s pevnou IP.
-6. Controller ověří, že tunel naběhl a API odpovídá; teprve pak smaže dočasný klíč a stav je „adopted“.
+1. The technician generates a **one-time adoption token** in the controller for a tenant/site (validity e.g. 1 h, single use).
+2. On the device: `/tool fetch url="https://<checkin-host>/adopt/<token>" dst-path=adopt.rsc; /import adopt.rsc`.
+3. The bootstrap script sends the device identity (serial number, model, RouterOS version, MAC) and gets back only a temporary check-in key.
+4. The controller shows the device as pending; the technician verifies the serial number and approves.
+5. After approval the controller delivers the configuration via check-in: client certificate + key, the SSTP client (hostname, user, password, `verify-server-certificate=yes`), the API service account, `/ip service` restrictions, the input firewall for management, the check-in scheduler. On the concentrator it creates a `/ppp/secret` with a fixed IP.
+6. The controller verifies that the tunnel came up and the API answers; only then it deletes the temporary key and the state is "adopted".
 
-Bezpečnostní detaily: token se po použití zneplatní; bootstrap skript se stahuje přes ověřené HTTPS (`check-certificate=yes` s veřejným certifikátem check-in hostu); odpojení zařízení (unadopt) vše vrací a revokuje certifikát.
+Security details: the token is invalidated after use; the bootstrap script is downloaded over verified HTTPS (`check-certificate=yes` with the public certificate of the check-in host); disconnecting a device (unadopt) reverts everything and revokes the certificate.
 
-### Prázdné zařízení (smazaná konfigurace)
+### Empty device (configuration wiped)
 
-Adopční příkaz i příkaz výchozí konfigurace role začínají `net_bootstrap_body`: když zařízení
-nemá žádnou IP ani DHCP klienta, založí `bridge` se všemi ethernety, DHCP klienta na bridgi
-(komentář `mtc bootstrap`), počká na adresu (60 s, jinak `:error`) a zapne NTP (zařízení bez
-RTC začíná v roce 1970 a ověření certifikátu controlleru by selhalo). Zařízení s IP nemění.
-Příkaz se vkládá přes Winbox (MAC) nebo sériovou konzoli.
+Both the adoption command and the role default configuration command start with `net_bootstrap_body`: when the device
+has no IP and no DHCP client, it creates a `bridge` with all ethernets, a DHCP client on the bridge
+(comment `mtc bootstrap`), waits for an address (60 s, otherwise `:error`) and enables NTP (a device without
+an RTC starts in 1970 and verifying the controller certificate would fail). A device with an IP is not changed.
+The command is pasted via Winbox (MAC) or the serial console.
 
 ### Device-mode (RouterOS 7.13+)
 
-Od 7.17 mají nové routery režim z výroby: advanced na CCR a řadě 1100, home na domácích routerech, basic na
-ostatních. Home zakazuje `/tool fetch` i plánovač – bez nich adopce ani check-in nefungují – a zapnout je jde jen
-s fyzickým potvrzením (tlačítko reset/mode nebo vypnutí napájení do 5 minut), vzdáleně ne.
+Since 7.17 new routers have a mode from the factory: advanced on CCR and the 1100 series, home on home routers, basic on
+the others. Home forbids `/tool fetch` and the scheduler – without them neither adoption nor check-in works – and they can only be turned on
+with a physical confirmation (the reset/mode button or a power cycle within 5 minutes), not remotely.
 
-- **Pojistka adopce** (`routeros.device_mode_guard`): příkaz adopce nejdřív zjistí, jestli smí fetch a scheduler.
-  Hodnota, kterou uživatel nezměnil, může přijít prázdná – pak platí výchozí stav režimu (home = vypnuto). Když
-  nesmí, skript skončí srozumitelnou hláškou s příkazem `/system/device-mode/update fetch=yes scheduler=yes`
-  (povolí jen to potřebné, režim zůstane; dřív radil přepnout celé zařízení na advanced).
-- **Inventura** čte `/system/device-mode` (sekce `device_mode`, pomalá). `hardening.device_mode` z ní spočítá
-  režim, příznak flagged a stav funkcí, které controller používá (fetch, scheduler, bandwidth-test, sniffer).
-- **Nálezy** v bezpečnostním auditu: `device_mode_flagged` (kritické → alert `security_exposed`: RouterOS při
-  startu našel podezřelou konfiguraci, vypnul ji a omezil funkce – zařízení mohlo být napadené) a
-  `device_mode_mgmt` (varování: device-mode zakazuje fetch nebo scheduler, controller nemůže posílat změny).
-- Neověřeno na zařízení v režimu home – hlavně jestli REST vrací u nezměněných funkcí prázdnou hodnotu, nebo
-  skutečný stav.
+- **Adoption guard** (`routeros.device_mode_guard`): the adoption command first finds out whether it may use fetch and the scheduler.
+  A value the user did not change may come empty – then the mode's default state applies (home = off). When
+  it may not, the script ends with an understandable message with the command `/system/device-mode/update fetch=yes scheduler=yes`
+  (it allows only what is needed, the mode stays; formerly it advised switching the whole device to advanced).
+- **Inventory** reads `/system/device-mode` (section `device_mode`, slow). `hardening.device_mode` computes from it
+  the mode, the flagged flag and the state of the features the controller uses (fetch, scheduler, bandwidth-test, sniffer).
+- **Findings** in the security audit: `device_mode_flagged` (critical → alert `security_exposed`: RouterOS found a suspicious
+  configuration at boot, turned it off and limited features – the device may have been compromised) and
+  `device_mode_mgmt` (warning: device-mode forbids fetch or the scheduler, the controller cannot send changes).
+- Not verified on a device in home mode – mainly whether REST returns an empty value for unchanged features, or
+  the real state.
 
-## Sběr dat
+## Data collection
 
-Worker (asyncio, omezený počet souběžných spojení) se ptá každého zařízení zvlášť přes REST API nad tunelem. Intervaly jsou odstupňované podle toho, jak rychle se data mění.
+The worker (asyncio, a limited number of concurrent connections) polls each device separately via the REST API over the tunnel. Intervals are graded by how fast the data change.
 
-| Interval | Data | Zdroj v RouterOS |
+| Interval | Data | Source in RouterOS |
 | --- | --- | --- |
-| 30–60 s | Čítače rozhraní, CPU/RAM, stav linků, wifi klienti (signál, rate, bytes) | `/interface`, `/system/resource`, `/interface/wifi/registration-table` |
-| 5 min | Sousedé, MAC tabulky, ARP, DHCP, STP, chyby portů, PoE, SFP | `/ip/neighbor`, `/interface/bridge/host`, `/ip/arp`, `/ip/dhcp-server/lease`, `/interface/bridge/port`, `/interface/ethernet` |
-| Denně / při změně | Export, binární záloha, balíčky, RouterBOOT | `/export show-sensitive`, `/system/backup`, `/system/package`, `/system/routerboard` |
+| 30–60 s | Interface counters, CPU/RAM, link state, wifi clients (signal, rate, bytes) | `/interface`, `/system/resource`, `/interface/wifi/registration-table` |
+| 5 min | Neighbours, MAC tables, ARP, DHCP, STP, port errors, PoE, SFP | `/ip/neighbor`, `/interface/bridge/host`, `/ip/arp`, `/ip/dhcp-server/lease`, `/interface/bridge/port`, `/interface/ethernet` |
+| Daily / on change | Export, binary backup, packages, RouterBOOT | `/export show-sensitive`, `/system/backup`, `/system/package`, `/system/routerboard` |
 
-Uložení: **PostgreSQL + TimescaleDB** pro časové řady (retence v řádu měsíců, průběžné agregace hodinové/denní, komprese starších chunků), běžné tabulky pro stav a konfiguraci.
+Storage: **PostgreSQL + TimescaleDB** for time series (retention of months, continuous hourly/daily aggregates, compression of older chunks), ordinary tables for state and configuration.
 
-Provoz per klient: na gatewayích lokalit **traffic-flow (IPFIX)** posílaný tunelem na `mtc-collector`; agregace podle IP/MAC, VLAN a lokality. Kvůli kapacitě SSTP posílat jen z gatewayí a s vzorkováním, kde je provoz velký.
+Traffic per client: on site gateways **traffic-flow (IPFIX)** sent through the tunnel to `mtc-collector`; aggregation by IP/MAC, VLAN and site. Because of SSTP capacity send only from gateways and with sampling where traffic is high.
 
-Syslog: ze všech zařízení na collector a odtud do Wazuhu (bezpečnostní události, přihlášení, změny).
+Syslog: from all devices to the collector and from there to Wazuh (security events, logins, changes).
 
-## Korelace a topologie
+## Correlation and topology
 
-Topologie lokality se skládá ze snapshotu všech jejích zařízení ve stejném časovém okně (5 min) a výsledkem je graf: zařízení, porty, linky (drát / rádio) a na nich zavěšení klienti.
+The site topology is composed from a snapshot of all its devices in the same time window (5 min) and the result is a graph: devices, ports, links (wire / radio) and the clients hanging on them.
 
-1. **Hrany** z `/ip/neighbor` (MNDP/LLDP): „A ether5 ↔ B sfp1“. Discovery zapnuté jen na infrastrukturních portech.
-2. **Uplinky**: porty, na kterých je soused, se označí jako infrastrukturní.
-3. **Drátoví klienti**: MAC z bridge host tabulek; poloha = port, kde je MAC vidět a který není uplink. MAC jen na uplinkách = za nespravovaným switchem → okrajový port s nejvíc MAC, v mapě jako „unmanaged switch“.
-4. **Wifi klienti**: přesně z registration table (AP, rozhraní, SSID, signál); VLAN z datapathu nebo bridge host.
-5. **Rádiové spoje**: registration table na obou koncích (MAC protistrany, signál, CCQ, rate) → hrana typu rádio s metrikou kvality.
-6. **Identita klienta**: IP a hostname z DHCP leases a ARP gatewaye.
-7. **Provoz**: wifi bytes z registration table; drát z čítačů portu, pokud je na portu jediný klient; jinak z IPFIX podle IP.
-8. **STP**: root bridge z `/interface/bridge/monitor`, role a stav portů z `bridge/port`; alert na změnu rootu a časté přepínání portů. **Zdraví stromu** (`stp.health`): z monitoru bridge se čte počítadlo `topology-changes` a `last-topology-change`; při uložení inventury se z přírůstku skládají desetiminutové součty za 24 h (sekce `stp_health`, restart = počítadlo od nuly, mezera delší než hodina = jen nový základ). Při plné inventuře se navíc čte `/interface/bridge/port/monitor` (počítadla po portech – kterým portem změny přicházejí; chyba příkazu se nezapisuje). Mapa → STP ukazuje změny za hodinu/den a čas od poslední; od 6 změn za hodinu alert `stp_flapping` (od 60 kritický), jeden za lokalitu u brány – změnu vidí každý switch stromu. Switche SwOS: šablona čte `dot1dStpTopChanges` a `dot1dStpTimeSinceTopologyChange` (mez 300 s).
-9. **Chyby portů**: delty čítačů (FCS, align, too-short, link-downs) za interval; alert na růst, ne na absolutní hodnotu.
+1. **Edges** from `/ip/neighbor` (MNDP/LLDP): "A ether5 ↔ B sfp1". Discovery on only on infrastructure ports.
+2. **Uplinks**: ports with a neighbour are marked as infrastructure.
+3. **Wired clients**: MACs from the bridge host tables; location = the port where the MAC is seen and which is not an uplink. A MAC only on uplinks = behind an unmanaged switch → the edge port with the most MACs, in the map as "unmanaged switch".
+4. **Wifi clients**: exactly from the registration table (AP, interface, SSID, signal); VLAN from the datapath or the bridge host.
+5. **Radio links**: the registration table at both ends (peer MAC, signal, CCQ, rate) → an edge of type radio with a quality metric.
+6. **Client identity**: IP and hostname from DHCP leases and the gateway ARP.
+7. **Traffic**: wifi bytes from the registration table; wire from the port counters if there is a single client on the port; otherwise from IPFIX by IP.
+8. **STP**: the root bridge from `/interface/bridge/monitor`, port roles and states from `bridge/port`; an alert on a root change and frequent port flapping. **Tree health** (`stp.health`): the bridge monitor gives the `topology-changes` counter and `last-topology-change`; when the inventory is stored, ten-minute sums over 24 h are composed from the increment (section `stp_health`, restart = counter from zero, a gap longer than an hour = only a new baseline). A full inventory additionally reads `/interface/bridge/port/monitor` (per-port counters – which port the changes come through; a command error is not recorded). Map → STP shows the changes per hour/day and the time since the last one; from 6 changes per hour alert `stp_flapping` (from 60 critical), one per site at the gateway – every switch of the tree sees the change. SwOS switches: the template reads `dot1dStpTopChanges` and `dot1dStpTimeSinceTopologyChange` (limit 300 s).
+9. **Port errors**: counter deltas (FCS, align, too-short, link-downs) per interval; an alert on growth, not on the absolute value.
 
-Historie polohy klientů se ukládá jako intervaly (MAC, port, VLAN, od–do), takže jde zpětně dohledat „kde byl klient X ve 14:00“.
+The client location history is stored as intervals (MAC, port, VLAN, from–to), so "where was client X at 14:00" can be traced back.
 
-## Bezpečná změna konfigurace
+## Safe configuration change
 
-Každá změna, která může odříznout zařízení (VLAN, bridge, firewall, wifi frekvence, adresace), jde přes automatický rollback; bez potvrzení se zařízení samo vrátí.
+Every change that can cut off a device (VLAN, bridge, firewall, wifi frequency, addressing) goes through automatic rollback; without confirmation the device reverts by itself.
 
-1. Controller vytvoří zálohu (export + `.backup`) a uloží ji.
-2. Naplánuje na zařízení scheduler „za N minut (výchozí 5) obnov zálohu / spusť revert skript“.
-3. Aplikuje změnu jako jeden `.rsc` skript.
-4. Čeká, až se zařízení ozve přes tunel nebo check-in a projde kontrolou (API odpovídá, sousedé na místě).
-5. Úspěch → zruší revert scheduler a zapíše změnu do auditu. Neúspěch → zařízení se samo vrátí, změna je označena jako selhaná.
+1. The controller creates a backup (export + `.backup`) and stores it.
+2. It schedules a scheduler on the device "in N minutes (default 5) restore the backup / run the revert script".
+3. It applies the change as one `.rsc` script.
+4. It waits until the device reports via the tunnel or check-in and passes the check (API answers, neighbours in place).
+5. Success → cancels the revert scheduler and writes the change into the audit. Failure → the device reverts by itself, the change is marked as failed.
 
-Pravidla:
+Rules:
 
-- Controller pracuje s **požadovaným stavem** (desired state) a sám spočítá diff vůči skutečnému stavu.
-- Změny na víc zařízeních jdou **od nejvzdálenějšího** k nejbližšímu (podle topologie).
-- Management VLAN a cesta k controlleru jsou chráněné: změnu, která by je přerušila, controller odmítne.
-- Volitelně „dry run“: zobrazit vygenerovaný skript a diff bez aplikace.
+- The controller works with the **desired state** and computes the diff against the actual state itself.
+- Changes on several devices go **from the farthest** to the nearest (by topology).
+- The management VLAN and the path to the controller are protected: the controller refuses a change that would break them.
+- Optionally a "dry run": show the generated script and the diff without applying.
 
-### Implementace (commit-confirm, obdoba UniFi SafeOps)
+### Implementation (commit-confirm, the counterpart of UniFi SafeOps)
 
-Plán s `revert_script` (zatím modul `ports`) se aplikuje takto (`routeros.safe_apply_body`):
+A plan with `revert_script` (so far the `ports` module) is applied like this (`routeros.safe_apply_body`):
 
-1. Na zařízení se uloží skript `mtc-revert` (návrat do stavu z inventury + nahlášení
-   `status=reverted` + úklid) a `mtc-confirm-tick`, scheduler `mtc-confirm` ho spouští každou minutu.
-2. Tik přičítá globální počítadlo; po `confirm_minutes` (výchozí 5) ticích spustí návrat.
-   Nezávisí na tom, kdy RouterOS scheduler poprvé spustí, ani na půlnoci; po restartu se počítá znovu.
-3. Provede se změna a pošle se ack → plán `confirming`, termín `confirm_deadline`.
-4. Další check-in zařízení (cesta ke správě funguje) → controller pošle `confirm_plan`
-   (smaže scheduler a skripty) → plán `applied`.
-5. Když se zařízení neozve, po N minutách se samo vrátí a nahlásí `reverted` → plán
-   `rolled_back`, alert `change_rolled_back`. Plán v `confirming` po termínu → alert `change_unconfirmed`.
+1. The device stores the script `mtc-revert` (return to the state from the inventory + reporting
+   `status=reverted` + cleanup) and `mtc-confirm-tick`; the scheduler `mtc-confirm` runs it every minute.
+2. The tick increments a global counter; after `confirm_minutes` (default 5) ticks it runs the revert.
+   It does not depend on when the RouterOS scheduler first runs, nor on midnight; after a restart it counts again.
+3. The change is made and an ack is sent → plan `confirming`, deadline `confirm_deadline`.
+4. The next device check-in (the management path works) → the controller sends `confirm_plan`
+   (deletes the scheduler and the scripts) → plan `applied`.
+5. When the device does not report, after N minutes it reverts by itself and reports `reverted` → plan
+   `rolled_back`, alert `change_rolled_back`. A plan in `confirming` after the deadline → alert `change_unconfirmed`.
 
-Ochrany: plán propadne, když se konfigurace portů od jeho vzniku změnila (`portcfg.config_basis`);
-řádky bridge VLAN s více ID nebo rozsahem se neupravují; změna uplinku (root port STP, port ke
-spravovanému zařízení) dostane varování. Změnu smí zadat technik, aplikovat (`apply`) jen správce.
+Safeguards: the plan expires when the port configuration has changed since it was created (`portcfg.config_basis`);
+bridge VLAN rows with several IDs or a range are not edited; a change of the uplink (STP root port, a port to a
+managed device) gets a warning. A technician may enter a change, only an admin may apply it (`apply`).
 
-## Moduly
+## Modules
 
 ### Firmware
 
-- Kanály stable / long-term per tenant nebo lokalita; verze schvaluje admin.
-- Postupný rollout: testovací zařízení → jedna lokalita → zbytek; automatická pauza, když se zařízení po upgradu neozve.
-- Před upgradem záloha; po upgradu RouterOS upgrade RouterBOOT (`/system/routerboard/upgrade`) a druhý reboot.
-- Kontrola balíčků: `wifi-qcom` / `wifi-qcom-ac` vs. `wireless` se nesmí omylem vyměnit.
-- Okna údržby per lokalita.
+- Channels stable / long-term per tenant or site; versions are approved by an admin.
+- Staged rollout: test devices → one site → the rest; an automatic pause when a device does not report after an upgrade.
+- A backup before the upgrade; after the RouterOS upgrade a RouterBOOT upgrade (`/system/routerboard/upgrade`) and a second reboot.
+- Package check: `wifi-qcom` / `wifi-qcom-ac` vs. `wireless` must not be swapped by mistake.
+- Maintenance windows per site.
 
-### Zálohy
+### Backups
 
-- Denně a před každou změnou: `/export show-sensitive` + `.backup` s heslem; zařízení je nahraje přes `/tool fetch upload=yes` na check-in endpoint.
-- Verzování, textový diff exportů, detekce driftu (ruční změny mimo controller).
-- Šifrování na disku; retence např. 30 denních + 12 měsíčních.
-- Obnova z controlleru jedním klikem (přes rollback mechaniku).
+- Daily and before every change: `/export show-sensitive` + `.backup` with a password; the device uploads them via `/tool fetch upload=yes` to the check-in endpoint.
+- Versioning, a text diff of exports, drift detection (manual changes outside the controller).
+- Encryption on disk; retention e.g. 30 daily + 12 monthly.
+- One-click restore from the controller (via the rollback mechanism).
 
 ### VLAN
 
-- VLANy se definují na lokalitě (ID, jméno, účel: mgmt, zaměstnanci, hosté, kamery…).
-- Porty mají roli trunk / access / hybrid; controller generuje `/interface/bridge/vlan`, `bridge/port` (pvid, frame-types, ingress-filtering) a zapne `vlan-filtering=yes`.
-- Kontrola cesty: VLAN musí být povolená na všech uplinkách od AP/portu až ke gatewayi (z topologie).
-- Management VLAN je chráněná a změny jdou vždy s rollbackem.
-- **Příprava VLAN lokality** (`vlanprep.py`): adoptovaný switch bez převzetí načisto dostane jedním
-  plánem portů (commit-confirm) všechny sítě lokality do `/interface bridge vlan` – na uplinku
-  tagovaně (STP root port, port ke spravovanému sousedovi, port za kterým bridge vidí MAC výchozí
-  brány), bridge sám jen u VLAN s vlastní adresou zařízení – a nakonec `vlan-filtering=yes`.
-  Porty zůstávají v PVID 1. Detail zařízení vrací `site_vlans` (chybějící VLAN), UI ukáže banner
-  „Připravit VLAN lokality“; endpoint `POST …/devices/{id}/bonds` s `kind=site_vlans`.
-- **Vestavěný profil „Trunk – všechny VLAN“**: v `port_profile` s `builtin=true`, PVID 1 netagovaně
-  a `tagged='*'` = všechny sítě lokality zařízení kromě PVID; `*` se rozvine až při použití
-  (`profiles.expand`), takže nová síť lokality se do profilu promítne sama. Založí se
-  tenantovi při prvním výpisu profilů, nejde smazat (migrace 0022).
+- VLANs are defined on the site (ID, name, purpose: mgmt, employees, guests, cameras…).
+- Ports have the role trunk / access / hybrid; the controller generates `/interface/bridge/vlan`, `bridge/port` (pvid, frame-types, ingress-filtering) and turns on `vlan-filtering=yes`.
+- Path check: the VLAN must be allowed on all uplinks from the AP/port all the way to the gateway (from the topology).
+- The management VLAN is protected and changes always go with rollback.
+- **Site VLAN preparation** (`vlanprep.py`): an adopted switch without a clean takeover gets with one
+  port plan (commit-confirm) all site networks into `/interface bridge vlan` – tagged on the uplink
+  (STP root port, the port to a managed neighbour, the port behind which the bridge sees the MAC of the default
+  gateway), the bridge itself only for VLANs with the device's own address – and finally `vlan-filtering=yes`.
+  Ports stay in PVID 1. The device detail returns `site_vlans` (missing VLANs), the UI shows the banner
+  "Prepare site VLANs"; the endpoint `POST …/devices/{id}/bonds` with `kind=site_vlans`.
+- **Built-in profile "Trunk – all VLANs"**: in `port_profile` with `builtin=true`, PVID 1 untagged
+  and `tagged='*'` = all networks of the device's site except the PVID; `*` is expanded only on use
+  (`profiles.expand`), so a new site network shows up in the profile by itself. It is created for the
+  tenant at the first listing of profiles and cannot be deleted (migration 0022).
 
 ### WiFi CAPsMAN
 
-- Na lokalitě jedno zařízení jako CAPsMAN manager, ostatní AP jako CAP; controller spravuje konfiguraci manageru (SSID, zabezpečení, datapath VLAN, kanály, provisioning). Wifi tak jede i bez spojení s controllerem.
-- Podpora obou generací: nový `/interface/wifi` (wifi-qcom) a starý `/caps-man` (wireless); každá pod jiným managerem.
-- Monitoring: klienti per AP a SSID, signál, roaming mezi AP, vytížení kanálů.
+- In a site one device as the CAPsMAN manager, the other APs as CAPs; the controller manages the manager's configuration (SSID, security, datapath VLAN, channels, provisioning). Wifi thus runs even without a connection to the controller.
+- Support for both generations: the new `/interface/wifi` (wifi-qcom) and the old `/caps-man` (wireless); each under a different manager.
+- Monitoring: clients per AP and SSID, signal, roaming between APs, channel utilization.
 
 ### WiFi PtP
 
-- Monitoring obou konců: signál, noise, SNR, CCQ, TX/RX rate, latence a ztrátovost přes spoj, historie a trend.
-- Alerty na pokles pod práh nebo proti dlouhodobému průměru.
-- Změny (frekvence, šířka, protokol) vždy nejdřív na vzdáleném konci, pak na bližším, oba s rollbackem.
+- Monitoring of both ends: signal, noise, SNR, CCQ, TX/RX rate, latency and loss over the link, history and trend.
+- Alerts on a drop below a threshold or against the long-term average.
+- Changes (frequency, width, protocol) always first on the far end, then on the near one, both with rollback.
 
-## Datový model
+## Data model
 
-Všechny tabulky kromě globálních číselníků nesou `tenant_id` a jsou pod row-level security.
+All tables except global code lists carry `tenant_id` and are under row-level security.
 
-| Tabulka | Klíčové sloupce | Poznámka |
+| Table | Key columns | Note |
 | --- | --- | --- |
-| `tenant` | id, name, tunnel_block | Firma |
-| `site` | id, tenant_id, name, address, maintenance_window | Lokalita |
+| `tenant` | id, name, tunnel_block | Company |
+| `site` | id, tenant_id, name, address, maintenance_window | Site |
 | `device` | id, tenant_id, site_id, serial, model, ros_version, role, tunnel_ip, state | state: pending / adopted / offline / removed |
-| `device_secret` | device_id, kind, ciphertext, rotated_at | Hesla, tokeny, certifikáty, šifrovaně |
+| `device_secret` | device_id, kind, ciphertext, rotated_at | Passwords, tokens, certificates, encrypted |
 | `interface` | id, device_id, name, type, mac, is_uplink | |
 | `link` | id, site_id, a_interface_id, b_interface_id, kind, quality | kind: wired / radio |
 | `vlan` | id, site_id, vid, name, purpose | |
-| `port_role` | interface_id, mode, pvid, tagged_vlans | Desired state VLAN |
+| `port_role` | interface_id, mode, pvid, tagged_vlans | Desired VLAN state |
 | `client` | id, tenant_id, mac, hostname, last_ip | |
-| `client_location` | client_id, interface_id, vlan, valid_from, valid_to | Historie polohy |
-| `metric_*` | time, device_id / interface_id / client_id, hodnoty | Timescale hypertabulky |
+| `client_location` | client_id, interface_id, vlan, valid_from, valid_to | Location history |
+| `metric_*` | time, device_id / interface_id / client_id, values | Timescale hypertables |
 | `backup` | id, device_id, taken_at, kind, path, sha256, diff_from | |
-| `change` | id, device_id, user_id, script, status, rollback_at | Fronta a historie změn |
+| `change` | id, device_id, user_id, script, status, rollback_at | Change queue and history |
 | `audit_log` | id, time, user_id, tenant_id, action, target, before, after | Append-only |
 | `user`, `role_binding` | user_id, role, scope (tenant / site) | RBAC |
 
-## Další vylepšení
+## Further improvements
 
-### Bezpečnost
+### Security
 
-| Vylepšení | Co řeší | Priorita |
+| Improvement | What it solves | Priority |
 | --- | --- | --- |
-| PAM: Winbox/SSH jen přes controller | Technik nezná hesla zařízení; relace přes controller s nahráváním a časovým limitem | Vysoká |
-| Baseline profil + compliance skóre | Pravidelná kontrola hardeningu, hlášení odchylek, volitelně automatická náprava | Vysoká |
-| Schválení čtyřma očima | Firmware rollout, změna firewallu nebo mgmt VLAN na víc zařízeních vyžaduje druhou osobu | Vysoká |
-| Rotace hesel a certifikátů | Servisní účty a klientské certifikáty automaticky obnovované, např. 90 dní | Vysoká |
-| Šifrovaná offsite záloha controlleru | Záloha DB, klíčů a CA mimo server; testovaná obnova | Vysoká |
-| Webové UI jen z VPN / admin sítě | Útočná plocha z internetu je jen check-in API | Vysoká |
-| CVE hlídání RouterOS | Porovnání verzí zařízení s databází zranitelností | Střední |
-| Detekce rogue DHCP / rogue AP | Alert na neznámý DHCP server, wifi scan proti podvrženým SSID | Střední |
-| Neznámý klient na mgmt VLAN / access portu | Alert při nové MAC; později 802.1X přes RADIUS controlleru | Střední |
-| Detekce smyček a MAC flappingu | Z bridge host historie a STP topology changes | Střední |
-| Penetrační test a threat model | Před ostrým nasazením u zákazníků | Střední |
+| PAM: Winbox/SSH only via the controller | The technician does not know device passwords; sessions via the controller with recording and a time limit | High |
+| Baseline profile + compliance score | Regular hardening check, reporting deviations, optionally automatic remediation | High |
+| Four-eyes approval | A firmware rollout, a firewall or mgmt VLAN change on several devices needs a second person | High |
+| Password and certificate rotation | Service accounts and client certificates renewed automatically, e.g. 90 days | High |
+| Encrypted offsite controller backup | A backup of the DB, keys and CA outside the server; tested restore | High |
+| Web UI only from the VPN / admin network | The attack surface from the internet is only the check-in API | High |
+| RouterOS CVE watching | Comparing device versions with a vulnerability database | Medium |
+| Rogue DHCP / rogue AP detection | An alert on an unknown DHCP server, a wifi scan against spoofed SSIDs | Medium |
+| Unknown client on the mgmt VLAN / access port | An alert on a new MAC; later 802.1X via the controller's RADIUS | Medium |
+| Loop and MAC flapping detection | From the bridge host history and STP topology changes | Medium |
+| Penetration test and threat model | Before production deployment at customers | Medium |
 
-### Funkce
+### Features
 
-- Šablony konfigurace (profily) per lokalita a role zařízení.
-- Notifikace: e-mail, Nextcloud Talk (webhook bota), Wazuh; potlačení duplicit a eskalace.
-- Vzdálený PoE restart AP a portů přímo z mapy.
-- Půdorysy budov s umístěním AP a heatmapou klientů.
-- Bandwidth test mezi zařízeními a z gatewaye ven.
-- Read-only portál pro zákazníka (pozdější fáze; UI je zatím jen pro admina).
-- Inventář: sériová čísla, záruky, umístění, nákupní data.
-- Veřejné REST API controlleru pro integrace.
+- Configuration templates (profiles) per site and device role.
+- Notifications: e-mail, Nextcloud Talk (bot webhook), Wazuh; duplicate suppression and escalation.
+- Remote PoE restart of APs and ports directly from the map.
+- Building floor plans with AP placement and a client heatmap.
+- Bandwidth test between devices and from the gateway outward.
+- A read-only portal for the customer (a later phase; the UI is admin-only for now).
+- Inventory: serial numbers, warranties, location, purchase dates.
+- A public REST API of the controller for integrations.
 
-## Roadmapa
+## Roadmap
 
-| Fáze | Obsah |
+| Phase | Contents |
 | --- | --- |
-| F0 Základ (MVP) | Koncentrátor, adopce, check-in, tunel per zařízení; RBAC + MFA, audit log, šifrovaná tajemství, zálohy |
-| F1 Monitoring | Polling, TimescaleDB, dashboard; alerty (offline, chyby portů, STP, CPU/RAM), notifikace |
-| F2 Topologie | Mapa ze sousedů a MAC tabulek, poloha klientů, VLAN přehled; IPFIX, provoz per klient |
-| **Brána** | Rollback ověřený v laboratoři na všech typech zařízení |
-| F3 Správa | Desired state + rollback, VLAN konfigurace, drift; firmware rollout, PAM, schvalování |
-| F4 WiFi a compliance | CAPsMAN (obě generace), PtP; baseline compliance, CVE, rogue DHCP/AP |
+| F0 Base (MVP) | Concentrator, adoption, check-in, tunnel per device; RBAC + MFA, audit log, encrypted secrets, backups |
+| F1 Monitoring | Polling, TimescaleDB, dashboard; alerts (offline, port errors, STP, CPU/RAM), notifications |
+| F2 Topology | Map from neighbours and MAC tables, client location, VLAN overview; IPFIX, traffic per client |
+| **Gate** | Rollback verified in the lab on all device types |
+| F3 Management | Desired state + rollback, VLAN configuration, drift; firmware rollout, PAM, approvals |
+| F4 WiFi and compliance | CAPsMAN (both generations), PtP; baseline compliance, CVE, rogue DHCP/AP |
 
-Fáze F0–F2 jen čtou ze zařízení, takže nemůžou nic rozbít; riziko výpadku nese až F3.
+Phases F0–F2 only read from devices, so they cannot break anything; the outage risk comes only with F3.
 
-### Stav k 18. 10. 2026
+### State as of 18 Oct 2026
 
-| Fáze | Hotovo | Zbývá |
+| Phase | Done | Remaining |
 | --- | --- | --- |
-| F0 | vše kromě vlastní CA/klientských certifikátů; `mtc-admin doctor`, `device-check` | klientské certifikáty SSTP |
-| F1 | inventura, metriky + grafy, alerty (offline, tunel, REST, CPU/RAM, porty, half-duplex, DHCP pool, NTP, zálohy, verze, bezpečnost), notifikace (webhook, Talk, e-mail), stav workeru | TimescaleDB není potřeba (hodinové agregace v PostgreSQL) |
-| F2 | topologie, klienti s polohou a historií 90 dní, hledání, VLAN analýza, porty (rychlost/PoE/VLAN/STP), STP přehled, Wi-Fi přehled | IPFIX / provoz per klient |
-| Brána | – | ověřit rollback (test-plan 9b, body 5–6) |
-| F3 | NTP plány se schválením; aktualizace RouterOS/RouterBOOT jednotlivě i postupně po lokalitě; release notes; úprava zařízení; správa uživatelů | rollback, VLAN aplikace, firewall, desired state |
-| F4 | bezpečnostní audit konfigurace (baseline) | správa CAPsMAN/SSID, PtP, CVE, rogue DHCP/AP |
+| F0 | everything except the own CA/client certificates; `mtc-admin doctor`, `device-check` | SSTP client certificates |
+| F1 | inventory, metrics + charts, alerts (offline, tunnel, REST, CPU/RAM, ports, half-duplex, DHCP pool, NTP, backups, version, security), notifications (webhook, Talk, e-mail), worker state | TimescaleDB is not needed (hourly aggregates in PostgreSQL) |
+| F2 | topology, clients with location and 90-day history, search, VLAN analysis, ports (speed/PoE/VLAN/STP), STP overview, Wi-Fi overview | IPFIX / traffic per client |
+| Gate | – | verify rollback (test plan 9b, items 5–6) |
+| F3 | NTP plans with approval; RouterOS/RouterBOOT updates individually and staged per site; release notes; device editing; user management | rollback, applying VLANs, firewall, desired state |
+| F4 | security configuration audit (baseline) | CAPsMAN/SSID management, PtP, CVE, rogue DHCP/AP |
 
-## Implementace F0 – rozhodnutí a odchylky od návrhu
+## F0 implementation – decisions and deviations from the design
 
-| Téma | Návrh | Implementace | Důvod |
+| Topic | Design | Implementation | Reason |
 | --- | --- | --- | --- |
-| Web framework | FastAPI | Starlette (FastAPI je nad ním) | Celý stack z Debian apt, bez PyPI |
-| DB vrstva | SQLAlchemy + Alembic | psycopg + ruční SQL + vlastní migrátor (`sql/NNNN_*.up.sql`) | Méně vrstev, RLS a triggery jsou v SQL stejně |
-| Autentizace check-inu | HMAC podpis | Bearer klíč (256 bitů, v DB hash) přes ověřené TLS | RouterOS skriptování neumí HMAC |
-| Klientské certifikáty SSTP | Ano | Zatím ne (unikátní heslo per zařízení + ověřený certifikát serveru) | Další krok; vlastní CA je v plánu |
-| REST koncentrátoru | – | Port 8443, jen z IP controlleru, pinning otisku certifikátu | 443 patří SSTP |
-| Správa do tunelu | Routa na controller na zařízení | Koncentrátor src-natuje controller na 10.200.0.1 | Zařízení nepotřebuje routu, check-in nikdy neskončí v tunelu, zařízení nevidí IP controlleru |
-| Ověření zařízení | – | Otisk certifikátu www-ssl hlásí zařízení přes autentizovaný check-in, REST přes tunel ho pinuje | Žádná slepá důvěra (TOFU) |
-| Servisní účet na zařízení | – | `mtc-ctl`, skupina `mtc` (api, rest-api), přihlášení jen z 10.200.0.1 | Cizí účet stejného jména se nepřepíše |
-| Příkazy | Fronta skriptů | Fronta `kind + params`, skript se renderuje až při doručení | Tajemství nejsou ve frontě, jen šifrovaně v `device_secret` |
-| Failover koncentrátoru | Skript na zařízení | Řídí controller: 5 check-inů s neběžícím tunelem → příkaz k přepnutí | Logika na jednom místě; routy /32 přes aktivní koncentrátor udržuje worker (`tunnel.manage_routes`, modul `routes.py`, jen vlastní routy `proto 186`, CAP_NET_ADMIN drop-in) |
+| Web framework | FastAPI | Starlette (FastAPI sits on top of it) | The whole stack from Debian apt, without PyPI |
+| DB layer | SQLAlchemy + Alembic | psycopg + hand-written SQL + own migrator (`sql/NNNN_*.up.sql`) | Fewer layers, RLS and triggers are in SQL anyway |
+| Check-in authentication | HMAC signature | Bearer key (256 bits, a hash in the DB) over verified TLS | RouterOS scripting cannot do HMAC |
+| SSTP client certificates | Yes | Not yet (a unique password per device + a verified server certificate) | Next step; the own CA is planned |
+| Concentrator REST | – | Port 8443, only from the controller IP, certificate fingerprint pinning | 443 belongs to SSTP |
+| Management into the tunnel | A route to the controller on the device | The concentrator src-nats the controller to 10.200.0.1 | The device needs no route, check-in never ends up in the tunnel, the device does not see the controller IP |
+| Device verification | – | The device reports its www-ssl certificate fingerprint via the authenticated check-in, REST through the tunnel pins it | No blind trust (TOFU) |
+| Service account on the device | – | `mtc-ctl`, group `mtc` (api, rest-api), login only from 10.200.0.1 | A foreign account with the same name is not overwritten |
+| Commands | A queue of scripts | A queue of `kind + params`, the script is rendered only on delivery | Secrets are not in the queue, only encrypted in `device_secret` |
+| Concentrator failover | A script on the device | Driven by the controller: 5 check-ins with the tunnel not running → a switch command | The logic in one place; /32 routes via the active concentrator are maintained by the worker (`tunnel.manage_routes`, module `routes.py`, only its own routes `proto 186`, a CAP_NET_ADMIN drop-in) |
 
-## Sledování nových verzí RouterOS
+## Watching new RouterOS versions
 
-- Dostupnou verzi zjišťuje každé zařízení samo ve svém kanálu (`check-for-updates`
-  přes REST, jednou za 24 h); controller ji vidí v inventuře (`update`).
-- Známé problémy verzí (`ros_versions.KNOWN_ISSUES`) se zobrazují u zařízení; aktualizaci
-  na verzi s kritickým problémem controller odmítne.
-- Changelogy (`releases.py`, tabulka `ros_release`, migrace 0005) stahuje worker jednou
-  denně z download.mikrotik.com pro všechny mezilehlé verze přechodů ve flotile.
-  Globální data: číst smí každý, zapisovat jen provozovatel (RLS, kontrola 15).
-  U zařízení se ukazují důležité změny a změny komponent, které zařízení používá.
+- Every device finds out the available version in its channel by itself (`check-for-updates`
+  via REST, once per 24 h); the controller sees it in the inventory (`update`).
+- Known version issues (`ros_versions.KNOWN_ISSUES`) are shown at the device; the controller refuses
+  an update to a version with a critical issue.
+- Changelogs (`releases.py`, table `ros_release`, migration 0005) are downloaded by the worker once
+  a day from download.mikrotik.com for all intermediate versions of the transitions in the fleet.
+  Global data: anyone may read, only the operator may write (RLS, check 15).
+  The device shows important changes and changes of the components the device uses.
 
-## DHCP snooping a cizí DHCP servery
+## DHCP snooping and foreign DHCP servers
 
-Bridge s `dhcp-snooping=yes` zahodí DHCP odpovědi (OFFER/ACK) z portu bez
-`trusted=yes`. Trusted musí být port, kterým vede cesta k legitimnímu DHCP
-serveru, a ten je na každém switchi jiný. Controller ho proto počítá z topologie
-lokality (`dhcpguard.py`):
+A bridge with `dhcp-snooping=yes` drops DHCP replies (OFFER/ACK) from a port without
+`trusted=yes`. The port on the path to the legitimate DHCP server must be trusted,
+and that is different on every switch. So the controller computes it from the site
+topology (`dhcpguard.py`):
 
-- **zdroje DHCP**: DHCP servery a relay na spravovaných zařízeních; cíl relay
-  (např. Windows DHCP) se dohledá podle IP mezi adresami zařízení a v tabulce
-  klientů (zařízení + port); DHCP klient switche/AP na bridgi (jeho server);
-  ruční zdroje v politice lokality `dhcp_snooping` (zařízení, port, IP),
-- **graf** spravovaných zařízení ze sousedů MNDP/LLDP s porty na obou koncích,
-- **trusted** = první port na cestě k danému zdroji (jen porty v bridgi),
-  snooping jen na bridgích, kudy DHCP teče (trusted port nebo lokální server/relay),
-- při neznámé cestě nebo nedohledaném serveru se plán pro zařízení nevytvoří
-  (snooping by DHCP odřízl); existující trusted porty se nikdy neruší,
-- na routerech s DHCP serverem plán přidá `/ip dhcp-server alert` (comment `mtc`);
-  `unknown-server` v inventuře → kritický alert `rogue_dhcp`.
+- **DHCP sources**: DHCP servers and relays on managed devices; the relay target
+  (e.g. a Windows DHCP) is found by IP among device addresses and in the client
+  table (device + port); the DHCP client of a switch/AP on the bridge (its server);
+  manual sources in the site policy `dhcp_snooping` (device, port, IP),
+- **graph** of managed devices from MNDP/LLDP neighbours with ports at both ends,
+- **trusted** = the first port on the path to the given source (only ports in the bridge),
+  snooping only on bridges where DHCP flows (a trusted port or a local server/relay),
+- with an unknown path or an unresolved server no plan is created for the device
+  (snooping would cut DHCP off); existing trusted ports are never removed,
+- on routers with a DHCP server the plan adds `/ip dhcp-server alert` (comment `mtc`);
+  `unknown-server` in the inventory → critical alert `rogue_dhcp`.
 
-Pořadí aplikace: trusted porty → `dhcp-snooping=yes` → alert; návrat opačně.
-Plán jde přes commit-confirm, ale **výpadek DHCP správu neodpojí** (tunel jede
-dál), takže automatický návrat chybu v DHCP nezachytí – proto jen při známé
-cestě a s ověřením na labu (test-plan 9b, bod 9). HW podpora snoopingu je
-dokumentovaná pro CRS3xx/CRS5xx/CCR2116/CCR2216, u ostatních plán varuje.
+Application order: trusted ports → `dhcp-snooping=yes` → alert; revert the other way round.
+The plan goes through commit-confirm, but **a DHCP outage does not disconnect management** (the tunnel keeps
+running), so the automatic revert does not catch a DHCP mistake – hence only with a known
+path and with verification in the lab (test plan 9b, item 9). HW support for snooping is
+documented for CRS3xx/CRS5xx/CCR2116/CCR2216, for others the plan warns.
 
-## DHCP leases a statické IP
+## DHCP leases and static IPs
 
-Statické IP = rezervace v DHCP serveru MikroTiku (statický lease). Přehled serveru
-(`leases.py`, Lokalita → Sítě a DHCP → klik na počet leases) spojuje:
+Static IP = a reservation in the MikroTik DHCP server (a static lease). The server overview
+(`leases.py`, Site → Networks and DHCP → click on the lease count) combines:
 
-- leases daného serveru (rezervace, dynamické) s popisem, DHCP options,
-  address-listy a blokováním,
-- zařízení s **ručně nastavenou IP** – jsou v ARP v podsíti, ale ne v leases,
-- výrobce podle MAC z registru IEEE (Debian balík `ieee-data`, `oui.py`;
-  náhodné „soukromé“ MAC se poznají podle lokálně administrovaného bitu),
-- polohu z korelace klientů (switch + port, AP + SSID + signál),
-- **poznámku** z controlleru (`client_note`, per tenant a MAC – na zařízení se nepíše),
-- mapu adres podsítě (do /22), konflikty (stejná IP na více MAC) a ruční IP v poolu,
-- návrh volné adresy mimo pool.
+- the server's leases (reservations, dynamic) with a description, DHCP options,
+  address lists and blocking,
+- devices with a **manually set IP** – they are in ARP in the subnet, but not in the leases,
+- the vendor by MAC from the IEEE registry (Debian package `ieee-data`, `oui.py`;
+  random "private" MACs are recognized by the locally administered bit),
+- the location from the client correlation (switch + port, AP + SSID + signal),
+- a **note** from the controller (`client_note`, per tenant and MAC – not written to the device),
+- the subnet address map (up to /22), conflicts (the same IP on several MACs) and manual IPs in the pool,
+- a proposal of a free address outside the pool.
 
-Změny jsou plán modulu `dhcp` (observe/manage) s návratovým skriptem a
-commit-confirm: dynamický lease → `make-static` + `set`, nová rezervace → `add`,
-zrušení → `remove` (návrat ho vrátí se všemi hodnotami), nová DHCP option
-`/ip dhcp-server option add … comment="mtc"` (hodnoty: IP `'a.b.c.d'`, text `s'…'`, hex `0x…`).
-Kontroly: IP v podsíti, ne brána/síť/broadcast, nepoužitá jiným leasem ani v ARP.
-Otisk plánu počítá jen statické leases a options (dynamické se mění pořád).
+Changes are a plan of the `dhcp` module (observe/manage) with a revert script and
+commit-confirm: dynamic lease → `make-static` + `set`, new reservation → `add`,
+removal → `remove` (the revert restores it with all values), a new DHCP option
+`/ip dhcp-server option add … comment="mtc"` (values: IP `'a.b.c.d'`, text `s'…'`, hex `0x…`).
+Checks: the IP in the subnet, not the gateway/network/broadcast, not used by another lease or in ARP.
+The plan fingerprint counts only static leases and options (dynamic ones change all the time).
 
-### Kontrola v konfiguraci po změně (prosinec 2026, `planverify.py`)
+### Verification in the configuration after a change (December 2026, `planverify.py`)
 
-Potvrzení od zařízení (ack, potvrzení spojení u bezpečných změn) říká jen, že skript doběhl. Plán proto při vzniku
-dostane `verify` – druh a požadovaný stav (port + desired, víc portů, lease, síť DHCP, NTP, opravené nálezy
-bezpečnosti). Po úspěšné aplikaci má `verify_status = pending`; worker (`plan-verify`) u plánu ve stavu
-`applied` počká SETTLE (60 s) po aplikaci/potvrzení, vynutí plnou inventuru (`inventory_full_at = NULL`) a po ní
-plán spočítá znovu ze stejného požadovaného stavu. Nic nezbývá → `ok`; zbývají změny → `failed`
-s jejich výpisem (`verify_detail`), audit `plan.verify_failed` a alert `change_not_applied` (7 dní); bez
-inventury do 30 min → `unverified`. Historie změn u zařízení ukazuje „✓ ověřeno“ / „▲ neprojevila se“ a v rozkliku,
-co se neprojevilo. Migrace 0065. Moduly bez `verify` (převzetí do řízení, Wi-Fi, tabulky, bond, VLAN příprava,
-snooping) se takhle neověřují – zatím; převzetí má vlastní sladění.
+The device's confirmation (ack, connection confirmation for safe changes) only says the script finished. So when created, a plan
+gets `verify` – the kind and the required state (port + desired, multiple ports, lease, DHCP network, NTP, fixed security
+findings). After a successful application it has `verify_status = pending`; the worker (`plan-verify`) for a plan in the state
+`applied` waits SETTLE (60 s) after the application/confirmation, forces a full inventory (`inventory_full_at = NULL`) and after it
+recomputes the plan from the same required state. Nothing remains → `ok`; changes remain → `failed`
+with their listing (`verify_detail`), audit `plan.verify_failed` and alert `change_not_applied` (7 days); without
+an inventory within 30 min → `unverified`. The device change history shows "✓ verified" / "▲ did not take effect" and, when expanded,
+what did not take effect. Migration 0065. Modules without `verify` (takeover into management, Wi-Fi, tables, bond, VLAN preparation,
+snooping) are not verified this way – yet; the takeover has its own reconcile.
 
-### RouterBOOT: ověření po restartu (prosinec 2026)
+### RouterBOOT: verification after the restart (December 2026)
 
-Krok s RouterBOOT dřív skončil „hotovo“, jakmile zařízení potvrdilo příkaz a po restartu se ohlásilo – i když
-`/system routerboard upgrade` nic neudělal (typicky device-mode `routerboard=no`, výchozí od 7.17). Teď:
-příkaz `firmware` při chybě zapíše do /log důvod s hodnotou device-mode a skončí `failed`; po restartu controller
-vynutí plnou inventuru (`inventory_full_at = NULL`) a porovná `current-firmware` s `upgrade-firmware`. Nesedí-li,
-nebo příkaz selhal, krok dostane stav **fw_failed** („RouterBOOT neprošel“) s důvodem a úloha pokračuje dalším
-zařízením (RouterOS je v pořádku). Bez inventury do 15 min (`FW_VERIFY`) je krok hotový s poznámkou „neověřeno“.
-Kandidát s `device_mode.routerboard = false` má v tabulce štítek „device-mode“ s návodem na povolení.
+The RouterBOOT step formerly ended "done" as soon as the device confirmed the command and reported after the restart – even when
+`/system routerboard upgrade` did nothing (typically device-mode `routerboard=no`, the default since 7.17). Now:
+on an error the `firmware` command writes the reason with the device-mode value into /log and ends `failed`; after the restart the controller
+forces a full inventory (`inventory_full_at = NULL`) and compares `current-firmware` with `upgrade-firmware`. If they do not match,
+or the command failed, the step gets the state **fw_failed** ("RouterBOOT did not pass") with a reason and the job continues with the next
+device (RouterOS is fine). Without an inventory within 15 min (`FW_VERIFY`) the step is done with the note "unverified".
+A candidate with `device_mode.routerboard = false` has a "device-mode" tag in the table with instructions for allowing it.
 
-## Klienti → Adresy (IPAM, maketa 40)
+## Clients → Addresses (IPAM, mockup 40)
 
-Modul `addrplan.py` (jméno `ipam.py` patří přidělování tunelových adres), API `GET …/sites/{s}/ipam[?cidr=]`,
-`GET …/ipam` (celý zákazník) a `GET …/ipam?q=` (hledání), evidence `POST …/sites/{s}/ipam/reserve`,
-`POST …/sites/{s}/ipam/subnets`, `POST …/ipam/subnets` (plán zákazníka), `DELETE …/ipam/reserve/{id}` a
-`…/ipam/subnets/{id}`. Migrace 0064: `ipam_subnet` (site_id NULL = plán zákazníka) a `ipam_reserve` (rozsah do 256
-adres), obě s RLS. Změny evidence mají audit (`ipam.*`); vyhrazení smí operátor, podsítě a plán správce.
+Module `addrplan.py` (the name `ipam.py` belongs to tunnel address allocation), API `GET …/sites/{s}/ipam[?cidr=]`,
+`GET …/ipam` (the whole customer) and `GET …/ipam?q=` (search), records `POST …/sites/{s}/ipam/reserve`,
+`POST …/sites/{s}/ipam/subnets`, `POST …/ipam/subnets` (customer plan), `DELETE …/ipam/reserve/{id}` and
+`…/ipam/subnets/{id}`. Migration 0064: `ipam_subnet` (site_id NULL = customer plan) and `ipam_reserve` (a range up to 256
+addresses), both with RLS. Record changes are audited (`ipam.*`); an operator may reserve, an admin manages subnets and the plan.
 
-- **Podsítě lokality**: vnitřní sítě z adres rozhraní (`dhcpguard.site_networks`; stejná podsíť na víc zařízeních →
-  přednost má ta s DHCP serverem, pak brána), WAN bloky bran (adresy na WAN rozhraních) a podsítě jen pro evidenci.
-  Obsazenost = známé adresy v podsíti (rozhraní, leases, ARP, klienti za 30 dní, vyhrazení).
-- **Adresy podsítě** (`addresses`): původ podle přednosti infrastruktura > rezervace (statický lease) > dynamický lease
-  > ručně (ARP nebo klient bez leasu) > vyhrazená v controlleru. **Konflikt** = víc různých MAC aktivně na jedné IP
-  (ARP, lease ve stavu bound, klient viděný za poslední hodinu); vrací se s jménem a polohou každé MAC. Ruční IP
-  v poolu, rezervace nevídaná 90 dní (lease není bound a controller klienta neviděl), volné adresy mimo pool, které
-  nikdo neměl 30 dní. Mapa do /22.
-- **Celý zákazník**: podsítě všech lokalit, překryvy mezi lokalitami (bez WAN), plán (supernet) s obsazeností a první
-  volnou /24. Překryv s jinou lokalitou se ukazuje i ve Zjištěních lokality.
-- Rezervace v DHCP se odsud nepíše: tlačítko otevře editor leasu v Nastavení → Sítě a DHCP (plán modulu dhcp
-  s návratem). Editor leasů tam zůstal – je to nastavení DHCP serveru; Adresy jsou přehled a evidence.
-- **Zaplněný pool**: alert `dhcp_pool_full` má práh a vypínač u lokality (`flow_watch.pool_full`, `pool_full_pct`
-  50–100, výchozí 90) v Nastavení → Upozornění → Hlídání.
+- **Site subnets**: internal networks from interface addresses (`dhcpguard.site_networks`; the same subnet on several devices →
+  the one with the DHCP server takes precedence, then the gateway), gateway WAN blocks (addresses on WAN interfaces) and record-only subnets.
+  Occupancy = known addresses in the subnet (interfaces, leases, ARP, clients within 30 days, reservations).
+- **Subnet addresses** (`addresses`): origin by precedence infrastructure > reservation (static lease) > dynamic lease
+  > manual (ARP or a client without a lease) > reserved in the controller. **Conflict** = several different MACs active on one IP
+  (ARP, a lease in the bound state, a client seen within the last hour); returned with the name and location of each MAC. Manual IPs
+  in the pool, a reservation not seen for 90 days (the lease is not bound and the controller has not seen the client), free addresses outside the pool that
+  nobody had for 30 days. Map up to /22.
+- **The whole customer**: subnets of all sites, overlaps between sites (without WAN), the plan (supernet) with occupancy and the first
+  free /24. An overlap with another site is also shown in the site Findings.
+- A DHCP reservation is not written from here: the button opens the lease editor in Settings → Networks and DHCP (a plan of the dhcp module
+  with revert). The lease editor stayed there – it is a DHCP server setting; Addresses are an overview and records.
+- **Full pool**: the alert `dhcp_pool_full` has a threshold and a switch at the site (`flow_watch.pool_full`, `pool_full_pct`
+  50–100, default 90) in Settings → Alerts → Watch.
 
-## Postupná aktualizace lokality
+## Staged site update
 
-`upgrades.py`, tabulka `upgrade_job` (migrace 0007, RLS, kontrola 16). Kroky v jsonb,
-v lokalitě nejvýš jedna běžící úloha (unikátní index). Worker každou minutu: běžící
-krok je hotový, až příkaz potvrdil `done` a zařízení se ozvalo s cílovou verzí; při
-`failed` nebo po 30 min se úloha zastaví. Další krok jde přes `services.request_command`,
-tedy se stejnými kontrolami jako ruční aktualizace. Pořadí podle role (ap, ptp, unknown,
-switch, gateway) – restart nikdy neodřízne cestu k ještě neaktualizovaným zařízením.
+`upgrades.py`, table `upgrade_job` (migration 0007, RLS, check 16). Steps in jsonb,
+at most one running job per site (a unique index). The worker every minute: the running
+step is done once the command confirmed `done` and the device reported with the target version; on
+`failed` or after 30 min the job stops. The next step goes through `services.request_command`,
+i.e. with the same checks as a manual update. Order by role (ap, ptp, unknown,
+switch, gateway) – a restart never cuts the path to devices not updated yet.
 
-## Moduly a převzetí stávající konfigurace (F1)
+## Modules and taking over an existing configuration (F1)
 
-Controller nesmí nic převzít ani předělat sám od sebe. Platí tato pravidla:
+The controller must not take over or rework anything on its own. These rules apply:
 
-1. **Adopce mění jen objekty `mtc`** (tunel `mtc-sstp`, účet `mtc-ctl`, skupina `mtc`,
-   check-in skript, firewall pravidla s komentářem `mtc:`). Nic jiného.
-2. **Inventura je jen čtení**: každých 5 minut přes REST (pinning) – systém, rozhraní,
-   bridge, porty, VLAN, adresy, sousedé, NTP, hodiny, balíčky, dostupná aktualizace.
-   Hesla se nečtou (uživatelé, PPP secrety, wifi klíče) a klíče s hesly se filtrují.
-3. **Zálohy**: denně `/export show-sensitive` přes REST, uložené šifrovaně. Změna
-   konfigurace mimo controller se zapíše do auditu (`device.config_changed`, drift).
-4. **Režim modulu per zařízení**: `observe` (výchozí – jen hlásí odchylky) nebo
-   `manage` (smí zapisovat). Přepnutí smí jen tenant_admin a je auditované.
-5. **Změny jen přes plány**: požadovaný stav → diff proti inventuře → plán (skript +
-   popis) → schválení → doručení frontou příkazů → potvrzení. Plán je vázaný na
-   konkrétní stav zařízení (`basis_sha`); když se zařízení mezitím změní, plán propadne.
-   Pro moduly v `security.four_eyes_modules` (výchozí jen firewall) musí schválit
-   jiný uživatel než autor.
+1. **Adoption changes only `mtc` objects** (tunnel `mtc-sstp`, account `mtc-ctl`, group `mtc`,
+   the check-in script, firewall rules with the comment `mtc:`). Nothing else.
+2. **The inventory is read-only**: every 5 minutes via REST (pinning) – system, interfaces,
+   bridge, ports, VLANs, addresses, neighbours, NTP, clock, packages, available update.
+   Passwords are not read (users, PPP secrets, wifi keys) and keys with passwords are filtered.
+3. **Backups**: daily `/export show-sensitive` via REST, stored encrypted. A configuration
+   change outside the controller is written into the audit (`device.config_changed`, drift).
+4. **Module mode per device**: `observe` (default – only reports deviations) or
+   `manage` (may write). Only a tenant_admin may switch it and it is audited.
+5. **Changes only through plans**: required state → diff against the inventory → plan (script +
+   description) → approval → delivery via the command queue → confirmation. The plan is bound to
+   a concrete device state (`basis_sha`); when the device changes in the meantime, the plan expires.
+   For modules in `security.four_eyes_modules` (by default only firewall) a user other than the
+   author must approve.
 
-### VLAN a bridge
+### VLAN and bridge
 
-Cílový model: **jeden bridge s `vlan-filtering=yes`**, tagování v `/interface bridge vlan`,
-přístupové porty přes `pvid`, L3 přes VLAN rozhraní na bridge, `ingress-filtering`
-zapnutý. Analýza (`analysis.analyze_vlan`) hlásí:
+Target model: **one bridge with `vlan-filtering=yes`**, tagging in `/interface bridge vlan`,
+access ports via `pvid`, L3 via VLAN interfaces on the bridge, `ingress-filtering`
+on. The analysis (`analysis.analyze_vlan`) reports:
 
-| Kód | Závažnost | Význam |
+| Code | Severity | Meaning |
 | --- | --- | --- |
-| `multiple_bridges` | warning | víc bridgů s porty (legacy) |
-| `vlan_iface_bridged` | warning | VLAN rozhraní jako port bridge (legacy) |
-| `vlan_on_physical` | warning/info | VLAN rozhraní na fyzickém portu (v bridge = obchází ho) |
-| `nested_bridge` | error | bridge jako port jiného bridge |
-| `bridge_vlan_without_filtering` | warning | VLAN na bridge bez filtrování |
-| `bridge_not_tagged` | error | VLAN rozhraní na bridge, ale bridge v té VLAN není tagovaný |
-| `ingress_filtering_off` | warning | riziko VLAN hoppingu |
+| `multiple_bridges` | warning | several bridges with ports (legacy) |
+| `vlan_iface_bridged` | warning | a VLAN interface as a bridge port (legacy) |
+| `vlan_on_physical` | warning/info | a VLAN interface on a physical port (in a bridge = bypasses it) |
+| `nested_bridge` | error | a bridge as a port of another bridge |
+| `bridge_vlan_without_filtering` | warning | VLANs on a bridge without filtering |
+| `bridge_not_tagged` | error | a VLAN interface on a bridge, but the bridge is not tagged in that VLAN |
+| `ingress_filtering_off` | warning | risk of VLAN hopping |
 
-Legacy zapojení se **nepředělává automaticky**. Pro vzor „bridge na každou VLAN + VLAN
-rozhraní na trunku" umí controller vygenerovat **náhled migrace** (kroky + skript);
-složitější zapojení vrací důvody, proč automaticky nejde. Spouštění migrace přijde,
-až bude ověřené v laboratoři (s rollbackem, od nejvzdálenějšího zařízení, v okně údržby
-a s ohledem na HW offload – na některých starších čipech vlan-filtering přepne provoz na CPU).
+Legacy setups are **not reworked automatically**. For the pattern "a bridge per VLAN + VLAN
+interfaces on a trunk" the controller can generate a **migration preview** (steps + script);
+more complex setups return the reasons why it cannot be done automatically. Running the migration will come
+once it is verified in the lab (with rollback, from the farthest device, in a maintenance window
+and with regard to HW offload – on some older chips vlan-filtering moves traffic to the CPU).
 
 ### NTP
 
-Politika lokality: primární zařízení (synchronizuje upstream, typicky `tik/tak.cesnet.cz`,
-a běží jako NTP server), ostatní zařízení berou čas z primárního (adresa ve stejné síti)
-s prvním upstreamem jako zálohou, všude stejná časová zóna. U klientů se NTP server
-nemění. NTP je první zápisový modul – ověřujeme na něm celý mechanismus plánů.
+Site policy: a primary device (synchronizes with upstream, typically `tik/tak.cesnet.cz`,
+and runs as an NTP server), the other devices take time from the primary (an address in the same network)
+with the first upstream as a backup, the same time zone everywhere. For clients the NTP server
+does not change. NTP is the first writing module – we verify the whole plan mechanism on it.
 
-### Historie portů (Time Machine)
+### Port history (Time Machine)
 
-`porthistory.py` při každé úplné inventuře (obsahuje `interfaces`) porovná stav
-fyzických portů s předchozí inventurou a změny zapíše do `port_event` (retence
-90 dní). Vlastnost se porovná jen tehdy, když její zdrojová sekce je v obou
-inventurách – selhání jednoho REST dotazu nevyrobí falešné události. Výpadky
-linky mezi inventurami se poznají z přírůstku `link-downs`.
+On every complete inventory (containing `interfaces`) `porthistory.py` compares the state
+of physical ports with the previous inventory and writes the changes into `port_event` (retention
+90 days). A property is compared only when its source section is in both
+inventories – a failure of one REST query does not produce false events. Link drops
+between inventories are recognized from the `link-downs` increment.
 
 ### Firewall
 
-Zobrazení jako zone-based firewall UniFi (`firewall.py`, jen čtení): zóna = vlastní
-`/interface list`, buňka matice zdroj → cíl = chain `forward`, zdroj → Router =
-`input`. Rozhoduje první pravidlo platné pro celou dvojici zón bez dalších podmínek
-(port, protokol, adresa, čas, ipsec…); podmíněná pravidla před ním jsou výjimky,
-bez pravidla platí výchozí accept. `established,related` a `invalid` se ukazují zvlášť.
-Členem zóny může být rozhraní nebo jiný seznam (rozvine se o jednu úroveň);
-`!LAN` = všechny zóny kromě LAN. Pravidla s `in-interface` mimo zóny se ukazují
-jen v seznamu pravidel.
+Display as a UniFi zone-based firewall (`firewall.py`, read-only): zone = an own
+`/interface list`, the matrix cell source → destination = chain `forward`, source → Router =
+`input`. The first rule valid for the whole zone pair without further conditions decides
+(port, protocol, address, time, ipsec…); conditional rules before it are exceptions,
+without a rule the default accept applies. `established,related` and `invalid` are shown separately.
+A zone member can be an interface or another list (expanded one level);
+`!LAN` = all zones except LAN. Rules with an `in-interface` outside the zones are shown
+only in the rule list.
 
-Plán správy:
+Management plan:
 
-1. address-listy spravované controllerem (např. management sítě),
-2. vlastní chainy `mtc-*` + jump pravidla, zbytek firewallu ruční,
-3. plná správa se šablonami jen tam, kde ji admin výslovně zapne.
+1. address lists managed by the controller (e.g. management networks),
+2. own chains `mtc-*` + jump rules, the rest of the firewall manual,
+3. full management with templates only where the admin explicitly turns it on.
 
-### Verze RouterOS
+### RouterOS version
 
-Worker denně nechá zařízení zkontrolovat dostupnou verzi v jeho kanálu
-(`/system/package/update/check-for-updates`). Tabulka známých problémů verzí
-(`ros_versions.py`) se zobrazuje u zařízení. Hromadný rollout aktualizací je F3.
+The worker has the device check the available version in its channel daily
+(`/system/package/update/check-for-updates`). The table of known version issues
+(`ros_versions.py`) is shown at the device. A bulk rollout of updates is F3.
 
-## Řízený režim lokality (F5)
+## Managed site mode (F5)
 
-Stav: **F5a (switch) a F5b (Wi-Fi přes CAPsMAN) implementováno**, čeká na ověření v labu (test-plan 9c, 9d); F5c–F6 jsou návrh.
-Cíl: uživatel neřeší bridge, VLAN tabulky
-ani CAPsMAN. Nadefinuje sítě lokality, zařízením dá roli a controller z toho sám spočítá
-a nasadí celou konfiguraci. Vychází z UniFi, ale bez věcí, které na MikroTiku nejdou
-spolehlivě automatizovat.
+State: **F5a (switch) and F5b (Wi-Fi via CAPsMAN) implemented**, waiting for lab verification (test plan 9c, 9d); F5c–F6 are a design.
+Goal: the user does not deal with bridges, VLAN tables
+or CAPsMAN. They define the site networks, give devices a role, and the controller computes
+and deploys the whole configuration by itself. It is based on UniFi, but without the things that cannot be reliably
+automated on MikroTik.
 
-### Rozsah první verze
+### Scope of the first version
 
-| Téma | V první verzi | Později |
+| Topic | In the first version | Later |
 | --- | --- | --- |
-| Zařízení | RouterOS v7 s ethernet/SFP porty; Wi-Fi jen balíček `wifi-qcom` / `wifi-qcom-ac` (nové `/interface/wifi`) | starý balíček `wireless` (`/caps-man`) – takové AP půjde jen jako switch |
-| Role | **switch**, **AP + switch**, **CAPsMAN** (příznak na jednom zařízení lokality) | **router + firewall** (VLAN rozhraní, DHCP servery, zóny) |
-| Brána lokality | cizí / stávající router; sítě (VLAN, podsíť, DHCP) poskytuje on | spravovaný MikroTik jako gateway ze stejné definice sítí |
-| Sítě na trunkách | všechny sítě lokality na všech trunkách | prořezávání (jen VLAN potřebné za portem) |
+| Devices | RouterOS v7 with ethernet/SFP ports; Wi-Fi only the `wifi-qcom` / `wifi-qcom-ac` package (the new `/interface/wifi`) | the old `wireless` package (`/caps-man`) – such an AP will work only as a switch |
+| Roles | **switch**, **AP + switch**, **CAPsMAN** (a flag on one device of the site) | **router + firewall** (VLAN interfaces, DHCP servers, zones) |
+| Site gateway | a foreign / existing router; it provides the networks (VLAN, subnet, DHCP) | a managed MikroTik as the gateway from the same network definition |
+| Networks on trunks | all site networks on all trunks | pruning (only the VLANs needed behind the port) |
 
-Stávající režim „sledování + moduly“ zůstává pro zařízení, která převzít nechceme
-(cizí konfigurace, routery zákazníka). Zařízení je buď **sledované**, nebo **řízené**;
-řízené má celou konfiguraci od controlleru.
+The existing "monitoring + modules" mode stays for devices we do not want to take over
+(foreign configuration, customer routers). A device is either **monitored** or **managed**;
+a managed one has its whole configuration from the controller.
 
-### Záměr lokality (co zadává uživatel)
+### Site intent (what the user enters)
 
-1. **Sítě**: jméno, VLAN ID, účel (`mgmt`, `lan`, `hoste`, `iot`, `kamery`, `voip`),
-   podsíť a brána (informativně – pro DHCP snooping, kontrolu klientů a později router).
-   Právě jedna síť je `mgmt`.
-2. **Wi-Fi sítě (SSID)**: SSID, heslo (šifrovaně, SecretBox), síť (= VLAN), pásma
-   (výchozí 2,4 + 5 GHz pod jedním SSID; `iot` jen 2,4 GHz), hostovská izolace klientů
-   (výchozí pro `hoste`). Na rádio nejvýš 4 SSID (každé SSID = vlastní beacony).
-3. **Výchozí síť přístupových portů** (typicky `lan`) a případné výjimky na portech
-   (stávající profily portů – převedou se z čísel VLAN na odkazy na sítě).
-4. **Role zařízení**: switch / AP + switch; CAPsMAN lze zapnout na jednom zařízení
-   lokality. Role AP jde vybrat až když lokalita CAPsMAN má (a zařízení má podporovaná rádia).
+1. **Networks**: name, VLAN ID, purpose (`mgmt`, `lan`, `hoste`, `iot`, `kamery`, `voip`),
+   subnet and gateway (informative – for DHCP snooping, client checks and later the router).
+   Exactly one network is `mgmt`.
+2. **Wi-Fi networks (SSIDs)**: SSID, password (encrypted, SecretBox), network (= VLAN), bands
+   (default 2.4 + 5 GHz under one SSID; `iot` only 2.4 GHz), guest client isolation
+   (default for `hoste`). At most 4 SSIDs per radio (every SSID = its own beacons).
+3. **Default network of access ports** (typically `lan`) and possible port exceptions
+   (existing port profiles – converted from VLAN numbers to references to networks).
+4. **Device role**: switch / AP + switch; CAPsMAN can be turned on on one device of the
+   site. The AP role can be chosen only when the site has CAPsMAN (and the device has supported radios).
 
-Pomocník „Načíst ze stávající sítě“ předvyplní sítě z inventury (VLAN rozhraní, adresy,
-DHCP servery na gatewayi – `dhcpguard.site_networks`), uživatel jen potvrdí a pojmenuje.
+The "Load from the existing network" helper prefills the networks from the inventory (VLAN interfaces, addresses,
+DHCP servers on the gateway – `dhcpguard.site_networks`), the user only confirms and names them.
 
-### Převzetí zařízení
+### Device takeover
 
-Po adopci se zařízení klasifikuje podle inventury:
+After adoption the device is classified by its inventory:
 
-| Třída | Poznávací znaky | Převzetí |
+| Class | Distinguishing features | Takeover |
 | --- | --- | --- |
-| `factory` | defconf nebo prázdná konfigurace | rovnou |
-| `simple` | jeden bridge, žádné VLAN, žádné routování kromě DHCP klienta | rovnou |
-| `conforming` | jeden bridge s vlan-filtering odpovídající modelu | rovnou |
-| `custom` | firewall, NAT, PPPoE, víc bridgů, VPN, routovací protokoly, cizí wifi | jen po výslovném potvrzení se seznamem, co zanikne |
+| `factory` | defconf or an empty configuration | right away |
+| `simple` | one bridge, no VLANs, no routing except a DHCP client | right away |
+| `conforming` | one bridge with vlan-filtering matching the model | right away |
+| `custom` | firewall, NAT, PPPoE, several bridges, VPN, routing protocols, foreign wifi | only after an explicit confirmation with a list of what goes away |
 
-Převzetí **nepřepisuje konfiguraci po kouscích**, ale nasadí ji celou načisto – výsledek je
-deterministický a nezáleží na tom, co na zařízení bylo:
+The takeover **does not overwrite the configuration piece by piece**, but deploys it whole from scratch – the result is
+deterministic and does not depend on what was on the device:
 
-1. Záloha `.backup` (s heslem) a `export show-sensitive` do controlleru i na flash zařízení.
-2. Controller vygeneruje `mtc-bootstrap.rsc`: celá cílová konfigurace **včetně adopčních
-   objektů** (SSTP klient, `mtc-ctl`, certifikát REST, check-in, firewall `mtc:`).
+1. A `.backup` (with a password) and `export show-sensitive` into the controller and onto the device flash.
+2. The controller generates `mtc-bootstrap.rsc`: the whole target configuration **including the adoption
+   objects** (SSTP client, `mtc-ctl`, REST certificate, check-in, firewall `mtc:`).
 3. `/system reset-configuration no-defaults=yes skip-backup=yes run-after-reset=mtc-bootstrap.rsc`.
-4. Bootstrap nejdřív počká na rozhraní (jako defconf: smyčka s `:delay` dokud nejsou porty),
-   pak nastaví vše, naplánuje **návrat**: když do N minut (výchozí 10) nepřijde potvrzení
-   z controlleru, `/system backup load` původní zálohy. Na konci smaže sám sebe
-   (obsahuje tajemství).
-5. Zařízení se ozve přes tunel → controller ověří (REST, sousedé, porty) → potvrdí → hotovo.
+4. The bootstrap first waits for the interfaces (like defconf: a loop with `:delay` until the ports are there),
+   then sets everything up, schedules a **revert**: when no confirmation from the controller comes within N minutes (default 10),
+   `/system backup load` of the original backup. At the end it deletes itself
+   (it contains secrets).
+5. The device reports through the tunnel → the controller verifies (REST, neighbours, ports) → confirms → done.
 
-K ověření v labu: co reset dělá s certifikáty a soubory na flash (cert REST se v bootstrapu
-vytváří znovu, `.rsc` a `.backup` na flash zůstávají), časování `run-after-reset` na
-switchích CRS a chování `backup load` jako návratu.
+To verify in the lab: what the reset does with certificates and files on the flash (the REST cert is created
+again in the bootstrap, the `.rsc` and `.backup` stay on the flash), the timing of `run-after-reset` on
+CRS switches and the behaviour of `backup load` as a revert.
 
-Po převzetí controller hlídá drift (export vs. vygenerovaná konfigurace). Ruční změna
-na zařízení → alert a plán „vrátit do záměru“ ke schválení, nic automaticky.
+After the takeover the controller watches for drift (export vs. the generated configuration). A manual change
+on the device → an alert and a plan "return to the intent" for approval, nothing automatic.
 
-### Cílová konfigurace switche
+### Target switch configuration
 
-- Jeden `bridge` se všemi ethernet a SFP porty, `vlan-filtering=yes`, `protocol-mode=rstp`,
-  `igmp-snooping=yes`, `dhcp-snooping=yes` (trusted jen uplink), HW offload zachován
-  (CRS3xx/5xx umí vlan-filtering v HW; u zařízení bez HW VLAN controller upozorní,
-  že provoz jde přes CPU).
-- **Management**: L3 jen v síti `mgmt` – `vlan-mgmt` na bridgi (nebo bridge sám, když
-  je mgmt nativní), DHCP klient nebo statická adresa z IPAM. Žádná jiná IP.
-- **Uplink**: port směrem k bráně. Před převzetím se určí z inventury: port, na kterém
-  bridge host tabulka vidí MAC výchozí brány (u RSTP root port). Bootstrap musí zachovat
-  přesně ten způsob, kterým zařízení dnes dosáhne internetu (nativní / tagovaná mgmt),
-  jinak se neozve – to kontroluje controller před vygenerováním.
-- **Trunky** = uplink + porty se sousedem, který je spravovaný MikroTik nebo hlásí
-  přes LLDP/MNDP schopnost `bridge`/`wlan-ap`: všechny sítě tagované, mgmt podle volby
-  lokality nativně (`pvid`) nebo tagovaná, `ingress-filtering=yes`.
-- **Přístupové porty** = vše ostatní: `pvid` výchozí sítě, `frame-types=admit-only-untagged-and-priority-tagged`,
+- One `bridge` with all ethernet and SFP ports, `vlan-filtering=yes`, `protocol-mode=rstp`,
+  `igmp-snooping=yes`, `dhcp-snooping=yes` (trusted only the uplink), HW offload kept
+  (CRS3xx/5xx do vlan-filtering in HW; for devices without HW VLAN the controller warns
+  that traffic goes through the CPU).
+- **Management**: L3 only in the `mgmt` network – `vlan-mgmt` on the bridge (or the bridge itself when
+  mgmt is native), a DHCP client or a static address from IPAM. No other IP.
+- **Uplink**: the port towards the gateway. Before the takeover it is determined from the inventory: the port on which
+  the bridge host table sees the MAC of the default gateway (with RSTP the root port). The bootstrap must keep
+  exactly the way the device reaches the internet today (native / tagged mgmt),
+  otherwise it will not report – the controller checks that before generating.
+- **Trunks** = uplink + ports with a neighbour that is a managed MikroTik or reports
+  the `bridge`/`wlan-ap` capability via LLDP/MNDP: all networks tagged, mgmt by the site
+  choice native (`pvid`) or tagged, `ingress-filtering=yes`.
+- **Access ports** = everything else: `pvid` of the default network, `frame-types=admit-only-untagged-and-priority-tagged`,
   edge port, loop protect.
-- Neznámý hloupý switch (víc MAC na portu, bez LLDP) zůstává přístupový – bezpečnější.
+- An unknown dumb switch (several MACs on a port, without LLDP) stays an access port – safer.
 
-### Automatická distribuce VLAN
+### Automatic VLAN distribution
 
-Topologie lokality (MNDP/LLDP, `dhcpguard.site_graph`) je strom od brány. Pro každé
-řízené zařízení se z ní spočítá role portů (výše) a z ní bridge VLAN tabulka:
+The site topology (MNDP/LLDP, `dhcpguard.site_graph`) is a tree from the gateway. For each
+managed device the port roles (above) are computed from it, and from them the bridge VLAN table:
 
 ```
-pro každou síť v:
-  tagged   = trunky, na kterých v není nativní  (+ bridge, pokud v = mgmt a je tagovaná)
-  untagged = přístupové porty s pvid v + trunky s nativní v
+for each network v:
+  tagged   = trunks on which v is not native  (+ bridge, if v = mgmt and is tagged)
+  untagged = access ports with pvid v + trunks with native v
 ```
 
-Protože v první verzi jdou na trunky všechny sítě, přidání sítě = plán na všechna řízená
-zařízení lokality (od nejvzdálenějšího, s návratem). Nový spravovaný soused na přístupovém
-portu → plán „port → trunk“; jen **přidává tagované VLAN a zachovává pvid**, takže stávající
-provoz na portu nepřeruší. Tuhle třídu změn může lokalita povolit aplikovat automaticky
-(volba „automaticky rozšiřovat trunky“); vše ostatní jde přes schválení.
+Because in the first version all networks go onto the trunks, adding a network = a plan for all managed
+devices of the site (from the farthest, with revert). A new managed neighbour on an access
+port → a plan "port → trunk"; it only **adds tagged VLANs and keeps the pvid**, so it does not interrupt existing
+traffic on the port. The site can allow this class of changes to be applied automatically
+(the option "automatically extend trunks"); everything else goes through approval.
 
-Kontroly před aplikací: VLAN sítě musí existovat na uplinku brány (z inventury brány,
-pokud je sledovaná; jinak upozornění „ověř na routeru“), mgmt cesta k controlleru se
-nesmí změnit, mezi řízenými zařízeními nesmí být neřízený hop s neznámým VLAN chováním.
+Checks before applying: the network VLANs must exist on the gateway uplink (from the gateway inventory,
+if it is monitored; otherwise the warning "verify on the router"), the mgmt path to the controller must
+not change, there must be no unmanaged hop with unknown VLAN behaviour between managed devices.
 
 ### Wi-Fi: CAPsMAN, AP + switch
 
-Proč CAPsMAN a ne konfigurace každého AP zvlášť: podle dokumentace MikroTiku klient
-roamuje s 802.11r (FT) jen mezi AP řízenými **stejnou instancí RouterOS**. Bez CAPsMANu
-by FT fungovalo jen mezi rádii jednoho AP.
+Why CAPsMAN and not configuring each AP separately: according to the MikroTik documentation a client
+roams with 802.11r (FT) only between APs controlled by **the same RouterOS instance**. Without CAPsMAN
+FT would work only between the radios of one AP.
 
-- **CAPsMAN host**: doporučí se nejstabilnější zařízení (core switch / root bridge),
-  ne AP. Potřebuje IP v `mgmt`. Nová `wifi` CAPsMAN umí jen lokální forwarding, takže
-  provoz klientů jde přímo z AP do bridge – CAPsMAN není v datové cestě.
-- **Na CAPsMANu** (vše s komentářem `mtc`):
+- **CAPsMAN host**: the most stable device is recommended (core switch / root bridge),
+  not an AP. It needs an IP in `mgmt`. The new `wifi` CAPsMAN can do only local forwarding, so
+  client traffic goes directly from the AP into the bridge – CAPsMAN is not in the data path.
+- **On CAPsMAN** (everything with the comment `mtc`):
   - `/interface wifi security` per SSID: `authentication-types=wpa2-psk,wpa3-psk`,
-    `ft=yes ft-over-ds=yes`, `ft-mobility-domain` odvozený z SSID, `management-protection=allowed`;
-  - `/interface wifi datapath` per síť: `bridge=bridge vlan-id=<VID>`, u hostů `client-isolation=yes`;
-  - `/interface wifi steering`: `rrm=yes wnm=yes` (802.11k/v), společná `neighbor-group` pro SSID;
-  - `/interface wifi channel` + `configuration` **per rádio** (kanál a šířka z plánu níže),
+    `ft=yes ft-over-ds=yes`, `ft-mobility-domain` derived from the SSID, `management-protection=allowed`;
+  - `/interface wifi datapath` per network: `bridge=bridge vlan-id=<VID>`, for guests `client-isolation=yes`;
+  - `/interface wifi steering`: `rrm=yes wnm=yes` (802.11k/v), a shared `neighbor-group` for the SSID;
+  - `/interface wifi channel` + `configuration` **per radio** (channel and width from the plan below),
     `country=Czech Republic`;
-  - `/interface wifi provisioning` per rádio podle `radio-mac`: master = první SSID,
-    slave = ostatní SSID pro dané pásmo;
-  - `/interface wifi capsman set enabled=yes` jen na `vlan-mgmt`, certifikáty `auto`,
-    `require-peer-certificate=yes` po prvním spárování (CAP se nedá podvrhnout).
-- **Na AP + switch**: konfigurace switche (výše) + `/interface wifi cap set enabled=yes
-  caps-man-addresses=<IP CAPsMANu v mgmt> discovery-interfaces=vlan-mgmt
-  slaves-datapath=... lock-to-caps-man=yes`. Uplink AP je trunk se všemi sítěmi, datapath
-  `vlan-id` z rádia udělá přístupový port dané sítě.
-- Rádia na samotném CAPsMAN hostu se řídí stejným CAPsMANem (CAP na `127.0.0.1` – ověřit v labu).
+  - `/interface wifi provisioning` per radio by `radio-mac`: master = the first SSID,
+    slave = the other SSIDs for the given band;
+  - `/interface wifi capsman set enabled=yes` only on `vlan-mgmt`, certificates `auto`,
+    `require-peer-certificate=yes` after the first pairing (a CAP cannot be spoofed).
+- **On AP + switch**: the switch configuration (above) + `/interface wifi cap set enabled=yes
+  caps-man-addresses=<CAPsMAN IP in mgmt> discovery-interfaces=vlan-mgmt
+  slaves-datapath=... lock-to-caps-man=yes`. The AP uplink is a trunk with all networks, the datapath
+  `vlan-id` turns the radio into an access port of the given network.
+- Radios on the CAPsMAN host itself are controlled by the same CAPsMAN (a CAP on `127.0.0.1` – verify in the lab).
 
-K ověření v labu: dynamické položky bridge VLAN pro wifi rozhraní s `datapath.vlan-id`,
-chování CAP při výpadku CAPsMANu (jak dlouho drží SSID), FT s WPA3 a starými klienty
-(volba „FT vypnout“ per SSID jako únik).
+To verify in the lab: dynamic bridge VLAN entries for wifi interfaces with `datapath.vlan-id`,
+the CAP behaviour during a CAPsMAN outage (how long it keeps the SSIDs), FT with WPA3 and old clients
+(the option "turn FT off" per SSID as a way out).
 
-### Algoritmus přidělení pásem a kanálů
+### Band and channel assignment algorithm
 
-Rozšíření současného `channels.py` (dnes: všechny AP lokality se slyší, šířka podle počtu AP).
+An extension of the current `channels.py` (today: all site APs hear each other, width by AP count).
 
-**Vstupy**
+**Inputs**
 
-- Rádia řízená CAPsMANem lokality, pásma, současný kanál, počet klientů a provoz.
-- **RF graf**: noční sken v okně údržby – AP po jednom, každé rádio krátce `/interface wifi scan`
-  (přeruší jen to jedno rádio na pár sekund). Z toho RSSI každé dvojice našich AP
-  a vytížení kanálů cizími sítěmi. Bez skenu se použije konzervativní předpoklad
-  „všechny AP lokality se slyší“ (dnešní chování).
-- Politika: povolené kanály EU (36–64, 100–116, 132–140; bez 120–128 meteoradarů),
-  DFS ano/ne, maximální šířka.
+- Radios controlled by the site CAPsMAN, bands, current channel, number of clients and traffic.
+- **RF graph**: a night scan in the maintenance window – APs one at a time, each radio briefly `/interface wifi scan`
+  (interrupts only that one radio for a few seconds). From it the RSSI of every pair of our APs
+  and channel utilization by foreign networks. Without a scan the conservative assumption
+  "all site APs hear each other" (today's behaviour) is used.
+- Policy: allowed EU channels (36–64, 100–116, 132–140; without the 120–128 weather radars),
+  DFS yes/no, maximum width.
 
-**Postup (per lokalita a pásmo)**
+**Procedure (per site and band)**
 
-1. **Hrany**: dvojice AP s RSSI ≥ −82 dBm se ruší, váha roste se signálem
-   (−82 → 1, −65 a víc → 4).
-2. **Šířka 5 GHz**: nejširší z 80/40/20 MHz, pro kterou počet nepřekrývajících se kanálů
-   ≥ (nejvyšší počet silných sousedů jednoho AP + 1). Šířka se tak řídí hustotou,
-   ne celkovým počtem AP – 40 AP v rozlehlé budově může jet na 80 MHz.
-3. **Barvení grafu (DSatur)**: AP v pořadí „nejvíc už obarvených sousedů, pak nejvíc
-   klientů“; každý dostane kanál s nejnižší cenou:
-   `cena = Σ váha souseda na překrývajícím se kanálu + cizí vytížení kanálu
-   + penále DFS (vyšší u AP označených jako kritické a u AP s historií radaru)
-   + penále změny (setrvačnost – současný kanál má slevu)`.
-4. **Lokální zlepšení**: opakovaně zkusit pro každé AP lepší kanál; přijmout jen když
-   celková cena klesne o víc než práh (např. 15 %) – jinak nic neměnit. Žádné cyklení
-   kanálů noc co noc.
-5. **2,4 GHz**: jen 1/6/11 a 20 MHz, stejné barvení. Když AP má víc silných sousedů
-   na všech třech kanálech, doporučí se na části AP 2,4 GHz vypnout (ta, jejichž oblast
-   pokryjí sousedé) – jen doporučení.
-6. **Rozdělení klientů mezi pásma**: jedno SSID pro obě pásma, 802.11k/v steering,
-   vysílací výkon 2,4 GHz o ~6 dB nižší než 5 GHz (klient sám preferuje 5 GHz a pokrytí
-   obou pásem je podobné). Volitelně „odpojit slabé klienty“ (access-list pod −80 dBm)
-   proti přilepeným klientům – výchozí vypnuto.
+1. **Edges**: pairs of APs with RSSI ≥ −82 dBm interfere, the weight grows with the signal
+   (−82 → 1, −65 and more → 4).
+2. **5 GHz width**: the widest of 80/40/20 MHz for which the number of non-overlapping channels
+   ≥ (the highest number of strong neighbours of one AP + 1). The width is thus driven by density,
+   not by the total AP count – 40 APs in a sprawling building can run on 80 MHz.
+3. **Graph colouring (DSatur)**: APs in the order "most already coloured neighbours, then most
+   clients"; each gets the channel with the lowest cost:
+   `cost = Σ weight of a neighbour on an overlapping channel + foreign channel utilization
+   + DFS penalty (higher for APs marked critical and for APs with a radar history)
+   + change penalty (inertia – the current channel gets a discount)`.
+4. **Local improvement**: repeatedly try a better channel for each AP; accept only when
+   the total cost drops by more than a threshold (e.g. 15 %) – otherwise change nothing. No channel
+   cycling night after night.
+5. **2.4 GHz**: only 1/6/11 and 20 MHz, the same colouring. When an AP has several strong neighbours
+   on all three channels, turning 2.4 GHz off on part of the APs is recommended (those whose area
+   the neighbours cover) – only a recommendation.
+6. **Splitting clients between bands**: one SSID for both bands, 802.11k/v steering,
+   2.4 GHz transmit power ~6 dB lower than 5 GHz (the client itself prefers 5 GHz and the coverage
+   of both bands is similar). Optionally "disconnect weak clients" (an access list below −80 dBm)
+   against sticky clients – off by default.
 
-**Výstup a nasazení**: plán s porovnáním před/po (počet kolizí, vážená cena), změny jdou
-přes konfiguraci rádia na CAPsMANu, v okně údržby, nejvýš třetina AP najednou (změna kanálu
-na chvíli odpojí klienty). První výpočet při zapnutí CAPsMANu, pak jednou za noc jen
-když se graf změnil (nové AP, nový cizí silný soused).
+**Output and deployment**: a plan with a before/after comparison (number of collisions, weighted cost), the changes go
+through the radio configuration on CAPsMAN, in the maintenance window, at most a third of the APs at once (a channel change
+disconnects clients for a moment). The first computation when CAPsMAN is enabled, then once a night only
+when the graph changed (a new AP, a new strong foreign neighbour).
 
-### Datový model (nové tabulky, vše s `tenant_id` a RLS)
+### Data model (new tables, all with `tenant_id` and RLS)
 
-| Tabulka | Klíčové sloupce |
+| Table | Key columns |
 | --- | --- |
-| `site_network` | site_id, name, vlan_id (unikátní na lokalitě), purpose, subnet, gateway |
-| `site_ssid` | site_id, network_id, ssid, psk (SecretBox, kontext id SSID), bands, isolation, ft, enabled |
-| `site_intent` | site_id, mgmt_native (bool), default_access_network, capsman_device_id, auto_trunk (bool), wifi policy (DFS, max šířka, kritická AP) |
-| `device` | + `managed` (sledované / řízené), role rozšířit o `ap_switch` |
-| `wifi_scan` | device_id, radio, seen_bssid, rssi, channel, scanned_at (retence pár dní) |
+| `site_network` | site_id, name, vlan_id (unique in the site), purpose, subnet, gateway |
+| `site_ssid` | site_id, network_id, ssid, psk (SecretBox, context SSID id), bands, isolation, ft, enabled |
+| `site_intent` | site_id, mgmt_native (bool), default_access_network, capsman_device_id, auto_trunk (bool), wifi policy (DFS, max width, critical APs) |
+| `device` | + `managed` (monitored / managed), extend role with `ap_switch` |
+| `wifi_scan` | device_id, radio, seen_bssid, rssi, channel, scanned_at (retention a few days) |
 
-### Fáze
+### Phases
 
-1. **F5a – switch**: sítě lokality, převzetí (bootstrap s návratem), automatické porty
-   a VLAN, drift. Lab: hEX + CRS3xx.
-2. **F5b – Wi-Fi**: CAPsMAN host, AP + switch, SSID ze sítí, FT/k/v, plán kanálů
-   bez skenu (dnešní předpoklad + šířka podle hustoty).
-3. **F5c – RF**: noční sken, RF graf, DSatur + lokální zlepšení, výkon 2,4 GHz.
-4. **F6 – router + firewall**: z téže definice sítí VLAN rozhraní, DHCP servery, zóny.
+1. **F5a – switch**: site networks, takeover (bootstrap with revert), automatic ports
+   and VLANs, drift. Lab: hEX + CRS3xx.
+2. **F5b – Wi-Fi**: CAPsMAN host, AP + switch, SSIDs from networks, FT/k/v, a channel plan
+   without a scan (today's assumption + width by density).
+3. **F5c – RF**: night scan, RF graph, DSatur + local improvement, 2.4 GHz power.
+4. **F6 – router + firewall**: VLAN interfaces, DHCP servers, zones from the same network definition.
 
-### Implementace F5a – rozhodnutí a odchylky od návrhu
+### F5a implementation – decisions and deviations from the design
 
-| Téma | Implementace | Důvod |
+| Topic | Implementation | Reason |
 | --- | --- | --- |
-| Záměr lokality | `site_policy` module `intent` (sítě, `mgmt_vlan`, `mgmt_native`, `access_vlan`, `auto_trunk`), validace `intent.py` | jeden dokument, bez nové tabulky; SSID s hesly přijdou do vlastní tabulky (F5b) |
-| Výjimky zařízení | tabulka `device_intent` (porty pod současnými jmény, management dhcp/static) | RLS jako ostatní data tenanta |
-| Management na zařízení | L3 přímo na bridgi, bridge `pvid` = VLAN managementu (netagovaný člen) | stejné pro nativní i tagovanou mgmt a i pro VLAN 1; žádné VLAN rozhraní |
-| Způsob adresy | když výjimka nic neříká, zachová se dnešní (DHCP / statická z inventury) | zařízení se po převzetí musí ozvat |
-| Trunk | uplink + porty se sousedem MikroTik nebo LLDP schopností bridge/wlan-ap; telefony (telephone) ne | IP telefony hlásí bridge kvůli průchozímu portu |
-| Převzetí | plán `takeover`: příkaz udělá `.backup` s náhodným heslem (SecretBox), stáhne bootstrap z `/api/checkin/bootstrap?id=` (jen pro příkaz ve stavu sent) a po ack `reset-configuration keep-users=yes no-defaults=yes run-after-reset` | konfigurace načisto, deterministický výsledek |
-| Návrat | bootstrap nejdřív uloží `mtc-revert` (komentář `mtc-takeover`) + tik; po 12 min bez potvrzení `backup load`; chyba konfigurace = návrat hned | polovičatou konfiguraci nesmí jít potvrdit |
-| Potvrzení | check-in hlásí `tk=1` (běží bootstrap); controller potvrdí až s `tk=1` a běžícím tunelem; potvrzení na zařízení ověří značku – po návratu ze zálohy selže → `rolled_back` | ozvání staré konfigurace nesmí převzetí potvrdit |
-| Certifikát REST | při `tk=1` controller přijme nový otisk (auditováno), při návratu obnoví původní | reset může certifikát smazat |
-| Sladění | plán `switch` = rozdíl modelu proti inventuře (porty bridge, položky VLAN, loop protect) s commit-confirm; jen-přidávající plány se při `auto_trunk` schválí samy | automatická distribuce VLAN bez rizika přerušení |
-| Flash | soubory převzetí jdou do `flash/`, pokud zařízení tuhle složku má | jinak by v RAM nepřežily restart |
+| Site intent | `site_policy` module `intent` (networks, `mgmt_vlan`, `mgmt_native`, `access_vlan`, `auto_trunk`), validation `intent.py` | one document, no new table; SSIDs with passwords will go into their own table (F5b) |
+| Device exceptions | table `device_intent` (ports under their current names, management dhcp/static) | RLS like the other tenant data |
+| Management on the device | L3 directly on the bridge, bridge `pvid` = management VLAN (an untagged member) | the same for native and tagged mgmt and for VLAN 1 too; no VLAN interface |
+| Address method | when the exception says nothing, today's is kept (DHCP / static from the inventory) | the device must report after the takeover |
+| Trunk | uplink + ports with a MikroTik neighbour or the LLDP capability bridge/wlan-ap; phones (telephone) not | IP phones report bridge because of the pass-through port |
+| Takeover | plan `takeover`: the command makes a `.backup` with a random password (SecretBox), downloads the bootstrap from `/api/checkin/bootstrap?id=` (only for a command in the sent state) and after the ack `reset-configuration keep-users=yes no-defaults=yes run-after-reset` | a clean configuration, a deterministic result |
+| Revert | the bootstrap first stores `mtc-revert` (comment `mtc-takeover`) + a tick; after 12 min without confirmation `backup load`; a configuration error = revert right away | a half-done configuration must not be confirmable |
+| Confirmation | the check-in reports `tk=1` (the bootstrap is running); the controller confirms only with `tk=1` and a running tunnel; the confirmation on the device verifies the mark – after a revert from the backup it fails → `rolled_back` | a report from the old configuration must not confirm the takeover |
+| REST certificate | with `tk=1` the controller accepts a new fingerprint (audited), on a revert it restores the original | the reset may delete the certificate |
+| Reconcile | plan `switch` = difference of the model against the inventory (bridge ports, VLAN entries, loop protect) with commit-confirm; add-only plans approve themselves with `auto_trunk` | automatic VLAN distribution without the risk of interruption |
+| Flash | takeover files go to `flash/` if the device has that directory | otherwise they would not survive a restart in RAM |
 
-Otevřené (po labu): drift řízených zařízení (alert na ruční změnu), sladění spouštěné workerem
-po inventuře (dnes tlačítkem), hardening vstupu na řízeném switchi, CAPsMAN a SSID (F5b).
+Open (after the lab): drift of managed devices (an alert on a manual change), a reconcile started by the worker
+after the inventory (today by a button), input hardening on a managed switch, CAPsMAN and SSIDs (F5b).
 
-### Implementace F5b – Wi-Fi přes CAPsMAN
+### F5b implementation – Wi-Fi via CAPsMAN
 
-| Téma | Implementace | Důvod |
+| Topic | Implementation | Reason |
 | --- | --- | --- |
-| SSID | tabulka `site_ssid` (migrace 0014, RLS, checks 22): SSID, síť (VLAN), pásma, izolace, FT, zapnuto; heslo jen šifrované (SecretBox, kontext `ssid:<id>`) | tajemství nikdy v plaintextu v DB |
-| Heslo ve skriptu | plán `capsman` ukládá jen token `MTCPSK<id>`; heslo se dosadí až při doručení příkazu (`wificfg.fill_secrets`, RLS tenanta) | skript plánu je v DB a v UI |
-| Wi-Fi politika | v záměru `wifi`: zařízení s CAPsMANem (jen řízené zařízení lokality), země, DFS, max. šířka 5 GHz | uživatel neřeší kanály ani CAPsMAN |
-| Role AP | `device_intent.role` = switch / ap; AP jde vybrat až když lokalita má CAPsMAN a zařízení má balík wifi (wifi-qcom, wifi-qcom-ac); starý `wireless` jen jako switch | jedna generace CAPsMANu |
-| CAP | v bootstrapu i ve sladění: `/interface wifi cap` – discovery na bridgi (management), `caps-man-names` = identita hostitele, `lock-to-caps-man` | AP se nepřipojí k cizímu CAPsMANu |
-| Manager | objekty `mtc-*` (komentář `mtc`) se nahradí celé: steering (rrm, wnm), per SSID security (WPA2/WPA3-PSK, FT + FT over DS) a datapath (bridge, vlan-id, izolace), per rádio channel + master configuration + provisioning podle radio-mac, další SSID jako slave | deterministický stav; FT funguje jen v rámci jednoho CAPsMANu |
-| Kanály | `channels.plan` s politikou (max. šířka, bez DFS → zúžení, dokud se AP nevejdou vedle sebe); kanál per rádio v channel objektu | F5c doplní RF sken |
-| Bez návratu | plán `capsman` nemá commit-confirm | změna Wi-Fi nemůže přerušit správu – AP jsou na drátě |
+| SSID | table `site_ssid` (migration 0014, RLS, checks 22): SSID, network (VLAN), bands, isolation, FT, enabled; the password only encrypted (SecretBox, context `ssid:<id>`) | secrets never in plaintext in the DB |
+| Password in the script | the `capsman` plan stores only the token `MTCPSK<id>`; the password is substituted only when the command is delivered (`wificfg.fill_secrets`, tenant RLS) | the plan script is in the DB and in the UI |
+| Wi-Fi policy | in the intent `wifi`: the device with CAPsMAN (only a managed device of the site), country, DFS, max. 5 GHz width | the user does not deal with channels or CAPsMAN |
+| AP role | `device_intent.role` = switch / ap; AP can be chosen only when the site has CAPsMAN and the device has the wifi package (wifi-qcom, wifi-qcom-ac); the old `wireless` only as a switch | one CAPsMAN generation |
+| CAP | in the bootstrap and in the reconcile: `/interface wifi cap` – discovery on the bridge (management), `caps-man-names` = the host identity, `lock-to-caps-man` | the AP does not join a foreign CAPsMAN |
+| Manager | `mtc-*` objects (comment `mtc`) are replaced whole: steering (rrm, wnm), per-SSID security (WPA2/WPA3-PSK, FT + FT over DS) and datapath (bridge, vlan-id, isolation), per-radio channel + master configuration + provisioning by radio-mac, further SSIDs as slaves | a deterministic state; FT works only within one CAPsMAN |
+| Channels | `channels.plan` with a policy (max. width, without DFS → narrowing until the APs fit next to each other); the channel per radio in the channel object | F5c adds the RF scan |
+| No revert | the `capsman` plan has no commit-confirm | a Wi-Fi change cannot interrupt management – the APs are wired |
 
-K ověření v labu: názvy vlastností steeringu (`rrm`, `wnm`), dynamické položky bridge VLAN pro
-rádia s `datapath.vlan-id` na CAP, řízení vlastních rádií hostitele přes `caps-man-addresses=127.0.0.1`,
-`/interface wifi radio provision`, FT s WPA3 a staršími klienty. Nové AP se do provisioningu dostane
-dalším „Nasadit Wi-Fi“ (rádia se berou z inventury řízených AP).
+To verify in the lab: the names of the steering properties (`rrm`, `wnm`), dynamic bridge VLAN entries for
+radios with `datapath.vlan-id` on a CAP, control of the host's own radios via `caps-man-addresses=127.0.0.1`,
+`/interface wifi radio provision`, FT with WPA3 and older clients. A new AP gets into provisioning
+with the next "Deploy Wi-Fi" (the radios are taken from the inventory of managed APs).
 
-### Skupiny AP, více hesel na SSID, VLAN rádií podle MAC
+### AP groups, multiple passwords per SSID, radio VLANs by MAC
 
-Proč: na lokalitě s desítkami AP chce správce na různých AP různé sady SSID, na cAP ax jedno
-SSID s více hesly (každé heslo jiná VLAN) a starší cAP ac neumí VLAN v `datapath` (802.11ac
-`vlan-id` nepodporuje) a jména jeho slave rozhraní se mění (`wifi3`/`wifi4`… podle pořadí vytvoření).
+Why: on a site with dozens of APs the admin wants different sets of SSIDs on different APs, on a cAP ax one
+SSID with several passwords (each password another VLAN), and the older cAP ac cannot do a VLAN in the `datapath` (802.11ac
+does not support `vlan-id`) and the names of its slave interfaces change (`wifi3`/`wifi4`… by creation order).
 
-| Téma | Implementace | Důvod |
+| Topic | Implementation | Reason |
 | --- | --- | --- |
-| Skupiny AP | záměr `wifi.groups` `[{id, name}]` (id `g-…`), AP → skupina v `device_intent.ap_group` (migrace 0016), SSID → `site_ssid.groups` (`[]` = všechna AP); zrušená skupina vrátí SSID i AP na „všechna AP“ | skupiny jsou součást záměru, ne objekt RouterOS |
-| Kde se SSID vysílá | `wificfg.manager` dává rádiu jen SSID jeho skupiny a pásma; >4 SSID na rádio varování, >8 překážka | beacony každého SSID berou vysílací čas |
-| Více hesel | `multi-passphrase` skupina `mtc-mp<n>`, security jen `wpa2-psk` (WPA3 multi-passphrase neumí), FT zůstává; hesla šifrovaně jako jeden blob (kontext `ssid:<id>:ppsk`), jména a VLAN v `ppsk_meta` (bez hesel – kontrola sítí záměru bez dešifrování); ve skriptu token `MTCMP<id>X<i>`, heslo se dosadí až při doručení (jeden průchod – dosazené heslo se znovu neprohledává) | tajemství nikdy v DB ani v plánu v plaintextu |
-| ax vs. ac | SSID s více hesly se na rádio bez `wifi-qcom` (čip z `packages.chip`) nedá, s poznámkou v náhledu i na kartě SSID | klient s heslem s VLAN by se na ac nepřipojil |
-| VLAN rádií | datapath jen `client-isolation` (bez `bridge`/`vlan-id`); na AP skript `mtc-wifi-vlan` (scheduler 20 s) s tabulkou MAC → `pvid|tagged`: najde rozhraní podle MAC, dá ho do bridge s `pvid` (komentář `mtc-wifi`), tagovaně do VLAN z více hesel, porty `mtc-wifi` mimo tabulku odebere | jeden mechanismus pro ax i ac; MAC rozhraní jsou stálé (`slaves-static=yes`), jména ne |
-| Tabulka | z inventury CAPsMANu (rozhraní CAP: MAC + `configuration`) a `config_map` posledního nasazeného plánu `capsman` (`mtc-s<n>` / `mtc-r-<mac>` → SSID); otisk tabulky v komentáři skriptu `mtc-wifi:<sha>` (inventura sekce `scripts`, jen jméno a komentář) | controller pozná, že AP má jinou tabulku |
-| Sladění | worker krok `wifitable`: kde se otisk liší, plán `wifitable` (základ = otisk nainstalované tabulky) a hned schválení; stejná tabulka se 15 min po nasazení neplánuje znovu | jen porty rádií v bridgi – správu přerušit nemůže |
-| Switch | `switchcfg.reconcile` nechává ne-fyzické členy VLAN (rádia) na pokoji | sladění switche nesmí rozbít Wi-Fi |
-| UI | karty SSID s editorem (skupiny, více hesel, import CSV, odhalení s auditem), tabule skupin AP s přetahováním, kontextové menu (pravé tlačítko / ⋯ / klávesa Menu) na SSID, AP, skupinách, zařízeních, plánech a leasech | méně klikání, akce tam, kde je objekt |
+| AP groups | intent `wifi.groups` `[{id, name}]` (id `g-…`), AP → group in `device_intent.ap_group` (migration 0016), SSID → `site_ssid.groups` (`[]` = all APs); a removed group returns SSIDs and APs to "all APs" | groups are part of the intent, not a RouterOS object |
+| Where the SSID is broadcast | `wificfg.manager` gives a radio only the SSIDs of its group and band; >4 SSIDs per radio a warning, >8 a blocker | the beacons of every SSID take airtime |
+| Multiple passwords | a `multi-passphrase` group `mtc-mp<n>`, security only `wpa2-psk` (WPA3 cannot do multi-passphrase), FT stays; passwords encrypted as one blob (context `ssid:<id>:ppsk`), names and VLANs in `ppsk_meta` (without passwords – checking the intent networks without decryption); in the script the token `MTCMP<id>X<i>`, the password is substituted only on delivery (a single pass – a substituted password is not searched again) | secrets never in plaintext in the DB or in the plan |
+| ax vs. ac | an SSID with multiple passwords is not put on a radio without `wifi-qcom` (chip from `packages.chip`), with a note in the preview and on the SSID card | a client with a VLAN password would not connect on ac |
+| Radio VLANs | datapath only `client-isolation` (without `bridge`/`vlan-id`); on the AP the script `mtc-wifi-vlan` (scheduler 20 s) with a table MAC → `pvid|tagged`: finds the interface by MAC, puts it into the bridge with `pvid` (comment `mtc-wifi`), tagged into the VLANs of multiple passwords, removes `mtc-wifi` ports not in the table | one mechanism for ax and ac; interface MACs are stable (`slaves-static=yes`), names are not |
+| Table | from the CAPsMAN inventory (CAP interfaces: MAC + `configuration`) and the `config_map` of the last deployed `capsman` plan (`mtc-s<n>` / `mtc-r-<mac>` → SSID); the table fingerprint in the script comment `mtc-wifi:<sha>` (inventory section `scripts`, only name and comment) | the controller recognizes that an AP has a different table |
+| Reconcile | worker step `wifitable`: where the fingerprint differs, a `wifitable` plan (basis = fingerprint of the installed table) approved right away; the same table is not planned again for 15 min after deployment | only radio ports in the bridge – it cannot interrupt management |
+| Switch | `switchcfg.reconcile` leaves non-physical VLAN members (radios) alone | the switch reconcile must not break Wi-Fi |
+| UI | SSID cards with an editor (groups, multiple passwords, CSV import, reveal with an audit), an AP group board with drag and drop, a context menu (right button / ⋯ / Menu key) on SSIDs, APs, groups, devices, plans and leases | less clicking, actions where the object is |
 
-K ověření v labu: že CAPsMAN v inventuře `/interface/wifi` ukazuje rozhraní CAP s `mac-address`
-a `configuration`, syntaxe `multi-passphrase` (verze RouterOS), chování `slaves-static` po restartu
-CAPu, FT s více hesly na ax (podle provozní zkušenosti funguje).
+To verify in the lab: that CAPsMAN in the `/interface/wifi` inventory shows the CAP interfaces with `mac-address`
+and `configuration`, the `multi-passphrase` syntax (RouterOS version), the behaviour of `slaves-static` after a CAP
+restart, FT with multiple passwords on ax (works according to operational experience).
 
-### Jméno zařízení (identity)
+### Device name (identity)
 
-Jméno (`/system identity`) se zadává v controlleru: při schválení adopce (pošle se hned po
-provisioningu) nebo později v přehledu (dvojklik, pravé tlačítko) a v detailu. Jen ASCII
-`[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, na lokalitě jedinečné. Příkaz `set_identity`; v DB se jméno
-změní až po potvrzení zařízením (do té doby `identity_pending`). Běží-li na zařízení CAPsMAN
-lokality, řízená AP nejdřív dostanou `caps-man-names` se starým i novým jménem (příkaz `cap_names`)
-a po přejmenování už jen nové – CAP se drží CAPsMANu podle jména, Wi-Fi tak nevypadne.
+The name (`/system identity`) is entered in the controller: when approving the adoption (sent right after
+provisioning) or later in the overview (double click, right button) and in the detail. Only ASCII
+`[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, unique in the site. The command `set_identity`; in the DB the name
+changes only after the device confirms (until then `identity_pending`). If the site's CAPsMAN runs on the device,
+managed APs first get `caps-man-names` with both the old and the new name (command `cap_names`)
+and after the rename only the new one – a CAP sticks to CAPsMAN by name, so Wi-Fi does not drop.
 
-### Přehled: proklik z dlaždic a reakce na problémy
+### Overview: click-through from tiles and reacting to problems
 
-Dlaždice přehledu (online, offline, čekající, alerty, aktualizace, problémy verzí, bezpečnost) se
-rozkliknou na seznam zařízení s jejich problémy a s akcí k řešení přímo u problému: schválení se
-jménem, zálohování, výměna Wi-Fi balíčku, aktualizace, znovu provisioning, potvrzení alertu.
-Bezpečnostní nálezy (`GET /tenants/{id}/security`) s přesným vratným příkazem (vypnutí Telnetu, FTP,
-HTTP WebFigu, API bez TLS, SOCKS/HTTP proxy, bandwidth serveru – `hardening.FIXES`) jde opravit
-jedním klikem: plán `hardening` s commit-confirm (návrat po 5 min bez potvrzení); ostatní nálezy
-nabízí ke zkopírování příkazu. www-ssl/ssh/winbox controller nikdy nevypíná.
+The overview tiles (online, offline, pending, alerts, updates, version issues, security)
+expand into a list of devices with their problems and with an action to resolve right at the problem: approval with a
+name, backup, Wi-Fi package replacement, update, provisioning again, alert acknowledgement.
+Security findings (`GET /tenants/{id}/security`) with an exact reversible command (turning off Telnet, FTP,
+HTTP WebFig, API without TLS, SOCKS/HTTP proxy, bandwidth server – `hardening.FIXES`) can be fixed
+with one click: a `hardening` plan with commit-confirm (revert after 5 min without confirmation); for other findings
+it offers to copy the command. The controller never turns off www-ssl/ssh/winbox.
 
-### Klienti: popisek, ikona, logo; DHCP ze seznamu klientů; klienti v infrastruktuře
+### Clients: label, icon, logo; DHCP from the client list; clients in the infrastructure
 
-| Téma | Implementace |
+| Topic | Implementation |
 | --- | --- |
-| Popisek, ikona, poznámka | `client_note` (migrace 0017: `label`, `icon`), jen v controlleru; `PUT …/client-notes/{mac}` mění jen poslané klíče |
-| Loga | `client_logo` (RLS, checks 24): logo výrobce (klíč = normalizované jméno z OUI, platí pro všechny jeho klienty) nebo klienta (MAC, má přednost); jen PNG/JPEG/WebP do 64 KiB s kontrolou hlavičky souboru, SVG ne. UI obrázek zmenší na 128 px. Výdej s `Content-Security-Policy: default-src 'none'; sandbox`, `nosniff` a soukromou cache |
-| Bez loga | ikona z nabídky, jinak odznak s iniciálami výrobce (barva podle jména) – loga značek nedodáváme, nahrává je uživatel |
-| Statická IP z Klientů | `GET …/sites/{id}/clients/{mac}/dhcp` najde DHCP server (lease s MAC, jinak podsíť IP klienta) a UI otevře editor rezervace se všemi options klienta |
-| Globální DHCP options | sekce inventury `dhcp_networks`; `leases.network_plan` mění na `/ip dhcp-server network` DNS, NTP, doménu a `dhcp-option` pro všechny klienty – plán modulu `dhcp` s návratem; nová option se rovnou založí |
-| Infrastruktura | `GET …/infra` vrací u zařízení klienty z posledních 10 min (MAC, popisek, logo); seznam zařízení je rozbalí, strom je s volbou „klienti“ kreslí jako listy (max. 10 na zařízení, zbytek „+N“ do Klientů) |
+| Label, icon, note | `client_note` (migration 0017: `label`, `icon`), only in the controller; `PUT …/client-notes/{mac}` changes only the keys sent |
+| Logos | `client_logo` (RLS, checks 24): a vendor logo (key = the normalized name from the OUI, applies to all its clients) or a client logo (MAC, takes precedence); only PNG/JPEG/WebP up to 64 KiB with a file header check, not SVG. The UI shrinks the image to 128 px. Served with `Content-Security-Policy: default-src 'none'; sandbox`, `nosniff` and a private cache |
+| Without a logo | an icon from the menu, otherwise a badge with the vendor initials (colour by name) – we do not ship brand logos, the user uploads them |
+| Static IP from Clients | `GET …/sites/{id}/clients/{mac}/dhcp` finds the DHCP server (a lease with the MAC, otherwise the client IP's subnet) and the UI opens the reservation editor with all the client's options |
+| Global DHCP options | inventory section `dhcp_networks`; `leases.network_plan` changes DNS, NTP, the domain and `dhcp-option` on `/ip dhcp-server network` for all clients – a `dhcp` module plan with revert; a new option is created right away |
+| Infrastructure | `GET …/infra` returns at each device the clients from the last 10 min (MAC, label, logo); the device list expands them, the tree with the "clients" option draws them as leaves (max. 10 per device, the rest "+N" into Clients) |
 
-### Logy ze zařízení a test rychlosti
+### Logs from devices and speed test
 
-**Logy (syslog přes tunel)** – služba `mtc-syslog` (`python3 -m mtcontroller.devlog`) poslouchá UDP
-`syslog.port` (5514) na `tunnel.controller_ip`. Zařízení IP controlleru nevidí: posílá na tunelovou
-adresu koncentrátoru, ten paket dst-natuje na controller a zdroj (tunelová IP zařízení) zůstane –
-podle něj se log přiřadí; logy od adres bez zapnutých logů se zahodí. Úroveň po zařízení nebo pro celou
-lokalitu: vypnuto / chyby a varování / vše (info bez debug); na zařízení jen `/system logging action`
-„mtc“ a pravidla s ní (příkaz `syslog`). Pojistka `syslog.max_lines_per_minute` (600), úklid po
-`syslog.retention_days` (14), objem po dnech (`device_log_day`: řádky, bajty, zahozené) – UI ukazuje
-průměr za den včetně režie tunelu. Volitelné přeposlání do SIEM (`syslog.forward = "host:port"`).
-Tabulky `device_log`, `device_log_day` s RLS (migrace 0018, checks 25).
+**Logs (syslog through the tunnel)** – the service `mtc-syslog` (`python3 -m mtcontroller.devlog`) listens on UDP
+`syslog.port` (5514) on `tunnel.controller_ip`. The device does not see the controller IP: it sends to the concentrator's tunnel
+address, which dst-nats the packet to the controller and the source (the device tunnel IP) stays –
+the log is assigned by it; logs from addresses without logging enabled are dropped. The level per device or for the whole
+site: off / errors and warnings / everything (info without debug); on the device only `/system logging action`
+"mtc" and rules with it (command `syslog`). Safeguard `syslog.max_lines_per_minute` (600), cleanup after
+`syslog.retention_days` (14), volume per day (`device_log_day`: lines, bytes, dropped) – the UI shows
+the average per day including the tunnel overhead. Optional forwarding to a SIEM (`syslog.forward = "host:port"`).
+Tables `device_log`, `device_log_day` with RLS (migration 0018, checks 25).
 
-**Test rychlosti** (`bwtest.py`) – RouterOS bandwidth-test mezi dvěma online zařízeními přes REST v tunelu:
-na cíli dočasný uživatel `mtc-btest` (náhodné heslo jen v paměti, povolený jen ze zdrojové adresy podle
-`/ip route check`) a bandwidth-server zapnutý jen na dobu testu; po testu (i po chybě) uživatel pryč a server
-v původním stavu. Výsledek (průběh po sekundách, průměr/max, CPU obou stran, ztráty) v `bw_test`;
-cíl jen na adresu, kterou cíl podle inventury má. UI předem ukáže odhad spotřeby dat.
+**Speed test** (`bwtest.py`) – RouterOS bandwidth-test between two online devices via REST in the tunnel:
+on the target a temporary user `mtc-btest` (a random password only in memory, allowed only from the source address by
+`/ip route check`) and the bandwidth-server enabled only for the duration of the test; after the test (even after an error) the user is gone and the server
+in its original state. The result (per-second course, average/max, CPU of both sides, losses) in `bw_test`;
+the target only to an address the target has according to the inventory. The UI shows a data usage estimate beforehand.
 
-### Wi-Fi diagnostika klientů: roaming a časová osa
+### Wi-Fi client diagnostics: roaming and timeline
 
-Když si klient stěžuje, rozhoduje **časová osa**: u kterého AP/rádia byl, s jakým signálem, kdy a jak
-přešel jinam a kdy a proč se odpojil. Navíc controller z osy sám vyvodí **nálezy s radou** (`wifidiag.diagnose`):
-přeskakování mezi dvěma AP (ping-pong), „lepkavý“ klient na slabém AP, opakovaná odpojení s nejčastějším
-důvodem, přechody bez FT (plné přihlášení = výpadek), chyby přihlášení (staré heslo), slabý signál, nízká rychlost.
+When a client complains, the **timeline** decides: which AP/radio it was at, with what signal, when and how
+it moved elsewhere, and when and why it disconnected. In addition the controller itself derives **findings with advice** from the timeline (`wifidiag.diagnose`):
+bouncing between two APs (ping-pong), a "sticky" client on a weak AP, repeated disconnects with the most frequent
+reason, transitions without FT (a full login = an outage), login errors (an old password), weak signal, low rate.
 
-| Zdroj | Co dává | Přesnost |
+| Source | What it gives | Precision |
 | --- | --- | --- |
-| události z logů (`wireless`, volba „Wi-Fi události“ u zařízení / lokality, migrace 0019 `wifi_event`) | připojení, odpojení s důvodem, roaming (FT), chyby přihlášení | na sekundu |
-| vzorky registrační tabulky při inventuře (`wifi_sample`, 7 dní) | AP/rádio, SSID, signál, rychlost | inventura (5 min); změna AP = „odvozený“ přechod |
+| events from logs (`wireless`, the "Wi-Fi events" option at the device / site, migration 0019 `wifi_event`) | connect, disconnect with a reason, roaming (FT), login errors | to the second |
+| registration table samples at inventory (`wifi_sample`, 7 days) | AP/radio, SSID, signal, rate | inventory (5 min); an AP change = a "derived" transition |
 
-Rozhraní CAP na CAPsMANu (`cap-wifiN`) se přeloží na AP a rádio podle MAC (`iface_map`), takže je jedno, zda
-události posílá CAPsMAN nebo samo AP. UI: Lokalita → Wi-Fi → „Roaming a problémy klientů“ (klienti podle
-závažnosti, matice přechodů mezi AP), klik na klienta (nebo Klienti → pravé tlačítko → Wi-Fi časová osa)
-otevře plavecké dráhy po AP s barvou podle signálu, značkami přechodů a odpojení a průběhem signálu s hranicí −75 dBm.
+CAP interfaces on CAPsMAN (`cap-wifiN`) are translated to the AP and radio by MAC (`iface_map`), so it does not matter whether
+events are sent by CAPsMAN or by the AP itself. UI: Site → Wi-Fi → "Client roaming and problems" (clients by
+severity, a matrix of transitions between APs), a click on a client (or Clients → right button → Wi-Fi timeline)
+opens swim lanes per AP coloured by signal, marks of transitions and disconnects and the signal course with a −75 dBm line.
 
-## Rychlé doručení změn
+## Fast delivery of changes
 
-Zařízení si příkazy vyzvedává check-inem (scheduler jednou za minutu); změna s návratem
-potřebuje ještě jeden check-in na potvrzení. Aby změna neběžela minuty:
+The device picks up commands via check-in (the scheduler once a minute); a change with revert
+needs one more check-in for confirmation. So that a change does not take minutes:
 
-- **Kick**: po schválení plánu, po ručním příkazu a po ack (další příkaz nebo potvrzení)
-  controller přes REST v tunelu zavolá `/execute` s kódem check-inu – zařízení si příkaz
-  vyzvedne hned (`services.kick`, na pozadí, best-effort; když tunel nejede, doručí scheduler).
-  Vlastní soubor `mtc-kick.rsc`, aby si s naplánovaným check-inem nemazaly soubor příkazu.
-  Provisioning se nešťouchá (mění heslo vlastního účtu mtc-ctl – to smí jen scheduler),
-  převzetí se potvrzuje až po resetu.
-- **Rychlá inventura**: po ack se zařízení označí k nové inventuře a worker ji mezi koly
-  (každých 5 s) načte hned.
-- **UI**: `GET …/devices/{id}/activity` – detail zařízení ukazuje průběh (čeká na doručení →
-  zařízení provádí → čeká na potvrzení → hotovo) a po dokončení a nové inventuře se sám obnoví.
+- **Kick**: after a plan is approved, after a manual command and after an ack (the next command or the confirmation)
+  the controller calls `/execute` with the check-in code via REST in the tunnel – the device picks up the command
+  right away (`services.kick`, in the background, best-effort; when the tunnel is down, the scheduler delivers).
+  Its own file `mtc-kick.rsc`, so it and the scheduled check-in do not delete each other's command file.
+  Provisioning is not kicked (it changes the password of its own account mtc-ctl – only the scheduler may do that),
+  a takeover is confirmed only after the reset.
+- **Fast inventory**: after an ack the device is marked for a new inventory and the worker loads it right away between rounds
+  (every 5 s).
+- **UI**: `GET …/devices/{id}/activity` – the device detail shows the progress (waiting for delivery →
+  the device is executing → waiting for confirmation → done) and refreshes itself after completion and a new inventory.
 
-## Výchozí konfigurace podle role a ohlášení (jako UniFi)
+## Default configuration by role and reporting (like UniFi)
 
-Nový kus se připraví před montáží: Lokalita → Nasazení → výchozí konfigurace zvolené role
-(switch, AP, switch + AP, switch + CAPsMAN, firewall). Dvě cesty:
+A new unit is prepared before mounting: Site → Deployment → the default configuration of the chosen role
+(switch, AP, switch + AP, switch + CAPsMAN, firewall). Two ways:
 
-- **Netinstall** `-s mtc-default-ROLE.rsc` – vlastní výchozí konfigurace, platí i po resetu tlačítkem;
-- **běžící kus**: one-liner stáhne skript z `/enroll/<klíč>/default/<role>` a provede
-  `reset-configuration no-defaults=yes keep-users=yes run-after-reset=` (soubory do `flash/`, má-li ho zařízení).
+- **Netinstall** `-s mtc-default-ROLE.rsc` – an own default configuration, applies even after a reset by the button;
+- **a running unit**: a one-liner downloads the script from `/enroll/<key>/default/<role>` and runs
+  `reset-configuration no-defaults=yes keep-users=yes run-after-reset=` (files into `flash/` if the device has it).
 
-| Téma | Implementace |
+| Topic | Implementation |
 | --- | --- |
-| Výchozí stav | jeden `bridge` se všemi porty, `vlan-filtering=yes`, vše ve VLAN 1 bez tagu, DHCP klient na bridgi, NTP, vypnuté telnet/ftp/www/api, MAC server vypnutý; AP: rádia vypnutá (SSID až z CAPsMANu) |
-| Firewall | WAN ether1 (DHCP klient), LAN bridge 192.168.88.1/24 + DHCP server, zónový firewall `fwmatrix`: zóny = interface listy, `mtc-admin` address list pro správu, politika LAN → WAN, uvnitř zóny povoleno, jinak výchozí zákaz; input jen služby (DNS/DHCP/NTP) z vnitřních zón a správa z `mtc-admin`; NAT, IPv6 bez přístupu z WAN. Komentáře `mtc-fw:` (ne `mtc:` – to jsou pravidla tunelu) |
-| Ohlášení | scheduler `mtc-enroll` každou minutu `GET /enroll/<klíč lokality>?role=…` → adopce krok 1 s rolí → zařízení čeká na schválení (ruční); po instalaci check-inu se scheduler sám odstraní |
-| Klíč lokality | `site_policy` module `enroll`: hash (vyhledání) + šifrovaná podoba (zobrazení v UI); víceúčelový, rotace zneplatní staré skripty; jen pro tenant_admin |
-| Po adopci | značka `mtc-default:<role>` v komentáři bridge → zařízení je řízené hned (`managed_at`), bez převzetí resetem; role z výchozí konfigurace (`device_intent.role`) |
-| Sladění | navíc `pvid` bridge (VLAN managementu) a adresa managementu DHCP ↔ statická (nová adresa dřív, než zmizí stará; s automatickým návratem) |
-| Výchozí hesla | tabulka `factory_password` (migrace 0015, RLS, checks 23) podle sériového čísla, šifrovaně, import CSV, zobrazení jen tenant_admin a auditované |
+| Default state | one `bridge` with all ports, `vlan-filtering=yes`, everything in VLAN 1 untagged, a DHCP client on the bridge, NTP, telnet/ftp/www/api off, MAC server off; AP: radios off (SSIDs only from CAPsMAN) |
+| Firewall | WAN ether1 (DHCP client), LAN bridge 192.168.88.1/24 + DHCP server, zone firewall `fwmatrix`: zones = interface lists, the `mtc-admin` address list for management, policy LAN → WAN, allowed inside a zone, otherwise a default deny; input only services (DNS/DHCP/NTP) from internal zones and management from `mtc-admin`; NAT, IPv6 without access from WAN. Comments `mtc-fw:` (not `mtc:` – those are tunnel rules) |
+| Reporting | the scheduler `mtc-enroll` every minute `GET /enroll/<site key>?role=…` → adoption step 1 with the role → the device waits for approval (manual); after the check-in is installed the scheduler removes itself |
+| Site key | `site_policy` module `enroll`: a hash (lookup) + an encrypted form (display in the UI); multi-use, rotation invalidates old scripts; tenant_admin only |
+| After adoption | the mark `mtc-default:<role>` in the bridge comment → the device is managed right away (`managed_at`), without a takeover by reset; the role from the default configuration (`device_intent.role`) |
+| Reconcile | additionally the bridge `pvid` (management VLAN) and the management address DHCP ↔ static (the new address before the old one disappears; with automatic revert) |
+| Default passwords | table `factory_password` (migration 0015, RLS, checks 23) by serial number, encrypted, CSV import, display only for tenant_admin and audited |
 
-Firewall/router je zatím jen výchozí konfigurace; sladění sítí a editor matice zón přijde s řízením routeru (F6).
-K ověření v labu: `netinstall-cli -s` (vlastní výchozí konfigurace přežije reset tlačítkem),
-`run-after-reset` se skriptem z `flash/` na starších kusech, FastTrack s `hw-offload` na RB2011/hAP ac².
+Firewall/router is only a default configuration so far; reconciling networks and the zone matrix editor will come with router management (F6).
+To verify in the lab: `netinstall-cli -s` (an own default configuration survives a reset by the button),
+`run-after-reset` with a script from `flash/` on older units, FastTrack with `hw-offload` on RB2011/hAP ac².
 
-## Balíčky Wi-Fi a postupná aktualizace od konce sítě
+## Wi-Fi packages and staged update from the edge of the network
 
-- `packages.py` hlídá Wi-Fi ovladač podle desky a architektury: 802.11ax → `wifi-qcom`, 802.11ac Wave2
-  na ARM → `wifi-qcom-ac`, mips/starší → jen `wireless` (v řízeném režimu jen jako switch). Alert
-  `wifi_package` (AP nebo deska se zřejmou nápravou) a `package_version` (extra balíček s jinou verzí než
-  routeros – RouterOS ho vypne). Příkaz `wifi_package` stáhne správný `.npk` pro verzi a architekturu
-  zařízení z download.mikrotik.com, naplánuje odinstalaci špatného a po ack restartuje. Role AP má
-  překážku s konkrétní nápravou, dokud ovladač nesedí.
-- Postupná aktualizace řadí **od konce sítě**: vzdálenost od gateway v grafu sousedů (MNDP/LLDP),
-  nejvzdálenější první, gateway poslední; bez topologie podle role. Ručně: výběr a pořadí z UI
-  (`order` v POST), server ověří, že jde jen o kandidáty s dostupnou aktualizací.
-  `/system package update install` aktualizuje i extra balíčky (wifi-qcom…) na stejnou verzi.
+- `packages.py` watches the Wi-Fi driver by board and architecture: 802.11ax → `wifi-qcom`, 802.11ac Wave2
+  on ARM → `wifi-qcom-ac`, mips/older → only `wireless` (in managed mode only as a switch). Alert
+  `wifi_package` (an AP or a board with an obvious remedy) and `package_version` (an extra package with a version other than
+  routeros – RouterOS disables it). The command `wifi_package` downloads the right `.npk` for the device's version and architecture
+  from download.mikrotik.com, schedules uninstalling the wrong one and restarts after the ack. The AP role has
+  a blocker with a concrete remedy until the driver matches.
+- The staged update orders **from the edge of the network**: distance from the gateway in the neighbour graph (MNDP/LLDP),
+  the farthest first, the gateway last; without topology by role. Manually: selection and order from the UI
+  (`order` in the POST), the server verifies these are only candidates with an available update.
+  `/system package update install` also updates extra packages (wifi-qcom…) to the same version.
 
-## Režimy nasazení: vzdálená správa a lokální controller
+## Deployment modes: remote management and a local controller
 
-| | Vzdálená správa (`tunnel.provider = "mikrotik"`) | Lokální (`tunnel.provider = "none"`) |
+| | Remote management (`tunnel.provider = "mikrotik"`) | Local (`tunnel.provider = "none"`) |
 | --- | --- | --- |
-| Kde běží | centrální server, zařízení u zákazníků | v síti, kterou spravuje (Debian, Raspberry Pi, VM) |
-| Cesta ke správě | SSTP tunel na koncentrátor, controller src-natovaný na `10.200.0.1` | přímo LAN adresa zařízení |
-| `device.tunnel_ip` | adresa z tunelového poolu (IPAM) | adresa, ze které se zařízení hlásí (check-in); mění se s DHCP |
-| Firewall na zařízení | z `mtc-sstp` jen správa z koncentrátoru, zbytek z tunelu drop | `chain=input src-address=<controller_ip>` accept (REST, ping), nic se nezahazuje |
-| `www-ssl`, účet `mtc-ctl` | jen z `10.200.0.1/32` | jen z `controller_ip/32` |
-| Syslog | cíl `10.200.0.1`, koncentrátor dst-natuje | cíl `controller_ip` |
-| Failover, routy, alarm `tunnel_down` | ano | ne (koncentrátory nejsou) |
+| Where it runs | a central server, devices at customers | in the network it manages (Debian, Raspberry Pi, VM) |
+| Management path | SSTP tunnel to the concentrator, the controller src-natted to `10.200.0.1` | directly the device LAN address |
+| `device.tunnel_ip` | an address from the tunnel pool (IPAM) | the address the device reports from (check-in); changes with DHCP |
+| Firewall on the device | from `mtc-sstp` only management from the concentrator, the rest from the tunnel drop | `chain=input src-address=<controller_ip>` accept (REST, ping), nothing is dropped |
+| `www-ssl`, account `mtc-ctl` | only from `10.200.0.1/32` | only from `controller_ip/32` |
+| Syslog | target `10.200.0.1`, the concentrator dst-nats | target `controller_ip` |
+| Failover, routes, alarm `tunnel_down` | yes | no (there are no concentrators) |
 
-Lokální režim (implementováno):
-- `config.TunnelConfig.local`; v lokálním režimu nesmí být koncentrátory ani `manage_routes`,
-  `build_providers` vrací `[]`, worker kroky tunelů a rout přeskočí sám (žádní poskytovatelé).
-- Adresa správy = zdroj check-inu (`services.set_local_address`, audit `device.address`). Adresu,
-  kterou už drží jiné zařízení (NAT, souběh DHCP), nepřebírá. Schválení čeká na první check-in.
-- Provisioning (`routeros.provision_body` s `local=True`) odebere případný starý `mtc-sstp`
-  (přechod ze vzdálené správy), zbytek (certifikát REST, účet, check-in) je stejný jako u tunelu.
-- Převzetí resetem potvrzuje ozvání bootstrapu (`tk`) bez podmínky běžícího tunelu.
-- UI: `/api/admin/me` vrací `mode`; v lokálním režimu „IP správy“ místo „Tunel“.
+Local mode (implemented):
+- `config.TunnelConfig.local`; in local mode there must be no concentrators and no `manage_routes`,
+  `build_providers` returns `[]`, the worker skips the tunnel and route steps by itself (no providers).
+- Management address = the check-in source (`services.set_local_address`, audit `device.address`). An address
+  already held by another device (NAT, DHCP race) is not taken over. Approval waits for the first check-in.
+- Provisioning (`routeros.provision_body` with `local=True`) removes a possible old `mtc-sstp`
+  (transition from remote management), the rest (REST certificate, account, check-in) is the same as with a tunnel.
+- A takeover by reset is confirmed by the bootstrap reporting (`tk`) without the condition of a running tunnel.
+- UI: `/api/admin/me` returns `mode`; in local mode "Management IP" instead of "Tunnel".
 
-### Instalace jedním balíčkem a průvodce (implementováno, `firstrun.py`, `packaging/`)
+### Single-package installation and wizard (implemented, `firstrun.py`, `packaging/`)
 
-Balíček `mtcontroller_<verze>_all.deb` (závislosti jen z Debianu 13: python3-starlette, -uvicorn,
--psycopg, -pydantic, -cryptography, postgresql, nginx). `postinst` založí uživatele, databázi a role,
-pustí migrace, vygeneruje hlavní klíč a dočasný certifikát a spustí jen **průvodce** (`mtc-setup`,
-uživatel `mtcontroller`, přístup jednorázovým kódem z `/etc/mtcontroller/setup-code`, omezení pokusů).
-Průvodce: volba režimu (lokální / centrální), adresa controlleru, hostnamy, sítě správy, certifikát,
-první superadmin (MFA při přihlášení), firma a lokalita. Privilegované kroky dělá root
-`mtc-setup-apply` (spouští ho `.path` jednotka nad `setup/request.json`): požadavek znovu ověří
-(`SetupPlan`), zapíše `config.toml`, certifikáty, nginx a přepne služby; průvodce se vypne.
+The package `mtcontroller_<version>_all.deb` (dependencies only from Debian 13: python3-starlette, -uvicorn,
+-psycopg, -pydantic, -cryptography, postgresql, nginx). `postinst` creates the user, the database and the roles,
+runs the migrations, generates the master key and a temporary certificate and starts only the **wizard** (`mtc-setup`,
+user `mtcontroller`, access by a one-time code from `/etc/mtcontroller/setup-code`, attempt limiting).
+Wizard: mode choice (local / central), controller address, hostnames, management networks, certificate,
+the first superadmin (MFA at login), company and site. Privileged steps are done by root
+`mtc-setup-apply` (started by a `.path` unit over `setup/request.json`): it verifies the request again
+(`SetupPlan`), writes `config.toml`, certificates, nginx and switches the services; the wizard turns off.
 
-Vlastní CA (`security.device_ca_file`): RSA 2048, klíč jen root v `/etc/ssl/mtc`, veřejná kopie pro
-nginx v `/etc/ssl/mtc-public`. Skripty pro zařízení (`routeros.trust_ca_body`) – adopční one-liner,
-ohlášení výchozí konfigurace, bootstrap převzetí – CA stáhnou přes HTTP, a pokud otisk SHA-256
-nesedí s hodnotou ve skriptu, vše nově importované smažou. Ověřování TLS na zařízení tak zůstává
-zapnuté (`yes-without-crl`) i bez veřejné CA.
+Own CA (`security.device_ca_file`): RSA 2048, the key root-only in `/etc/ssl/mtc`, a public copy for
+nginx in `/etc/ssl/mtc-public`. The scripts for devices (`routeros.trust_ca_body`) – the adoption one-liner,
+the default configuration reporting, the takeover bootstrap – download the CA over HTTP, and if the SHA-256 fingerprint
+does not match the value in the script, they delete everything newly imported. TLS verification on the device thus stays
+on (`yes-without-crl`) even without a public CA.
 
-### Napojení lokálního controlleru na centrální (uplink, návrh)
+### Connecting a local controller to a central one (uplink, design)
 
-Cíl: lokální controller (edge) spravuje své zařízení sám a do centrálu vede **jedno odchozí HTTPS
-spojení** – žádné tunely na jednotlivá zařízení, žádné otevřené porty u zákazníka.
+Goal: a local controller (edge) manages its devices by itself and has **one outbound HTTPS
+connection** to the central one – no tunnels to individual devices, no open ports at the customer.
 
-1. **Spárování**: v centrálu se pro firmu/lokalitu vystaví jednorázový párovací kód. Edge si
-   vygeneruje klíč Ed25519 (`cryptography`), pošle veřejný klíč s kódem; centrál uloží
-   `edge_controller` (tenant tabulka s RLS) a vrátí svůj veřejný klíč. Dál jsou všechny zprávy
-   podepsané (časové razítko + nonce proti přehrání), TLS s ověřením certifikátu centrálu.
-2. **Přenos**: worker na edge drží long-poll `POST /api/uplink/sync` (≈25 s): nahoru posílá
-   změny (přehled zařízení, alarmy, zdraví, klienti – shrnutí, ne surová data), dolů dostává
-   frontu požadavků. Funguje přes NAT/proxy, ze zákazníkovy sítě jen 443 ven.
-3. **Vzdálená správa = relé API**: když technik v centrálu otevře lokalitu edge, UI volá stejné
-   `/api/admin/...` endpointy; centrál je nezpracuje sám, ale zařadí jako požadavek pro edge.
-   Edge je provede proti vlastnímu API jako servisní principal omezený na spárovanou firmu a
-   whitelist cest (bez správy uživatelů, systému a uplinku) a vrátí odpověď. Celé UI tak funguje
-   vzdáleně bez replikace všech tabulek; přehled a alarmy z bodu 2 jsou v centrálu vidět i při
-   výpadku edge.
-4. **Bezpečnost a audit**: edge může cloud kdykoli odpojit (zneplatní klíč); každá akce přes relé
-   se zapíše na obou stranách (`audit_log` s `via: uplink` a uživatelem z centrálu); tajemství
-   zařízení nikdy neopouštějí edge.
+1. **Pairing**: the central one issues a one-time pairing code for a company/site. The edge
+   generates an Ed25519 key (`cryptography`), sends the public key with the code; the central one stores
+   `edge_controller` (a tenant table with RLS) and returns its public key. From then on all messages are
+   signed (timestamp + nonce against replay), TLS with verification of the central certificate.
+2. **Transport**: the worker on the edge holds a long-poll `POST /api/uplink/sync` (≈25 s): upward it sends
+   changes (device overview, alarms, health, clients – summaries, not raw data), downward it receives
+   a queue of requests. Works through NAT/proxy, from the customer's network only 443 outward.
+3. **Remote management = an API relay**: when a technician in the central one opens an edge site, the UI calls the same
+   `/api/admin/...` endpoints; the central one does not process them itself, but queues them as a request for the edge.
+   The edge carries them out against its own API as a service principal limited to the paired company and
+   a whitelist of paths (without user, system and uplink management) and returns the response. The whole UI thus works
+   remotely without replicating all tables; the overview and alarms from item 2 are visible in the central one even during
+   an edge outage.
+4. **Security and audit**: the edge can disconnect the cloud at any time (it invalidates the key); every action via the relay
+   is recorded on both sides (`audit_log` with `via: uplink` and the user from the central one); device secrets
+   never leave the edge.
 
-## Zálohy a obnova controlleru
+## Controller backups and restore
 
-`sysbackup.py`, spouští root (`mtc-admin backup`): podle plánu z administrace (`mtc-backup.timer`
-běží co 15 minut, `backupplan.py` rozhodne, zda je čas), na žádost z UI
-(Systém → Zálohy zapíše `/var/lib/mtcontroller/backup-request`, `mtc-backup.path` spustí službu).
+`sysbackup.py`, run by root (`mtc-admin backup`): by the plan from the administration (`mtc-backup.timer`
+runs every 15 minutes, `backupplan.py` decides whether it is time), on request from the UI
+(System → Backups writes `/var/lib/mtcontroller/backup-request`, `mtc-backup.path` starts the service).
 
-| Co | Jak |
+| What | How |
 | --- | --- |
-| Obsah | `pg_dump -Fc` celé DB (jako `postgres` – RLS je FORCE i pro vlastníka schématu), `config.toml`, `master.key`, hesla koncentrátorů, CA pro zařízení (`ssl/ca.key`, aby jí zařízení věřila i po obnově), certifikáty nginx a jejich druh (`active.json` – vlastní/koupený certifikát přežije obnovu), plán průvodce, `manifest.json` (formát, verze aplikace, verze schématu) |
-| Šifrování | heslo záloh → scrypt (2^15, 8, 1) → AES-256-GCM po blocích 1 MiB; číslo bloku a příznak posledního bloku v AAD (zkrácení i přehození se pozná) |
-| Heslo | vygeneruje průvodce, `/etc/mtcontroller/backup.key` (0600 root), ukáže se v záchranných údajích a `mtc-admin recovery-kit` |
-| Plán | `system_setting` `backup`: zapnuto, čas (místní čas serveru), dny v týdnu, kolik nechat; zmeškaný termín se dožene týž den, po chybě nový pokus nejdřív za hodinu |
-| Uložení | `/var/backups/mtcontroller` (0750 root:mtcontroller, soubory 0640 – UI je nabízí ke stažení, jsou šifrované), ponechá se `keep` z plánu |
-| Mimo server | `cloudbackup.py`, tabulka `backup_target` (jen provozovatel, RLS): Nextcloud (WebDAV, heslo aplikace, chunked upload v2 nad 10 MiB), Google Drive (OAuth device code, scope `drive.file`, resumable upload), OneDrive (device code, `Files.ReadWrite.AppFolder`, upload session). Víc cílů, každý vlastní `keep` (maže jen své `mtc-*.mtcbak`). Tajemství v SecretBox (kontext `backup_target:<id>`), refresh token Microsoftu rotuje a ukládá se po každém obnovení. Nahrává worker (uživatel mtcontroller, soubory čte přes skupinu) ve vlákně; po chybě odklad 15 min → 6 h, „Odeslat teď“ v UI |
-| Kontrola | `doctor`: heslo existuje, poslední záloha, cíle mimo server; worker `sysalerts.py`: záloha starší než plán + 6 h, chyba zálohy, cíl nepřihlášený nebo 2× selhal, plán vypnutý → notifikace cílům `[[notify]]` bez omezení na tenanty (jednou při otevření, jednou při vyřešení) |
+| Contents | `pg_dump -Fc` of the whole DB (as `postgres` – RLS is FORCE even for the schema owner), `config.toml`, `master.key`, concentrator passwords, the CA for devices (`ssl/ca.key`, so devices trust it even after a restore), nginx certificates and their kind (`active.json` – an own/purchased certificate survives a restore), the wizard plan, `manifest.json` (format, application version, schema version) |
+| Encryption | backup password → scrypt (2^15, 8, 1) → AES-256-GCM in 1 MiB blocks; the block number and the last-block flag in the AAD (truncation and swapping are detected) |
+| Password | generated by the wizard, `/etc/mtcontroller/backup.key` (0600 root), shown in the recovery data and by `mtc-admin recovery-kit` |
+| Plan | `system_setting` `backup`: on, time (server local time), days of the week, how many to keep; a missed deadline is caught up the same day, after an error a new attempt at the earliest after an hour |
+| Storage | `/var/backups/mtcontroller` (0750 root:mtcontroller, files 0640 – the UI offers them for download, they are encrypted), `keep` from the plan are kept |
+| Off the server | `cloudbackup.py`, table `backup_target` (operator only, RLS): Nextcloud (WebDAV, app password, chunked upload v2 above 10 MiB), Google Drive (OAuth device code, scope `drive.file`, resumable upload), OneDrive (device code, `Files.ReadWrite.AppFolder`, upload session). Several targets, each with its own `keep` (deletes only its own `mtc-*.mtcbak`). Secrets in SecretBox (context `backup_target:<id>`), the Microsoft refresh token rotates and is stored after every refresh. Uploaded by the worker (user mtcontroller, reads the files via the group) in a thread; after an error a backoff of 15 min → 6 h, "Send now" in the UI |
+| Check | `doctor`: the password exists, the last backup, off-server targets; worker `sysalerts.py`: a backup older than the plan + 6 h, a backup error, a target not logged in or failed 2×, the plan turned off → notifications to the `[[notify]]` targets without tenant restriction (once on opening, once on resolution) |
 | Audit | `system.backup`, `system.backup_failed`, `system.backup_request`, `system.backup_download`, `system.backup_plan`, `system.backup_target_*`, `system.backup_upload(_failed)`, `system.restore` |
 
-Obnova (průvodce „Obnovit ze zálohy“ nebo `mtc-admin restore SOUBOR`): rozšifrovat, ověřit
-manifest a obsah tar (jen očekávané cesty), **zkontrolovat verzi**, znovu založit prázdnou DB,
-`pg_restore` jako `postgres`, vrátit soubory a pustit migrace.
+Restore (the wizard "Restore from a backup" or `mtc-admin restore FILE`): decrypt, verify
+the manifest and the tar contents (only expected paths), **check the version**, recreate an empty DB,
+`pg_restore` as `postgres`, put the files back and run the migrations.
 
-Verze: manifest nese číslo posledního schématu. Starší záloha → po `pg_restore` doběhnou migrace
-(otestováno: záloha bez poslední migrace se obnoví a domigruje). Záloha z novější verze, než zná
-instalovaná aplikace, se odmítne dřív, než se sáhne na DB – nejdřív nainstalovat aspoň stejnou
-verzi. Konfigurace je zpětně kompatibilní (nové volby mají výchozí hodnoty). Po obnově na jiném
-serveru průvodce upozorní, když se IP serveru liší od `controller_ip` v záloze (zařízení se hlásí
-na původní adresu).
+Versions: the manifest carries the number of the last schema. An older backup → the migrations run after `pg_restore`
+(tested: a backup without the last migration is restored and migrated). A backup from a newer version than the
+installed application knows is refused before the DB is touched – first install at least the same
+version. The configuration is backward compatible (new options have defaults). After a restore on another
+server the wizard warns when the server IP differs from `controller_ip` in the backup (devices report
+to the original address).
 
-Jeden controller = jedna složka v cloudu: retence maže nejstarší `mtc-*.mtcbak` ve složce, dva
-controllery ve stejné složce by si zálohy mazaly navzájem. Po obnově na nový server se cíle
-obnoví z DB a nový server pokračuje do stejné složky – starý server je potřeba vypnout.
+One controller = one folder in the cloud: retention deletes the oldest `mtc-*.mtcbak` in the folder, two
+controllers in the same folder would delete each other's backups. After a restore on a new server the targets
+are restored from the DB and the new server continues into the same folder – the old server must be turned off.
 
-Google OAuth aplikace ve stavu „Testing“ má refresh token jen na 7 dní – je nutné ji přepnout do
-produkce (scope `drive.file` nevyžaduje ověření Googlem).
+A Google OAuth app in the "Testing" state has a refresh token for only 7 days – it must be switched to
+production (the `drive.file` scope does not require Google verification).
 
-### Průvodce prvního spuštění – kroky
+### First-run wizard – steps
 
-Kód → nová instalace / obnova → režim → síť a certifikát → region (země pro Wi-Fi, časová zóna,
-NTP → `[site_defaults]`, `regional.py`; časová zóna i pro server) → správce, firma a lokalita →
-shrnutí → průběh → **záchranné údaje** (heslo záloh, DB bez hesel – peer přes unix socket, cesty;
-stáhnout / vytisknout, potvrdit uložení) → přepnutí na controller. Obnova vynechá režim, region a
-správce (vše je v záloze).
+Code → new installation / restore → mode → network and certificate → region (country for Wi-Fi, time zone,
+NTP → `[site_defaults]`, `regional.py`; the time zone also for the server) → administrator, company and site →
+summary → progress → **recovery data** (backup password, DB without passwords – peer over the unix socket, paths;
+download / print, confirm it is saved) → switchover to the controller. A restore skips the mode, region and
+administrator (everything is in the backup).
 
-## Nástroje portů, hromadné úpravy, LACP/MLAG, Wi-Fi výkon a podvržená AP
+## Port tools, bulk edits, LACP/MLAG, Wi-Fi power and spoofed APs
 
-Podle srovnání s UniFi, Meraki, Aruba a Omada (dokument „Správa switchů a AP – co převzít“):
+Based on a comparison with UniFi, Meraki, Aruba and Omada (the document "Switch and AP management – what to adopt"):
 
-- **Živé nástroje** (`porttools.run_tool`, REST v tunelu, audit `device.tool.*`): ping a traceroute ze
-  zařízení, Wake-on-LAN (rozhraní = bridge, kde je MAC vidět), test kabelu (`cable-test` s `duration`,
-  na starších `once`), blikání LED portu. Restart portu (`port_bounce`) a PoE (`poe_cycle`) jdou frontou
-  příkazů – skript doběhne na zařízení celý i na uplinku.
-- **PoE hlídač**: RouterOS umí nativně (`/interface ethernet poe power-cycle-ping-enabled/address/timeout`,
-  adresa IP nebo MAC – MAC-ping jen z daného portu). Controller navrhne cíl: IP souseda MNDP/LLDP, IP klienta
-  na portu, MAC MikroTiku. Výchozí 60 s (RouterOS 5 s je na restart AP krátké).
-- **Profily portů** jako UniFi (PoE, native, tagované, edge, hlídač), úprava profilu, **hromadné použití**
-  (`porttools.bulk`): jeden plán s návratem na switch; `portcfg.plan_many` skládá členství ve VLAN přes porty.
-- **LACP/MLAG** (`bondcfg`): bond 802.3ad z portů (VLAN a PVID z portů na bond, návrat vrátí porty s jejich
-  nastavením); MLAG dvojice – peer port tagovaný ve všech VLAN, `mlag-id` na bondech, RouterOS 7.22+
-  `mlag-peer-port`/`mlag-priority` na bridgi, starší `/interface bridge mlag`; kontroly (vlan-filtering,
-  L3 HW offload, přímé spojení peer portů, stejná priorita bridge).
-- **Zámek portu**: `learn=no`, statický bridge host a ACL čipu (Marvell Prestera – CRS3xx/5xx; povolit MAC,
-  zbytek zahodit), jinde bridge filtr (jen provoz přes CPU – varování). Komentář `mtc-lock <port>`.
-- **Wi-Fi**: `txpower.py` (vyvážený výkon), přepínač 802.11k/v, sken okolí (`rogue.py`, tabulka `wifi_bss`
-  s RLS, migrace 0020): own / rogue (cizí BSSID s naším SSID → alert `rogue_ap`) / neighbor; noční sken
-  2–5 h podle politiky `rogue_scan: night`.
+- **Live tools** (`porttools.run_tool`, REST in the tunnel, audit `device.tool.*`): ping and traceroute from the
+  device, Wake-on-LAN (interface = the bridge where the MAC is seen), cable test (`cable-test` with `duration`,
+  `once` on older ones), port LED blinking. Port restart (`port_bounce`) and PoE (`poe_cycle`) go through the command
+  queue – the script runs to completion on the device even on the uplink.
+- **PoE watchdog**: RouterOS can do it natively (`/interface ethernet poe power-cycle-ping-enabled/address/timeout`,
+  an IP or MAC address – MAC-ping only from the given port). The controller proposes a target: the IP of the MNDP/LLDP neighbour, the IP of the client
+  on the port, the MAC of a MikroTik. Default 60 s (the RouterOS 5 s is short for an AP restart).
+- **Port profiles** like UniFi (PoE, native, tagged, edge, watchdog), profile editing, **bulk application**
+  (`porttools.bulk`): one plan with revert per switch; `portcfg.plan_many` composes VLAN membership across ports.
+- **LACP/MLAG** (`bondcfg`): an 802.3ad bond from ports (VLANs and PVID from the ports to the bond, the revert restores the ports with their
+  settings); an MLAG pair – the peer port tagged in all VLANs, `mlag-id` on the bonds, RouterOS 7.22+
+  `mlag-peer-port`/`mlag-priority` on the bridge, older `/interface bridge mlag`; checks (vlan-filtering,
+  L3 HW offload, a direct connection of the peer ports, the same bridge priority).
+- **Port lock**: `learn=no`, a static bridge host and the chip ACL (Marvell Prestera – CRS3xx/5xx; allow the MAC,
+  drop the rest), elsewhere the bridge filter (only traffic through the CPU – a warning). Comment `mtc-lock <port>`.
+- **Wi-Fi**: `txpower.py` (balanced power), an 802.11k/v switch, a scan of the surroundings (`rogue.py`, table `wifi_bss`
+  with RLS, migration 0020): own / rogue (a foreign BSSID with our SSID → alert `rogue_ap`) / neighbor; a night scan
+  2–5 am by the policy `rogue_scan: night`.
 
-K ověření v labu: `cable-test` a `blink` přes REST, ACL pravidla zámku na CRS3xx, MLAG na dvou CRS
-(7.22+ i 7.16), výstup `/interface/wifi/scan` přes REST (pole `address`, `channel`, `signal`).
+To verify in the lab: `cable-test` and `blink` via REST, the lock ACL rules on CRS3xx, MLAG on two CRS
+(7.22+ and 7.16), the output of `/interface/wifi/scan` via REST (fields `address`, `channel`, `signal`).
 
-## Certifikáty HTTPS (tlscfg)
+## HTTPS certificates (tlscfg)
 
-Instalace nesmí záviset na Let's Encrypt. nginx ukazuje na stálé sloty `/etc/ssl/mtc/admin.{crt,key}`
-a `checkin.{crt,key}` (lokální režim jen `admin`); obsah slotů se mění bez úpravy konfigurace nginx.
+The installation must not depend on Let's Encrypt. nginx points to the fixed slots `/etc/ssl/mtc/admin.{crt,key}`
+and `checkin.{crt,key}` (local mode only `admin`); the slot contents change without editing the nginx configuration.
 
-- **Start:** průvodce, `install.sh` i aktualizace balíčku (`mtc-admin tls bootstrap`) nejdřív naplní
-  prázdné sloty certifikátem z CA controlleru (jména + IP controlleru) – nginx naběhne vždy.
-  Starší instalace s LE `mtcontroller` se převezme. `device_ca_file` je v konfiguraci vždy: CA
-  controlleru zařízení dostanou při adopci a návrat check-inu na ni funguje bez zásahu na zařízení.
-- **Let's Encrypt:** `certbot certonly --webroot` (port 80 obsluhuje nginx vždy, i průvodce),
-  lineage `mtc-<slot>`. Selhání = varování, zůstane předchozí certifikát. Obnovy přenese do slotu
+- **Start:** the wizard, `install.sh` and package updates (`mtc-admin tls bootstrap`) first fill
+  empty slots with a certificate from the controller CA (names + controller IP) – nginx always starts.
+  An older installation with the LE `mtcontroller` is taken over. `device_ca_file` is always in the configuration: devices get the controller
+  CA at adoption and the check-in repair works with it without touching the device.
+- **Let's Encrypt:** `certbot certonly --webroot` (port 80 is always served by nginx, the wizard too),
+  lineage `mtc-<slot>`. A failure = a warning, the previous certificate stays. Renewals are carried into the slot by the
   deploy hook (`renewal-hooks/deploy/mtcontroller` → `mtc-admin tls-sync`).
-- **Vlastní PEM:** kontrola, že klíč patří k certifikátu a platí; jiné jméno jen varování.
-- **Návrat:** po každé změně `nginx -t`; při chybě se vrátí předchozí soubory slotů.
-- **Oprávnění:** web (superadmin) jen ověří vstup a zapíše `tls-request.json` (0600); provádí root
-  `mtc-tls.path` → `mtc-admin tls-apply`, stav do `tls-status.json`, audit `system.tls*`
-  (bez klíče). Veřejné kopie certifikátů a `active.json` (druh slotu) jsou v `/etc/ssl/mtc-public`.
-- **Zařízení:** check-in ověřují; veřejnou CA jen s RouterOS 7.19+ a vestavěnými CA pro fetch (`/certificate/settings builtin-trust-store`).
-  UI proto u check-inu varuje a doporučuje LE jen pro administraci.
-- `mtc-admin doctor` hlásí chybějící slot, nepokryté jméno a expiraci < 14 dní.
+- **Own PEM:** a check that the key belongs to the certificate and is valid; another name only a warning.
+- **Revert:** after every change `nginx -t`; on an error the previous slot files are restored.
+- **Permissions:** the web (superadmin) only validates the input and writes `tls-request.json` (0600); root carries it out via
+  `mtc-tls.path` → `mtc-admin tls-apply`, the state into `tls-status.json`, audit `system.tls*`
+  (without the key). Public copies of the certificates and `active.json` (slot kind) are in `/etc/ssl/mtc-public`.
+- **Devices:** verify the check-in; a public CA only with RouterOS 7.19+ and the built-in CAs for fetch (`/certificate/settings builtin-trust-store`).
+  So the UI warns at the check-in and recommends LE only for the administration.
+- `mtc-admin doctor` reports a missing slot, an uncovered name and expiry < 14 days.
 
-## Rozhraní jako v UniFi (etapa 1 zjednodušení)
+## A UniFi-like interface (simplification stage 1)
 
-Navigace je vázaná na lokalitu (výběr nahoře v levém panelu) a má pět sekcí:
+Navigation is bound to the site (the selection at the top of the left panel) and has five sections:
 
-| Sekce | Obsah |
+| Section | Contents |
 |---|---|
-| Přehled a topologie | dlaždice stavu lokality (proklik s opravou), mapa infrastruktury, topologie, STP |
-| Zařízení | tabulka zařízení lokality (čekající bez lokality ve všech); „Porty všech switchů“ |
-| Klienti | drátoví i Wi-Fi klienti; panel klienta |
-| Nastavení lokality | Sítě (VLAN, DHCP, leases, DHCP snooping) · Wi-Fi (SSID, skupiny AP, pokročilé nastavení rádií sbalené, roaming, rádia) · Profily portů · Systém a nasazení (adopce, NTP, postupná aktualizace, výchozí konfigurace) |
-| Aktivita a audit | alerty, změny (plány – žurnál a schvalování), audit |
+| Overview and topology | site state tiles (click-through with a fix), infrastructure map, topology, STP |
+| Devices | the site device table (pending ones without a site in all); "Ports of all switches" |
+| Clients | wired and Wi-Fi clients; the client panel |
+| Site settings | Networks (VLAN, DHCP, leases, DHCP snooping) · Wi-Fi (SSIDs, AP groups, advanced radio settings collapsed, roaming, radios) · Port profiles · System and deployment (adoption, NTP, staged update, default configuration) |
+| Activity and audit | alerts, changes (plans – journal and approval), audit |
 
-Pod čarou: Všechny lokality (seznam, hledání klienta v tenantovi), Uživatelé, Systém (superadmin).
+Below the line: All sites (list, searching a client in the tenant), Users, System (superadmin).
 
-- **Žádná podstránka detailu**: klik na zařízení (tabulka, mapa, topologie) otevře panel vpravo se
-  záložkami Přehled (porty, připojení, akce, souhrn, sbalené Řízení zařízení s pokročilými moduly a
-  Zálohy a historie), Porty (správce portů, provoz, Time Machine), Wi-Fi (jen AP: rádia, SSID,
-  skupina) a Diagnostika a logy (bezpečnost a firewall, VLAN a rozhraní, nástroje a test
-  rychlosti, logy). Esc panel zavře.
-- **Panel klienta** nahradil dialogy: popisek, ikona, logo, **pevná IP na jeden klik** (rezervace
-  aktuální adresy na DHCP serveru, který klienta obsluhuje – plán dhcp s automatickým návratem;
-  bez práva správce se uloží ke schválení) a Wi-Fi časová osa jako záložka.
-- Podzáložky si prohlížeč pamatuje (`prefs.sub`); po změně lokality se otevřená sekce načte znovu.
-- Etapa 2 (backend) přinese automatické nasazení změn záměru a řetězec adopce; potom zmizí
-  tlačítka „Připravit VLAN lokality“, „Sladit řízená zařízení“ a moduly observe/manage z panelu.
+- **No detail subpage**: a click on a device (table, map, topology) opens a panel on the right with
+  the tabs Overview (ports, connection, actions, summary, a collapsed Device management with advanced modules and
+  Backups and history), Ports (port manager, traffic, Time Machine), Wi-Fi (APs only: radios, SSIDs,
+  group) and Diagnostics and logs (security and firewall, VLANs and interfaces, tools and the speed
+  test, logs). Esc closes the panel.
+- **The client panel** replaced dialogs: label, icon, logo, **a fixed IP in one click** (a reservation of the
+  current address on the DHCP server serving the client – a dhcp plan with automatic revert;
+  without the admin right it is stored for approval) and the Wi-Fi timeline as a tab.
+- The browser remembers subtabs (`prefs.sub`); after a site change the open section is reloaded.
+- Stage 2 (backend) will bring automatic deployment of intent changes and the adoption chain; then the
+  buttons "Prepare site VLANs", "Reconcile managed devices" and the observe/manage modules will disappear from the panel.
 
-## Uložit = nasadit (etapa 2a)
+## Save = deploy (stage 2a)
 
-`autoapply.py`: po uložení sítí lokality, SSID, skupin AP, výjimek zařízení nebo portu řízeného
-switche se pro **řízená** zařízení spočítá rozdíl (`switchcfg.reconcile`, CAPsMAN), plán se hned
-schválí pod jménem uživatele a zařízení se probudí (kick). Commit-confirm s návratem do 5 minut
-platí dál, plány zůstávají jako žurnál (Aktivita → Změny). Odpověď API nese `apply`
-(`applying` / `draft` / `blocked` / `ok` po zařízeních); UI ukáže neblokující ukazatel
-„Aplikuji změny… → Hotovo“ podle `GET /tenants/{tid}/plans/status?ids=`.
+`autoapply.py`: after saving site networks, SSIDs, AP groups, device exceptions or a port of a managed
+switch, the difference is computed for **managed** devices (`switchcfg.reconcile`, CAPsMAN), the plan is approved
+right away under the user's name and the device is woken up (kick). Commit-confirm with a revert within 5 minutes
+still applies, the plans stay as a journal (Activity → Changes). The API response carries `apply`
+(`applying` / `draft` / `blocked` / `ok` per device); the UI shows a non-blocking indicator
+"Applying changes… → Done" by `GET /tenants/{tid}/plans/status?ids=`.
 
-- Ke schválení zůstane plán u uživatele bez práva schvalovat (technik) a u modulů ve
-  `security.four_eyes_modules` (výchozí jen `firewall`; kdo přidá `switch`/`capsman`, má čtyři oči i na sítě).
-- CAPsMAN se plánuje jen při změně skriptu proti poslednímu nasazenému.
-- **Porty řízeného switche**: VLAN část (PVID, tagované, vypnutí) se uloží jako výjimka záměru
-  zařízení a sladí; PoE, popis, edge a hlídač jdou plánem portu. Všechny sítě lokality tagovaně
-  = `trunk`, bez tagovaných = `access`, jinak nový režim `hybrid` (native VLAN + vybrané tagované).
-  Změna, kterou model odmítne (uplink jako access), se neuloží.
-- Řízené zařízení má spravovatelné moduly vždy `manage` (přepínače observe/manage jen u sledovaných);
-  LACP a „Připravit VLAN lokality“ jen u sledovaných (porty řízeného určuje záměr).
+- A plan stays for approval for a user without the right to approve (a technician) and for modules in
+  `security.four_eyes_modules` (by default only `firewall`; whoever adds `switch`/`capsman` has four eyes on networks too).
+- CAPsMAN is planned only when the script changes against the last deployed one.
+- **Ports of a managed switch**: the VLAN part (PVID, tagged, disabled) is stored as an exception of the device
+  intent and reconciled; PoE, description, edge and watchdog go via a port plan. All site networks tagged
+  = `trunk`, none tagged = `access`, otherwise the new mode `hybrid` (native VLAN + selected tagged ones).
+  A change the model refuses (the uplink as access) is not stored.
+- A managed device always has its manageable modules in `manage` (the observe/manage switches only for monitored ones);
+  LACP and "Prepare site VLANs" only for monitored ones (the ports of a managed one are determined by the intent).
 
-### Odmítnutá adopce z jednořádkového příkazu (prosinec 2026)
+### Rejected adoption from the one-line command (December 2026)
 
-`/adopt/{token}` a `/adopt/{token}/register` při odmítnutí (neplatný nebo použitý token, zařízení už ve správě,
-RouterOS v6, neplatná identita) vracejí **200** se skriptem `:error "mtc: …"`. RouterOS `/tool fetch` při 4xx skončí
-jen „Status 400, Bad Request“ a soubor neuloží, takže technik důvod neviděl. Odmítnutí „už ve správě“ se zapisuje
-do auditu (`device.register_rejected`, s `device_id`, je-li zařízení ve stejném zákazníkovi) a dialog Přidat zařízení
-ho ukáže přes `GET …/adoption-rejections?since=` místo nekonečného „Čekám na zařízení“.
+`/adopt/{token}` and `/adopt/{token}/register` on a rejection (an invalid or used token, a device already under management,
+RouterOS v6, an invalid identity) return **200** with the script `:error "mtc: …"`. On a 4xx RouterOS `/tool fetch` ends
+only with "Status 400, Bad Request" and does not save the file, so the technician did not see the reason. The rejection "already under management" is recorded
+in the audit (`device.register_rejected`, with `device_id` if the device is in the same customer) and the Add device dialog
+shows it via `GET …/adoption-rejections?since=` instead of an endless "Waiting for the device".
 
-## Adopce na jeden krok (etapa 2b)
+## One-step adoption (stage 2b)
 
-Dialog adopce má jméno, roli (**Switch** / **AP + switch** / **Jen sledovat** – výchozí podle modelu:
-cAP/wAP/hAP… → AP + switch, když lokalita má sítě; CCR/RB5009/hEX… → jen sledovat) a skupinu AP.
-`POST …/devices/{id}/approve` s `mode` spustí řetězec v `device.adopt_flow` (migrace 0023), který
-posouvá worker (`adoptflow.run_all`, krok `adopt`):
+The adoption dialog has a name, a role (**Switch** / **AP + switch** / **Monitor only** – default by model:
+cAP/wAP/hAP… → AP + switch when the site has networks; CCR/RB5009/hEX… → monitor only) and an AP group.
+`POST …/devices/{id}/approve` with `mode` starts the chain in `device.adopt_flow` (migration 0023), which
+the worker advances (`adoptflow.run_all`, step `adopt`):
 
-`provision` → `inventory` (čerstvá po schválení) → `wifi_pkg` (AP se špatným ovladačem: `wifi_package`,
-restart, nová inventura) → `takeover` → `takeover_wait` → `wifi` → `done`.
+`provision` → `inventory` (fresh after approval) → `wifi_pkg` (an AP with the wrong driver: `wifi_package`,
+restart, a new inventory) → `takeover` → `takeover_wait` → `wifi` → `done`.
 
-- **factory / simple** → převzetí načisto bez ptaní (plán `takeover`, záloha, reset, návrat ze zálohy
-  při výpadku), schválené pod uživatelem, který adopci schválil.
-- **conforming** (VLAN na jednom bridgi `bridge`) → řízené hned bez resetu, rozdíl doladí sladění.
-- **custom** → `needs_confirm`: u zařízení banner „Přepsat načisto“ / „Ponechat ke sledování“
-  (`POST …/devices/{id}/adopt` s `action` overwrite / monitor / retry).
-- Čekání s vysvětlením v `msg` (lokalita bez sítí, AP bez řízeného switche s CAPsMANem) se zkouší znovu;
-  CAPsMAN lokality se vybere sám (první řízený switch s nejvíc porty), když ho lokalita nemá a má SSID.
-- Krok `wifi` nasadí Wi-Fi lokality (autoapply), takže nové AP vysílá bez dalšího klikání.
-- Sledované zařízení jde převzít stejným řetězcem (`action: manage`, tlačítka „Řídit jako switch /
-  AP + switch“ v Přehledu). Bez práva schvalovat zůstane plán převzetí ke schválení.
+- **factory / simple** → a clean takeover without asking (plan `takeover`, backup, reset, revert from the backup
+  on an outage), approved under the user who approved the adoption.
+- **conforming** (VLANs on one bridge `bridge`) → managed right away without a reset, the reconcile fine-tunes the difference.
+- **custom** → `needs_confirm`: a banner at the device "Overwrite from scratch" / "Keep for monitoring"
+  (`POST …/devices/{id}/adopt` with `action` overwrite / monitor / retry).
+- Waiting with an explanation in `msg` (a site without networks, an AP without a managed switch with CAPsMAN) is retried;
+  the site CAPsMAN is chosen automatically (the first managed switch with the most ports) when the site has none and has SSIDs.
+- The `wifi` step deploys the site Wi-Fi (autoapply), so a new AP broadcasts without further clicking.
+- A monitored device can be taken over by the same chain (`action: manage`, the buttons "Manage as switch /
+  AP + switch" in the Overview). Without the right to approve, the takeover plan stays for approval.
 
-## Čas a DNS řízených zařízení (etapa 3a)
+## Time and DNS of managed devices (stage 3a)
 
-- Controller je NTP server (chrony z Debianu, závislost balíčku). `mtc-admin netsvc-apply` (root,
-  `mtc-netsvc.path` na žádost z UI, postinst, průvodce) zapíše `/etc/chrony/sources.d/mtcontroller.sources`
-  (zdroje času controlleru ze Systém → Čas a DNS, výchozí regionální) a `/etc/chrony/conf.d/mtcontroller.conf`
-  (`allow`: lokální režim privátní sítě, vzdálený tunelový pool) a vypne výchozí `pool` v chrony.conf
-  (originál `chrony.conf.mtc-orig`). Stav pro UI `netsvc-status.json`; `mtc-admin doctor` hlásí chybějící konfiguraci.
-- Řízené switche a AP mají NTP vždy `tunnel.controller_ip` a DNS z administrace (prázdné = z DHCP).
-  Model nese `ntp_ctl` a `dns_servers`; převzetí je nastaví, sladění je drží (s návratem) a otisk
-  sladění zahrnuje NTP i DNS. NTP politika lokality platí jen pro sledovaná zařízení s modulem NTP.
-- Nastavení v `system_setting` (klíč `netsvc`, jen provozovatel), změna se audituje (`system.netsvc`).
+- The controller is an NTP server (chrony from Debian, a package dependency). `mtc-admin netsvc-apply` (root,
+  `mtc-netsvc.path` on request from the UI, postinst, wizard) writes `/etc/chrony/sources.d/mtcontroller.sources`
+  (the controller's time sources from System → Time and DNS, regional by default) and `/etc/chrony/conf.d/mtcontroller.conf`
+  (`allow`: in local mode private networks, in remote mode the tunnel pool) and turns off the default `pool` in chrony.conf
+  (original `chrony.conf.mtc-orig`). State for the UI `netsvc-status.json`; `mtc-admin doctor` reports a missing configuration.
+- Managed switches and APs always have NTP `tunnel.controller_ip` and DNS from the administration (empty = from DHCP).
+  The model carries `ntp_ctl` and `dns_servers`; the takeover sets them, the reconcile keeps them (with revert) and the
+  reconcile fingerprint includes NTP and DNS. The site NTP policy applies only to monitored devices with the NTP module.
+- Settings in `system_setting` (key `netsvc`, operator only), a change is audited (`system.netsvc`).
 
-## Izolace řízených zařízení a balíčky přes controller (etapa 3b, 3c)
+## Isolation of managed devices and packages via the controller (stages 3b, 3c)
 
-- **Izolace (jen lokální režim)**: řízené switche a AP mají v `chain=output` pravidla `mtc isolate` –
-  vlastní provoz zařízení jen na lokální/broadcast/multicast adresy, privátní sítě (RFC 1918, 100.64/10,
-  169.254/16), controller a DNS z administrace; zbytek drop (IPv6: jen link-local, multicast, ULA).
-  Provoz klientů přes bridge chain output neprochází. Převzetí pravidla nasadí, sladění je drží.
-  Ve vzdáleném režimu se neizoluje (zařízení potřebují internet k SSTP koncentrátoru).
-- **Výjimka** „Povolit přístup do internetu“ (`device_intent.internet`, migrace 0024,
-  `PUT …/devices/{id}/internet`, správce, audit `device.internet`) pravidla odebere sladěním.
-- **Balíčky přes controller** (`pkgmirror.py`): pro izolovaná zařízení stahuje worker (krok `pkgmirror`)
-  balíčky z download.mikrotik.com do `<data_dir>/pkg` (staré po 45 dnech pryč), zařízení je bere z
-  `/api/checkin/pkg/<soubor>` s klíčem check-inu. Příkaz `upgrade` / `wifi_package` čeká ve frontě,
-  dokud balíčky nejsou u controlleru. Aktualizace = stažení všech zapnutých balíčků a restart.
-  Dostupnou verzi kanálu zjišťuje controller (upgrade.mikrotik.com `NEWESTa7.<kanál>`, každých 6 h) a doplní
-  ji do inventury izolovaného zařízení; zbytek (schválení verze, postupná aktualizace) funguje beze změny.
-  x86/CHR zatím jen s výjimkou.
+- **Isolation (local mode only)**: managed switches and APs have `mtc isolate` rules in `chain=output` –
+  the device's own traffic only to local/broadcast/multicast addresses, private networks (RFC 1918, 100.64/10,
+  169.254/16), the controller and DNS from the administration; the rest drop (IPv6: only link-local, multicast, ULA).
+  Client traffic through the bridge does not pass chain output. The takeover deploys the rules, the reconcile keeps them.
+  In remote mode there is no isolation (devices need the internet to reach the SSTP concentrator).
+- **The exception** "Allow internet access" (`device_intent.internet`, migration 0024,
+  `PUT …/devices/{id}/internet`, admin, audit `device.internet`) removes the rules by a reconcile.
+- **Packages via the controller** (`pkgmirror.py`): for isolated devices the worker (step `pkgmirror`) downloads
+  packages from download.mikrotik.com into `<data_dir>/pkg` (old ones removed after 45 days), the device takes them from
+  `/api/checkin/pkg/<file>` with the check-in key. The `upgrade` / `wifi_package` command waits in the queue
+  until the packages are at the controller. Update = downloading all enabled packages and a restart.
+  The available channel version is found out by the controller (upgrade.mikrotik.com `NEWESTa7.<channel>`, every 6 h) and filled
+  into the isolated device's inventory; the rest (version approval, staged update) works unchanged.
+  x86/CHR only with the exception so far.
 
-## Úklid rozhraní, snazší adopce, design (etapa 4)
+## Interface cleanup, easier adoption, design (stage 4)
 
-- **Přidat zařízení** (tlačítko v Zařízeních, první kroky prázdné lokality): jeden dialog – vygeneruje příkaz,
-  čeká na ohlášení a nabídne rovnou adopci. Pod seznamem zařízení „Nalezeno v síti“: nespravované MikroTiky,
-  které řízená zařízení vidí jako sousedy (MNDP, `platform`).
-- **Automatická adopce** (`site.auto_adopt`, migrace 0025, výchozí vypnuto, `PUT …/sites/{id}/auto-adopt`, správce,
-  audit): zařízení ohlášené do lokality se schválí samo s rolí podle modelu (`adoptflow.suggest_target`). Řetězec má
-  příznak `auto` – bez ptaní převezme jen tovární (a vyhovující) konfiguraci, jednoduchou i vlastní zastaví na
-  rozhodnutí člověka.
-- **Úklid**: zakládání tenanta ve Všech lokalitách; upozornění a novinky verze v panelu zařízení sbalené do jednoho
-  řádku; souhrn bez duplicit; převzetí do řízení se nenabízí u bran; stavy a role česky; „Nasadit“ u DHCP snoopingu
-  a NTP sledovaných zařízení plány rovnou schválí (technikovi zůstanou ke schválení); bridge + DHCP snooping,
-  NTP sledovaných a příprava před montáží (výchozí konfigurace, Netinstall) jsou sbalené jako pokročilé.
-- **Design**: písmo 12 / 14 / 16 / 20 px (základ 14; drobné popisky jen v grafice), výchozí tlačítko neutrální a
-  plné jen hlavní (`.primary`, odeslání formuláře), navigace s ikonami, první kroky v prázdné lokalitě.
+- **Add device** (a button in Devices, first steps of an empty site): one dialog – it generates the command,
+  waits for the report and offers adoption right away. Below the device list "Found in the network": unmanaged MikroTiks
+  that managed devices see as neighbours (MNDP, `platform`).
+- **Automatic adoption** (`site.auto_adopt`, migration 0025, off by default, `PUT …/sites/{id}/auto-adopt`, admin,
+  audit): a device reported into a site is approved by itself with a role by model (`adoptflow.suggest_target`). The chain has
+  the `auto` flag – without asking it takes over only a factory (and conforming) configuration, it stops a simple or custom one for
+  a human decision.
+- **Cleanup**: creating a tenant in All sites; alerts and version news in the device panel collapsed into one
+  row; a summary without duplicates; takeover into management is not offered for gateways; states and roles in Czech; "Deploy" for DHCP snooping
+  and NTP of monitored devices approves the plans right away (a technician keeps them for approval); bridge + DHCP snooping,
+  NTP of monitored devices and preparation before mounting (default configuration, Netinstall) are collapsed as advanced.
+- **Design**: font 12 / 14 / 16 / 20 px (base 14; small labels only in graphics), the default button neutral and
+  only the main one filled (`.primary`, form submission), navigation with icons, first steps in an empty site.
 
-## LACP na řízených zařízeních a optimalizace kanálů (etapa 5)
+## LACP on managed devices and channel optimization (stage 5)
 
-- **LACP v záměru zařízení** (`device_intent.bonds`, migrace 0026): `[{name, ports, mode trunk|access|hybrid, vlan,
-  tagged, lacp_rate, hash}]`. Členy jsou libovolné porty (nemusí sousedit), 2–8, každý nejvýš v jednom bondu; člen
-  nemá vlastní výjimku portu. `switchcfg.build` členy vyjme z portů bridge a přidá bond jako jeden port (položka
-  s klíčem `bond`); bond s uplinkem je vždy trunk a `trusted`. `mgmt_path` pozná uplink i přes bond (první člen).
-- **Sladění** (`switchcfg.reconcile`): bondy controlleru (komentář `mtc`) vznikají a mizí před VLAN tabulkou –
-  nové členy z bridge ven → `bonding add` → VLAN tabulka → port bondu do bridge; zrušení opačně. Návrat má pevné
-  pořadí: ostatní kroky pozpátku, obnova zrušených bondů, VLAN tabulka, zrušení nových bondů a členy zpět do bridge.
-  Převzetí načisto (`config_body`) bond vytvoří před jeho portem.
-- **API**: `POST …/devices/{id}/bonds` u řízeného zařízení zapíše bond do záměru (`autoapply.bond`, audit
-  `device.intent`) a rovnou sladí; VLAN bondu se bere z prvního portu, profilu nebo ručně a dál se mění editorem
-  portu (jde do záznamu bondu). U sledovaných zařízení zůstává plán `bondcfg`.
-- **Optimalizace kanálů** (`rfopt.py`): každý sken AP (`rogue.store`) uloží, co AP slyší, do `site_policy`
-  modul `wifi_scan` (nejvýš 80 sítí na AP, platnost 7 dní). `rfopt.plan` počítá rušení kanálu = cizí sítě vážené
-  signálem a překryvem + vlastní AP, která se slyší (dvojice bez měření se počítá odhadem). Hledá kanál a v 5 GHz
-  i šířku s nejmenším rušením (zúžení má cenu, strop šířky se zkouší pro celé pásmo), stávající kanál má přednost,
-  není-li znatelně horší. Volitelně sníží výkon rádia, které na stejném kanálu slyší vlastní AP silněji než
-  −70 dBm (1 dB za 3 dB, nejvýš 6 dB, ne když jsou klienti daleko).
-- **Nasazení**: `GET/POST …/sites/{id}/wifi/optimize` (náhled / připnutí / `action: reset`). Připnutí
-  (`site_policy` modul `wifi_rf`, audit `wifi.optimize`) má v `wificfg.manager` přednost před `channels.plan`
-  a `txpower.plan`, dokud vyhovuje politice (šířka, DFS); nasazuje se přes CAPsMAN jako každá změna Wi-Fi.
-  UI: Nastavení → Wi-Fi → „Optimalizovat kanály“ (měření AP po jednom, náhled před/po, nasazení).
+- **LACP in the device intent** (`device_intent.bonds`, migration 0026): `[{name, ports, mode trunk|access|hybrid, vlan,
+  tagged, lacp_rate, hash}]`. Members are any ports (need not be adjacent), 2–8, each in at most one bond; a member
+  has no port exception of its own. `switchcfg.build` takes the members out of the bridge ports and adds the bond as one port (an entry
+  with the key `bond`); a bond with the uplink is always a trunk and `trusted`. `mgmt_path` recognizes the uplink even through a bond (the first member).
+- **Reconcile** (`switchcfg.reconcile`): controller bonds (comment `mtc`) are created and removed before the VLAN table –
+  new members out of the bridge → `bonding add` → VLAN table → the bond port into the bridge; removal the other way round. The revert has a fixed
+  order: the other steps backwards, restoring removed bonds, the VLAN table, removing new bonds and the members back into the bridge.
+  A clean takeover (`config_body`) creates the bond before its port.
+- **API**: `POST …/devices/{id}/bonds` for a managed device writes the bond into the intent (`autoapply.bond`, audit
+  `device.intent`) and reconciles right away; the bond VLAN is taken from the first port, a profile or manually and is further changed by the port
+  editor (it goes into the bond record). For monitored devices the `bondcfg` plan stays.
+- **Channel optimization** (`rfopt.py`): every AP scan (`rogue.store`) stores what the AP hears into `site_policy`
+  module `wifi_scan` (at most 80 networks per AP, valid for 7 days). `rfopt.plan` computes channel interference = foreign networks weighted
+  by signal and overlap + own APs that hear each other (a pair without a measurement is estimated). It looks for the channel and in 5 GHz
+  also the width with the least interference (narrowing has a cost, the width cap is tried for the whole band), the current channel takes precedence
+  unless it is noticeably worse. Optionally it lowers the power of a radio that hears an own AP on the same channel stronger than
+  −70 dBm (1 dB per 3 dB, at most 6 dB, not when clients are far away).
+- **Deployment**: `GET/POST …/sites/{id}/wifi/optimize` (preview / pinning / `action: reset`). The pinning
+  (`site_policy` module `wifi_rf`, audit `wifi.optimize`) takes precedence in `wificfg.manager` over `channels.plan`
+  and `txpower.plan` while it fits the policy (width, DFS); it is deployed via CAPsMAN like every Wi-Fi change.
+  UI: Settings → Wi-Fi → "Optimize channels" (measuring the APs one by one, a before/after preview, deployment).
 
-## Bezpečnější změny a vzhled (etapa 6)
+## Safer changes and look (stage 6)
 
-- **Předpověď odříznutí** (`portcfg.lockout_risk`): změna portu sledovaného zařízení se před vytvořením plánu
-  porovná s cestou ke správě (`switchcfg.mgmt_path` – uplink a zda je správa na něm tagovaná). Vypnutí uplinku,
-  změna jeho PVID u netagované správy, PVID = VLAN správy a odebrání VLAN správy z uplinku se odmítnou
-  (`LockoutError`); správce je může vynutit (`desired.force`), commit-confirm zůstává pojistkou. U řízených
-  zařízení totéž hlídají překážky modelu (`switchcfg.build`).
-- **Kanárek při postupné aktualizaci** (`upgrades`): první zařízení úlohy má `canary` minut (API výchozí 10).
-  Po úspěšné aktualizaci přejde do stavu `soak`; když během sledování vypadne, hlásí jinou verzi, přestane se
-  hlásit nebo se u něj otevře kritický alert, úloha se zastaví a zbytek lokality zůstane beze změny.
-- **Servisní okna** (`maintenance.py`, `site_policy` modul `maintenance`): během okna `notify.deliver` neposílá
-  nové alerty z lokality; co po skončení trvá, odejde, co mezitím vzniklo i zaniklo, neodejde vůbec. Za okno se
-  počítá i běžící postupná aktualizace. API `GET/POST …/sites/{id}/maintenance`, `DELETE …/maintenance/{id}`,
-  audit `site.maintenance_add/_end`. UI: Aktivita → Alerty → „Servisní okno…“.
-- **Vzhled podle UniFi Network**: úzká ikonová lišta (76 px, popisek pod ikonou, celý název v tooltipu), výběr
-  lokality v horní liště vedle tenanta, dlaždice přehledu se stavovou tečkou, klidnější hlavičky tabulek, modrá
-  `#006fff`. Vše jako blok na konci `style.css` (původní pravidla zůstávají pod ním).
+- **Cut-off prediction** (`portcfg.lockout_risk`): before a plan is created, a port change of a monitored device is
+  compared with the management path (`switchcfg.mgmt_path` – the uplink and whether management is tagged on it). Disabling the uplink,
+  changing its PVID with untagged management, PVID = management VLAN and removing the management VLAN from the uplink are refused
+  (`LockoutError`); an admin can force them (`desired.force`), commit-confirm stays as a safeguard. For managed
+  devices the same is guarded by the model blockers (`switchcfg.build`).
+- **Canary in a staged update** (`upgrades`): the first device of the job has `canary` minutes (API default 10).
+  After a successful update it moves to the `soak` state; when during watching it drops out, reports another version, stops
+  reporting or a critical alert opens on it, the job stops and the rest of the site stays unchanged.
+- **Maintenance windows** (`maintenance.py`, `site_policy` module `maintenance`): during a window `notify.deliver` does not send
+  new alerts from the site; what is still ongoing after the end goes out, what both arose and ended in the meantime does not go out at all. A running
+  staged update also counts as a window. API `GET/POST …/sites/{id}/maintenance`, `DELETE …/maintenance/{id}`,
+  audit `site.maintenance_add/_end`. UI: Activity → Alerts → "Maintenance window…".
+- **A look after UniFi Network**: a narrow icon bar (76 px, the label below the icon, the full name in a tooltip), the site
+  selection in the top bar next to the tenant, overview tiles with a state dot, calmer table headers, blue
+  `#006fff`. Everything as a block at the end of `style.css` (the original rules stay above it).
 
-## Klienti v čase, topologie jako strom, QR pro MFA (etapa 7)
+## Clients over time, topology as a tree, QR for MFA (stage 7)
 
-- **Relace klientů** (`client_session`, migrace 0027): worker při `clients.record` (co 5 min) přítomným klientům
-  otevře / potvrdí relaci (`seen_at`) a ostatním ji ukončí. Relace nepotvrzená déle než 20 min (worker stál,
-  lokalita offline) končí posledním potvrzením. Retence 90 dní spolu s historií klientů.
-- **Posun v čase**: `clients.timeline` (počty celkem / Wi-Fi po 5 min až 4 h podle období) a `clients.at`
-  (kdo byl připojený v daný okamžik). API `GET …/sites/{id}/clients/timeline?hours=` a `…/clients?at=ISO`.
-  UI Klienti: graf s posuvníkem (24 h / 7 dní / 30 dní), přepínač Vše / Wi-Fi / Kabel, hledání, filtr sítě
-  (VLAN, SSID) a zařízení, sloupec Připojení a síla signálu.
-- **Topologie**: strom zleva doprava (kostra BFS od řízeného zařízení s nejvíc spoji). Každý list má vlastní
-  řádek, popisek je v rámečku, porty spoje nad vodorovným úsekem u potomka; spoje mimo kostru čárkovaným
-  obloukem, nespojené části pod sebou. Plátno má pevné rozměry a posouvá se, neškáluje.
-- **QR pro MFA** (`qr.py`): vlastní kodér QR (bajtový režim, úroveň M, verze 1–10, výběr masky) bez závislostí;
-  `auth` vrací k otpauth URI matici `qr`, UI ji vykreslí jako SVG. Ruční klíč zůstává jako záloha.
+- **Client sessions** (`client_session`, migration 0027): in `clients.record` (every 5 min) the worker opens / confirms a session
+  (`seen_at`) for present clients and ends it for the others. A session unconfirmed for more than 20 min (the worker stopped,
+  the site offline) ends at the last confirmation. Retention 90 days together with the client history.
+- **Time travel**: `clients.timeline` (counts total / Wi-Fi per 5 min up to 4 h by period) and `clients.at`
+  (who was connected at a given moment). API `GET …/sites/{id}/clients/timeline?hours=` and `…/clients?at=ISO`.
+  UI Clients: a chart with a slider (24 h / 7 days / 30 days), a switch All / Wi-Fi / Cable, search, a network filter
+  (VLAN, SSID) and devices, the Connection column and signal strength.
+- **Topology**: a tree from left to right (a BFS skeleton from the managed device with the most links). Every leaf has its own
+  row, the label is in a box, link ports above the horizontal segment at the child; links outside the skeleton as a dashed
+  arc, unconnected parts one below another. The canvas has fixed dimensions and scrolls, it does not scale.
+- **QR for MFA** (`qr.py`): an own QR encoder (byte mode, level M, versions 1–10, mask selection) without dependencies;
+  `auth` returns the `qr` matrix with the otpauth URI, the UI renders it as SVG. The manual key stays as a fallback.
 
-## RouterBOOT s RouterOS, automatické a naplánované aktualizace (etapa 8)
+## RouterBOOT with RouterOS, automatic and scheduled updates (stage 8)
 
-- **RouterBOOT hned po RouterOS** (`services._firmware_follow`): když zařízení po aktualizaci vyžádané
-  controllerem (příkaz `upgrade` hotový v posledních 6 h) ohlásí v check-inu novou verzi, zařadí se mu příkaz
-  `firmware`. Ten si na zařízení sám ověří `current-firmware` ≠ `upgrade-firmware` a jen tehdy restartuje –
-  není potřeba čekat na inventuru. Ruční aktualizace mimo controller se nedotahuje (žádný nečekaný restart).
-- **Postupná úloha** (`upgrades`): krok RouterOS je hotový až po doběhnutí navazujícího `firmware` a check-inu
-  aspoň 75 s po jeho potvrzení (příkaz potvrzuje před restartem). Kandidáti zahrnují i zařízení s aktuálním
-  RouterOS a starším RouterBOOT – krok `kind: firmware` pošle jen příkaz `firmware`.
-- **Automatika a plánování** (`autoupdate.py`, `site_policy` modul `autoupdate`): v okně (dny + čas, místní čas
-  serveru) worker spustí postupnou úlohu pro zařízení, jejichž verze je nabízená aspoň `delay_days` dní
-  (`seen` = kdy byla verze poprvé viděna), nejvýš jednou za 20 h. `scheduled {at, order}` = jednorázový start,
-  volitelně jen vybraná zařízení; termín opožděný o víc než 6 h propadá. API `PUT …/sites/{id}/autoupdate`,
-  stav v `GET …/upgrade` (`auto`), audit `site.autoupdate`, `site.autoupdate_run`.
+- **RouterBOOT right after RouterOS** (`services._firmware_follow`): when after an update requested by the
+  controller (an `upgrade` command done within the last 6 h) the device reports the new version in the check-in, it is queued the command
+  `firmware`. That verifies `current-firmware` ≠ `upgrade-firmware` on the device itself and only then restarts –
+  there is no need to wait for an inventory. A manual update outside the controller is not followed up (no unexpected restart).
+- **Staged job** (`upgrades`): the RouterOS step is done only after the follow-up `firmware` finishes and a check-in
+  at least 75 s after its confirmation (the command confirms before the restart). Candidates include devices with current
+  RouterOS and an older RouterBOOT too – the step `kind: firmware` sends only the `firmware` command.
+- **Automation and scheduling** (`autoupdate.py`, `site_policy` module `autoupdate`): in a window (days + time, server local
+  time) the worker starts a staged job for devices whose version has been offered for at least `delay_days` days
+  (`seen` = when the version was first seen), at most once per 20 h. `scheduled {at, order}` = a one-time start,
+  optionally only selected devices; a deadline delayed by more than 6 h expires. API `PUT …/sites/{id}/autoupdate`,
+  state in `GET …/upgrade` (`auto`), audit `site.autoupdate`, `site.autoupdate_run`.
 
-## Incidenty – výpadky sloučené podle topologie
+## Incidents – outages merged by topology
 
-Když spadne switch, přestane se hlásit i vše za ním. Místo upozornění za každé zařízení vznikne jeden incident
-(`incidents.py`, tabulka `incident`, migrace 0059):
+When a switch goes down, everything behind it stops reporting too. Instead of an alert per device one incident is created
+(`incidents.py`, table `incident`, migration 0059):
 
-- **Vstup**: otevřená upozornění `offline` jedné lokality a strom mapy (`infra.site_infra` s pamětí zapojení –
-  nedostupné zařízení drží poslední známé místo).
-- **Příčina** = nedostupné zařízení nejblíž k bráně (rodič je dostupný nebo žádný není); **následky** = nedostupná
-  zařízení pod ním (`plan`). Incident vzniká od dvou zařízení, osamocený výpadek zůstává upozorněním.
-- **Proč** (`cause_of`): kořen mapy → `gateway` (internet, napájení, brána); jinak port rodiče směrem k příčině
-  z jeho inventury čtené **po** začátku výpadku: bez linky → `link_down` (kabel, modul, napájení), s linkou →
-  `no_response` (zamrznutí, konfigurace, síť správy); bez čerstvých dat nebo za nespravovaným prvkem → `unknown`
-  a upřesní se při dalším běhu.
-- **Běh**: krok workeru `incidents` hned po `alerts`, před `notify`. Upozornění dostanou `incident_id` a
-  `incident_role` (`root` / `effect`); `incident_quiet` značí, že jejich vlastní notifikaci nahradil incident.
-  Když příčina pomine nebo zbude jediné zařízení, incident se uzavře (`resolution`: jak dlouho trval a co se
-  nevrátilo) a zbylá otevřená upozornění se uvolní – ohlásí se zvlášť nebo vstoupí do nového incidentu.
-- **Notifikace** (`notify.deliver`): jedna zpráva na začátku, jedna na konci, volitelně připomenutí. Aby v první
-  zprávě už byla příčina i následky, čeká se s výpadky `wait_s` sekund (i s osamoceným); výpadek, který skončí
-  dřív, se neposílá. Ztlumení upozornění příčiny a servisní okno lokality platí i pro incident.
-- **Nastavení lokality** `site.incident_conf` (`merge`, `wait_s` 0–600, `effects` = následky i zvlášť,
+- **Input**: the open `offline` alerts of one site and the map tree (`infra.site_infra` with the connection memory –
+  an unreachable device keeps its last known place).
+- **Cause** = the unreachable device closest to the gateway (its parent is reachable or there is none); **consequences** = the unreachable
+  devices below it (`plan`). An incident is created from two devices, a lone outage stays an alert.
+- **Why** (`cause_of`): the map root → `gateway` (internet, power, gateway); otherwise the parent's port towards the cause
+  from its inventory read **after** the outage began: no link → `link_down` (cable, module, power), with a link →
+  `no_response` (freeze, configuration, management network); without fresh data or behind an unmanaged element → `unknown`
+  and it is refined in the next run.
+- **Run**: the worker step `incidents` right after `alerts`, before `notify`. Alerts get `incident_id` and
+  `incident_role` (`root` / `effect`); `incident_quiet` marks that their own notification was replaced by the incident.
+  When the cause passes or a single device remains, the incident closes (`resolution`: how long it lasted and what did not
+  return) and the remaining open alerts are released – they are reported separately or enter a new incident.
+- **Notifications** (`notify.deliver`): one message at the start, one at the end, optionally a reminder. So that the first
+  message already has the cause and the consequences, outages wait `wait_s` seconds (a lone one too); an outage that ends
+  earlier is not sent. Muting the cause's alert and the site maintenance window apply to the incident too.
+- **Site settings** `site.incident_conf` (`merge`, `wait_s` 0–600, `effects` = consequences separately too,
   `remind_h` 0–48), API `GET/PUT …/sites/{id}/incident-conf`; `GET …/incidents[?all=1]`,
-  `POST …/incidents/{id}/ack` (potvrdí i členy, audit `incident.ack`).
-- **Rozhraní**: Aktivita → Alerty – karta incidentu (příčina, strom zasažených, časová osa), přepínač
-  Incidenty / Jednotlivě, vyřešené za 7 dní, nastavení slučování. Zvonek počítá incident jako jednu věc.
-- **Zatím ne**: jiné druhy příčin (smyčka, STP, WAN bez výpadku brány), zvýraznění na mapě, „kdo to řeší“.
+  `POST …/incidents/{id}/ack` (acknowledges the members too, audit `incident.ack`).
+- **Interface**: Activity → Alerts – the incident card (cause, the tree of affected devices, timeline), a switch
+  Incidents / Individually, resolved ones within 7 days, merge settings. The bell counts an incident as one thing.
+- **Not yet**: other kinds of causes (loop, STP, WAN without a gateway outage), highlighting in the map, "who is handling it".
 
-## Překlady rozhraní (etapa 9)
+## Interface translations (stage 9)
 
-- **Zdrojový jazyk je čeština** a český text je zároveň klíč (jako gettext). V JS jdou texty přes `__("…")`
-  a tag `` __`… ${x}` `` (klíč má místo hodnot `{0}`, `{1}`); statické HTML se překládá při načtení po
-  textových uzlech a atributech `title` / `placeholder` / `aria-label` / `alt`.
-- **Zavaděč** `static/i18n.js`: jazyk z `localStorage mtc-lang`, jinak podle prohlížeče (cs/sk → čeština, jinak
-  angličtina). Pro jiný jazyk než češtinu stáhne `/i18n/<kód>.json`, přeloží DOM a teprve pak spustí `app.js`
-  (`window.MTC_DICT`, `MTC_LOCALE` pro formát dat). Chybějící slovník nebo text → čeština.
-- **Slovníky**: `src/mtcontroller/i18n/<kód>.json` (`language`, `code`, `locale`, `strings`), `template.json` je
-  prázdná šablona. Vlastní a upravené slovníky v `<data_dir>/i18n/` mají přednost text po textu a přežijí
-  upgrade. `GET /i18n/index.json` (seznam jazyků) a `/i18n/<kód>.json` jsou veřejné – potřebuje je i přihlášení.
-- **Nástroje**: `tools/i18n.py template | check <kód> | sync <kód>`; test `test_i18n.py` hlídá úplnost
-  angličtiny, shodu zástupných znaků a mezer na krajích. `tools/i18n_wrap.py` je jednorázový převod starého kódu.
-- **Texty ze serveru** (chyby API, alerty, nálezy kontrol, kroky plánů): server zůstává česky – čeština je
-  zdrojový jazyk i tam a do notifikací, auditu a logu jde beze změny. Překládá je prohlížeč stejným slovníkem:
-  `tools/i18n_py.py` vytáhne šablony z Pythonu (AST; f-řetězec → `{0}`, `{1}`…, spojení přes `+` jako jeden
-  text, větve podmínek zvlášť; bere texty s diakritikou a argumenty výjimek, vynechává dokumentační řetězce,
-  SQL, logování, audit, `cli.py`, `migrate.py`, komentáře generovaných souborů) a `tools/i18n.py` je přidá ke
-  klíčům z JS a HTML. V `app.js` je `trServer(text)`: přesná shoda → šablona s hodnotami (hodnoty se
-  překládají také, jedno slovo s velkým písmenem se bere jako jméno od uživatele a nechává se) → po částech
-  oddělených `; `, `: `, ` · `, ` – `. `api()` jím překládá `detail` chyby a v odpovědích jen pole z `TR_KEYS`
-  (`message`, `text`, `summary`, `fix`, `warnings`, `reason`…), nikdy `name`, `note`, `label` ani jiná data
-  zadaná uživatelem. Šablona skoro bez pevného textu („na {0}“) nesmí spolknout nepřeloženou větu. Test
-  `tests/ui/trtest.js` (z `test_ui.py`) to hlídá nad skutečným `en.json`.
-- **Mimo prohlížeč** (`translate.py`): stejný postup jako `trServer`, jen v Pythonu (test hlídá, že oba dávají
-  stejný výsledek). Používají ho notifikace (e-mail, webhook, Talk – jazyk `language` cíle `[[notify]]`, jinak
-  `language` v `config.toml`, výchozí `cs`), `mtc-admin recovery-kit` a průvodce instalací. Text bez diakritiky
-  se k překladu označí `_T("…")`.
-- **Průvodce instalací** (`setup.html/js`) běží přes stejný zavaděč (`i18n.js`, slovníky na `/setup/i18n/`,
-  veřejné bez kódu). Jazyk se volí na první obrazovce (uloží se do `mtc-lang`, takže ho převezme i
-  administrace), odpovědi serveru průvodce se překládají podle hlavičky `X-Lang`, zvolený jazyk jde v plánu
-  do `config.toml` (`language`, komentáře v něm také) a záchranné údaje se píšou v něm. Výchozí země a časová
-  zóna se berou z prohlížeče, ne napevno Česko.
-- **Neúplný jazyk**: co slovník nemá, doplní angličtina (ne čeština) – `translate.load_dict` vrací `fallback`
-  a `/i18n/index.json` u jazyka `done` (procento vlastních textů), výběr jazyka ho ukazuje. Nejmenší užitečný
-  překlad je průvodce instalací: `tools/i18n.py setup <kód>`; test `test_translate.py` hlídá, že ho každý
-  slovník v balíčku má celý. V balíčku jsou takhle němčina, polština a španělština (`de`, `pl`, `es` – jen průvodce,
-  záchranné údaje a jeho chyby; strojový překlad bez korektury rodilým mluvčím).
-- **Audit** se nepřekládá: záznamy jsou kódy akcí nezávislé na jazyce (`device.adopt`, `site.update`…).
-- **Zatím nepřeloženo**: texty serveru bez diakritiky mimo výjimky a označení `_T`. Návod pro překladatele:
+- **The source language is Czech** and the Czech text is at the same time the key (like gettext). In JS texts go through `__("…")`
+  and the tag `` __`… ${x}` `` (the key has `{0}`, `{1}` instead of values); static HTML is translated on load by
+  text nodes and the `title` / `placeholder` / `aria-label` / `alt` attributes.
+- **Loader** `static/i18n.js`: the language from `localStorage mtc-lang`, otherwise by the browser (cs/sk → Czech, otherwise
+  English). For a language other than Czech it downloads `/i18n/<code>.json`, translates the DOM and only then starts `app.js`
+  (`window.MTC_DICT`, `MTC_LOCALE` for the date format). A missing dictionary or text → Czech.
+- **Dictionaries**: `src/mtcontroller/i18n/<code>.json` (`language`, `code`, `locale`, `strings`), `template.json` is
+  an empty template. Custom and modified dictionaries in `<data_dir>/i18n/` take precedence text by text and survive
+  an upgrade. `GET /i18n/index.json` (the list of languages) and `/i18n/<code>.json` are public – the login needs them too.
+- **Tools**: `tools/i18n.py template | check <code> | sync <code>`; the test `test_i18n.py` guards the completeness
+  of English, matching placeholders and surrounding spaces. `tools/i18n_wrap.py` is a one-time conversion of old code.
+- **Texts from the server** (API errors, alerts, check findings, plan steps): the server stays in Czech – Czech is
+  the source language there too and goes unchanged into notifications, the audit and the log. The browser translates them with the same dictionary:
+  `tools/i18n_py.py` extracts templates from Python (AST; an f-string → `{0}`, `{1}`…, concatenation via `+` as one
+  text, condition branches separately; it takes texts with diacritics and exception arguments, skips docstrings,
+  SQL, logging, audit, `cli.py`, `migrate.py`, comments of generated files) and `tools/i18n.py` adds them to the
+  keys from JS and HTML. `app.js` has `trServer(text)`: exact match → a template with values (the values are
+  translated too, a single capitalized word is taken as a name from the user and left alone) → by parts
+  separated by `; `, `: `, ` · `, ` – `. `api()` uses it to translate the error `detail` and in responses only the fields from `TR_KEYS`
+  (`message`, `text`, `summary`, `fix`, `warnings`, `reason`…), never `name`, `note`, `label` or other data
+  entered by the user. A template with almost no fixed text ("na {0}") must not swallow an untranslated sentence. The test
+  `tests/ui/trtest.js` (from `test_ui.py`) guards that against the real `en.json`.
+- **Outside the browser** (`translate.py`): the same procedure as `trServer`, only in Python (a test guards that both give
+  the same result). It is used by notifications (e-mail, webhook, Talk – the `language` of the `[[notify]]` target, otherwise
+  `language` in `config.toml`, default `cs`), `mtc-admin recovery-kit` and the installation wizard. A text without diacritics
+  is marked for translation by `_T("…")`.
+- **The installation wizard** (`setup.html/js`) runs through the same loader (`i18n.js`, dictionaries at `/setup/i18n/`,
+  public without the code). The language is chosen on the first screen (stored in `mtc-lang`, so the administration
+  takes it over too), the wizard's server responses are translated by the `X-Lang` header, the chosen language goes in the plan
+  into `config.toml` (`language`, the comments in it too) and the recovery data are written in it. The default country and time
+  zone are taken from the browser, not hard-coded Czechia.
+- **Incomplete language**: what the dictionary lacks is filled in by English (not Czech) – `translate.load_dict` returns `fallback`
+  and `/i18n/index.json` has `done` at the language (the percentage of own texts), the language selection shows it. The smallest useful
+  translation is the installation wizard: `tools/i18n.py setup <code>`; the test `test_translate.py` guards that every
+  dictionary in the package has it complete. The package has German, Polish and Spanish this way (`de`, `pl`, `es` – only the wizard,
+  the recovery data and its errors; a machine translation without proofreading by a native speaker).
+- **The audit** is not translated: records are language-independent action codes (`device.adopt`, `site.update`…).
+- **Not translated yet**: server texts without diacritics outside the exceptions and the `_T` marking. Guide for translators:
   `docs/TRANSLATING.md`.
 
-## Řízená brána – gateway mode, krok 1 (etapa 10)
+## Managed gateway – gateway mode, step 1 (stage 10)
 
-Brána je řízené zařízení jako switch: stejné převzetí (záloha → reset → bootstrap → návrat ze zálohy,
-když controller do 12 min nepotvrdí), stejný bridge s VLAN filtrováním, stejné sladění s commit-confirm.
-Navíc má model část `gw` (`gwcfg.py`):
+The gateway is a managed device like a switch: the same takeover (backup → reset → bootstrap → revert from the backup
+when the controller does not confirm within 12 min), the same bridge with VLAN filtering, the same reconcile with commit-confirm.
+In addition the model has the `gw` part (`gwcfg.py`):
 
-- **WAN**: port mimo bridge (zadaný, jinak port dnešní výchozí routy); DHCP / statická adresa / PPPoE,
-  volitelně ve VLAN poskytovatele (`wan-vlan`, `pppoe-wan`). Heslo PPPoE je tajemství zařízení
-  (`secret_kind` `wan_password`, migrace 0028) – model ani plán ho nenesou, do bootstrapu se doplní až při
-  vydání zařízení; v náhledu je maska.
-- **Sítě lokality**: každá síť s podsítí dostane na bráně adresu (síť managementu na `bridge`, ostatní na
-  `vlan<id>` nad bridgem – bridge je tagovaný člen VLAN), DHCP server `mtc-v<id>` (rozsah a zápůjčka jdou
-  přepsat) a DNS (brána sama, nebo DNS sítě). Síť bez podsítě zůstává jen L2.
-- **Zóny** podle účelu sítě: mgmt→MGMT, lan→LAN, hoste→GUEST, iot→IOT, kamery→CAM, voip→VOIP, jine→OTHER,
-  plus WAN. Výchozí politiky: každá zóna do internetu, MGMT a LAN do všech vnitřních sítí, ostatní mezi sebou
-  ne; správa routeru (`mtc-admin`) jen ze sítí MGMT (jinak LAN). Pravidla rendruje `fwmatrix` (komentáře
-  `mtc-fw: …`), maškaráda na WAN. Pravidla správy controllerem (`mtc: …`) vznikají až po firewallu a přesunou
-  se nad něj.
-- **Nastavení brány** je v `site_policy` modul `gateway` (`{device_id, wan, dhcp}`), jedna brána na lokalitu;
-  API `GET/PUT …/devices/{id}/gateway`. UI: detail zařízení → záložka Řízení.
-- **Sladění** (`gwcfg.reconcile`, voláno ze `switchcfg.reconcile`): přidání/zrušení/změna sítě (rozhraní,
-  adresa, DHCP), členství v zónách, nová zóna (služby routeru, provoz uvnitř zóny), politiky mezi zónami
-  a seznam `mtc-admin` (sekce inventury `fw_admin`). Zrušené DHCP servery se odebírají dřív, než vzniknou
-  nové (na rozhraní smí být jeden). Brána z výchozí konfigurace role firewall (`mtc-lan`, 192.168.88.0/24)
-  se sladěním převede na sítě lokality – ale až po uložení nastavení brány; bez něj se nesladí.
-- **Zatím neumí**: změnu WAN za provozu (jen při převzetí), úpravu matice zón v UI (krok 2), druhou linku
-  (krok 3), port-forwardy, IPv6 prefixy, VPN. Neověřeno na skutečném hardwaru.
+- **WAN**: a port outside the bridge (the entered one, otherwise the port of today's default route); DHCP / static address / PPPoE,
+  optionally in the provider's VLAN (`wan-vlan`, `pppoe-wan`). The PPPoE password is a device secret
+  (`secret_kind` `wan_password`, migration 0028) – neither the model nor the plan carries it, it is filled into the bootstrap only when
+  it is issued to the device; the preview has a mask.
+- **Site networks**: every network with a subnet gets an address on the gateway (the management network on `bridge`, the others on
+  `vlan<id>` above the bridge – the bridge is a tagged VLAN member), a DHCP server `mtc-v<id>` (range and lease time can be
+  overridden) and DNS (the gateway itself, or the network's DNS). A network without a subnet stays L2 only.
+- **Zones** by network purpose: mgmt→MGMT, lan→LAN, hoste→GUEST, iot→IOT, kamery→CAM, voip→VOIP, jine→OTHER,
+  plus WAN. Default policies: every zone to the internet, MGMT and LAN to all internal networks, the others not between
+  each other; router management (`mtc-admin`) only from MGMT networks (otherwise LAN). The rules are rendered by `fwmatrix` (comments
+  `mtc-fw: …`), masquerade on WAN. Controller management rules (`mtc: …`) are created only after the firewall and are moved
+  above it.
+- **Gateway settings** are in `site_policy` module `gateway` (`{device_id, wan, dhcp}`), one gateway per site;
+  API `GET/PUT …/devices/{id}/gateway`. UI: device detail → the Management tab.
+- **Reconcile** (`gwcfg.reconcile`, called from `switchcfg.reconcile`): adding/removing/changing a network (interface,
+  address, DHCP), zone membership, a new zone (router services, traffic inside the zone), policies between zones
+  and the `mtc-admin` list (inventory section `fw_admin`). Removed DHCP servers are removed before new ones are created
+  (only one may be on an interface). A gateway from the firewall role default configuration (`mtc-lan`, 192.168.88.0/24)
+  is converted to the site networks by the reconcile – but only after the gateway settings are saved; without them it is not reconciled.
+- **Cannot do yet**: changing the WAN in operation (only at takeover), editing the zone matrix in the UI (step 2), a second link
+  (step 3), port forwards, IPv6 prefixes, VPN. Not verified on real hardware.
 
-Rozhraní: detail zařízení má záložku **Řízení** (obecné údaje, převzetí, výjimky, brána) místo sbaleného
-bloku v Přehledu; nastavení lokality má sekce vlevo pod sebou; v záhlaví je rychlé hledání (Ctrl+K) přes
-sekce i zařízení.
+Interface: the device detail has a **Management** tab (general data, takeover, exceptions, gateway) instead of a collapsed
+block in the Overview; the site settings have sections on the left one below another; the header has a quick search (Ctrl+K) across
+sections and devices.
 
-## Časová osa lokality (etapa 11)
+## Site timeline (stage 11)
 
-`timeline.py` skládá na jednu osu události, které controller už sbírá (nic nového se neukládá): alerty
-(vznik / pominutí), `port_event` (linka, rychlost, PoE, soused, smyčka), `client_session` (připojení /
-odpojení klienta), `wifi_event` (roaming, neúspěšné přihlášení), `config_plan` (provedeno / selhalo /
-vráceno) a zásahy člověka z auditu (cíl `site:` / `device:` lokality; bez přihlášení a plánů).
-API `GET …/sites/{id}/timeline?hours=|minutes=&until=&cats=&device=&mac=` vrací události od nejnovější
-(nejvýš 500) a 48 úseků pro graf (počet + nejhorší závažnost) počítaných ze všech událostí okna.
+`timeline.py` composes onto one axis events the controller already collects (nothing new is stored): alerts
+(raised / cleared), `port_event` (link, speed, PoE, neighbour, loop), `client_session` (client connect /
+disconnect), `wifi_event` (roaming, failed login), `config_plan` (done / failed /
+reverted) and human interventions from the audit (target `site:` / `device:` of the site; without logins and plans).
+API `GET …/sites/{id}/timeline?hours=|minutes=&until=&cats=&device=&mac=` returns events from the newest
+(at most 500) and 48 slots for the chart (count + worst severity) computed from all events of the window.
 
-UI: Aktivita → Časová osa (výchozí podzáložka). Graf nad seznamem – klik na sloupec přiblíží úsek;
-filtry kategorie, zařízení, klient, hledání v textu; u každé události „okolí ±5 min“ = všechno, co se
-dělo kolem, napříč zařízeními a klienty (hledání příčiny). Vstup i z detailu zařízení a klienta
-(tlačítko Časová osa). Texty událostí portů a alertů generuje server (zatím jen česky), akce auditu se
-zobrazují kódem.
+UI: Activity → Timeline (the default subtab). A chart above the list – a click on a column zooms into the slot;
+filters by category, device, client, text search; at each event "surroundings ±5 min" = everything that
+happened around it, across devices and clients (finding the cause). Entry also from the device and client detail
+(the Timeline button). Port event and alert texts are generated by the server (only in Czech so far), audit actions are
+shown by code.
 
-## Sousedé hlášení na VLAN rozhraní (etapa 12)
+## Neighbours reported on a VLAN interface (stage 12)
 
-Při VLAN filtrování na bridgi přijde MNDP/LLDP přes rozhraní VLAN a RouterOS pak u souseda neuvede port,
-ale jméno VLAN rozhraní (`93-bridge`, `vlan10`). Všechna zařízení téže VLAN tak vypadala jako sousedé na
-jednom „portu“ – mapa z toho udělala hvězdu nebo „nespravovaný switch“ a popisky nesly jméno VLAN.
-`inventory.resolve_neighbor_ports` proto port dohledá: podle MAC souseda v tabulce bridge hostů
-(`on-interface`), jinak podle jiného záznamu téhož souseda, a zapíše `<port>,<původní rozhraní>` (tvar,
-který RouterOS sám používá – `ether3,bridge`). Běží při sběru inventury i při čtení (`inventory.load`),
-takže se opraví i dříve uložená data; duplicitní záznamy téhož souseda na témž portu se sloučí. Soused,
-jehož MAC v tabulce hostů není, zůstane, jak byl.
+With VLAN filtering on the bridge, MNDP/LLDP comes through the VLAN interface and RouterOS then lists not the port at the neighbour,
+but the name of the VLAN interface (`93-bridge`, `vlan10`). All devices of the same VLAN thus looked like neighbours on
+one "port" – the map made a star or an "unmanaged switch" out of it and the labels carried the VLAN name.
+So `inventory.resolve_neighbor_ports` traces the port: by the neighbour's MAC in the bridge host table
+(`on-interface`), otherwise by another record of the same neighbour, and writes `<port>,<original interface>` (the form
+RouterOS uses itself – `ether3,bridge`). It runs when collecting the inventory and when reading (`inventory.load`),
+so previously stored data are fixed too; duplicate records of the same neighbour on the same port are merged. A neighbour
+whose MAC is not in the host table stays as it was.
 
-Mapa lokality navíc skládá strom z tabulek MAC adres bridge (FDB, sekce `bridge_hosts`): pro každé
-zařízení port, na kterém vidí MAC ostatních spravovaných zařízení (všechny jejich MAC, ne jen tu ze
-sousedů). Od brány: uplink zařízení = port, kde vidí bránu; rodič = zařízení, které ho vidí na jiném než
-svém uplink portu a má za tím portem nejméně zařízení. Dá správně kaskádu (switch → spoj → switch → AP)
-i bez discovery a s neúplnými tabulkami; porty jsou známé na obou koncích spoje. Jméno VLAN rozhraní nebo
-bridge se jako port neukáže (port „?“). Bez brány v lokalitě zůstává původní párové porovnání sousedů.
+The site map additionally composes the tree from the bridge MAC address tables (FDB, section `bridge_hosts`): for each
+device the port on which it sees the MACs of the other managed devices (all their MACs, not only the one from
+the neighbours). From the gateway: a device's uplink = the port where it sees the gateway; parent = the device that sees it on a port other than
+its uplink port and has the fewest devices behind that port. It gets a cascade (switch → link → switch → AP) right
+even without discovery and with incomplete tables; the ports are known at both ends of the link. The name of a VLAN interface or a
+bridge is not shown as a port (port "?"). Without a gateway in the site the original pairwise comparison of neighbours stays.
 
-## Místo na disku a pořadí návratu při převzetí (etapa 13)
+## Disk space and revert order at takeover (stage 13)
 
-Na 16MB flash bývá volných 1–3 MB a RouterOS při plném disku zapíše uříznutý soubor bez chyby. Proto:
-controller převzetí nepustí, když inventura hlásí méně než 1 MiB volného místa (`switchcfg.space_blocker`);
-zařízení si před zálohou ověří 512 KiB a po zapsání zálohy i bootstrapu musí zbýt 64 KiB, jinak oba soubory
-smaže a reset se nespustí. Stejná dvojí kontrola je u balíčků stahovaných z controlleru (`pkgmirror`,
-velikost balíčků + 256 KiB předem, 64 KiB po stažení). Aktualizace přes `/system package update` se
-neblokuje – tam si místo řeší RouterOS sám.
+A 16MB flash often has 1–3 MB free and with a full disk RouterOS writes a truncated file without an error. Therefore:
+the controller does not allow the takeover when the inventory reports less than 1 MiB of free space (`switchcfg.space_blocker`);
+the device checks for 512 KiB before the backup and after writing the backup and the bootstrap 64 KiB must remain, otherwise it deletes both files
+and the reset does not start. The same double check is in place for packages downloaded from the controller (`pkgmirror`,
+package size + 256 KiB beforehand, 64 KiB after the download). An update via `/system package update` is
+not blocked – there RouterOS handles the space itself.
 
-Bootstrap po resetu zakládá `mtc-revert`, `mtc-confirm-tick` a časovač `mtc-confirm` úplně prvními příkazy,
-mimo hlavní blok `{ }` a bez lokálních proměnných – dřív než čekání na porty. Zaseknutý, chybný nebo
-uříznutý zbytek skriptu tak návrat ze zálohy nezastaví.
+After the reset the bootstrap creates `mtc-revert`, `mtc-confirm-tick` and the timer `mtc-confirm` with the very first commands,
+outside the main `{ }` block and without local variables – before waiting for the ports. A hung, erroneous or
+truncated rest of the script thus does not stop the revert from the backup.
 
-## Dostupnost a odchylky od normálu (etapa 14)
+## Availability and deviations from the normal (stage 14)
 
-`baseline.py`. **Dostupnost** zařízení se počítá z alertů `offline` (vznik–pominutí), okno nejdřív od
-adopce; API `GET …/sites/{id}/availability?days=7|30|90` vrací procenta, počet a délku výpadků a hodnotu
-pro každý den. UI: Aktivita → Dostupnost (proužek dnů, klik = časová osa zařízení).
+`baseline.py`. Device **availability** is computed from `offline` alerts (raised–cleared), the window at the earliest from
+adoption; the API `GET …/sites/{id}/availability?days=7|30|90` returns the percentage, the number and length of outages and a value
+for each day. UI: Activity → Availability (a strip of days, click = the device timeline).
 
-**Normál zařízení**: worker (`baseline.sample`) započítává každou čerstvou inventuru do `device_hourly`
-(CPU, paměť; migrace 0029, RLS). `baseline.anomalies` porovná poslední dokončenou hodinu se stejnou hodinou
-dne za 14 dní (CPU, paměť z `device_hourly`, provoz nejvytíženějšího rozhraní z `interface_hourly`) a při
-výrazné odchylce (3 směrodatné odchylky a zároveň absolutní práh) otevře alert `anomaly` (varování, předmět
-= `cpu` / `memory` / `traffic` / `traffic_low`). Potřebuje aspoň 5 dní historie; alert sám pomine, jakmile
-další hodina vyjde normálně. Hodiny se porovnávají v UTC (stejná hodina dne je stejná i v místním čase,
-kromě týdne se změnou času).
+**Device normal**: the worker (`baseline.sample`) counts every fresh inventory into `device_hourly`
+(CPU, memory; migration 0029, RLS). `baseline.anomalies` compares the last completed hour with the same hour
+of the day over 14 days (CPU, memory from `device_hourly`, the traffic of the busiest interface from `interface_hourly`) and on a
+significant deviation (3 standard deviations and at the same time an absolute threshold) opens the alert `anomaly` (warning, subject
+= `cpu` / `memory` / `traffic` / `traffic_low`). It needs at least 5 days of history; the alert clears by itself as soon as
+the next hour comes out normal. Hours are compared in UTC (the same hour of the day is the same in local time too,
+except for the week with the clock change).
 
-## Vzhled 2 – podle UniFi Network (etapa 15, krok 1)
+## Look 2 – after UniFi Network (stage 15, step 1)
 
-Směr schválený nad maketami: úzký pruh ikon bez popisků (52 px, popisek v `title`), tenké ploché záhlaví,
-bílá plocha bez karet a stínů, husté tabulky (řádek 34 px, písmo 13 px), jedna modrá jako akcent, akce jako
-modré odkazy. Druhá úroveň navigace je **skrývací levý panel** (`.ux`): nahoře přepínač pohledů sekce, pod
-ním hledání a skupiny filtrů, dole odkazy s akcemi; obsah (tabulka) vpravo přes celou výšku. Panel se
-skrývá úchytem na své hraně (`.ux-toggle`, volba se pamatuje pro každou sekci). Technicky: karta sekce je
-mřížka `[panel | obsah]`, podzáložky (`.pane`) mají `display: contents`, takže jejich `.ux-side` a
-`.ux-main` padnou do sloupců mřížky bez změny přepínání podzáložek. Hotovo: kostra, Zařízení (Seznam,
-Porty), Klienti. Zbývá: Přehled/Mapa s panelem zařízení, Události, Nastavení, úzký panel detailu.
+The direction approved over the mockups: a narrow strip of icons without labels (52 px, the label in `title`), a thin flat header,
+a white surface without cards and shadows, dense tables (row 34 px, font 13 px), one blue as the accent, actions as
+blue links. The second navigation level is a **collapsible left panel** (`.ux`): at the top the section's view switch, below
+it search and filter groups, at the bottom links with actions; the content (table) on the right over the full height. The panel
+is hidden by a handle on its edge (`.ux-toggle`, the choice is remembered per section). Technically: the section card is
+a grid `[panel | content]`, the subtabs (`.pane`) have `display: contents`, so their `.ux-side` and
+`.ux-main` fall into the grid columns without changing how subtabs switch. Done: skeleton, Devices (List,
+Ports), Clients. Remaining: Overview/Map with the device panel, Events, Settings, a narrow detail panel.
 
-Krok 2 (boční panely a časová osa u mapy): obecné **skupiny filtrů** (`facetGroups` v `app.js`) –
-zaškrtávátka s počty, počty respektují ostatní skupiny, skupinu jde sbalit (pamatuje se), dlouhé seznamy
-mají „dalších N…“. Zařízení: typ, správa, k řešení (upozornění / aktualizace / bezpečnostní nález),
-RouterOS, model, lokalita; přepínač **Seřadit podle topologie** (rodič, pod ním potomci, odsazení podle
-hloubky – z `uplinks`). Klienti: stav, připojeno k, Wi-Fi síť, VLAN, výrobce. **Časová osa vedle mapy**
-(`#infra-tl`): události lokality z `timeline` API na svislé ose (nahoře teď, 6 h / 24 h / 7 d), shluknuté
-značky podle závažnosti; klik zvýrazní dotčená zařízení v mapě a nabídne „co se dělo kolem“ v Aktivitě.
-Stav mapy v minulosti nevrací – topologie se neukládá v čase.
+Step 2 (side panels and the timeline at the map): generic **filter groups** (`facetGroups` in `app.js`) –
+checkboxes with counts, counts respect the other groups, a group can be collapsed (remembered), long lists
+have "N more…". Devices: type, management, to resolve (alert / update / security finding),
+RouterOS, model, site; the switch **Sort by topology** (the parent, its children below it, indentation by
+depth – from `uplinks`). Clients: state, connected to, Wi-Fi network, VLAN, vendor. **The timeline next to the map**
+(`#infra-tl`): site events from the `timeline` API on a vertical axis (now at the top, 6 h / 24 h / 7 d), clustered
+marks by severity; a click highlights the affected devices in the map and offers "what happened around" in Activity.
+It does not return the map state in the past – the topology is not stored over time.
 
-## Sekce Porty (etapa 15, krok 3)
+## The Ports section (stage 15, step 3)
 
-Samostatná položka levé lišty (`view-ports`, stav `pm` v `app.js`) – přehled portů celé lokality po vzoru
-UniFi Ports. Jen čtení; hromadná úprava portů a MLAG zůstávají v Zařízení → Porty všech switchů.
+A separate item of the left bar (`view-ports`, state `pm` in `app.js`) – an overview of the ports of the whole site after the
+UniFi Ports pattern. Read-only; bulk port editing and MLAG stay in Devices → Ports of all switches.
 
-- **Data:** `GET …/sites/{id}/ports` (`porttools.site_ports`) vrací u portu navíc `rate`, `poe_status`, `poe_w`,
-  `stp_role`, `sfp`, `peer` (spravovaný soused `{device_id, device, port}` – protější port z `interface-name`
-  souseda) a `clients` (drátoví klienti viděni na portu za posledních 20 minut); v odpovědi je i seznam
-  `networks` lokality pro jména VLAN.
-- **Levý panel:** výběr zařízení (nebo všechny porty), přepínače Schéma portů / Připojená zařízení / VLAN /
-  Provoz (ukládají se do `prefs.pm`) a skupiny filtrů (`PM_FACETS`: stav, rychlost linky, PoE, co je připojeno,
-  nativní VLAN, STP, profil).
-- **Schéma:** dlaždice portů ve dvou řadách (jako na čelním panelu MikroTiku: sudé nahoře, liché dole), SFP zvlášť; barva podle rychlosti linky, značky
-  PoE / uplink (STP root port) / bond, nad a pod dlaždicí jméno toho, co je na portu. Porty mimo filtr zešednou,
-  klik port vybere (tabulka i graf se zúží na něj).
-- **VLAN:** nativní VLAN každého portu a pro každou síť mřížka tagovaná / nativní / není na portu.
-- **Provoz:** graf rx/tx za 24 h z `/devices/{id}/traffic` – součet fyzických portů zařízení, nebo vybraný port.
+- **Data:** `GET …/sites/{id}/ports` (`porttools.site_ports`) returns at a port additionally `rate`, `poe_status`, `poe_w`,
+  `stp_role`, `sfp`, `peer` (a managed neighbour `{device_id, device, port}` – the opposite port from the neighbour's
+  `interface-name`) and `clients` (wired clients seen on the port within the last 20 minutes); the response also has the list
+  of the site's `networks` for VLAN names.
+- **Left panel:** device selection (or all ports), the switches Port diagram / Connected devices / VLAN /
+  Traffic (stored in `prefs.pm`) and filter groups (`PM_FACETS`: state, link speed, PoE, what is connected,
+  native VLAN, STP, profile).
+- **Diagram:** port tiles in two rows (as on the MikroTik front panel: even on top, odd at the bottom), SFPs separately; the colour by link speed, marks
+  PoE / uplink (STP root port) / bond, above and below the tile the name of what is on the port. Ports outside the filter turn grey,
+  a click selects the port (the table and the chart narrow down to it).
+- **VLAN:** the native VLAN of each port and for each network a grid tagged / native / not on the port.
+- **Traffic:** an rx/tx chart over 24 h from `/devices/{id}/traffic` – the sum of the device's physical ports, or the selected port.
 
-## Zdraví ethernetových portů (etapa 16, krok 1)
+## Ethernet port health (stage 16, step 1)
 
-Modul `porthealth.py`, tabulka `port_error_hourly` (migrace 0030, RLS, kontrola 20d).
+Module `porthealth.py`, table `port_error_hourly` (migration 0030, RLS, check 20d).
 
-- **Sběr:** inventura čte navíc `rx-packet`/`tx-packet` z `/interface` a sekci `ethernet_stats`
-  (`/interface/ethernet` s čítači rx-fcs-error, rx-align-error, rx-fragment, rx-jabber, rx-too-short/long,
-  rx-overflow, tx-late-collision, tx-collision, rx/tx-pause…). Sekce je zvlášť od `ethernet`, aby měnící se
-  čísla nehýbala otiskem konfigurace; její selhání není chyba inventury. Které čítače čip vede, se liší –
-  chybějící se nepočítají a zůstává souhrn rx-error + tx-error (`generic`).
-- **Přírůstky:** čítače RouterOS jen rostou, proto `porthealth.record` při uložení inventury odečte předchozí
-  stav a rozdíl přičte do hodinového řádku. Pokles čítače (restart) port v tom kroku přeskočí; předchozí stav
-  starší než 2 h se nepoužije. Do řádku jde i poslední optický výkon SFP.
-- **Hodnocení (`evaluate`):** poměr chyb k rámcům za poslední hodinu. Varování od 20 chyb a 0,01 % rámců,
-  vážné od 100 chyb a 1 %; bez počtu rámců absolutně od 100 chyb. Dominantní druh chyby určuje nápovědu
-  (FCS = kabel/konektor/rušení, pozdní kolize = duplex, přetečení = přetížení…). Běžné kolize, pause rámce
-  a zahozené pakety se evidují, ale chybou nejsou.
-- **Alerty:** `port_errors` (nově poměrem a s druhem chyby, dřív absolutně ≥ 100/h z `interface_hourly`)
-  a `sfp_power` – přijímaný výkon aspoň o 3 dB pod průměrem předchozích 7 dní (≥ 24 hodinových hodnot).
-- **Rozhraní:** `site_ports` vrací u portu `health` `{level ok|note|warning|critical, why[], errors_1h,
-  errors_24h, ratio, top, kinds, drops, pause, collision, link_downs, sfp_rx, sfp_usual}`; `why` jsou kódy
-  (`errors`, `flap`, `sfp`, `half`, `slow`), texty skládá UI. Sekce Porty: značka na dlaždici, filtr
-  Zdraví portu, sloupec Chyby 24 h a detail vybraného portu s průběhem po hodinách
+- **Collection:** the inventory additionally reads `rx-packet`/`tx-packet` from `/interface` and the section `ethernet_stats`
+  (`/interface/ethernet` with the counters rx-fcs-error, rx-align-error, rx-fragment, rx-jabber, rx-too-short/long,
+  rx-overflow, tx-late-collision, tx-collision, rx/tx-pause…). The section is separate from `ethernet` so the changing
+  numbers do not move the configuration fingerprint; its failure is not an inventory error. Which counters the chip keeps differs –
+  missing ones are not counted and the summary rx-error + tx-error (`generic`) remains.
+- **Increments:** RouterOS counters only grow, so when the inventory is stored `porthealth.record` subtracts the previous
+  state and adds the difference into the hourly row. A counter drop (restart) skips the port in that step; a previous state
+  older than 2 h is not used. The last SFP optical power also goes into the row.
+- **Rating (`evaluate`):** the ratio of errors to frames over the last hour. A warning from 20 errors and 0.01 % of frames,
+  serious from 100 errors and 1 %; without a frame count absolutely from 100 errors. The dominant error kind determines the hint
+  (FCS = cable/connector/interference, late collisions = duplex, overflow = overload…). Ordinary collisions, pause frames
+  and dropped packets are recorded but are not errors.
+- **Alerts:** `port_errors` (now by ratio and with the error kind, formerly absolutely ≥ 100/h from `interface_hourly`)
+  and `sfp_power` – received power at least 3 dB below the average of the previous 7 days (≥ 24 hourly values).
+- **Interface:** `site_ports` returns at a port `health` `{level ok|note|warning|critical, why[], errors_1h,
+  errors_24h, ratio, top, kinds, drops, pause, collision, link_downs, sfp_rx, sfp_usual}`; `why` are codes
+  (`errors`, `flap`, `sfp`, `half`, `slow`), the UI composes the texts. The Ports section: a mark on the tile, the filter
+  Port health, the column Errors 24 h and the detail of the selected port with the hourly course
   (`GET …/devices/{id}/port-errors?interface=&hours=`).
-- Prahy jsou odhad, na skutečném zařízení zatím neověřeno (ani to, které čítače REST vrací).
-
-## Bezdrátové spoje (etapa 16, krok 2)
-
-Modul `wlink.py`, tabulky `wlink` a `wlink_sample` (migrace 0031, RLS, kontrola 20e), krok workeru `links`.
-
-- **Co je spoj:** registrace bezdrátového klienta, jehož MAC je bezdrátové rozhraní jiného spravovaného
-  zařízení téže lokality (`find_links`). Strana A = AP/bridge, B = klient. Spoje se hledají z inventur
-  každých 10 minut; zmizelý spoj se nemaže (historie, alert výpadku).
-- **Měření po 5 minutách (`measure`):** čerstvý řádek registrace z obou stran (signál, vyjednaná rychlost,
-  u starého ovladače SNR a CCQ), šum z monitoru rozhraní A (pokud ho ovladač dává) a z A ping 10× po 200 ms
-  na adresu B ve společné síti (`ping_ip`) – ztrátovost a odezva. Nedostupná strana B měření neruší
-  (typicky je za spojem); nedostupná strana A = žádné měření (řeší alert offline).
-- **Normál a hodnocení:** `usual` = medián za 7 dní (aspoň 36 měření). `deviations` hlásí propad signálu
-  ≥ 6 dB, rychlost pod polovinou normálu, ztrátovost ≥ 2 %, růst šumu ≥ 6 dB, rozdíl stran ≥ 10 dB, bez normálu
-  signál ≤ −78 dBm; k tomu ≥ 3 přepojení za 24 h. `score` 0–100 a stav ok / degraded / bad / down. Rozhoduje
-  průměr posledních 3 měření, o výpadku poslední. Váhy a prahy jsou odhad.
-- **Alerty:** `link_down` (kritický) a `link_degraded` (varování, při stavu bad kritický) na zařízení strany A;
-  spoj jde ztlumit (`muted`, audit `wlink.mute`).
-- **API:** `GET …/sites/{id}/links`, `GET|PUT …/links/{id}?hours=` – průběh nejvýš ~290 bodů (delší období se
-  průměruje po úsecích, ztrátovost maximem) a `episodes` = souvislé úseky odchylek.
-- **Rozhraní:** Zařízení → Spoje. Seznam se stavem, karta spoje: pásy Provoz (z `/traffic` rozhraní A), Signál,
-  Rychlost spoje, Ztrátovost a odezva, CCQ, Šum na společné časové ose; úseky odchylek podbarvené přes
-  všechny pásy, čárkovaně normál, najetím hodnoty okamžiku, pod grafem seznam úseků.
-- **60 GHz (w60g):** inventura čte `/interface/w60g` a monitor každého rozhraní (`wgig_monitor`); spoj se pozná
-  podle `remote-address`. Měření bere z monitoru RSSI, `tx-phy-rate` a `tx-packet-error-rate` (uloženo jako
-  kvalita = 100 − chybovost ve sloupcích `ccq_*`, v UI „Kvalita přenosu“). Šum ani doba spojení zde nejsou.
-- **Mapa:** čára mezi dvěma zařízeními, mezi nimiž je spoj, je tečkovaná v barvě stavu se značkou ≋; klik
-  otevře kartu spoje (`openLink`).
-  Stejné značení má záložka Topologie (`drawTopology`); spoj, který sousedé neohlásili, se tam doplní jako
-  hrana z naměřených spojů. V mapě mají konce bezdrátového spoje značku ≋ místo čísla portu.
-- **Propustnost:** tlačítko na kartě pouští existující test `bwtest` (A → B na `ping_ip`, 10 s, TCP, oba směry)
-  a ukazuje poslední výsledek.
-- **Zatím chybí:** vytížení kanálu, sken spektra, PtMP u 60 GHz (více stanic na jednom AP). Na skutečném
-  zařízení neověřeno – zejména názvy polí monitoru w60g.
-
-## Obnova zálohy na jiný server / jinou verzi (doplněk)
-
-- Manifest zálohy nese navíc `pg_major` a `hosts` (`ui`, `checkin`, `sstp`). Starší zálohy bez nich: verze
-  PostgreSQL z hlavičky dumpu (`pg_restore -l`), adresy z `config.toml` v záloze.
-- `sysbackup.report` posoudí rozbalenou zálohu: `problems` (obnova nepůjde – novější schéma, novější
-  PostgreSQL, chybí DB nebo master.key) a `warnings` (adresy nevedou sem, záloha z jiného serveru).
-  `restore` tyto kontroly dělá dřív, než sáhne na databázi; platí i pro obnovu z průvodce.
-- `mtc-admin restore SOUBOR --check` = jen zpráva, návratový kód 1 při problému. Obnova přes data dělá
-  pojistnou zálohu (`reason = pre-restore`), při jejím selhání nezačne (`--no-safety-backup` ji vynechá).
-- Downgrade dat (novější záloha do starší aplikace) se záměrně nedělá.
-
-## Vzhled 2, krok 4: záhlaví a panel detailu podle maket 1 a 2
-
-- **Záhlaví:** značka se jménem, pole „Zákazník“ a „Lokalita“ (popisek uvnitř rámečku, uvnitř zůstává nativní
-  `select`), vedle zákazníka nabídka **Správa** (`#tmenu`) s položkami Lokality / Uživatelé / Systém – ty už
-  nejsou v levém pruhu (ten je jen pro lokalitu). Tlačítka mají dál id `nav-<klíč>` a staví je `buildNav`.
-  Vpravo zvonek s počtem k řešení (stejné číslo jako odznak Aktivity, `setBadge`) a nabídka uživatele (`#umenu`:
-  změna hesla, jazyk, odhlášení). Přepínač jazyka je před přihlášením v záhlaví, po přihlášení se přesune do nabídky.
-- **Detail zařízení:** panel vpravo je užší (600 px) a seznam vedle něj zůstává vidět a klikací; tlačítko ⤢ ho
-  rozšíří (`prefs.detailWide`). Hlavička: jméno, pod ním model · role · stav, akce na vlastním řádku. První dvě
-  upozornění jsou rovnou barevné pruhy (`#d-banners`), zbytek zůstává ve sbaleném seznamu. Záložky jsou podtržené.
-- Zbývá z maket: přejmenování pojmů v celé aplikaci (tenant → zákazník je zatím jen v záhlaví), rozbalovací
-  výběr zákazníka s hledáním, přehled „Připojeno“ v detailu podle makety 2.
-
-## Zálohy controlleru: vlastní sekce, stupňovaná retence, Dropbox
-
-- **Sekce:** Správa → Zálohy (`view-backups`, jen provozovatel); karta se přestěhovala ze Systému.
-- **Retence (`retention.py`):** `keep` posledních + `weekly` + `monthly`; z období zůstává nejstarší záloha
-  (v cloudu se pak nepřepisuje). Čas se bere z názvu souboru, soubory bez času se nemažou. Plán
-  (`system_setting.backup`) nese `weekly`/`monthly` pro server, cíle mají sloupce `keep_weekly`/`keep_monthly`
-  (migrace 0032). Používá `sysbackup.prune` i `cloudbackup.upload_one`.
-- **Dropbox (`cloudbackup.Dropbox`):** OAuth s PKCE bez přesměrování a bez tajemství aplikace –
-  `device_start` vrátí odkaz (`paste: true`), správce vloží kód přes akci `code` (`auth_code`). Nahrání
-  jedním voláním do 100 MiB, větší relací po 8 MiB (`upload_session/start|append_v2|finish`), výpis
-  `list_folder`, mazání `delete_v2`. Ověřeno jen proti napodobenému API.
-
-## Zálohy zařízení (výběr, pravidla zákazníka, verze)
-
-Modul `devbackup.py`, migrace 0033 (`device.backup_enabled`, `backup_error`, `backup_retry_at`, tabulka
-`device_backup_policy` s RLS, kontrola 20f). UI: Nastavení → Zálohy zařízení.
-
-- **Výběr:** u každého adoptovaného zařízení (řízeného i jen sledovaného) jde zálohování vypnout.
-- **Pravidla (jedna pro zákazníka):** `follow` = termín a retence podle plánu zálohy controlleru,
-  `custom` = vlastní interval a retence (posledních N + týdenní + měsíční verze, `retention.select_dated`),
-  `only_changes` = nová verze jen při změně konfigurace. Výchozí (bez řádku) odpovídá dřívějšímu chování:
-  denně, 365 verzí. `worker.run_backups` bere jen vybraná zařízení starší než hranice zákazníka
-  (`devbackup.cutoffs`), po uložení promaže verze (`prune`); chyba se zapíše k zařízení a další pokus je za hodinu.
-- **Verze:** `GET …/devices/{id}/backups`; `…/backups/{bid}/diff?against=latest` = co by se změnilo návratem
-  k verzi (hesla maskovaná). Stažení exportu zůstává jen pro správce zákazníka a je auditované.
-- **Součást zálohy controlleru:** verze jsou šifrovaně v DB, takže jsou v každé záloze controlleru i v cloudu.
-- **Obnova na zařízení se zatím nespouští.** Textový export nejde vrátit bez resetu zařízení
-  (`reset-configuration run-after-reset`), při kterém zaniknou certifikáty tunelu a REST – vzdálené zařízení by
-  se odřízlo. Řešení (reset + export + nová adopce v jednom skriptu, nebo binární zálohy na zařízení) je potřeba
-  nejdřív vyzkoušet na skutečném zařízení.
-
-## Poloha klientů za nespravovaným switchem („fantomoví klienti pod AP“)
-
-Problém: AP zapojené přes hloupý switch nebo cizí bezdrátový spoj vidí na svém ethernetu MAC adresy celé sítě
-a přes takový úsek neslyší žádného spravovaného souseda (MNDP/LLDP). Dřív se uplink u klientů poznával jen
-podle sousedů, takže port AP vyšel jako koncový a drátoví klienti „spadli“ pod AP.
-
-- `clients.port_kinds`: z tabulek MAC adres určí, která spravovaná zařízení jsou za každým portem, a port
-  **nahoru** (kudy zařízení vidí bránu; bez označené brány port s nejvíc spravovanými zařízeními).
-- `clients.correlate` dělí místa výskytu MAC na `edge` (za portem nic spravovaného), `shared` (za portem je
-  i spravované zařízení) a `up`. Klient jde na `edge`; jinak na nejhlubší `shared` port (příznak `shared`);
-  port nahoru se použije jen z nouze a s příznakem `uncertain`. Stejná MAC na koncovém portu dvou zařízení =
-  `uncertain`. `port_clients` a `unmanaged` říkají, že port sdílí víc klientů / je za ním nespravovaný switch.
-- `infra.insert_unmanaged`: kde rodič vede jedním portem ke spravovanému potomkovi a zároveň na něm visí
-  drátoví klienti (nebo víc potomků), vloží do mapy uzel `hub` s `guess: true` („nespravovaný switch (odhad)“)
-  a potomky i klienty přesune pod něj.
-- Důkaz místo dojmu (12/2026): klient se počítá jen s polohou `shared` (rodič ho vidí na portu k potomkovi
-  a potomek zároveň na svém portu nahoru) a jen když ji drží `SHARED_RUNS` inventur po sobě (`client.loc`,
-  `client.loc_runs`, migrace 0062). Klient, který na portu jen „visí“ (tabulka potomka ho zrovna nemá,
-  roaming, stará položka), je za potomkem. Uzel nese `why` (počet klientů-důkazů, počet potomků, port)
-  a mapa ho ukáže v popisku. V seznamu nespravovaných switchů se virtuální síťovky jednoho hostitele
-  (Hyper-V, VMware, KVM, VirtualBox, Xen, Docker) počítají jako jeden klient.
-- Plán – důkazní model topologie: místo vrstvených heuristik jeden graf důkazů. (1) LLDP/CDP/MNDP na fyzickém
-  portu, vzájemné = kabel; (2) průchozí množiny z MAC tabulek všech VLAN (port A vede k B, když MAC B jsou na
-  A.P a MAC A na B.Q a ostatní zařízení se rozdělí bez překryvu – klasický algoritmus kostry z FDB);
-  (3) bond jako jeden logický port; (4) switch mezi zařízeními jen tam, kde se tři a víc konců nedají
-  spojit párově; (5) diagnostický export důkazů lokality (s anonymizací) pro ladění na skutečných datech.
-- Výjimka – prokázaný kabel (`infra.cable_pairs`): dvě spravovaná zařízení se navzájem vidí v LLDP/MNDP na
-  fyzickém portu a nikdo jiný na těch portech vidět není. Hloupý switch by přenesl discovery i dalších zařízení,
-  takže tam uzel nevzniká a `correlate` (nápověda `cable` ze `site_hints`) bere klienty „visící“ na takovém portu
-  jako nejisté – jsou za potomkem, jen je jeho MAC tabulka zrovna nemá. Seznam nespravovaných switchů je proto nehlásí.
-- Nejde zjistit, na kterém portu nespravovaného switche co je, ani kolik jich je za sebou.
-
-## Hlídání nespravovaných switchů a cizích úseků
-
-Navazuje na polohu klientů výše. Tři věci:
-
-- **Bezdrátový spoj mezi spravovanými zařízeními není switch.** `clients.correlate` si z registrací (`wifi_clients`,
-  `wireless_clients`) udělá mapu (zařízení, rozhraní) → protistrana. Klient, jehož MAC je vidět jen na takovém
-  rozhraní, se zapíše k protistraně s portem `?`, `uncertain` a `via_link` (je někde za vzdálenějším koncem spoje).
-  `infra.insert_unmanaged(out, wireless)` na portech z tabulky `wlink` uzel „nespravovaný switch“ nevkládá.
-- **Evidence a alert** (`unmanaged.py`, tabulka `unmanaged_port`, migrace 0034). Port je „nespravovaný“, když za ním
-  visí aspoň 3 drátoví klienti (2 = telefon s počítačem), nebo klient spolu se spravovaným zařízením. Zapisuje se
-  při každé inventuře klientů (`clients.record`). Prvních 24 h od prvního průchodu lokality (`site.unmanaged_scanned_at`)
-  se nálezy berou jako výchozí stav (`baseline`) a nehlásí se. Co přibude později a vydrží 10 minut, hlásí alert
-  `unmanaged_switch` (warning), dokud to správce neschválí (`approved`, poznámka, audit `site.unmanaged_approve`)
-  nebo to nezmizí; neschválený zmizelý nález se po 24 h zapomene. API `GET …/sites/{id}/unmanaged`,
-  `PUT …/sites/{id}/unmanaged/{uid}` `{approved, note}`. UI: Zařízení → Spoje, tabulka „Nespravované switche“.
-- **Plané nálezy (oprava 3. 12. 2026).** V seznamu byly uplinky (CORE bond1, AP ether1) a porty k přímo
-  připojeným spravovaným zařízením („1 klient + spravované zařízení“). Příčina: poloha jen z MAC tabulek jedné
-  inventury – switch ne vždy vidí na uplinku MAC brány (CRS s bondem, starší AP), takže uplink nepoznal, a zařízení
-  se čtou v různou dobu, takže klient, který downstream už vypršel, „visel“ jen výš. Oprava: `clients.site_hints`
-  vezme z mapy lokality (`infra.site_infra` s pamětí) port nahoru každého zařízení, přímá spojení
-  {(rodič, port): dítě} a porty s uzlem „nespravovaný switch“. Port nahoru podle mapy je vždy `up`. Klient jen
-  na portu k přímo připojenému dítěti, které ho vůbec nevidí, je `uncertain` (je někde za dítětem); když ho dítě
-  vidí na svém portu nahoru, je mezi nimi a nález platí. `unmanaged.detect` počítá jen klienty s jistou polohou.
-  Staré plané nálezy se přestanou obnovovat a neschválené se po 24 h samy smažou.
-- **Hlídaný úsek** (`wlink.watch` / `unwatch`, `wlink.kind = 'foreign'`, `manual`, migrace 0035): úsek mezi dvěma
-  spravovanými zařízeními přes něco nespravovaného zakládá správce ručně – tlačítkem „Hlídat pingem“ u portu
-  v Zařízení → Nespravované nebo klikem na odhadnutý nespravovaný switch v mapě (`POST …/sites/{id}/links`
-  `{a_device, a_iface, b_device}`, zrušení `DELETE …/links/{id}`, audit `wlink.watch` / `wlink.unwatch`). `measure` dělá
-  jen ping z A na adresu B ve společné síti; bez takové adresy úsek založit nejde. Hodnocení, graf a alerty jsou
-  společné s bezdrátovými spoji. Automatické hledání (`find_foreign`) se nepoužívá: na skutečné síti dělalo
-  z obyčejných switchů desítky planých dvojic a falešné výpadky; migrace 0035 takové záznamy maže.
-- **Rozdělení v rozhraní**: levý pruh má samostatnou sekci **Spoje** jen pro rádia (Wi-Fi, wireless, 60 GHz);
-  nespravované switche a hlídané úseky jsou v Zařízení → Nespravované.
-
-Omezení: počet klientů za portem kolísá (spící zařízení), proto práh 3 a čekání 10 minut; switch, za kterým jsou
-jen 1–2 klienti a žádné spravované zařízení, nepoznáme. Ping přes úsek měří i kabeláž a switche po cestě, ne jen
-cizí rádio. Na skutečné síti zatím neověřeno.
-
-## Přehrávání stavu na mapě (posun časové osy)
-
-Osu vedle mapy jde chytit kdekoli a táhnout (nebo točit kolečkem): modrá čára zůstává, pod ní se posouvá čas a místo
-„TEĎ“ je vidět zvolený okamžik. Po zastavení posunu (180 ms) se zavolá `GET …/sites/{id}/infra-at?at=ISO`
-(`timeline.state_at`): zařízení s tehdy otevřeným alertem `offline`, všechny tehdy otevřené alerty a stav měřených
-spojů z nejbližšího vzorku `wlink_sample` (do 20 minut zpět). `itlApply` to promítne do dat mapy (stav uzlů, barvy
-spojů), nad plátnem je pruh „Stav k …“ s návratem na teď. Topologii, klienty ani vytížení v čase neukládáme –
-přehrává se jen stav nad dnešní mapou. Dosah je rozsah osy (6 h / 24 h / 7 dní).
-
-## Cestování v čase na mapě a přeskakování MAC (`timemachine.py`)
-
-Posun časové osy u mapy vrací celou tehdejší mapu, ne jen stavy. `GET …/sites/{id}/infra-at` (`timeline.state_at`)
-k dosavadním polím (offline, alerty, stav spojů) přidává `infra` ve tvaru živé mapy, složené ze tří zdrojů:
-
-- `infra_snapshot` (migrace 0037) – strom zařízení, stav zařízení, porty (linka / rychlost) a linky k internetu.
-  Krok workeru `snapshots` každých 5 minut sestaví mapu stejnou funkcí jako API (`infra.site_view`) a uloží ji, jen
-  když se liší podpis (bez CPU, RAM, PoE a klientů). Platí poslední snímek před zvoleným časem;
-- `client_move` – přesuny klientů (zařízení, port, SSID), zapisuje `clients.record` při změně místa. Poloha klienta
-  v čase T = poslední přesun před T;
-- `client_session` – kdo byl v čase T připojený.
-
-Když z té doby snímek není (před aktualizací), `infra` je null a rozhraní přehraje jen stavy nad dnešní mapou.
-Vytížení (CPU, RAM) a signál klientů se v čase neukládají. Retence 30 dní, poslední snímek a poslední poloha klienta
-zůstávají vždy.
-
-**Přeskakování MAC** (`timemachine.alerts`): drátový klient s aspoň 4 přesuny za hodinu, který se vrací na stejná
-místa (počet míst < počet přesunů), dává alert `mac_flap`; 5 a víc takových klientů najednou v lokalitě je
-`loop_suspect` (critical). Wi-Fi roaming a nejisté polohy (port `?`) se nepočítají. Rozlišení je dané intervalem
-inventury – smyčku trvající pár sekund to nezachytí.
-
-## Přehled lokality a měření internetu
-
-Levý pruh má **Přehled** a **Mapu** zvlášť (Mapa = dřívější blok Infrastruktura se záložkami Mapa / Topologie / STP).
-
-Přehled (`dash.site_dash`, `GET …/sites/{id}/dash?hours=`) jen čte, co sbírají jiné moduly:
-
-- vlevo souhrn brány (zařízení s rolí `gateway`): počty zařízení, adresa, doba běhu, verze, linky k internetu
-  z `infra._wans` (výchozí routy / DHCP klient), data za měsíc z `interface_hourly`, otevřené alerty lokality;
-- graf: provoz WAN rozhraní (stávající `…/devices/{id}/traffic`), odezva a ztrátovost z `wan_probe`, dole pruh
-  dostupnosti;
-- nejvytíženější AP = součet bezdrátových rozhraní zařízení v `interface_hourly`; nejvytíženější klienti = porty,
-  na kterých je drátový klient sám (provoz portu = provoz klienta; u Wi-Fi klientů historii provozu nemáme);
-- pod dohledem: bezdrátové spoje a hlídané úseky (`wlink`) a porty s chybami (`porthealth.site_health`);
-- Wi-Fi: úspěšnost ověření z `wifi_event` (connected vs. auth_fail) a průměrný signál klientů podle AP.
-
-### Přehled podle makety 39 (prosinec 2026)
-
-- **Zdraví lokality** nahoře v pěti dílcích (`dashHealth`): Internet (aktivní linka, dostupnost, nejnižší odezva
-  cílů; červená bez aktivní linky nebo pod 95 %, oranžová pod 99 %), Brána (offline = červená, CPU ≥ 90 % =
-  oranžová), Switche a Wi-Fi z `roles` (počet a offline zařízení podle role; offline switch červená, offline AP
-  oranžová), Klienti (drátoví / Wi-Fi, slabý signál pod −75 dBm, ověření pod 90 % = oranžová). Klik vede do sekce.
-- **K řešení** nahradilo řadu dlaždic s počty (`ovItems` nad `OV_TILES`): ukazují se jen skupiny s nenulovým
-  počtem, seřazené podle závažnosti, klik otevře stávající proklik s akcemi (`renderDrill`). Bez položek „✓ Vše
-  v pořádku“.
-- **Zařízení**: řízená / jen sledovaná / offline / cizí (`counts.managed`, `watched`, `foreign` z `ext_device`);
-  klik nastaví filtr seznamu zařízení.
-- **Internet**: graf jako dřív, pod ním linky brány (klik vybere linku pro graf) a dostupnost s odezvou cílů.
-  Volba období (1 h – 30 dní) zůstala – jednotná časová osa je svislá a ke grafu přehledu se nehodí.
-- **Wi-Fi zážitek**: `signal_hist` = počet Wi-Fi klientů v pásmech ≥ −50, −50…−60, −60…−67, −67…−75, < −75 dBm
-  místo průměru podle AP (průměr schová pár slabých klientů); vedle úspěšnost ověření.
-- **Služby** z NetFlow (`services`): top 4 podle `flow.service_name` (port a protokol, ne rozpoznané aplikace),
-  zbytek včetně řádku „ostatní“ z toků jako jméno `""`; karta se bez toků nezobrazí.
-
-`wanprobe.py` (tabulka `wan_probe`, migrace 0036, krok workeru `wanprobe`): brána lokality každých 5 minut pingne
-1.1.1.1 a 8.8.8.8 (5 paketů přes REST `/ping`). Internet se bere jako dostupný, když odpoví aspoň jeden cíl;
-dostupnost = podíl takových měření. Lokalita bez spravované brány se neměří. Retence 30 dní. Rychlost linky
-(speed test), toky a aplikace (NetFlow) zatím nejsou.
-
-### Mapa: Topologie a Infrastruktura, porty s časovou osou
-
-- Mapa má vlevo přepínač **Topologie / Infrastruktura** (`mapf.mode`, `localStorage mtc.mapMode`). Infrastruktura =
-  jen zařízení, vlevo karty s porty. Topologie = stejný strom i s klienty a vlevo filtry (`renderMapSide`): stav
-  zařízení (jen zvýrazní – ostatní zprůhlední), klienti drátoví / Wi-Fi, VLAN, SSID a volba popisků (port u klienta,
-  signál a síť u Wi-Fi klientů). Filtruje se v prohlížeči nad daty `…/infra`. Pásmo 2,4 / 5 GHz u klienta
-  neukládáme, proto se Wi-Fi nedělí. Dřívější záložka Topologie (tabulka linek ze sousedů) se jmenuje Linky.
-- Porty: přepínač Časová osa ukáže vedle schématu události vybraného zařízení (`…/timeline?cats=alert,port,change
-  &device=`), klik na událost portu ho vybere ve schématu. Nad schématem jsou upozornění na porty s chybami a na
-  porty, za kterými je spravované zařízení offline.
-
-### Nastavení lokality: levé menu, Přehled nastavení a Internet
-
-Nastavení má místo záložek levé menu (`#set-tabs.set-menu`, tlačítka si nechávají id `…-btn`, takže `SUBTABS.settings`
-funguje beze změny): Přehled · Wi-Fi · Sítě · Internet · Profily portů · Systém (Zálohy zařízení, Systém a nasazení).
-
-- **Přehled nastavení** (`loadSetOverview`) skládá bloky ze stávajících API: Wi-Fi z `…/wifi` (SSID z rádií v režimu
-  AP, počet AP, pásma, klienti), Sítě z `…/networks` (VLAN, podsíť, DHCP server / relay, přidělené a volné adresy),
-  Internet z `…/dash` (linky brány, dostupnost a odezva aktivní linky).
-- **Internet** (`loadSetInternet`): tabulka linek včetně brány poskytovatele a dat za měsíc a porty brány s tím, co je
-  WAN a co vnitřní síť (z `…/ports`). Je to jen přehled – přiřazení portů, přepínání linek podle odezvy a měření
-  rychlosti controller nenastavuje.
-
-- **Firewall** (`loadSetFirewall`): zóny (seznamy rozhraní), matice zón a pravidla brány lokality z `firewall.analyze`
-  (stejná data jako záložka Firewall v detailu zařízení, bere se `…/devices/{brána}`). Klik na buňku ukáže výjimky
-  a rozhodující pravidlo dvojice zón, u pravidel je počet zásahů (packets). Jen čtení.
-
-  Zařazení pravidla do zón (`firewall.Ctx`, `_side`): podle seznamu rozhraní, jednoho rozhraní, adresy (zóna, do jejíž
-  podsítě adresa patří; adresa mimo místní podsítě = zóna s linkou k internetu) i seznamu adres (sekce inventury
-  `fw_addrlists`, jen nedynamické položky). Shoda je buď úplná (pravidlo pokrývá celou zónu → může rozhodnout), nebo
-  částečná (→ výjimka). Výjimky se počítají jen u dvojic, ke kterým se pravidlo váže místem; pravidla s podmínkou
-  bez určení místa jsou „obecná“ (`general`) a ukazují se zvlášť. Vypnutá pravidla jsou podbarvená a jdou filtrovat.
-
-  Vyhodnocení (`_kind`, `_cell`), opravy z prosince 2026:
-  - **Skoky do vlastních řetězců** se procházejí. Nepodmíněný skok pro celou dvojici zón = pokračuje se v cílovém
-    řetězci a po `return` nebo jeho konci za skokem; pravidla v řetězci, kam vede skok vázaný na zónu, se k ní
-    vážou také (drop bez podmínek v řetězci „guest“ rozhodne jen pro hosty). Podmíněný skok je výjimka i s pravidly
-    uvnitř, která se dvojice týkají. Odpovědi, invalid a obecná pravidla se hledají i v řetězcích, kam vede skok pro
-    všechno. Smyčky skoků a hloubka nad 8 se zastaví. Pravidla vlastního řetězce mají `base` (forward / input).
-  - Podmíněný skok **bez určení místa** (běžné `jump icmp protocol=icmp`) je obecné pravidlo; do buňky se z jeho
-    řetězce počítají jen pravidla, která sama místo určují – jinak by přibyla výjimka do každé buňky matice.
-  - **connection-nat-state=dstnat** je podmínka (týká se jen přesměrovaných portů) – „povol dstnat z WAN“ je výjimka,
-    ne otevření celé zóny. Negace `!dstnat` u zahození zůstává rozhodující s poznámkou.
-  - **Stavy spojení**: pravidlo bez `new` (např. `established,invalid`) se nových spojení netýká; negace
-    (`!established,related`) se rozvine na ostatní stavy.
-  - **Seznamy rozhraní s include/exclude** se rozvinou na členy.
-  - **Zóna s linkou k internetu** se pozná i podle brány zadané jménem rozhraní (PPPoE, LTE, WireGuard); když
-    nejde poznat vůbec, bere se seznam pojmenovaný WAN.
-
-Další kroky podle maket 10 a 11 (zatím neuděláno): oznámení po událostech, úpravy firewallu (s plánem a automatickým
-vrácením, generátor je v `fwmatrix.py`), VPN server.
-
-## Směr: bezpečnost a brána (rozhodnutí, zatím neimplementováno)
-
-Projekt zůstává nástrojem pro centrální správu MikroTiků. Bezpečnost řešíme tím, co centrální správa umí nejlépe –
-hlídáním, že jsou zařízení nastavená bezpečně – a ne vlastním IDS/IPS.
-
-Co neděláme a proč:
-
-- **Zrcadlení provozu z MikroTiku do IDS na controlleru.** Kopie provozu nic nezastaví (jen dodatečný blok adresy),
-  celý provoz nejde posílat přes internet a senzor v každé lokalitě je další stroj na údržbu.
-- **Řízení OPNsense z controlleru.** Byl by to druhý ovladač brány (firewall, NAT, VPN, DHCP, převzetí dvakrát).
-  Vrátíme se k tomu, až o to bude zájem.
-
-Lokalita má **typ brány**:
-
-1. **MikroTik** (dosavadní stav) – controller bránu čte a postupně řídí.
-2. **Externí firewall** – před MikroTiky stojí cizí bezpečnostní brána (IPS, HA si řeší sama). Controller ji neřídí.
-   Síť za ní spravuje dál; role `gateway` v lokalitě pak nemusí existovat a části, které s ní počítají (Přehled,
-   Internet, Firewall, měření internetu), to musí unést.
-3. **OPNsense jen pro čtení** – externí firewall, ze kterého přes jeho REST API (klíč + tajemství v `SecretBox`)
-   čteme rozhraní, VLAN, adresy, DHCP a stav linek. Nic na něj nezapisujeme.
-
-Sladění sítí s externí bránou (typ 2 ručně, typ 3 automaticky):
-
-- **Controller → brána:** když v controlleru vznikne nebo se změní síť (VLAN ID, podsíť, DHCP), kterou má obsluhovat
-  brána, ukáže se úkol „nastav na bráně“ s přesnými hodnotami. U OPNsense se úkol sám uzavře, jakmile ji tam
-  controller při čtení najde; rozdíl (jiná podsíť, chybějící VLAN) je upozornění.
-- **Brána → controller:** síť, která na OPNsense je a v controlleru ne, se nabídne k převzetí – po potvrzení se
-  VLAN roznese na MikroTiky stejnou cestou jako síť založená v controlleru.
-
-Bezpečnost na straně MikroTiku (pořadí práce):
-
-1. **Kontrola zabezpečení** – jen čtení z inventury: služby dostupné z WAN, účty a výchozí hesla, verze RouterOS,
-   nešifrované služby, chybějící zálohy; skóre zařízení a lokality s návodem k opravě.
-2. Přehled zastaralých verzí (aktualizace už máme), změny konfigurace provedené mimo controller.
-3. Odesílání událostí a auditu na syslog (SIEM).
-4. Ochrana přímo na bráně MikroTik: seznamy škodlivých adres a zemí jako address-listy, filtrování DNS, NetFlow
-   pro přehled provozu. Sahá na bránu → jen s testovacím zařízením.
-
-## Kontrola zabezpečení lokality (`seccheck.py`)
-
-Nastavení → Zabezpečení (`loadSetSecurity`, `GET …/sites/{id}/security`). Jen čtení – nic nového se ze zařízení
-neměří, skládají se nálezy z toho, co controller už má:
-
-- audit nastavení zařízení (`hardening.py`, sekce inventury `hardening`) – nově i UPnP, SMB a nastavení SSH
-  (sekce `upnp`, `smb`, `ssh`; zařízení bez těchto menu sekci prostě nemá),
-- verze RouterOS (`ros_versions.py`: nepodporovaná, známá chyba; sekce `update`: zastaralá proti kanálu –
-  o 4 a víc vedlejších verzí je varování, jinak informace),
-- zálohy zařízení (vypnuté, selhaly, žádná, starší než 8 dní), synchronizace času,
-- účty zákazníka bez dvoufázového ověření (nález lokality, oblast `controller`).
-
-Každý nález má oblast (`exposure`, `access`, `updates`, `backup`, `time`, `controller`). Skóre zařízení = 100 −
-srážky (kritický 30, varování 10, informace 2), s kritickým nálezem nejvýš 40. Skóre lokality = průměr zařízení −
-srážky za nálezy lokality, s kritickým nálezem nejvýš 49. Zařízení bez inventury nastavení (nespravované přes API)
-skóre nemá a do průměru se nepočítá. Čísla jsou orientační, ne norma.
-
-Oprava jedním klikem zůstává jen u nálezů z `hardening.FIXES` (plán s automatickým návratem); ostatní mají příkaz
-ke zkopírování.
-
-## Provoz podle klientů – NetFlow z brány (`flow.py`)
-
-Aktivita → Provoz (`loadFlow`, `GET …/sites/{id}/traffic?hours=&client=`). Brána lokality posílá NetFlow v9 tunelem,
-controller z toků skládá hodinové součty. Obsah provozu se nevidí – jen kdo s kým, protokol, port a objem.
-
-- **Cesta dat** je stejná jako u logů: brána posílá na tunelovou adresu koncentrátoru, ten toky přeloží (dst-nat)
-  na controller a zdroj zůstane tunelová IP brány; podle ní se tok přiřadí zařízení. Pravidla koncentrátoru
-  (`mtc: netflow ze zarizeni`, `mtc: netflow na controller`) jsou ve skriptu z `concentrator.py` – **na už běžící
-  koncentrátor je potřeba skript nahrát znovu** a na controlleru povolit UDP `flow.port` (2055) od koncentrátoru.
-- **Příjem** běží ve službě `mtc-syslog` (druhý UDP port vedle syslogu; když ho nejde otevřít, logy běží dál).
-  `flow.Parser` čte NetFlow v5, v9 a IPFIX podle šablon (šablony po zdroji a source id), neznámá pole přeskočí.
-- **Zapnutí** po bráně (`device.flow_enabled`, `POST …/devices/{id}/flow`, příkaz `flow` přes check-in, audit
-  `device.flow`): na bráně jen cíl v `/ip traffic-flow target` (pozná se podle adresy a portu) a `enabled=yes
-  active-flow-timeout=1m`. Cizí cíle zůstávají; při vypnutí se traffic-flow vypne, jen když jiný cíl není.
-- **Klient a směr** (`classify`): klient = strana s neveřejnou adresou. U příchozího toku je cílem veřejná adresa
-  brány a klient se bere z adresy po překladu (pole 226). IPv6 klienti mají veřejné adresy – tam je klientem zdroj.
-  Mezi dvěma vnitřními adresami (provoz mezi VLAN přes bránu) je klientem ten, kdo se ptá: odpověď služby
-  (z nižšího portu na dočasný port ≥ 32768, nebo z portu < 1024) se přičte k jeho toku jako stažená data
-  (`_reply`). Dřív se odpovědi serveru počítaly jako jeho pokusy o nové porty a hlásily se jako skenování.
-  Skenování portů (`flowwatch.detect`) navíc počítá jen porty pod 32768.
-- **Uložení** `flow_hourly` (migrace 0038): brána × hodina × klient × protistrana × protokol × port služby →
-  bajty ven / dovnitř, pakety, toky. Zápis po 5 minutách; na bránu a hodinu nejvýš `flow.max_rows_per_hour` (500)
-  řádků, zbytek se sečte po klientech do řádku „ostatní“ (peer 0.0.0.0, proto 0, port 0); uzavřené hodiny se
-  jednou za hodinu doúklízí (`compact`). Retence `flow.retention_days` (30). Pojistka `flow.max_packets_per_minute`.
-- **Omezení:** brána vidí jen provoz přes své CPU (ne provoz přepínaný čipem uvnitř VLAN). Jména protistran se
-  nepřekládají, služba je odhad z portu. Na skutečném RouterOS zatím neověřeno – hlavně jaká pole šablona nese
-  (adresa po NATu) a zda FastTrack toky nezkresluje.
-
-**Oprava po nasazení na skutečné síti (migrace 0039):** přeskakování MAC a podezření na smyčku počítají jen
-jisté polohy (`client_move.firm` – klient na koncovém portu). Poloha odhadnutá na sdíleném nebo páteřním portu
-(uplink, bonding, VLAN rozhraní, spoj) se mezi inventurami mění sama a dávala plané kritické poplachy.
-Hlídané úseky, které jsou dole ke stejné protistraně, dávají jeden alert u protistrany místo jednoho za úsek.
-Přehled: rádio, které drží spoj mezi našimi zařízeními, se nepočítá mezi nejvytíženější AP.
-Hlídaný úsek si při každém objevování spojů (`wlink.discover`) přepočítá adresu protistrany z aktuální inventury –
-po změně adresy z DHCP se pinguje na novou. Karta klienta má záložku **Provoz** (`loadClientTraffic`): graf portu,
-na kterém klient je (`…/devices/{id}/traffic`), a pokud brána sbírá NetFlow, i služby a protistrany podle jeho IP.
-Otevírá se i klikem na klienta v Přehledu.
-
-## Bezpečnostní revize (listopad 2026)
-
-Prošlo se přihlášení a relace, oprávnění koncových bodů, izolace zákazníků (RLS), skládání SQL, skripty RouterOS,
-ohlašování zařízení, tajemství, nahrávání souborů, vkládání do stránky a spouštění procesů. Opraveno:
-
-- **Hádání kódu MFA.** Ověření kódu nemělo limit a správné heslo nulovalo počítadlo chybných pokusů – kdo znal
-  heslo, mohl šestimístný kód zkoušet donekonečna. Chybný kód se teď počítá jako chybné heslo, počítadlo nuluje až
-  dokončené přihlášení, po pěti chybách se účet na 15 minut zamkne a rozdělané relace (bez MFA) skončí. Zamčený
-  účet nepustí ani správný kód. K tomu limit 10 pokusů za minutu na uživatele.
-- **Tokeny v přístupovém logu.** Adopční token a klíč lokality jsou v cestě URL (RouterOS fetch to jinak neumí).
-  Uvicorn je do logu píše jako `***` (`web.app.RedactTokens`), šablony nginx takové požadavky nelogují
-  (`map $request_uri $mtc_loggable`). U už nainstalovaného nginx je potřeba šablonu přenést ručně.
-- **Paměť příjmu NetFlow.** Strop klíčů v paměti platí i pro řádky „ostatní“ – adresy klientů si odesílatel může
-  vymýšlet.
-- **Export zápůjček do CSV.** Buňka začínající `= + - @` (hostname posílá klient v síti) se uvozuje apostrofem,
-  aby ji tabulkový procesor nespustil jako vzorec.
-- Drobnosti: úklid slovníku limitu přihlášení, jméno rozhraní v doporučeném příkazu plánu kanálů přes `q()`,
-  karta klienta z Přehledu nebere seznam klientů jiné lokality.
-
-Vědomě ponecháno (nízké riziko, zapsáno, ať se na to nezapomene):
-
-- Přidání uživatele prozradí správci zákazníka, zda e-mail už v controlleru má účet (jiného zákazníka).
-- `role_binding` a `app_user` nejsou pod RLS (potřebuje je přihlášení); dotazy je filtrují podle zákazníka v kódu.
-- Sériové číslo si zařízení při ohlášení hlásí samo – kdo má klíč lokality s automatickou adopcí, zařízení přidá.
-  Klíč lokality je proto tajemství; jde otočit.
-- Syslog a NetFlow jsou UDP bez ověření – v lokálním režimu je může kdokoli v síti podvrhnout pod adresou brány.
-- Zámek účtu po pěti chybách jde zneužít k dočasnému zablokování cizího účtu (kdo zná e-mail a dostane se na
-  přihlašovací stránku, která je jen ze sítě správy).
-
-**Wi-Fi klienti s CAPsMANem.** Tabulka připojených klientů je na správci (CAPsMAN), klient ale patří AP, jehož
-rádio ho drží. `clients.correlate` proto rozhraní správce překládá přes `wifidiag.iface_map`: podle MAC rozhraní,
-podle MAC rádia a jména CAP (`/interface/wifi/radio` na správci, pole `cap` = identita AP, jen když ji má právě
-jedno zařízení) a přes `master-interface` pro další SSID. Klient pak má `device` = AP a `port` = rádio AP;
-od toho se odvíjí mapa, Přehled (signál podle AP, počty klientů) i historie polohy. Starý CAPsMAN (`/caps-man`)
-se nepřekládá.
-
-## Klienti → Rozbor připojení (`clientview.py`)
-
-Výchozí pohled sekce Klienti (`loadClientView`, `cv*` v app.js; původní tabulka je druhá záložka „Seznam“).
-Rozložení podle UniFi: filtry (stav, drát / Wi-Fi, AP, Wi-Fi síť, VLAN, výrobce) → seznam klientů → svislá časová
-osa událostí → cesta klienta k internetu a tři grafy na společné časové ose (klient, jeho AP, lokalita) →
-záznam připojení / provoz z NetFlow.
-
-Jedna odpověď `GET …/sites/{id}/client-insight?mac=&hours=` skládá, co už máme: `wifidiag.client_journey`
-(dráhy AP, signál, přechody, odpojení, nálezy), `infra.site_view` (cesta přes nadřazená zařízení k bráně),
-skutečný kanál rádia (`wifi_monitor` na AP nebo rozhraní CAP na správci), počet klientů AP v čase (ze
-`wifi_sample`, rozhraní správce přeložená na AP), cizí sítě na kanálu (`wifi_bss`) a `wanprobe.series`.
-Provoz rádia AP, provoz portu u klienta na kabelu a NetFlow klienta si rozhraní dotahuje ze stávajících
-koncových bodů.
-
-Nově se ukládá jen přenesený objem Wi-Fi klienta: `wifi_sample.tx_bytes/rx_bytes` (migrace 0040) z pole `bytes`
-registrační tabulky; `clientview.activity` z čítačů počítá rozdíly (čítač, který klesl, nebo jiné rádio = nové
-připojení).
-
-Co proti UniFi chybí, protože to RouterOS přes API nedává: opakované přenosy (TX retries), vytížení éteru,
-rušení, seznam AP, která klienta slyší (ukazují se AP, na kterých klient v období skutečně byl), a rozpoznání
-aplikací.
-
-**Přihlášení a ověření ve dvou krocích** mají vzhled průvodce instalací (třídy `.auth*` ve style.css: přechodové
-pozadí, karta, značka). Nastavení 2FA při prvním přihlášení ukazuje QR, tři kroky a klíč ke zkopírování; kód se
-po šesté číslici odešle sám. Chyby se píšou přímo do formuláře (`authErr`). Když se QR nepodaří připravit,
-je důvod vidět (dřív se chyba tiše zahodila a QR prostě chyběl); SVG s QR má pevné rozměry.
-
-## Příprava zařízení před nasazením (`prep.py`)
-
-Zařízení → Příprava: průvodce, kterým se naklikne konfigurace kusu, který ještě není v síti
-(dnes jen role switch).
-
-- **Podklad**: `prep.context()` vrací sítě lokality (z nastavení lokality, u lokality mimo řízení
-  z VLAN zjištěných na zařízeních), VLAN správy a seznam modelů – vestavěné, modely zařízení, která
-  controller zná (jména portů z inventáře), nebo ruční zadání počtu portů (`ether1…N`, `sfp-sfpplus1…M`).
-- **Návrh** (`device_prep`, migrace 0041, RLS podle tenanta): jméno, model, volitelné sériové číslo,
-  porty (`access` / `hybrid` / `trunk` / `off`, STP edge, PoE, popis), správa (VLAN, nativní na trunku,
-  DHCP nebo pevná adresa + brána + DNS), co s nenastavenými porty (vypnout / výchozí VLAN).
-  Stav `draft` (má blokující chybu) → `ready` → `deployed`.
-- **Skript**: `prep.build()` převede návrh na model pro `switchcfg.config_body()` – stejný generátor
-  jako převzetí switche do řízení, žádná druhá cesta. K němu enroll smyčka z `defaults`. Blokující chyby
-  (VLAN správy nevede ven žádným portem, pevná adresa mimo síť…) skript nevydají.
-- **Doručení**: jednořádkový příkaz do terminálu (stáhne `/enroll/{klíč}/prep/{id}` a resetuje zařízení
-  na skript), nebo soubor `.rsc` pro reset s `run-after-reset` / Netinstall.
-- **Párování**: `services.register_device()` volá `prep.pair()` – podle sériového čísla, bez něj jediný
-  připravený návrh téhož modelu na lokalitě. Návrh přejde do
-  `deployed`; schválení zůstává ruční. Párování je v auditu `device.register`.
-- **Rozhraní**: schéma portů s výběrem tažením, Ctrl+klik a Shift+klik (rozsah), klávesnicí Enter/mezerník;
-  průběžná kontrola, že VLAN správy vede ven.
-- **Doručení bez spojení s controllerem** je první volba v kroku kontroly: soubor `.rsc` + příkaz pro reset
-  s `run-after-reset` (sám pozná složku `flash/`). Jednořádkový příkaz je jen pro kus, který na controller vidí.
-- **Spanning tree**: návrh nese režim (RSTP / MSTP) a u MSTP jméno a revizi regionu; výchozí hodnota je to,
-  co převažuje na bridgích lokality (inventura čte `region-name`, `region-revision`). VLAN zůstávají v CIST,
-  mapování do MSTI se nepřenáší (průvodce na to upozorní).
-- **VLAN správy u lokality mimo řízení** (`_guess_mgmt`): síť, ve které má adresu nejvíc zařízení; netagovaná
-  síť se stejným rozsahem (táž síť viděná z brány) se z nabídky vypustí.
-
-## Chyby controlleru v rozhraní
-
-- Neošetřená výjimka: `web.app.internal_error` vrátí `500` s `{"detail", "error_id", "kind": "internal"}` a zapíše
-  `mtc-error <kód> <metoda> <cesta bez tokenů>: <typ výjimky>`; traceback vypíše uvicorn hned za tím. Text výjimky
-  se do odpovědi nedává (může nést data).
-- `api()` v rozhraní z 5xx a z výpadku spojení udělá `fault()`: trvalou hlášku s tlačítkem Podrobnosti a dialog
-  s údaji ke zkopírování. Výpadek/restart je jedna hláška a zmizí sama při první úspěšné odpovědi; vnitřní chyba
-  je jedna na akci (s počítadlem opakování) a zavírá ji uživatel.
-
-## Zavírání překryvných vrstev
-
-Jedno místo (`layerList()` / `closeTopLayer()` v `app.js`): Esc zavře vždy jen nejvyšší vrstvu v pořadí
-dialog → editor portu → panel klienta → detail zařízení; každý dialog má × vpravo nahoře. Klik mimo okno zavírá
-jen dialogy bez rozepsaných údajů (verze záloh, optimalizace kanálů, přidání zařízení, chyba) – formulář by přišel
-o data. Nový dialog nebo panel se přidá do `layerList()`, vlastní obsluhu Esc nedostává.
-
-## Upozornění: skupiny a ztlumení (`alertmute.py`)
-
-- **Zvonek a odznak Aktivity** počítají jen to, co čeká na člověka: otevřená upozornění, která nejsou potvrzená
-  ani ztlumená. Potvrzená a ztlumená zůstávají v seznamu vidět.
-- **Skupiny**: tři a víc otevřených upozornění stejného druhu a závažnosti se v seznamu sbalí do jednoho řádku
-  (počet, druh, zařízení) s „Potvrdit vše“ a „Ztlumit druh…“.
-- **Ztlumení na čas** (`alert_mute`, migrace 0042, RLS): pravidlo druh + volitelně zařízení a předmět, na 1 h až
-  30 dní. Je to pravidlo, ne příznak na alertu – platí i pro alert, který se mezitím zavře a znovu otevře.
-  Ztlumené upozornění se neposílá (`notify.deliver` ho vynechá už ve výběru, takže nezabírá frontu) a nepočítá se
-  do „K řešení“ na přehledu; když po skončení ztlumení ještě trvá, odešle se – stejně jako u servisního okna.
+- The thresholds are an estimate, not yet verified on a real device (nor which counters REST returns).
+
+## Wireless links (stage 16, step 2)
+
+Module `wlink.py`, tables `wlink` and `wlink_sample` (migration 0031, RLS, check 20e), worker step `links`.
+
+- **What a link is:** a registration of a wireless client whose MAC is a wireless interface of another managed
+  device of the same site (`find_links`). Side A = AP/bridge, B = client. Links are searched for from inventories
+  every 10 minutes; a vanished link is not deleted (history, outage alert).
+- **Measurement every 5 minutes (`measure`):** a fresh registration row from both sides (signal, negotiated rate,
+  for the old driver SNR and CCQ), noise from the monitor of interface A (if the driver gives it) and from A a ping 10× every 200 ms
+  to B's address in the shared network (`ping_ip`) – loss and latency. An unreachable side B does not cancel the measurement
+  (it is typically behind the link); an unreachable side A = no measurement (handled by the offline alert).
+- **Normal and rating:** `usual` = the median over 7 days (at least 36 measurements). `deviations` reports a signal drop
+  ≥ 6 dB, a rate below half of the normal, loss ≥ 2 %, noise growth ≥ 6 dB, a difference of sides ≥ 10 dB, without a normal
+  signal ≤ −78 dBm; plus ≥ 3 reconnects in 24 h. `score` 0–100 and the state ok / degraded / bad / down. The average
+  of the last 3 measurements decides, the last one decides about an outage. Weights and thresholds are an estimate.
+- **Alerts:** `link_down` (critical) and `link_degraded` (warning, critical in the bad state) on side A's device;
+  a link can be muted (`muted`, audit `wlink.mute`).
+- **API:** `GET …/sites/{id}/links`, `GET|PUT …/links/{id}?hours=` – a course of at most ~290 points (longer periods are
+  averaged in segments, loss by maximum) and `episodes` = continuous deviation periods.
+- **Interface:** Devices → Links. A list with the state, the link card: the bands Traffic (from `/traffic` of interface A), Signal,
+  Link rate, Loss and latency, CCQ, Noise on a shared timeline; deviation periods shaded across
+  all bands, the normal dashed, hovering shows the values at that moment, below the chart a list of periods.
+- **60 GHz (w60g):** the inventory reads `/interface/w60g` and the monitor of each interface (`wgig_monitor`); the link is recognized
+  by `remote-address`. The measurement takes RSSI, `tx-phy-rate` and `tx-packet-error-rate` from the monitor (stored as
+  quality = 100 − error rate in the `ccq_*` columns, in the UI "Transmission quality"). There is no noise or connection time here.
+- **Map:** the line between two devices with a link between them is dotted in the state colour with the ≋ mark; a click
+  opens the link card (`openLink`).
+  The Topology tab has the same marking (`drawTopology`); a link the neighbours did not report is added there as
+  an edge from the measured links. In the map the ends of a wireless link have the ≋ mark instead of a port number.
+- **Throughput:** a button on the card runs the existing `bwtest` test (A → B to `ping_ip`, 10 s, TCP, both directions)
+  and shows the last result.
+- **Still missing:** channel utilization, a spectrum scan, PtMP for 60 GHz (several stations on one AP). Not verified on a real
+  device – especially the names of the w60g monitor fields.
+
+## Restoring a backup on another server / another version (addition)
+
+- The backup manifest additionally carries `pg_major` and `hosts` (`ui`, `checkin`, `sstp`). Older backups without them: the PostgreSQL
+  version from the dump header (`pg_restore -l`), the addresses from `config.toml` in the backup.
+- `sysbackup.report` assesses an unpacked backup: `problems` (the restore will not work – a newer schema, a newer
+  PostgreSQL, a missing DB or master.key) and `warnings` (the addresses do not lead here, a backup from another server).
+  `restore` does these checks before it touches the database; this also applies to a restore from the wizard.
+- `mtc-admin restore FILE --check` = only a report, return code 1 on a problem. A restore over existing data makes
+  a safety backup (`reason = pre-restore`), and does not start if it fails (`--no-safety-backup` skips it).
+- A data downgrade (a newer backup into an older application) is deliberately not done.
+
+## Look 2, step 4: the header and the detail panel after mockups 1 and 2
+
+- **Header:** a brand with a name, the fields "Customer" and "Site" (the label inside the frame, a native
+  `select` stays inside), next to the customer the **Management** menu (`#tmenu`) with the items Sites / Users / System – those are no longer
+  in the left strip (that is only for the site). The buttons still have the id `nav-<key>` and are built by `buildNav`.
+  On the right a bell with the count to resolve (the same number as the Activity badge, `setBadge`) and the user menu (`#umenu`:
+  password change, language, logout). Before login the language switch is in the header, after login it moves into the menu.
+- **Device detail:** the panel on the right is narrower (600 px) and the list next to it stays visible and clickable; the ⤢ button
+  widens it (`prefs.detailWide`). Header: name, below it model · role · state, actions on their own row. The first two
+  alerts are coloured bars right away (`#d-banners`), the rest stays in a collapsed list. Tabs are underlined.
+- Remaining from the mockups: renaming terms across the whole application (tenant → customer is only in the header so far), a dropdown
+  customer selection with search, the "Connected" overview in the detail after mockup 2.
+
+## Controller backups: own section, tiered retention, Dropbox
+
+- **Section:** Management → Backups (`view-backups`, operator only); the card moved here from System.
+- **Retention (`retention.py`):** the last `keep` + `weekly` + `monthly`; from a period the oldest backup stays
+  (it is then not overwritten in the cloud). The time is taken from the file name, files without a time are not deleted. The plan
+  (`system_setting.backup`) carries `weekly`/`monthly` for the server, targets have the columns `keep_weekly`/`keep_monthly`
+  (migration 0032). Used by both `sysbackup.prune` and `cloudbackup.upload_one`.
+- **Dropbox (`cloudbackup.Dropbox`):** OAuth with PKCE without a redirect and without the app secret –
+  `device_start` returns a link (`paste: true`), the admin pastes the code via the `code` action (`auth_code`). Upload
+  in one call up to 100 MiB, larger in a session in 8 MiB parts (`upload_session/start|append_v2|finish`), listing
+  `list_folder`, deleting `delete_v2`. Verified only against a mocked API.
+
+## Device backups (selection, customer rules, versions)
+
+Module `devbackup.py`, migration 0033 (`device.backup_enabled`, `backup_error`, `backup_retry_at`, table
+`device_backup_policy` with RLS, check 20f). UI: Settings → Device backups.
+
+- **Selection:** backups can be turned off for each adopted device (managed and monitored-only alike).
+- **Rules (one per customer):** `follow` = the deadline and retention by the controller backup plan,
+  `custom` = an own interval and retention (the last N + weekly + monthly versions, `retention.select_dated`),
+  `only_changes` = a new version only on a configuration change. The default (without a row) matches the earlier behaviour:
+  daily, 365 versions. `worker.run_backups` takes only selected devices older than the customer's cutoff
+  (`devbackup.cutoffs`), after storing it prunes versions (`prune`); an error is recorded at the device and the next attempt is after an hour.
+- **Versions:** `GET …/devices/{id}/backups`; `…/backups/{bid}/diff?against=latest` = what a revert to the version would
+  change (passwords masked). Downloading the export stays only for the customer's admin and is audited.
+- **Part of the controller backup:** the versions are encrypted in the DB, so they are in every controller backup and in the cloud.
+- **Restoring onto the device is not started yet.** A text export cannot be restored without a device reset
+  (`reset-configuration run-after-reset`), during which the tunnel and REST certificates disappear – a remote device would
+  be cut off. A solution (reset + export + a new adoption in one script, or binary backups on the device) must
+  first be tried on a real device.
+
+## Location of clients behind an unmanaged switch ("phantom clients under an AP")
+
+Problem: an AP connected via a dumb switch or a foreign wireless link sees the MAC addresses of the whole network on its ethernet
+and does not hear any managed neighbour (MNDP/LLDP) over such a segment. Formerly the uplink at clients was recognized only
+by neighbours, so the AP port came out as an edge port and wired clients "fell" under the AP.
+
+- `clients.port_kinds`: from the MAC address tables it determines which managed devices are behind each port, and the **upward**
+  port (through which the device sees the gateway; without a marked gateway the port with the most managed devices).
+- `clients.correlate` splits the places where a MAC occurs into `edge` (nothing managed behind the port), `shared` (a managed
+  device is behind the port too) and `up`. The client goes to `edge`; otherwise to the deepest `shared` port (flag `shared`);
+  the upward port is used only as a last resort and with the `uncertain` flag. The same MAC on the edge port of two devices =
+  `uncertain`. `port_clients` and `unmanaged` say that a port is shared by several clients / an unmanaged switch is behind it.
+- `infra.insert_unmanaged`: where a parent leads through one port to a managed child and at the same time wired
+  clients hang on it (or several children), it inserts a `hub` node with `guess: true` ("unmanaged switch (estimate)") into the map
+  and moves the children and clients under it.
+- Evidence instead of an impression (12/2026): a client counts only with the location `shared` (the parent sees it on the port to the child
+  and the child at the same time on its upward port) and only when it holds it for `SHARED_RUNS` inventories in a row (`client.loc`,
+  `client.loc_runs`, migration 0062). A client that only "hangs" on the port (the child's table does not have it right now,
+  roaming, a stale entry) is behind the child. The node carries `why` (the number of evidence clients, the number of children, the port)
+  and the map shows it in the label. In the list of unmanaged switches the virtual NICs of one host
+  (Hyper-V, VMware, KVM, VirtualBox, Xen, Docker) count as one client.
+- Plan – an evidence model of the topology: instead of layered heuristics one graph of evidence. (1) LLDP/CDP/MNDP on a physical
+  port, mutual = a cable; (2) pass-through sets from the MAC tables of all VLANs (port A leads to B when B's MACs are on
+  A.P and A's MACs on B.Q and the other devices split without overlap – the classic spanning-tree-from-FDB algorithm);
+  (3) a bond as one logical port; (4) a switch between devices only where three or more ends cannot be
+  connected pairwise; (5) a diagnostic export of the site evidence (with anonymization) for debugging on real data.
+- Exception – a proven cable (`infra.cable_pairs`): two managed devices see each other in LLDP/MNDP on a
+  physical port and nobody else is seen on those ports. A dumb switch would carry the discovery of other devices too,
+  so no node is created there and `correlate` (the `cable` hint from `site_hints`) takes clients "hanging" on such a port
+  as uncertain – they are behind the child, only its MAC table does not have them right now. So the list of unmanaged switches does not report them.
+- It cannot be found out which port of an unmanaged switch has what, nor how many of them are in a row.
+
+## Watching unmanaged switches and foreign segments
+
+Follows the client location above. Three things:
+
+- **A wireless link between managed devices is not a switch.** From the registrations (`wifi_clients`,
+  `wireless_clients`) `clients.correlate` builds a map (device, interface) → peer. A client whose MAC is seen only on such an
+  interface is recorded at the peer with the port `?`, `uncertain` and `via_link` (it is somewhere behind the far end of the link).
+  `infra.insert_unmanaged(out, wireless)` does not insert an "unmanaged switch" node on ports from the `wlink` table.
+- **Records and an alert** (`unmanaged.py`, table `unmanaged_port`, migration 0034). A port is "unmanaged" when at least
+  3 wired clients hang behind it (2 = a phone with a computer), or a client together with a managed device. It is recorded
+  at every client inventory (`clients.record`). For the first 24 h after the first pass over the site (`site.unmanaged_scanned_at`)
+  the findings are taken as the baseline (`baseline`) and not reported. What appears later and lasts 10 minutes raises the alert
+  `unmanaged_switch` (warning) until the admin approves it (`approved`, a note, audit `site.unmanaged_approve`)
+  or it disappears; an unapproved vanished finding is forgotten after 24 h. API `GET …/sites/{id}/unmanaged`,
+  `PUT …/sites/{id}/unmanaged/{uid}` `{approved, note}`. UI: Devices → Links, the table "Unmanaged switches".
+- **False findings (fix 3 Dec 2026).** The list contained uplinks (CORE bond1, AP ether1) and ports to directly
+  connected managed devices ("1 client + managed device"). Cause: the location only from the MAC tables of one
+  inventory – a switch does not always see the gateway MAC on the uplink (CRS with a bond, older APs), so it did not recognize the uplink, and devices
+  are read at different times, so a client that had already expired downstream "hung" only higher up. Fix: `clients.site_hints`
+  takes from the site map (`infra.site_infra` with memory) each device's upward port, the direct links
+  {(parent, port): child} and the ports with an "unmanaged switch" node. The upward port by the map is always `up`. A client only
+  on the port to a directly connected child that does not see it at all is `uncertain` (it is somewhere behind the child); when the child
+  sees it on its upward port, it is between them and the finding stands. `unmanaged.detect` counts only clients with a certain location.
+  Old false findings stop being refreshed and unapproved ones delete themselves after 24 h.
+- **Watched segment** (`wlink.watch` / `unwatch`, `wlink.kind = 'foreign'`, `manual`, migration 0035): a segment between two
+  managed devices across something unmanaged is created by the admin manually – with the "Watch by ping" button at the port
+  in Devices → Unmanaged or by a click on an estimated unmanaged switch in the map (`POST …/sites/{id}/links`
+  `{a_device, a_iface, b_device}`, removal `DELETE …/links/{id}`, audit `wlink.watch` / `wlink.unwatch`). `measure` does
+  only a ping from A to B's address in the shared network; without such an address the segment cannot be created. Rating, chart and alerts are
+  shared with the wireless links. Automatic searching (`find_foreign`) is not used: on a real network it made
+  dozens of false pairs and false outages out of ordinary switches; migration 0035 deletes such records.
+- **Split in the interface**: the left strip has a separate **Links** section only for radios (Wi-Fi, wireless, 60 GHz);
+  unmanaged switches and watched segments are in Devices → Unmanaged.
+
+Limitations: the number of clients behind a port fluctuates (sleeping devices), hence the threshold 3 and the 10-minute wait; a switch with
+only 1–2 clients behind it and no managed device is not recognized. A ping over a segment also measures the cabling and the switches on the way, not only
+the foreign radio. Not yet verified on a real network.
+
+## Replaying the state in the map (moving the timeline)
+
+The axis next to the map can be grabbed anywhere and dragged (or scrolled with the wheel): the blue line stays, the time moves under it and instead of
+"NOW" the chosen moment is visible. After the movement stops (180 ms) `GET …/sites/{id}/infra-at?at=ISO` is called
+(`timeline.state_at`): devices with an `offline` alert open at that time, all alerts open at that time and the state of measured
+links from the nearest `wlink_sample` (up to 20 minutes back). `itlApply` projects it into the map data (node states, link
+colours), above the canvas there is a bar "State at …" with a way back to now. We do not store the topology, clients or utilization over time –
+only the state over today's map is replayed. The reach is the axis range (6 h / 24 h / 7 days).
+
+## Time travel in the map and MAC flapping (`timemachine.py`)
+
+Moving the timeline at the map returns the whole map of that time, not only states. `GET …/sites/{id}/infra-at` (`timeline.state_at`)
+adds `infra` in the shape of the live map to the existing fields (offline, alerts, link state), composed from three sources:
+
+- `infra_snapshot` (migration 0037) – the device tree, device state, ports (link / speed) and internet links.
+  The worker step `snapshots` builds the map every 5 minutes with the same function as the API (`infra.site_view`) and stores it only
+  when the signature differs (without CPU, RAM, PoE and clients). The last snapshot before the chosen time applies;
+- `client_move` – client moves (device, port, SSID), written by `clients.record` on a change of place. The client location
+  at time T = the last move before T;
+- `client_session` – who was connected at time T.
+
+When there is no snapshot from that time (before the update), `infra` is null and the interface replays only states over today's map.
+Utilization (CPU, RAM) and client signal are not stored over time. Retention 30 days, the last snapshot and the last client location
+always stay.
+
+**MAC flapping** (`timemachine.alerts`): a wired client with at least 4 moves per hour that returns to the same
+places (number of places < number of moves) raises the alert `mac_flap`; 5 or more such clients at once in a site is
+`loop_suspect` (critical). Wi-Fi roaming and uncertain locations (port `?`) do not count. The resolution is given by the inventory
+interval – a loop lasting a few seconds is not caught.
+
+## Site overview and internet measurement
+
+The left strip has **Overview** and **Map** separately (Map = the former Infrastructure block with the tabs Map / Topology / STP).
+
+The Overview (`dash.site_dash`, `GET …/sites/{id}/dash?hours=`) only reads what other modules collect:
+
+- on the left a gateway summary (the device with the `gateway` role): device counts, address, uptime, version, internet links
+  from `infra._wans` (default routes / DHCP client), data for the month from `interface_hourly`, the site's open alerts;
+- chart: WAN interface traffic (the existing `…/devices/{id}/traffic`), latency and loss from `wan_probe`, at the bottom an
+  availability strip;
+- the busiest APs = the sum of the device's wireless interfaces in `interface_hourly`; the busiest clients = ports
+  on which a wired client is alone (port traffic = client traffic; we have no traffic history for Wi-Fi clients);
+- being watched: wireless links and watched segments (`wlink`) and ports with errors (`porthealth.site_health`);
+- Wi-Fi: authentication success rate from `wifi_event` (connected vs. auth_fail) and the average client signal per AP.
+
+### Overview after mockup 39 (December 2026)
+
+- **Site health** at the top in five parts (`dashHealth`): Internet (the active link, availability, the lowest target
+  latency; red without an active link or below 95 %, orange below 99 %), Gateway (offline = red, CPU ≥ 90 % =
+  orange), Switches and Wi-Fi from `roles` (the number and offline devices by role; an offline switch red, an offline AP
+  orange), Clients (wired / Wi-Fi, weak signal below −75 dBm, authentication below 90 % = orange). A click leads to the section.
+- **To resolve** replaced the row of tiles with counts (`ovItems` over `OV_TILES`): only groups with a non-zero
+  count are shown, sorted by severity, a click opens the existing click-through with actions (`renderDrill`). Without items "✓ All
+  good".
+- **Devices**: managed / monitored only / offline / foreign (`counts.managed`, `watched`, `foreign` from `ext_device`);
+  a click sets the device list filter.
+- **Internet**: the chart as before, below it the gateway links (a click selects the link for the chart) and availability with target latency.
+  The period choice (1 h – 30 days) stayed – the unified timeline is vertical and does not suit the overview chart.
+- **Wi-Fi experience**: `signal_hist` = the number of Wi-Fi clients in the bands ≥ −50, −50…−60, −60…−67, −67…−75, < −75 dBm
+  instead of an average per AP (an average hides a few weak clients); next to it the authentication success rate.
+- **Services** from NetFlow (`services`): the top 4 by `flow.service_name` (port and protocol, not recognized applications),
+  the rest including the "other" row from flows as the name `""`; without flows the card is not shown.
+
+`wanprobe.py` (table `wan_probe`, migration 0036, worker step `wanprobe`): the site gateway pings
+1.1.1.1 and 8.8.8.8 every 5 minutes (5 packets via REST `/ping`). The internet is taken as reachable when at least one target answers;
+availability = the share of such measurements. A site without a managed gateway is not measured. Retention 30 days. Link speed
+(speed test), flows and applications (NetFlow) are not there yet.
+
+### Map: Topology and Infrastructure, ports with a timeline
+
+- The map has a **Topology / Infrastructure** switch on the left (`mapf.mode`, `localStorage mtc.mapMode`). Infrastructure =
+  devices only, cards with ports on the left. Topology = the same tree with clients too and filters on the left (`renderMapSide`): device
+  state (only highlights – the others become transparent), wired / Wi-Fi clients, VLAN, SSID and a label choice (the port at a client,
+  signal and network at Wi-Fi clients). Filtering happens in the browser over the `…/infra` data. We do not store the 2.4 / 5 GHz band
+  of a client, so Wi-Fi is not split. The former Topology tab (a table of links from neighbours) is called Links.
+- Ports: the Timeline switch shows the events of the selected device next to the diagram (`…/timeline?cats=alert,port,change
+  &device=`), a click on a port event selects it in the diagram. Above the diagram there are alerts about ports with errors and about
+  ports behind which a managed device is offline.
+
+### Site settings: left menu, Settings overview and Internet
+
+Settings have a left menu instead of tabs (`#set-tabs.set-menu`, the buttons keep their id `…-btn`, so `SUBTABS.settings`
+works unchanged): Overview · Wi-Fi · Networks · Internet · Port profiles · System (Device backups, System and deployment).
+
+- **Settings overview** (`loadSetOverview`) composes blocks from existing APIs: Wi-Fi from `…/wifi` (SSIDs from radios in AP
+  mode, AP count, bands, clients), Networks from `…/networks` (VLAN, subnet, DHCP server / relay, assigned and free addresses),
+  Internet from `…/dash` (gateway links, availability and latency of the active link).
+- **Internet** (`loadSetInternet`): a table of links including the provider gateway and the data for the month, and the gateway ports with what is
+  WAN and what an internal network (from `…/ports`). It is only an overview – the controller does not set port assignment, link switching by latency or speed
+  measurement.
+
+- **Firewall** (`loadSetFirewall`): zones (interface lists), the zone matrix and the site gateway rules from `firewall.analyze`
+  (the same data as the Firewall tab in the device detail, taken from `…/devices/{gateway}`). A click on a cell shows the exceptions
+  and the deciding rule of the zone pair, the rules have a hit count (packets). Read-only.
+
+  Assigning a rule to zones (`firewall.Ctx`, `_side`): by interface list, a single interface, address (the zone whose
+  subnet the address belongs to; an address outside the local subnets = the zone with the internet link) and address list (inventory section
+  `fw_addrlists`, only non-dynamic entries). The match is either full (the rule covers the whole zone → it can decide) or
+  partial (→ an exception). Exceptions are counted only for pairs to which the rule is bound by location; rules with a condition
+  without a location are "general" (`general`) and shown separately. Disabled rules are shaded and can be filtered.
+
+  Evaluation (`_kind`, `_cell`), fixes from December 2026:
+  - **Jumps into custom chains** are followed. An unconditional jump for the whole zone pair = continues in the target
+    chain and after `return` or its end after the jump; rules in a chain reached by a zone-bound jump are bound to that zone
+    too (an unconditional drop in a "guest" chain decides only for guests). A conditional jump is an exception, including the rules
+    inside that concern the pair. Replies, invalid and general rules are also looked for in chains reached by a jump for
+    everything. Jump loops and depth over 8 are stopped. Rules of a custom chain have `base` (forward / input).
+  - A conditional jump **without a location** (the common `jump icmp protocol=icmp`) is a general rule; only rules that
+    determine a location themselves are counted into a cell from its chain – otherwise an exception would be added to every matrix cell.
+  - **connection-nat-state=dstnat** is a condition (it concerns only forwarded ports) – "allow dstnat from WAN" is an exception,
+    not opening the whole zone. The negation `!dstnat` at a drop stays deciding with a note.
+  - **Connection states**: a rule without `new` (e.g. `established,invalid`) does not concern new connections; a negation
+    (`!established,related`) expands to the other states.
+  - **Interface lists with include/exclude** are expanded to their members.
+  - **The zone with the internet link** is also recognized by a gateway given as an interface name (PPPoE, LTE, WireGuard); when
+    it cannot be recognized at all, the list named WAN is taken.
+
+Next steps after mockups 10 and 11 (not done yet): notifications after events, firewall editing (with a plan and automatic
+revert, the generator is in `fwmatrix.py`), a VPN server.
+
+## Direction: security and the gateway (decision, not implemented yet)
+
+The project remains a tool for central management of MikroTiks. We address security with what central management does best –
+watching that devices are configured securely – and not with our own IDS/IPS.
+
+What we do not do and why:
+
+- **Mirroring traffic from MikroTik to an IDS on the controller.** A copy of the traffic stops nothing (only a belated block of an address),
+  all traffic cannot be sent over the internet and a sensor in every site is another machine to maintain.
+- **Controlling OPNsense from the controller.** It would be a second gateway driver (firewall, NAT, VPN, DHCP, takeover twice).
+  We will return to it when there is interest.
+
+A site has a **gateway type**:
+
+1. **MikroTik** (the current state) – the controller reads the gateway and gradually manages it.
+2. **External firewall** – a foreign security gateway stands in front of the MikroTiks (IPS, it handles HA itself). The controller does not manage it.
+   It keeps managing the network behind it; the `gateway` role then need not exist in the site and the parts that rely on it (Overview,
+   Internet, Firewall, internet measurement) must cope with that.
+3. **OPNsense read-only** – an external firewall from which we read interfaces, VLANs, addresses, DHCP and link state via its REST API
+   (key + secret in `SecretBox`). We write nothing to it.
+
+Reconciling networks with an external gateway (type 2 manually, type 3 automatically):
+
+- **Controller → gateway:** when a network (VLAN ID, subnet, DHCP) the gateway should serve is created or changed in the controller,
+  a task "set it up on the gateway" with exact values is shown. For OPNsense the task closes itself as soon as the
+  controller finds the network there when reading; a difference (another subnet, a missing VLAN) is a warning.
+- **Gateway → controller:** a network that is on OPNsense and not in the controller is offered for adoption – after confirmation the
+  VLAN is distributed to the MikroTiks the same way as a network created in the controller.
+
+Security on the MikroTik side (order of work):
+
+1. **Security check** – read-only from the inventory: services reachable from WAN, accounts and default passwords, RouterOS version,
+   unencrypted services, missing backups; a device and site score with fixing instructions.
+2. An overview of outdated versions (we already have updates), configuration changes made outside the controller.
+3. Sending events and the audit to syslog (SIEM).
+4. Protection directly on the MikroTik gateway: lists of malicious addresses and countries as address lists, DNS filtering, NetFlow
+   for a traffic overview. Touches the gateway → only with a test device.
+
+## Site security check (`seccheck.py`)
+
+Settings → Security (`loadSetSecurity`, `GET …/sites/{id}/security`). Read-only – nothing new is measured from the devices,
+findings are composed from what the controller already has:
+
+- the device configuration audit (`hardening.py`, inventory section `hardening`) – newly also UPnP, SMB and SSH settings
+  (sections `upnp`, `smb`, `ssh`; a device without these menus simply does not have the section),
+- the RouterOS version (`ros_versions.py`: unsupported, a known bug; section `update`: outdated against the channel –
+  4 or more minor versions behind is a warning, otherwise information),
+- device backups (off, failed, none, older than 8 days), time synchronization,
+- customer accounts without two-factor authentication (a site finding, area `controller`).
+
+Every finding has an area (`exposure`, `access`, `updates`, `backup`, `time`, `controller`). Device score = 100 −
+deductions (critical 30, warning 10, information 2), with a critical finding at most 40. Site score = the device average −
+deductions for site findings, with a critical finding at most 49. A device without a settings inventory (not managed via the API)
+has no score and does not count into the average. The numbers are indicative, not a standard.
+
+One-click fixing stays only for findings from `hardening.FIXES` (a plan with automatic revert); the others have a command
+to copy.
+
+## Traffic by client – NetFlow from the gateway (`flow.py`)
+
+Activity → Traffic (`loadFlow`, `GET …/sites/{id}/traffic?hours=&client=`). The site gateway sends NetFlow v9 through the tunnel,
+the controller composes hourly sums from the flows. The traffic content is not seen – only who with whom, protocol, port and volume.
+
+- **The data path** is the same as for logs: the gateway sends to the concentrator's tunnel address, which translates the flows (dst-nat)
+  to the controller and the source stays the gateway's tunnel IP; the flow is assigned to a device by it. The concentrator rules
+  (`mtc: netflow ze zarizeni`, `mtc: netflow na controller`) are in the script from `concentrator.py` – **on an already running
+  concentrator the script must be uploaded again** and UDP `flow.port` (2055) from the concentrator allowed on the controller.
+- **Receiving** runs in the `mtc-syslog` service (a second UDP port next to syslog; when it cannot be opened, logs keep running).
+  `flow.Parser` reads NetFlow v5, v9 and IPFIX by templates (templates per source and source id), unknown fields are skipped.
+- **Enabling** per gateway (`device.flow_enabled`, `POST …/devices/{id}/flow`, the command `flow` via check-in, audit
+  `device.flow`): on the gateway only a target in `/ip traffic-flow target` (recognized by address and port) and `enabled=yes
+  active-flow-timeout=1m`. Foreign targets stay; when disabling, traffic-flow is turned off only when there is no other target.
+- **Client and direction** (`classify`): client = the side with a non-public address. For an incoming flow the destination is the gateway's
+  public address and the client is taken from the post-translation address (field 226). IPv6 clients have public addresses – there the client is the source.
+  Between two internal addresses (traffic between VLANs via the gateway) the client is the one asking: a service reply
+  (from a lower port to an ephemeral port ≥ 32768, or from a port < 1024) is added to its flow as downloaded data
+  (`_reply`). Formerly the server's replies were counted as its attempts at new ports and reported as scanning.
+  Port scanning (`flowwatch.detect`) additionally counts only ports below 32768.
+- **Storage** `flow_hourly` (migration 0038): gateway × hour × client × peer × protocol × service port →
+  bytes out / in, packets, flows. Written every 5 minutes; per gateway and hour at most `flow.max_rows_per_hour` (500)
+  rows, the rest is summed per client into the "other" row (peer 0.0.0.0, proto 0, port 0); closed hours are
+  tidied up once an hour (`compact`). Retention `flow.retention_days` (30). Safeguard `flow.max_packets_per_minute`.
+- **Limitations:** the gateway sees only traffic through its CPU (not traffic switched by the chip inside a VLAN). Peer names are
+  not resolved, the service is a guess from the port. Not yet verified on real RouterOS – mainly which fields the template carries
+  (the post-NAT address) and whether FastTrack skews the flows.
+
+**A fix after deployment on a real network (migration 0039):** MAC flapping and the loop suspicion count only
+certain locations (`client_move.firm` – a client on an edge port). A location estimated on a shared or backbone port
+(uplink, bonding, VLAN interface, link) changes by itself between inventories and produced false critical alarms.
+Watched segments that are down to the same peer give one alert at the peer instead of one per segment.
+Overview: a radio that holds a link between our devices does not count among the busiest APs.
+At every link discovery (`wlink.discover`) a watched segment recomputes the peer's address from the current inventory –
+after a DHCP address change the new one is pinged. The client card has a **Traffic** tab (`loadClientTraffic`): the chart of the port
+the client is on (`…/devices/{id}/traffic`), and if the gateway collects NetFlow, also services and peers by its IP.
+It also opens by a click on a client in the Overview.
+
+## Security review (November 2026)
+
+We went through login and sessions, endpoint permissions, customer isolation (RLS), SQL composition, RouterOS scripts,
+device reporting, secrets, file uploads, page injection and process spawning. Fixed:
+
+- **Guessing the MFA code.** Code verification had no limit and a correct password reset the failed-attempt counter – whoever knew
+  the password could try the six-digit code forever. A wrong code now counts as a wrong password, the counter is reset only by
+  a completed login, after five failures the account is locked for 15 minutes and pending sessions (without MFA) end. A locked
+  account does not let even a correct code in. In addition a limit of 10 attempts per minute per user.
+- **Tokens in the access log.** The adoption token and the site key are in the URL path (RouterOS fetch cannot do otherwise).
+  Uvicorn writes them into the log as `***` (`web.app.RedactTokens`), the nginx templates do not log such requests
+  (`map $request_uri $mtc_loggable`). For an already installed nginx the template must be carried over manually.
+- **NetFlow receive memory.** The cap of keys in memory also applies to the "other" rows – the sender can make up client
+  addresses.
+- **Exporting leases to CSV.** A cell starting with `= + - @` (the hostname is sent by a client in the network) is prefixed with an apostrophe
+  so the spreadsheet does not run it as a formula.
+- Minor things: cleaning up the login limit dictionary, the interface name in the recommended channel plan command via `q()`,
+  the client card from the Overview does not take the client list of another site.
+
+Knowingly left (low risk, written down so it is not forgotten):
+
+- Adding a user reveals to the customer's admin whether the e-mail already has an account in the controller (of another customer).
+- `role_binding` and `app_user` are not under RLS (the login needs them); queries filter them by customer in the code.
+- The device reports its serial number itself – whoever has the site key with automatic adoption can add a device.
+  So the site key is a secret; it can be rotated.
+- Syslog and NetFlow are UDP without authentication – in local mode anyone in the network can spoof them under the gateway's address.
+- The account lock after five failures can be abused to temporarily block someone else's account (whoever knows the e-mail and gets to
+  the login page, which is only reachable from the management network).
+
+**Wi-Fi clients with CAPsMAN.** The table of connected clients is on the manager (CAPsMAN), but the client belongs to the AP whose
+radio holds it. So `clients.correlate` translates the manager's interfaces via `wifidiag.iface_map`: by the interface MAC,
+by the radio MAC and the CAP name (`/interface/wifi/radio` on the manager, the field `cap` = the AP identity, only when exactly
+one device has it) and via `master-interface` for further SSIDs. The client then has `device` = the AP and `port` = the AP radio;
+the map, the Overview (signal per AP, client counts) and the location history follow from that. The old CAPsMAN (`/caps-man`)
+is not translated.
+
+## Clients → Connection analysis (`clientview.py`)
+
+The default view of the Clients section (`loadClientView`, `cv*` in app.js; the original table is the second tab "List").
+A layout after UniFi: filters (state, wire / Wi-Fi, AP, Wi-Fi network, VLAN, vendor) → client list → a vertical
+event timeline → the client's path to the internet and three charts on a shared timeline (the client, its AP, the site) →
+the connection record / traffic from NetFlow.
+
+One response `GET …/sites/{id}/client-insight?mac=&hours=` composes what we already have: `wifidiag.client_journey`
+(AP lanes, signal, transitions, disconnects, findings), `infra.site_view` (the path via parent devices to the gateway),
+the real radio channel (`wifi_monitor` on the AP or the CAP interface on the manager), the number of AP clients over time (from
+`wifi_sample`, the manager's interfaces translated to the AP), foreign networks on the channel (`wifi_bss`) and `wanprobe.series`.
+The AP radio traffic, the port traffic of a wired client and the client's NetFlow are fetched by the interface from the existing
+endpoints.
+
+Newly only the transferred volume of a Wi-Fi client is stored: `wifi_sample.tx_bytes/rx_bytes` (migration 0040) from the `bytes` field
+of the registration table; `clientview.activity` computes the differences from the counters (a counter that dropped, or another radio = a new
+connection).
+
+What is missing compared to UniFi because RouterOS does not give it via the API: retransmissions (TX retries), airtime utilization,
+interference, the list of APs that hear the client (the APs the client actually was on during the period are shown), and application
+recognition.
+
+**Login and two-step verification** have the look of the installation wizard (classes `.auth*` in style.css: a gradient
+background, a card, a brand). The 2FA setup at the first login shows a QR, three steps and a key to copy; the code is
+submitted by itself after the sixth digit. Errors are written directly into the form (`authErr`). When the QR cannot be prepared,
+the reason is visible (formerly the error was silently discarded and the QR was simply missing); the SVG with the QR has fixed dimensions.
+
+## Preparing devices before deployment (`prep.py`)
+
+Devices → Preparation: a wizard to click through the configuration of a unit that is not in the network yet
+(only the switch role today).
+
+- **Basis**: `prep.context()` returns the site networks (from the site settings, for a site outside management
+  from the VLANs found on devices), the management VLAN and a list of models – built-in ones, models of devices the
+  controller knows (port names from the inventory), or a manual entry of the port count (`ether1…N`, `sfp-sfpplus1…M`).
+- **Design** (`device_prep`, migration 0041, RLS by tenant): name, model, an optional serial number,
+  ports (`access` / `hybrid` / `trunk` / `off`, STP edge, PoE, description), management (VLAN, native on the trunk,
+  DHCP or a static address + gateway + DNS), what to do with unconfigured ports (disable / default VLAN).
+  State `draft` (has a blocking error) → `ready` → `deployed`.
+- **Script**: `prep.build()` converts the design into a model for `switchcfg.config_body()` – the same generator
+  as taking a switch into management, no second path. Plus the enroll loop from `defaults`. Blocking errors
+  (the management VLAN leads out through no port, a static address outside the network…) do not release the script.
+- **Delivery**: a one-line terminal command (downloads `/enroll/{key}/prep/{id}` and resets the device
+  onto the script), or an `.rsc` file for a reset with `run-after-reset` / Netinstall.
+- **Pairing**: `services.register_device()` calls `prep.pair()` – by serial number, without it the only
+  prepared design of the same model in the site. The design moves to
+  `deployed`; approval stays manual. The pairing is in the audit `device.register`.
+- **Interface**: a port diagram with selection by dragging, Ctrl+click and Shift+click (range), by keyboard Enter/space;
+  a continuous check that the management VLAN leads out.
+- **Delivery without a connection to the controller** is the first choice in the check step: an `.rsc` file + a command for a reset
+  with `run-after-reset` (it recognizes the `flash/` directory by itself). The one-line command is only for a unit that sees the controller.
+- **Spanning tree**: the design carries the mode (RSTP / MSTP) and for MSTP the region name and revision; the default is what
+  prevails on the site's bridges (the inventory reads `region-name`, `region-revision`). VLANs stay in the CIST,
+  mapping into MSTIs is not carried over (the wizard warns about it).
+- **Management VLAN for a site outside management** (`_guess_mgmt`): the network in which the most devices have an address; an untagged
+  network with the same range (the same network seen from the gateway) is left out of the menu.
+
+## Controller errors in the interface
+
+- An unhandled exception: `web.app.internal_error` returns `500` with `{"detail", "error_id", "kind": "internal"}` and writes
+  `mtc-error <code> <method> <path without tokens>: <exception type>`; uvicorn prints the traceback right after it. The exception text
+  is not put into the response (it may carry data).
+- In the interface `api()` turns a 5xx and a connection outage into `fault()`: a persistent message with a Details button and a dialog
+  with data to copy. An outage/restart is one message and disappears by itself at the first successful response; an internal error
+  is one per action (with a repeat counter) and the user closes it.
+
+## Closing overlay layers
+
+One place (`layerList()` / `closeTopLayer()` in `app.js`): Esc always closes only the topmost layer in the order
+dialog → port editor → client panel → device detail; every dialog has × at the top right. A click outside the window closes
+only dialogs without data being typed (backup versions, channel optimization, adding a device, an error) – a form would lose
+its data. A new dialog or panel is added to `layerList()`, it does not get its own Esc handling.
+
+## Alerts: groups and muting (`alertmute.py`)
+
+- **The bell and the Activity badge** count only what waits for a human: open alerts that are neither acknowledged
+  nor muted. Acknowledged and muted ones stay visible in the list.
+- **Groups**: three or more open alerts of the same kind and severity collapse into one row in the list
+  (count, kind, devices) with "Acknowledge all" and "Mute kind…".
+- **Muting for a time** (`alert_mute`, migration 0042, RLS): a rule kind + optionally device and subject, for 1 h to
+  30 days. It is a rule, not a flag on the alert – it also applies to an alert that closes and reopens in the meantime.
+  A muted alert is not sent (`notify.deliver` leaves it out already in the selection, so it takes no place in the queue) and does not count
+  into "To resolve" in the overview; when it is still ongoing after the mute ends, it is sent – just like with a maintenance window.
 - API: `POST …/alerts/{id}/mute {scope: alert|device|kind, hours}`, `DELETE …/alert-mutes/{id}`; audit
   `alert.mute` / `alert.unmute`.
 
-### Příprava: fáze nasazení, porovnání, štítek
+### Preparation: deployment phases, comparison, label
 
-- **Fáze** (`stage` ve výpisu návrhů): `draft` → `ready` → `fetched` (skript stažen souborem nebo vyzvednut
-  zařízením; `device_prep.fetched_at`, migrace 0043) → `checked_in` (zařízení se ohlásilo a spárovalo) → `adopted`.
-- **Porovnání s návrhem** (`prep.compare`, `GET …/prep/{id}/compare`): z inventury zařízení (bridge porty,
-  bridge VLAN, ethernet) proti modelu z návrhu – jméno, vypnuté porty, PVID, tagované VLAN. Jen ukazuje rozdíl,
-  nic nevrací; pozdější změny přes controller jsou legitimní.
-- **Štítek**: tisková podoba „které porty jsou co“ (`#print-area`, `@media print`), tiskne prohlížeč.
+- **Phases** (`stage` in the design listing): `draft` → `ready` → `fetched` (the script downloaded as a file or fetched by the
+  device; `device_prep.fetched_at`, migration 0043) → `checked_in` (the device reported and was paired) → `adopted`.
+- **Comparison with the design** (`prep.compare`, `GET …/prep/{id}/compare`): from the device inventory (bridge ports,
+  bridge VLANs, ethernet) against the model from the design – name, disabled ports, PVID, tagged VLANs. It only shows the difference,
+  it reverts nothing; later changes via the controller are legitimate.
+- **Label**: a printable form of "which ports are what" (`#print-area`, `@media print`), printed by the browser.
 
-## Zobrazení na telefonu
+## Display on a phone
 
-Jeden blok `@media (max-width: 760px)` na konci `style.css` (musí být poslední – starší zlomy přebíjela pozdější
-pravidla pro desktop): hlavička ve dvou řádcích (hledání, zvonek, uživatel / zákazník, Správa, lokalita), navigace
-jako pevná spodní lišta, boční panely a detail zařízení přes celou obrazovku, upozornění jako karty pod sebou,
-filtry zařízení skryté (zůstává hledání a stav), široké tabulky se posouvají do strany. Cíl jsou tři úkony
-v terénu: co hoří, stav zařízení, schválení čekajícího kusu – ne plná správa.
+One block `@media (max-width: 760px)` at the end of `style.css` (it must be last – older breakpoints were overridden by later
+desktop rules): the header in two rows (search, bell, user / customer, Management, site), navigation
+as a fixed bottom bar, side panels and the device detail across the whole screen, alerts as cards one below another,
+device filters hidden (search and state remain), wide tables scroll sideways. The goal is three tasks
+in the field: what is on fire, device state, approving a pending unit – not full management.
 
-### Příprava: LACP bondy
+### Preparation: LACP bonds
 
-- Návrh nese `bonds: [{name, ports, lacp_rate}]` (2–8 portů, port nejvýš v jednom bondu). Členové mají společné
-  nastavení – `validate` ho bere z prvního člena (PoE zůstává po portech). `build` nahradí členy jedním portem
-  modelu s `bond` (stejný tvar jako u převzetí switche), takže `switchcfg.config_body` vytvoří
-  `/interface bonding … mode=802.3ad` a do bridge a VLAN tabulky dá bond, ne členy.
-- Průvodce: 2+ vybrané porty → „Spojit do LACP bondu“. Klik na člena vybere celý bond (i přes Ctrl/Shift/tažení),
-  takže se VLAN vždy nastavují společně; ve schématu mají členové přerušovaný rámeček a značku L1, L2…
-- Správa (detail zařízení → Porty): klik na člena bondu vybere bond – zvýrazní se všechny jeho porty a otevře se
-  nastavení bondu. Samotný port (popis, PoE) je v nabídce pravého tlačítka → Upravit port.
-- Porovnání s návrhem hlásí bond s jinými členy jako rozdíl.
+- The design carries `bonds: [{name, ports, lacp_rate}]` (2–8 ports, a port in at most one bond). Members share
+  settings – `validate` takes them from the first member (PoE stays per port). `build` replaces the members with one
+  model port with `bond` (the same shape as in a switch takeover), so `switchcfg.config_body` creates
+  `/interface bonding … mode=802.3ad` and puts the bond, not the members, into the bridge and the VLAN table.
+- Wizard: 2+ selected ports → "Join into a LACP bond". A click on a member selects the whole bond (also via Ctrl/Shift/dragging),
+  so VLANs are always set together; in the diagram members have a dashed frame and a mark L1, L2…
+- Management (device detail → Ports): a click on a bond member selects the bond – all its ports are highlighted and the
+  bond settings open. The port itself (description, PoE) is in the right-button menu → Edit port.
+- The comparison with the design reports a bond with other members as a difference.
 
-### Příprava: správa na VLAN rozhraní
+### Preparation: management on a VLAN interface
 
-Skript z Přípravy dělá správu podle návodu MikroTiku „Basic VLAN switching“ (`mgmt.style = "vlan"` v modelu pro
-`switchcfg.config_body`): bridge má `pvid=1`, `frame-types=admit-only-vlan-tagged` a je v VLAN správy **tagovaný**,
-nad ním je `/interface vlan` `vlan<id>-mgmt` a na něm DHCP klient nebo pevná adresa. Převzetí do řízení zůstává
-u stylu „bridge“ (bridge má `pvid` = VLAN správy, adresa přímo na bridgi). Až půjde lokalita s připravenými switchi
-do řízení, je potřeba styly sjednotit, jinak sladění navrhne správu předělat – zatím nevyřešeno.
+The script from Preparation sets up management after the MikroTik guide "Basic VLAN switching" (`mgmt.style = "vlan"` in the model for
+`switchcfg.config_body`): the bridge has `pvid=1`, `frame-types=admit-only-vlan-tagged` and is **tagged** in the management VLAN,
+above it is `/interface vlan` `vlan<id>-mgmt` and on that a DHCP client or a static address. The takeover into management stays
+with the "bridge" style (the bridge has `pvid` = management VLAN, the address directly on the bridge). When a site with prepared switches
+goes into management, the styles must be unified, otherwise the reconcile will propose reworking the management – not resolved yet.
 
-### Příprava: IPv6
+### Preparation: IPv6
 
-Návrh nese `ipv6: {mode: off|auto|static, address, gateway}`; výchozí je `off`. Skript nastaví `/ipv6 settings`
-(`off` → `disable-ipv6=yes`; `auto` → `forward=no accept-router-advertisements=yes`, tedy SLAAC jako koncové
-zařízení; `static` → adresa na rozhraní správy `vlan<id>-mgmt` s `advertise=no`, volitelně výchozí trasa, RA se
-ignorují; link-local brána dostane `%rozhraní`). Příkazy jdou přes `on-error`, aby selhání IPv6 neshodilo ohlášení
-controlleru. Týká se jen switche samotného, ne provozu IPv6 mezi porty.
+The design carries `ipv6: {mode: off|auto|static, address, gateway}`; the default is `off`. The script sets `/ipv6 settings`
+(`off` → `disable-ipv6=yes`; `auto` → `forward=no accept-router-advertisements=yes`, i.e. SLAAC as an end
+device; `static` → an address on the management interface `vlan<id>-mgmt` with `advertise=no`, optionally a default route, RAs are
+ignored; a link-local gateway gets `%interface`). The commands go through `on-error` so an IPv6 failure does not break reporting to the
+controller. It concerns only the switch itself, not IPv6 traffic between ports.
 
-## Porty: jedno místo, cestování v čase, provoz klienta na portu
+## Ports: one place, time travel, client traffic on a port
 
-- Záložka Zařízení → „Porty switchů“ je zrušená (duplikovala sekci Porty). S ní odešla hromadná úprava portů napříč
-  switchi a karta LACP/MLAG; hromadná úprava v rámci jednoho zařízení zůstává v detailu zařízení → Porty.
-- **Cestování v čase** v sekci Porty: klik nebo tažení po časové ose nastaví čas, `GET …/sites/{id}/ports/at?t=`
-  (`porthistory.at`) vrátí, co bylo tehdy jinak. Historie portů jsou změny (`port_event`: old → new), ne snímky:
-  hodnota v čase T je `old` první změny po T, jinak dnešní hodnota. Klienti na portech se berou z `client_session`
-  a `client_move` (`timemachine.sessions_at`). Spojení mezi spravovanými zařízeními a chyby historii nemají –
-  zůstávají dnešní / prázdné a rozhraní to říká. Osa je nově i pro celou lokalitu, ne jen pro jedno zařízení.
-- **Klient na portu**: popisek i detail portu předávají kartě klienta místo připojení (zařízení, port, počet klientů
-  na portu), takže záložka Provoz kreslí provoz jeho portu; dřív zůstávala prázdná.
+- The tab Devices → "Switch ports" is removed (it duplicated the Ports section). With it went bulk port editing across
+  switches and the LACP/MLAG card; bulk editing within one device stays in the device detail → Ports.
+- **Time travel** in the Ports section: a click or a drag on the timeline sets the time, `GET …/sites/{id}/ports/at?t=`
+  (`porthistory.at`) returns what was different then. Port history consists of changes (`port_event`: old → new), not snapshots:
+  the value at time T is the `old` of the first change after T, otherwise today's value. Clients on ports are taken from `client_session`
+  and `client_move` (`timemachine.sessions_at`). Connections between managed devices and errors have no history –
+  they stay today's / empty and the interface says so. The axis is now also for the whole site, not only for one device.
+- **Client on a port**: the label and the port detail pass the connection place (device, port, number of clients
+  on the port) to the client card, so the Traffic tab draws the traffic of its port; formerly it stayed empty.
 
-### Porty: lepivá osa a pravý panel portu
+### Ports: a sticky axis and the port's right panel
 
-- Časová osa drží na místě při rolování (`position: sticky`; karta `#pm-ux` kvůli tomu neroluje sama, široká tabulka
-  se posouvá uvnitř `.pm-content`). Osa má vlastní tlačítko skrýt / zobrazit, levý panel filtrů své.
-- Výběr portu už tabulku nefiltruje, jen zvýrazní řádek a otevře **pravý panel** (`#pm-side`, `pmSide()`):
-  - *Nastavení* = stávající editor portu (`loadPortEditor(port, {dev, box, embedded})`) vykreslený do panelu –
-    stejná cesta plán → použití s automatickým návratem, žádný nový kód měnící zařízení;
-  - *Statistiky a deník* = přehled portu, zdraví a chyby (`pmPortDetail`), klienti na portu s tlačítkem Provoz,
-    deník změn portu za 7 dní (`/devices/{id}/port-history`).
-  V minulosti (kurzor na ose) je panel jen ke čtení. Esc zavírá panel přes `layerList()`.
-- **Tabulka MAC na portu**: `porttools.site_ports` vrací u klientů i `vlan` a `since` (začátek otevřené relace
-  z `client_session`); panel ukazuje, kdo je na portu, v jaké VLAN a jak dlouho.
-- **Deník s akcemi lidí**: `GET …/port-history?port=X&actions=1` přimíchá k událostem portu i to, co s ním kdo
-  udělal přes controller (`porthistory.actions`): plány modulu `ports`, které se portu týkají (jednotlivé i hromadné),
-  se stavem (čeká na schválení / provedeno / vráceno…) a příkazy restart PoE a restart portu – vždy s e-mailem autora.
+- The timeline stays in place while scrolling (`position: sticky`; because of that the `#pm-ux` card does not scroll itself, a wide table
+  scrolls inside `.pm-content`). The axis has its own hide / show button, the left filter panel its own.
+- Selecting a port no longer filters the table, it only highlights the row and opens the **right panel** (`#pm-side`, `pmSide()`):
+  - *Settings* = the existing port editor (`loadPortEditor(port, {dev, box, embedded})`) rendered into the panel –
+    the same path plan → apply with automatic revert, no new code changing devices;
+  - *Statistics and journal* = the port overview, health and errors (`pmPortDetail`), clients on the port with a Traffic button,
+    the port change journal over 7 days (`/devices/{id}/port-history`).
+  In the past (the cursor on the axis) the panel is read-only. Esc closes the panel via `layerList()`.
+- **MAC table on the port**: `porttools.site_ports` also returns `vlan` and `since` at clients (the start of the open session
+  from `client_session`); the panel shows who is on the port, in which VLAN and for how long.
+- **Journal with human actions**: `GET …/port-history?port=X&actions=1` mixes into the port events also what someone
+  did with it via the controller (`porthistory.actions`): plans of the `ports` module that concern the port (single and bulk),
+  with their state (waiting for approval / done / reverted…) and the PoE restart and port restart commands – always with the author's e-mail.
 
-## Paměť mapy lokality: zařízení neskáčou mezi spoji
+## Site map memory: devices do not jump between links
 
-Strom v Mapě lokality (`infra.site_infra`) se dřív počítal při každém dotazu jen z toho, co zařízení právě hlásí.
-Když jedno zařízení při inventuře nevrátilo sousedy ani tabulku MAC (REST chyba sekce, timeout), přestalo být
-kandidátem na rodiče a jeho potomci přeskočili o patro výš – bez pohybu kabelu. (Rozbor: vnější revize tikoci.)
+The tree in the Site map (`infra.site_infra`) used to be computed on every request only from what the devices report right now.
+When one device returned neither neighbours nor a MAC table in an inventory (a REST section error, a timeout), it stopped being
+a parent candidate and its children jumped one level up – without a cable moving. (Analysis: external review tikoci.)
 
-`infra_state` (migrace 0044, RLS) drží pro každé zařízení dvě věci:
+`infra_state` (migration 0044, RLS) keeps two things for each device:
 
-- **poslední neprázdný pohled na sousedy** (`seen`, `{port: [zařízení]}`): když zařízení teď nevidí nikoho, mapa
-  použije tenhle (do stáří `MEMORY_H` = 24 h). Chybějící data znamenají „nevím“, ne „nikdo“. Uzel je v mapě
-  čárkovaný a mapa to napíše do upozornění.
-- **ustáleného rodiče** (`parent`, porty spoje): jiný rodič se projeví, až vyjde `HOLD` = 3× po sobě; do té doby
-  drží ustálený (uzel má `uncertain = "held"`). Skutečné přepojení kabelu je tedy v mapě vidět zhruba po 15–20 min.
+- **the last non-empty view of neighbours** (`seen`, `{port: [devices]}`): when the device sees nobody now, the map
+  uses this one (up to the age `MEMORY_H` = 24 h). Missing data mean "don't know", not "nobody". The node is
+  dashed in the map and the map writes it into the alerts.
+- **the settled parent** (`parent`, the link ports): another parent takes effect only after it comes out `HOLD` = 3× in a row; until then
+  the settled one holds (the node has `uncertain = "held"`). A real cable reconnection is thus visible in the map after roughly 15–20 min.
 
-Paměť se učí jen v pravidelném kroku (`timemachine.snapshot` → `site_view(..., learn_tenant=…)` → `infra.learn`),
-jednou za 5 minut na lokalitu; čtení z API ji nemění. `site_infra` vrací `_learn` (syrový pohled a syrový strom),
-ze kterého se učí – syrový, ne ustálený, jinak by se paměť potvrzovala sama. Stejnou paměť používá i přehled
-uplinků v seznamu zařízení. Ustalování platí pro strom od brány (lokalita se spravovanou bránou); pohled z paměti
-platí vždy.
+The memory learns only in the regular step (`timemachine.snapshot` → `site_view(..., learn_tenant=…)` → `infra.learn`),
+once per 5 minutes per site; reading from the API does not change it. `site_infra` returns `_learn` (the raw view and the raw tree),
+from which it learns – the raw one, not the settled one, otherwise the memory would confirm itself. The uplink overview
+in the device list uses the same memory. Settling applies to the tree from the gateway (a site with a managed gateway); the view from memory
+always applies.
 
-**Topologie (Mapa → Linky)** jde ze stejného ustáleného stromu (`infra.topology_view`). Dřív se každý záznam sousedů
-kreslil jako hrana – MNDP projde bridgi, takže každý „sousedil“ s každým – a kostra se v rozhraní stavěla od uzlu
-s nejvíc hranami, takže se obrázek přeskupil s každou tenčí inventurou. Teď: hrany mezi spravovanými zařízeními
-jsou jen přímé spoje ze stromu, kořen určuje server (`root`), nespravovaný soused visí na jediném zařízení (na tom,
-které ho vidí na portu nevedoucím k rodiči ani potomkovi, nejhlouběji ve stromu).
+**Topology (Map → Links)** comes from the same settled tree (`infra.topology_view`). Formerly every neighbour record
+was drawn as an edge – MNDP passes through bridges, so everyone was a "neighbour" of everyone – and the interface built the skeleton from the node
+with the most edges, so the picture rearranged with every thinner inventory. Now: edges between managed devices
+are only the direct links from the tree, the root is determined by the server (`root`), an unmanaged neighbour hangs on a single device (the one
+that sees it on a port leading neither to the parent nor to a child, the deepest in the tree).
 
-**Rychlejší odezva na skutečnou změnu:**
-- co vychází z dnešních dat jinak než ustálené zapojení, je vidět hned jako `pending` (v Topologii čárkovaná
-  oranžová hrana „možné nové zapojení“), aniž by se obrázek přeskupil;
-- jistá změna se potvrzuje už po `HOLD_SURE` = 2 krocích: původní rodič má čerstvý pohled a zařízení za starým
-  portem už nevidí, nový rodič má pohled taky čerstvý. Slepý rodič (bez pohledu) tuhle zkratku nespustí – přesně
-  ten případ, kvůli kterému paměť existuje.
+**A faster response to a real change:**
+- what comes out of today's data differently from the settled connection is visible right away as `pending` (in the Topology a dashed
+  orange edge "possible new connection"), without the picture rearranging;
+- a certain change is confirmed already after `HOLD_SURE` = 2 steps: the original parent has a fresh view and no longer sees the device behind the old
+  port, the new parent has a fresh view too. A blind parent (without a view) does not trigger this shortcut – exactly
+  the case the memory exists for.
 
-## Cizí zařízení: Ubiquiti airOS jen pro čtení
+## Foreign devices: Ubiquiti airOS read-only
 
-Síť zákazníka nebývá jen MikroTik. Bezdrátový spoj z NanoStation je pro controller průhledný most: v mapě vypadá
-jako kabel nebo jako „nespravované zařízení“ a o jeho stavu nevíme nic. Modul `extdev.py` proto umí zařízení jiných
-výrobců **číst** – nic v nich nenastavuje, nerestartuje ani neaktualizuje.
+A customer network is not just MikroTik. A wireless link from a NanoStation is a transparent bridge for the controller: in the map it looks
+like a cable or an "unmanaged device" and we know nothing about its state. So the module `extdev.py` can **read** devices of other
+vendors – it configures, restarts or updates nothing in them.
 
-**Zdroj dat.** Zatím druh `airos`: webové rozhraní airOS 8 (přihlášení `POST /api/auth`, stav `GET /status.cgi`).
-SNMP u těchhle rádií umí jen v1, 32bitová počítadla a stav spoje vrací neúplně; `status.cgi` dává z jednoho dotazu
-oba konce spoje (blok `remote`), očekávaný signál a kapacitu. Proto stačí přidat jeden konec – protistrana se
-v seznamu ukáže sama („přes …“). Vedle toho druh `snmp` pro všechno ostatní – viz „Cizí zařízení přes SNMP a šablony“.
+**Data source.** So far the kind `airos`: the airOS 8 web interface (login `POST /api/auth`, state `GET /status.cgi`).
+SNMP on these radios does only v1, 32-bit counters and returns the link state incompletely; `status.cgi` gives both ends of the link
+from one query (the `remote` block), the expected signal and the capacity. So adding one end is enough – the peer
+shows up in the list by itself ("via …"). Next to it the kind `snmp` for everything else – see "Foreign devices via SNMP and templates".
 
-**Bezpečnost.**
-- Certifikát zařízení je vlastní. Při přidání se nejdřív jen přečte jeho otisk (`fetch_fingerprint` – naváže TLS,
-  nic neposílá), člověk ho potvrdí a uloží se jako `cert_fp`. Přihlašovací údaje jdou jen spojením, jehož
-  certifikát má přesně tenhle otisk (`rosapi._PinnedConnection`); jinak dotaz skončí chybou a zařízení přejde do
-  stavu `error`. Nový certifikát se přijímá výslovně (Přístup → Načíst certifikát → Uložit).
-- Heslo je v `ext_device` jen zabalené `SecretBox`em s kontextem `ext:<id>:password`; do auditu ani logu nejde.
-- Adresa musí být IP adresa (ne jméno, ne loopback/link-local) – controller se ptá přímo ze své sítě, tedy
-  v místním režimu nebo po směrované síti zákazníka. Přes tunel SSTP se zatím neptá.
-- Relace airOS se drží v paměti workeru (`_sessions`), aby se controller nepřihlašoval každou minutu znovu.
+**Security.**
+- The device certificate is self-made. When adding, first only its fingerprint is read (`fetch_fingerprint` – it establishes TLS,
+  sends nothing), a human confirms it and it is stored as `cert_fp`. The credentials go only over a connection whose
+  certificate has exactly this fingerprint (`rosapi._PinnedConnection`); otherwise the query ends with an error and the device moves to
+  the `error` state. A new certificate is accepted explicitly (Access → Load certificate → Save).
+- The password is in `ext_device` only wrapped by `SecretBox` with the context `ext:<id>:password`; it goes neither into the audit nor the log.
+- The address must be an IP address (not a name, not loopback/link-local) – the controller polls directly from its network, i.e.
+  in local mode or over the customer's routed network. It does not poll through the SSTP tunnel yet.
+- The airOS session is kept in the worker's memory (`_sessions`), so the controller does not log in again every minute.
 
-**Data.** `ext_device` (0045): přístup, připnutý otisk, stav `new|ok|error`, počet neúspěchů, poslední stav v naší
-podobě (`normalize`), `link_lost` (od kdy spoj nemá protistranu). `ext_sample`: průběh signálu a kapacity po pěti
-minutách, 45 dní. Obě tabulky pod FORCE RLS. Worker se ptá jednou za minutu (`extdev.poll`).
+**Data.** `ext_device` (0045): access, the pinned fingerprint, state `new|ok|error`, failure count, the last state in our
+form (`normalize`), `link_lost` (since when the link has had no peer). `ext_sample`: the course of signal and capacity every five
+minutes, 45 days. Both tables under FORCE RLS. The worker polls once a minute (`extdev.poll`).
 
-**Čtení stavu.** `normalize` převádí `status.cgi` na signály v dBm a kapacity v kb/s. airOS udává očekávaný signál
-po směrech (dl = AP → stanice, ul = stanice → AP); `signal_expect` je vždy hodnota pro to, co dané zařízení slyší,
-takže se podle role otáčí. `build` (čistá funkce) skládá z uložených stavů spoje – spoj viděný z obou konců je
-jeden (klíč `<MAC AP>-<MAC stanice>`) – a zjištění:
+**Reading the state.** `normalize` converts `status.cgi` to signals in dBm and capacities in kb/s. airOS gives the expected signal
+per direction (dl = AP → station, ul = station → AP); `signal_expect` is always the value for what the given device hears,
+so it is flipped by role. `build` (a pure function) composes links from the stored states – a link seen from both ends is
+one (key `<AP MAC>-<station MAC>`) – and findings:
 
-| kód | kdy | závažnost |
+| code | when | severity |
 |---|---|---|
-| `down` | zařízení třikrát po sobě neodpovědělo | warning |
-| `link_down` | spoj PtP je 2 minuty bez protistrany | critical |
-| `signal` | signál o ≥ 6 dB horší než očekávaný | warning |
-| `channel` | dva spoje lokality na překrývajících se kanálech | warning |
-| `firmware` | různý firmware na koncích spoje | info |
-| `memory` | volná paměť pod 15 % | info |
+| `down` | the device did not answer three times in a row | warning |
+| `link_down` | a PtP link has been without a peer for 2 minutes | critical |
+| `signal` | signal ≥ 6 dB worse than expected | warning |
+| `channel` | two links of the site on overlapping channels | warning |
+| `firmware` | different firmware at the link ends | info |
+| `memory` | free memory below 15 % | info |
 
-Jeden dva nepovedené dotazy spoj z přehledu nesmažou (`_usable`) – použije se poslední známý stav.
+One or two failed polls do not remove the link from the overview (`_usable`) – the last known state is used.
 
-**Místo v síti a alerty.** Port MikroTiku, na kterém cizí zařízení visí, se bere z přehledu klientů lokality podle
-jeho MAC adres (`_where`). Tabulka `alert` je vázaná na spravované zařízení, proto se zjištění ukládají jako alerty
-`ext_<kód>` k tomuhle MikroTiku, jinak k bráně lokality; lokalita bez spravovaného zařízení alerty nemá (zjištění
-jsou vidět v rozhraní). Ztlumení funguje jako u ostatních alertů.
+**Place in the network and alerts.** The MikroTik port on which the foreign device hangs is taken from the site client overview by
+its MAC addresses (`_where`). The `alert` table is bound to a managed device, so the findings are stored as alerts
+`ext_<code>` at this MikroTik, otherwise at the site gateway; a site without a managed device has no alerts (the findings
+are visible in the interface). Muting works as for other alerts.
 
-**Rozhraní.** Zařízení → Cizí: seznam se signálem proti očekávanému, kapacitou a portem MikroTiku, zjištění, panel
-přidání (zkouška → potvrzení otisku → přihlášení → přidání). Spoje: pod spoji MikroTik tabulka spojů cizích
-zařízení a karta spoje – schéma, kde spoj v síti leží, oba konce, průběh signálu s očekávanou hodnotou, co s tím
-a odkazy do airOS. Zakreslení do Mapy a Topologie viz „Cizí zařízení v mapě“.
+**Interface.** Devices → Foreign: a list with the signal against the expected value, capacity and the MikroTik port, findings, an adding
+panel (test → fingerprint confirmation → login → adding). Links: below the MikroTik links a table of foreign device
+links and the link card – a diagram of where the link lies in the network, both ends, the signal course with the expected value, what to do about it
+and links into airOS. Drawing into the Map and Topology see "Foreign devices in the map".
 
-API: `GET/POST …/sites/{id}/ext`, `POST …/sites/{id}/ext/probe`, `GET …/sites/{id}/ext/links/{klíč}`,
+API: `GET/POST …/sites/{id}/ext`, `POST …/sites/{id}/ext/probe`, `GET …/sites/{id}/ext/links/{key}`,
 `PUT/DELETE …/ext/{id}`.
 
-## Cizí zařízení přes SNMP a šablony
+## Foreign devices via SNMP and templates
 
-Druhý druh cizího zařízení (`ext_device.kind = 'snmp'`): cokoli, co umí SNMP v1 nebo v2c – switch se SwOS, UPS,
-rádio. Co se z něj čte, neurčuje kód, ale **šablona**.
+The second kind of foreign device (`ext_device.kind = 'snmp'`): anything that speaks SNMP v1 or v2c – a switch with SwOS, a UPS,
+a radio. What is read from it is determined not by the code but by a **template**.
 
-**Klient** (`snmp.py`) je vlastní, jen stdlib: BER kódování, GET / GETNEXT / GETBULK přes spojený UDP soket,
-kontrola request-id, omezený počet opakování a řádků. Odpověď je cizí vstup – každá délka se hlídá a rozbitý paket
-skončí `SnmpError`, nikdy jinou výjimkou (test s náhodně přepsanými bajty). U v1 jedno chybějící OID shodí celý
-dotaz, proto se vyřadí a dotaz se zopakuje. SNMPv3 není.
+**The client** (`snmp.py`) is our own, stdlib only: BER encoding, GET / GETNEXT / GETBULK over a connected UDP socket,
+request-id check, a limited number of retries and rows. The response is foreign input – every length is checked and a broken packet
+ends with `SnmpError`, never another exception (a test with randomly overwritten bytes). With v1 one missing OID breaks the whole
+query, so it is dropped and the query is repeated. There is no SNMPv3.
 
-**Šablona** (`snmptpl.py`, tabulka `snmp_template`, migrace 0046): výrobce, model, **verze**, volitelně začátek
-sysObjectID pro rozpoznání, příznak „číst porty“ a nejvýš 40 hodnot `{label, oid, unit, scale, min, max}`.
-- Šablony jsou společné pro všechny zákazníky. Číst je smí každý (výběr při přidání), měnit jen superadmin
-  (Systém → Šablony SNMP); RLS to vynucuje i v databázi (`read_all` + zápis jen `mtc_is_operator()`).
-- Změna obsahu (porty, hodnoty, rozpoznání) zvedne verzi o jedna; přejmenování ne. Každá změna jde do auditu
-  (`snmptpl.create/update/delete`). Šablonu, kterou používá zařízení, nejde smazat (FK `ON DELETE RESTRICT`).
-- Zařízení čte vždy podle aktuální verze své šablony; verze, podle které se četlo naposledy, je v uloženém stavu.
-- Migrace zakládá dvě výchozí: „Obecné · Porty a systém (IF-MIB)“ a „Ubiquiti · airMAX AC (airOS 8, SNMP v1)“ –
-  ta druhá vychází ze skutečného výpisu NanoStation 5AC loco.
+**Template** (`snmptpl.py`, table `snmp_template`, migration 0046): vendor, model, **version**, optionally a sysObjectID
+prefix for recognition, a "read ports" flag and at most 40 values `{label, oid, unit, scale, min, max}`.
+- Templates are shared by all customers. Anyone may read them (selection when adding), only a superadmin may change them
+  (System → SNMP templates); RLS enforces it in the database too (`read_all` + writing only `mtc_is_operator()`).
+- A content change (ports, values, recognition) bumps the version by one; a rename does not. Every change goes into the audit
+  (`snmptpl.create/update/delete`). A template used by a device cannot be deleted (FK `ON DELETE RESTRICT`).
+- A device always reads by the current version of its template; the version it was last read by is in the stored state.
+- The migration creates two defaults: "Generic · Ports and system (IF-MIB)" and "Ubiquiti · airMAX AC (airOS 8, SNMP v1)" –
+  the second is based on a real listing of a NanoStation 5AC loco.
 
-**Čtení** (`extdev.snmp_read` → `normalize_snmp`): systémová skupina vždy; s příznakem portů sloupce `ifTable`
-a `ifXTable` (jméno, popis, stav, rychlost, MAC, počítadla, chyby), nejvýš 128 rozhraní; hodnoty šablony jedním
-dotazem. Rychlost provozu se počítá z rozdílu počítadel proti minulému dotazu: 64bitová (`ifHC*`) se použijí,
-když je zařízení má (jen v2c), jinak 32bitová s dorovnáním přetočení; po restartu zařízení nebo po pauze delší
-než 15 minut se rychlost jednou vynechá. Hodnota mimo meze šablony dává zjištění `value` → alert `ext_value`.
+**Reading** (`extdev.snmp_read` → `normalize_snmp`): the system group always; with the ports flag the columns of `ifTable`
+and `ifXTable` (name, description, state, speed, MAC, counters, errors), at most 128 interfaces; the template values in one
+query. The traffic rate is computed from the counter difference against the previous poll: 64-bit (`ifHC*`) ones are used
+when the device has them (only v2c), otherwise 32-bit with wrap compensation; after a device restart or a pause longer
+than 15 minutes the rate is skipped once. A value outside the template limits gives the finding `value` → alert `ext_value`.
 
-**Bezpečnost.** Community jde u v1/v2c sítí nešifrovaně – rozhraní to při přidání říká a doporučuje čtecí
-community a síť správy. V DB je zabalená `SecretBox`em stejně jako heslo airOS a nikde se nevypisuje. Adresa
-musí být IP adresa sítě zákazníka (stejné omezení jako u airOS), výchozí port 161.
+**Security.** With v1/v2c the community goes over the network unencrypted – the interface says so when adding and recommends a read-only
+community and the management network. In the DB it is wrapped by `SecretBox` just like the airOS password and is never printed. The address
+must be an IP address of the customer network (the same restriction as for airOS), default port 161.
 
-**Rozhraní.** Přidání: druh SNMP → adresa, verze, community, šablona („Vybrat podle zařízení“ ji zvolí podle
-sysObjectID) → zkouška ukáže jméno, počet portů a hodnoty, které zařízení podle šablony vrací → přidání. Detail
-zařízení: systémové údaje, hodnoty ze šablony, porty s rychlostí, provozem a chybami. Historie hodnot a portů se
-zatím neukládá.
+**Interface.** Adding: kind SNMP → address, version, community, template ("Choose by device" picks it by
+sysObjectID) → the test shows the name, the port count and the values the device returns by the template → adding. Device
+detail: system data, values from the template, ports with speed, traffic and errors. The history of values and ports is
+not stored yet.
 
-API: `GET/POST /api/admin/snmp-templates`, `PUT/DELETE /api/admin/snmp-templates/{id}`; přidání a zkouška jdou
-přes stejné cesty jako airOS s `kind: "snmp"`, `snmp_version`, `template_id` a community v `password`.
+API: `GET/POST /api/admin/snmp-templates`, `PUT/DELETE /api/admin/snmp-templates/{id}`; adding and the test go
+through the same paths as airOS with `kind: "snmp"`, `snmp_version`, `template_id` and the community in `password`.
 
-## Cizí zařízení v mapě a topologii
+## Foreign devices in the map and topology
 
-Cizí rádia jsou mosty. Ve stromu spravovaných zařízení je spoj vidět jen jako port, za kterým je další zařízení
-a „nějací drátoví klienti“ – tedy přesně to, z čeho `insert_unmanaged` odhaduje nespravovaný switch. Zakreslení
-proto nestaví nový strom, ale dává jméno tomu, co v něm už je.
+Foreign radios are bridges. In the tree of managed devices a link is seen only as a port behind which there is another device
+and "some wired clients" – i.e. exactly what `insert_unmanaged` estimates an unmanaged switch from. So drawing
+does not build a new tree, but gives a name to what is already in it.
 
-- `extdev.placements` vrací spoje a zařízení SNMP s portem MikroTiku, na kterém visí (`_where`, podle MAC adres
-  v přehledu klientů). Obě rádia jednoho spoje bývají vidět na stejném portu rodiče – port potomka je uplink
-  a ten se jako poloha klienta nebere – takže stačí poloha kteréhokoli konce. Bez známého portu se nic nekreslí.
-- **Mapa** (`infra.place_ext`, po `insert_unmanaged`): odhadnutý uzel na daném portu se promění ve známý spoj
-  nebo switch (`xt` s údaji, `guess = false`) a MAC adresy cizího zařízení zmizí z jeho klientů; kde odhad není,
-  uzel se vloží mezi rodiče a potomka na tom portu; kde za portem nic spravovaného není, přibude jako list.
-  Uzel zůstává druhu `hub`, takže ho umí i starší kód (cesta klienta, snímky pro cestování v čase).
-- **Topologie** (`infra.overlay_topology`): uzel na hraně z portu, kde zařízení visí; soused, kterého cizí
-  zařízení ohlásilo samo (LLDP/MNDP) a je to tentýž kus (jméno nebo adresa), se nekreslí podruhé.
-- Rozhraní: uzel spoje (≋) má barvu podle zjištění a úsek za ním k dalšímu zařízení je tečkovaný – vzduch; uzel
-  zařízení SNMP (▤) ukazuje počet aktivních portů. Klik otevře kartu spoje, resp. Zařízení → Cizí.
+- `extdev.placements` returns links and SNMP devices with the MikroTik port they hang on (`_where`, by MAC addresses
+  in the client overview). Both radios of one link are usually seen on the same port of the parent – the child's port is an uplink
+  and that is not taken as a client location – so the location of either end is enough. Without a known port nothing is drawn.
+- **Map** (`infra.place_ext`, after `insert_unmanaged`): an estimated node on the given port turns into a known link
+  or switch (`xt` with data, `guess = false`) and the MAC addresses of the foreign device disappear from its clients; where there is no estimate,
+  the node is inserted between the parent and the child on that port; where nothing managed is behind the port, it is added as a leaf.
+  The node stays of the `hub` kind, so older code can handle it too (the client path, snapshots for time travel).
+- **Topology** (`infra.overlay_topology`): a node on an edge from the port where the device hangs; a neighbour the foreign
+  device reported itself (LLDP/MNDP) that is the same unit (name or address) is not drawn a second time.
+- Interface: a link node (≋) has a colour by its findings and the segment behind it to the next device is dotted – air; an
+  SNMP device node (▤) shows the number of active ports. A click opens the link card, or Devices → Foreign.
 
-**SwOS.** Switche MikroTik se SwOS (ověřeno na výpisu z CSS106-1G-4P-1S, SwOS 2.16) odpovídají na SNMP v1
-a přesto vracejí 64bitová počítadla `ifHC*`; `snmp_read` proto čte `ifXTable` vždy a 32bitová použije jen tam,
-kde 64bitová nejsou. Výchozí šablona „MikroTik · SwOS (porty)“ (migrace 0047) se nabídne podle sysObjectID
-`1.3.6.1.4.1.14988.2`. SwOS vrací i tabulku MAC adres po portech (BRIDGE-MIB) – z ní půjde určit, co visí za
-kterým portem cizího switche; zatím se nečte.
+**SwOS.** MikroTik switches with SwOS (verified on a listing from a CSS106-1G-4P-1S, SwOS 2.16) answer SNMP v1
+and still return 64-bit `ifHC*` counters; so `snmp_read` always reads `ifXTable` and uses the 32-bit ones only where
+there are no 64-bit ones. The default template "MikroTik · SwOS (ports)" (migration 0047) is offered by sysObjectID
+`1.3.6.1.4.1.14988.2`. SwOS also returns the MAC address table per port (BRIDGE-MIB) – from it it will be possible to determine what hangs behind
+which port of a foreign switch; it is not read yet.
 
-**Sousedé mimo správu jen jednou** (`infra.dedupe_externals`). Discovery se šíří celou sítí – rádio Ubiquiti na
-spoji mezi dvěma switchi „vidí“ každý switch na uplinku nebo na portu k dalšímu switchi a mapa ho s volbou
-„Další zařízení“ kreslila na každém z nich. Soused se proto nechává jen tam, kde opravdu je: na koncovém portu,
-kde je vidět; jinak u nejhlubšího portu směrem dolů (leží na spoji); a je-li vidět jen přes uplinky, u zařízení
-nejblíž kořeni. Cizí zařízení, které známe a kreslíme jako spoj nebo uzel, mezi „dalšími zařízeními“ není vůbec.
+**Unmanaged neighbours only once** (`infra.dedupe_externals`). Discovery spreads through the whole network – every switch "sees" a Ubiquiti radio on
+a link between two switches on its uplink or on the port to another switch, and with the option
+"Other devices" the map drew it at each of them. So the neighbour is kept only where it really is: on the edge port
+where it is seen; otherwise at the deepest port going down (it lies on a link); and if it is seen only via uplinks, at the device
+closest to the root. A foreign device we know and draw as a link or a node is not among the "other devices" at all.
 
-**Discovery jen v síti správy.** Na zabezpečených sítích běží discovery jen na rozhraní VLAN správy (interface
-list s VLAN rozhraním na bridge). Soused je pak hlášen na „vlan93-bridge“, ne na portu, a vidí ho tak každé
-zařízení v té VLAN. Pro spoje mezi spravovanými zařízeními se proto už dřív bere tabulka MAC adres bridge; totéž
-teď platí pro sousedy mimo správu: je-li soused hlášen na virtuálním rozhraní, jeho port se dohledá podle MAC
-v tabulce (`bridge_hosts`). Kde MAC v tabulce není, port zůstane prázdný a soused se nakreslí jen jednou
-a bez portu – rozhraní VLAN se jako port nikdy nekreslí.
+**Discovery only in the management network.** On secured networks discovery runs only on the management VLAN interface (an interface
+list with the VLAN interface on the bridge). The neighbour is then reported on "vlan93-bridge", not on a port, and so every
+device in that VLAN sees it. For links between managed devices the bridge MAC address table was already used before; the same
+now applies to unmanaged neighbours: if a neighbour is reported on a virtual interface, its port is traced by the MAC
+in the table (`bridge_hosts`). Where the MAC is not in the table, the port stays empty and the neighbour is drawn only once
+and without a port – a VLAN interface is never drawn as a port.
 
-## Inventura: rychlé a pomalé sekce, zátěž procesoru z ohlášení
+## Inventory: fast and slow sections, CPU load from the report
 
-Inventura je 66 dotazů REST na zařízení. Na běžném hardwaru se ztratí, na slabém jádře (CRS112-8P-4S, 400 MHz)
-je každý dotaz vidět a pět minut mezi inventurami nestačí, aby se procesor vrátil do klidu.
+The inventory is 66 REST queries per device. On ordinary hardware they get lost, on a weak core (CRS112-8P-4S, 400 MHz)
+every query is visible and five minutes between inventories are not enough for the CPU to calm down.
 
-- Sekce v `inventory.SLOW` (nastavení služeb, uživatelé, firewall, balíčky, skripty, DHCP volby, směrování… – 44 z 75) se mění
-  jen zásahem správce. Čtou se při **plné** inventuře: jednou za `SLOW_EVERY_MIN` (60 min), při první inventuře
-  a hned po změně konfigurace přes controller (`inventory_at` NULL). Mezi tím jde jen 29 rychle se měnících sekcí
-  (stav, porty, sousedé, tabulka MAC adres, klienti, DHCP leases). Čas poslední plné je `device.inventory_full_at`
-  (migrace 0048).
-- Částečná inventura přepisuje jen sekce, které přinesla; chyby pomalých sekcí z poslední plné zůstávají zapsané.
-- Důsledek: ruční změnu pomalé sekce mimo controller (např. pravidlo firewallu ve WinBoxu) uvidí controller
-  nejpozději do hodiny, ne do pěti minut.
-- **Zátěž procesoru** (`resource.cpu-load`) čtená při inventuře je zkreslená samotnou inventurou. Zařízení ji
-  posílá samo každou minutu při ohlášení (`last_status.cpu`, změřeno před odesláním); je-li ohlášení čerstvé
-  (do 3 minut), uloží se tahle hodnota a původní zůstane v `cpu-load-inventory`.
+- The sections in `inventory.SLOW` (service settings, users, firewall, packages, scripts, DHCP options, routing… – 44 of 75) change
+  only by an admin's intervention. They are read in a **full** inventory: once per `SLOW_EVERY_MIN` (60 min), at the first inventory
+  and right after a configuration change via the controller (`inventory_at` NULL). In between only the 29 fast-changing sections go
+  (state, ports, neighbours, MAC address table, clients, DHCP leases). The time of the last full one is `device.inventory_full_at`
+  (migration 0048).
+- A partial inventory overwrites only the sections it brought; errors of slow sections from the last full one stay recorded.
+- Consequence: a manual change of a slow section outside the controller (e.g. a firewall rule in WinBox) is seen by the controller
+  within an hour at the latest, not within five minutes.
+- **CPU load** (`resource.cpu-load`) read during the inventory is skewed by the inventory itself. The device sends it
+  itself every minute in its report (`last_status.cpu`, measured before sending); if the report is fresh
+  (within 3 minutes), this value is stored and the original stays in `cpu-load-inventory`.
 
-## Hlídání souladu STP a MSTP
+## Watching STP and MSTP consistency
 
-Nastavení, které musí být na všech switchích lokality stejné (`stp.consistency`): protokol (RSTP × MSTP), u MSTP
-jméno a revize regionu, a způsob počítání ceny portu `port-cost-mode` (short × long, RouterOS 7.13+). Switch
-s jiným nebo prázdným jménem regionu je pro ostatní cizí region; při míchání short a long nejsou ceny cest
-srovnatelné a STP volí kořenové a blokované porty jinak, než správce čeká.
+Settings that must be the same on all switches of the site (`stp.consistency`): the protocol (RSTP × MSTP), for MSTP
+the region name and revision, and the port cost method `port-cost-mode` (short × long, RouterOS 7.13+). A switch
+with another or an empty region name is a foreign region for the others; when short and long are mixed, path costs are not
+comparable and STP chooses root and blocked ports differently than the admin expects.
 
-- `port-cost-mode` se čte zvláštní sekcí `bridge_cost` (pomalá), aby starší RouterOS kvůli neznámému poli
-  nepřišel o celou sekci `bridges`. Kde ho zařízení nehlásí, do srovnání nevstupuje.
-- Nesoulad je vidět v Mapa → STP (sloupce Region MSTP a Počítání ceny, hodnota menšiny zvýrazněná) a jako alert
-  `stp_protocol` / `mstp_region` / `mstp_revision` / `stp_cost_mode` u brány lokality (`stp.alerts`).
-- Přiřazení VLAN k instancím MSTP (`/interface/bridge/msti`) se zatím neporovnává.
+- `port-cost-mode` is read by a special section `bridge_cost` (slow), so an older RouterOS does not lose the whole
+  `bridges` section because of an unknown field. Where the device does not report it, it does not enter the comparison.
+- A mismatch is visible in Map → STP (the columns MSTP region and Cost method, the minority value highlighted) and as the alert
+  `stp_protocol` / `mstp_region` / `mstp_revision` / `stp_cost_mode` at the site gateway (`stp.alerts`).
+- The assignment of VLANs to MSTP instances (`/interface/bridge/msti`) is not compared yet.
 
-**SNMP – verze a počet dotazů.** Zkouška před přidáním při mlčení zařízení zkusí i druhou verzi (SwOS a airOS
-umí jen v1) a vrátí tu, na kterou zařízení odpovídá. Tabulka rozhraní se čte po řádcích s více sloupci v jednom
-dotazu (`Snmp.table`) místo sloupec po sloupci – u šestiportového switche kolem deseti dotazů místo stovky.
+**SNMP – version and number of queries.** When the device is silent, the test before adding also tries the other version (SwOS and airOS
+do only v1) and returns the one the device answers to. The interface table is read by rows with several columns in one
+query (`Snmp.table`) instead of column by column – for a six-port switch about ten queries instead of a hundred.
 
-**Cizí switch podle jeho tabulky MAC adres.** Poloha vlastní MAC cizího switche (`_where`) je nespolehlivá právě
-tam, kde na ní záleží: switch na společném segmentu „vidí“ každé zařízení pod ním na svém uplinku a přehled
-klientů ho přiřadí k některému z nich. Proto se u zařízení SNMP čte i BRIDGE-MIB (`dot1dTpFdbPort`, má ji i SwOS):
-`extdev.placements` z ní složí, která spravovaná zařízení má switch za kterým portem (`behind`). `place_ext` pak
-vezme port, za kterým je kořen mapy, jako uplink a zařízení za ostatními porty jako jeho potomky; odhadnutý
-„nespravovaný switch“ nad nimi se promění v tenhle switch, a kde odhad není, switch se vloží mezi rodiče
-a potomka. Bublina uzlu ukazuje uplink a „co za kterým portem“. V Linkách se zatím použije jen poloha MAC.
+**A foreign switch by its MAC address table.** The location of a foreign switch's own MAC (`_where`) is unreliable exactly
+where it matters: a switch on a shared segment "sees" every device below it on its uplink and the client
+overview assigns it to one of them. So for SNMP devices BRIDGE-MIB is read too (`dot1dTpFdbPort`, SwOS has it as well):
+from it `extdev.placements` composes which managed devices the switch has behind which port (`behind`). `place_ext` then
+takes the port behind which the map root is as the uplink and the devices behind the other ports as its children; an estimated
+"unmanaged switch" above them turns into this switch, and where there is no estimate, the switch is inserted between the parent
+and the child. The node bubble shows the uplink and "what is behind which port". In Links only the MAC location is used so far.
 
-**Spoj podle tabulky MAC adres rádia.** airOS vrací tabulku mostu (`/brmacs.cgi?brmacs=y`: most, port, MAC) – čte
-se stejnou relací hned po stavu a ukládá jako `{MAC: [kolikrát na kabelu, kolikrát na vzduchu]}`. Stejná adresa
-může být v každém mostu (VLAN) jinde, o straně spravovaného zařízení proto rozhoduje většina přes všechny jeho
-MAC adresy (`extdev.placements` → `sides`). `infra._link_below`: strana, kde je kořen mapy, je „nahoře“,
-zařízení na druhé straně jsou za spojem; z tabulek obou konců platí průnik. `place_ext` pak uzly umisťuje od
-vnějších (víc zařízení pod sebou) k vnitřním, takže dva spoje za sebou na jednom portu vyjdou za sebou
-a zařízení visí pod tím spojem, za kterým opravdu jsou. Spoj, za kterým podle tabulky nic spravovaného není,
-je list na portu a cizí potomky si nepřivlastní. Bez tabulky zůstává původní umístění podle polohy MAC rádia.
+**A link by the radio's MAC address table.** airOS returns the bridge table (`/brmacs.cgi?brmacs=y`: bridge, port, MAC) – it is read
+with the same session right after the state and stored as `{MAC: [times on the cable, times on the air]}`. The same address
+can be elsewhere in each bridge (VLAN), so the side of a managed device is decided by the majority across all its
+MAC addresses (`extdev.placements` → `sides`). `infra._link_below`: the side with the map root is "up",
+devices on the other side are behind the link; from the tables of both ends the intersection applies. `place_ext` then places the nodes from the
+outer ones (more devices below them) to the inner ones, so two links in a row on one port come out in a row
+and a device hangs under the link it really is behind. A link behind which, according to the table, there is nothing managed
+is a leaf on the port and does not claim foreign children. Without a table the original placement by the radio MAC location stays.
 
-## Historie změn konfigurace (`changelog.py`)
+## Configuration change history (`changelog.py`)
 
-Panel zařízení → **Změny**: kdo, kdy, odkud a jakými příkazy změnil konfiguraci; řádek jde rozkliknout na příkazy.
-Skládá tři zdroje:
+Device panel → **Changes**: who, when, from where and with which commands changed the configuration; a row expands to the commands.
+It composes three sources:
 
-- **controller / automatika** – `config_plan` ve stavu použito, selhalo, vráceno, čeká na potvrzení; kdo plán
-  schválil a skript, který se poslal. Plán bez člověka = automatika. Nic se neukládá podruhé.
-- **mimo controller** – `/system/history` zařízení (akce, uživatel, čas, příkazy redo/undo, pokud je verze vrací),
-  čtená při každé inventuře i u sledovaných zařízení. Nové položky podle rostoucího `.id`; ukazatel je v sekci
-  inventury `history_cursor`, samotná historie se do inventury neukládá. Nejvyšší `.id` menší než minule = restart
-  zařízení (historie je jen v paměti) → vše je nové. První čtení bere jen poslední týden. Čas položky se přepočítá
-  podle rozdílu proti `/system/clock` (nezáleží na pásmu ani na špatných hodinách). Položky téhož uživatele do
-  5 minut po sobě tvoří jednu změnu. Tabulka `config_change` (RLS, 400 dní). Odkud změna přišla (WinBox, SSH,
-  adresa) se doplní z `device_log`, pokud zařízení posílá logy (řádky „… changed by winbox:admin@adresa“).
-  Zápis servisním účtem controlleru mimo plán má zdroj `api` a ukazuje se jako controller; v době běhu plánu se
-  skryje (je to tentýž plán).
-- **porovnání záloh** – audit `device.config_changed` bez `by_controller`, když změnu nevysvětluje historie
-  (žádná položka za 26 h před zálohou). Jméno chybí, rozklik ukáže rozdíl záloh.
+- **controller / automation** – `config_plan` in the state applied, failed, reverted, waiting for confirmation; who
+  approved the plan and the script that was sent. A plan without a human = automation. Nothing is stored twice.
+- **outside the controller** – the device's `/system/history` (action, user, time, redo/undo commands if the version returns them),
+  read at every inventory, for monitored devices too. New entries by a growing `.id`; the pointer is in the inventory section
+  `history_cursor`, the history itself is not stored in the inventory. The highest `.id` lower than last time = a device restart
+  (the history is only in memory) → everything is new. The first read takes only the last week. The entry time is recomputed
+  by the difference against `/system/clock` (it does not depend on the time zone or a wrong clock). Entries of the same user within
+  5 minutes in a row form one change. Table `config_change` (RLS, 400 days). Where the change came from (WinBox, SSH,
+  address) is filled in from `device_log` if the device sends logs (lines "… changed by winbox:admin@address").
+  A write by the controller service account outside a plan has the source `api` and shows as the controller; while a plan runs it is
+  hidden (it is the same plan).
+- **backup comparison** – the audit `device.config_changed` without `by_controller` when the history does not explain the change
+  (no entry within 26 h before the backup). The name is missing, expanding it shows the backup difference.
 
-Hodnoty hesel a klíčů se v příkazech nahrazují `***` před uložením (`changelog.redact`), u skriptů plánů při čtení.
-Vracení změn a náhled s ruční úpravou příkazů (maketa 17) jsou další krok.
+Values of passwords and keys in commands are replaced by `***` before storing (`changelog.redact`), for plan scripts when reading.
+Reverting changes and a preview with manual editing of the commands (mockup 17) are the next step.
 
-## Odolné čtení přes SNMP a paměť topologie
+## Resilient SNMP reading and topology memory
 
-Malá zařízení (SwOS, UPS, rádia) odpovídají pomalu, zahazují dotazy a na široký dotaz někdy neodpoví. Klient
-(`snmp.Snmp`) proto: opakuje nezodpovězený dotaz s delším čekáním, po první ztrátě vkládá mezi dotazy krátkou pauzu,
-poškozený paket bere jako ztracený, dotaz na víc hodnot při chybě (příliš velká odpověď, obecná chyba, neúplná
-odpověď) dělí na menší až po jednu hodnotu, a celé čtení má časový strop. Pravidelné čtení má 3 opakování, zkouška
-z formuláře jedno.
+Small devices (SwOS, UPS, radios) answer slowly, drop queries and sometimes do not answer a wide query. So the client
+(`snmp.Snmp`): repeats an unanswered query with a longer wait, inserts a short pause between queries after the first loss,
+takes a damaged packet as lost, splits a multi-value query on an error (response too big, general error, incomplete
+response) into smaller ones down to one value, and the whole read has a time cap. Regular reading has 3 retries, a test
+from the form one.
 
-`extdev.snmp_read` čte po částech: bez systémových údajů je zařízení nedostupné, ale porty, tabulka MAC adres
-a hodnoty šablony se čtou každá zvlášť. Co se nepřečte, je v `failed` a `normalize_snmp` za to vezme poslední známý
-stav (`partial` v datech; počítadla portů se přitom zahodí, aby příští rychlost nevyšla špatně). V detailu zařízení
-je vidět, co chybí, a statistika posledního čtení (dotazy, ztracené, doba).
+`extdev.snmp_read` reads in parts: without the system data the device is unreachable, but the ports, the MAC address table
+and the template values are each read separately. What is not read is in `failed` and `normalize_snmp` takes the last known
+state for it (`partial` in the data; the port counters are discarded at that point so the next rate does not come out wrong). In the device detail
+it is visible what is missing, and the statistics of the last read (queries, lost, duration).
 
-**Paměť topologie** (`fdb_keep`, `extdev.remember_fdb`): tabulka MAC adres zapomíná po pár minutách bez provozu
-a občas se nepřečte celá; mapa podle ní řadí cizí switche a spoje mezi spravovaná zařízení a nesmí se kvůli tomu
-přeskládávat. U MAC adres spravovaných zařízení se proto 7 dní drží, kde je cizí zařízení naposledy vidělo; nové
-pozorování starší přepíše (přepojené zařízení se přesune hned). Platí pro SNMP i airOS.
+**Topology memory** (`fdb_keep`, `extdev.remember_fdb`): the MAC address table forgets after a few minutes without traffic
+and sometimes is not read whole; the map orders foreign switches and links between managed devices by it and must not
+rearrange because of that. So for the MAC addresses of managed devices it keeps for 7 days where the foreign device last saw them; a new
+observation overwrites an older one (a reconnected device moves right away). This applies to SNMP and airOS.
 
-## Kontrola nastavení VLAN (`analysis.pvid_findings`)
+## VLAN settings check (`analysis.pvid_findings`)
 
-Na bridge s vlan-filtering se `pvid` každého portu (i samotného bridge) porovnává s ručně zapsanými řádky tabulky
-`/interface bridge vlan`: `pvid_mismatch` (port je netagovaný v jiné VLAN, než kam ukazuje pvid), `pvid_tagged`
-(port je ve VLAN svého pvid tagovaný), `untagged_multiple` (netagovaný ve více VLAN). Porty
-`admit-only-vlan-tagged` a řádky, které si RouterOS přidal sám, se nepočítají. Rozpory (spolu s `bridge_not_tagged`)
-se při uložení inventury zapisují do sekce `vlan_check` a hlásí alertem `vlan_conflict` – u všech adoptovaných
-zařízení včetně sledovaných; controller sám nic neopravuje. Soulad VLAN mezi oběma konci linky se zatím nekontroluje.
+On a bridge with vlan-filtering the `pvid` of each port (and of the bridge itself) is compared with the manually written rows of the table
+`/interface bridge vlan`: `pvid_mismatch` (the port is untagged in a VLAN other than the one pvid points to), `pvid_tagged`
+(the port is tagged in its pvid VLAN), `untagged_multiple` (untagged in several VLANs). Ports
+`admit-only-vlan-tagged` and rows RouterOS added by itself do not count. The conflicts (together with `bridge_not_tagged`)
+are written into the section `vlan_check` when the inventory is stored and reported by the alert `vlan_conflict` – for all adopted
+devices including monitored ones; the controller fixes nothing itself. VLAN consistency between both ends of a link is not checked yet.
 
-Přehled lokality: **Nejvytíženější AP** počítá jen provoz rádiových rozhraní (`wifi*`, `wlan*`, `cap*`),
-**Nejvytíženější switche** polovinu součtu příjmu a odeslání na kabelových portech (`ether*`, `sfp*`, `qsfp*`,
-`combo*`) – AP se switchem je tak v obou žebříčcích každou částí provozu zvlášť. Počítadla portů se čtou při každé
-inventuře (5 min) a skládají do hodinových průměrů (`interface_hourly`), ze kterých žebříčky počítají.
-Nález `ingress_filtering_off` je u portu `admit-only-untagged-and-priority-tagged` jen poznámka.
+Site overview: **Busiest APs** counts only the traffic of radio interfaces (`wifi*`, `wlan*`, `cap*`),
+**Busiest switches** half the sum of receive and transmit on wired ports (`ether*`, `sfp*`, `qsfp*`,
+`combo*`) – an AP with a switch is thus in both rankings with each part of the traffic separately. Port counters are read at every
+inventory (5 min) and composed into hourly averages (`interface_hourly`), from which the rankings are computed.
+The finding `ingress_filtering_off` at a port `admit-only-untagged-and-priority-tagged` is only a note.
 
-## Intervaly čtení a hlídání zátěže (`polling.py`)
+## Polling intervals and load watching (`polling.py`)
 
-Nastavení → Čtení dat, po lokalitách: interval **provozu portů** (`site.poll_traffic_s`: 30 s až 10 min) a **inventury**
-(`site.poll_inventory_min`: 2 až 30 min). Výchozí je 5 minut pro obojí – provoz se pak čte s inventurou a žádný
-dotaz navíc nevzniká. Kde je interval provozu kratší, čte ho worker samostatně (`poll_traffic`): jeden dotaz na
-`/interface` jen s počítadly, vzorky jdou do `interface_sample` jako z inventury, takže grafy a hodinové průměry
-berou jemnější data bez dalších změn. Worker na to kontroluje každých 5 s, co je na řadě.
+Settings → Data polling, per site: the **port traffic** interval (`site.poll_traffic_s`: 30 s to 10 min) and the **inventory** interval
+(`site.poll_inventory_min`: 2 to 30 min). The default is 5 minutes for both – traffic is then read with the inventory and no
+extra query is created. Where the traffic interval is shorter, the worker reads it separately (`poll_traffic`): one query to
+`/interface` only with counters, the samples go to `interface_sample` like from the inventory, so charts and hourly averages
+take the finer data without other changes. For that the worker checks every 5 s what is due.
 
-Zátěž: u zařízení se ukládá doba posledního čtení provozu a běžné inventury (`traffic_ms`, `inventory_ms`) a ukazuje
-se spolu se zatížením procesoru z ohlášení. Zařízení s procesorem od 90 % nebo se čtením delším než čtvrtina
-intervalu se z častějšího čtení na 15 minut samo vyřadí (`traffic_slow_until`, důvod v `traffic_slow_why`) a čte se
-dál jen s inventurou; změna nastavení vyřazení ruší. Nepovedené čtení se opakuje až po celém intervalu.
+Load: the duration of the last traffic read and of the ordinary inventory (`traffic_ms`, `inventory_ms`) is stored at the device and shown
+together with the CPU load from the report. A device with a CPU from 90 % or with a read longer than a quarter of the
+interval removes itself from the more frequent reading for 15 minutes (`traffic_slow_until`, the reason in `traffic_slow_why`) and is read
+further only with the inventory; a settings change cancels the removal. A failed read is repeated only after the whole interval.
 
-## Skupiny (štítky) zařízení a klientů (`groups.py`)
+## Device and client groups (tags) (`groups.py`)
 
-Skupina je jen označení pro hledání, filtrování a hlídání; sama nic nenastavuje. Tabulky `grp` (jméno, barva,
-`site_id` NULL = celý zákazník, jinak jedna lokalita; `watch`) a `grp_member` (zařízení podle id, klient podle MAC;
-člen může být ve více skupinách). Jméno je jedinečné bez ohledu na velikost písmen, i mezi rozsahem zákazníka
-a lokality. API `/tenants/{t}/groups` (seznam i s členy, založení i rovnou s členy), `/groups/{id}` (úprava,
-smazání), `/groups/{id}/members` (přidat, odebrat); vše zapisuje audit.
+A group is only a marking for search, filtering and watching; it configures nothing by itself. Tables `grp` (name, colour,
+`site_id` NULL = the whole customer, otherwise one site; `watch`) and `grp_member` (a device by id, a client by MAC;
+a member can be in several groups). The name is unique case-insensitively, also across the customer and
+site scope. API `/tenants/{t}/groups` (a list with members, creating also with members right away), `/groups/{id}` (edit,
+delete), `/groups/{id}/members` (add, remove); everything writes the audit.
 
-UI: pole Skupiny v panelu klienta a zařízení – štítky, našeptávač existujících skupin, a když žádná nesedí, založení
-nové (pro zákazníka nebo jen pro lokalitu) rovnou odsud. Štítky v řádcích seznamů, filtr „Skupina“ v levém panelu
-Zařízení i Klientů (včetně „bez skupiny“), správa v dialogu Skupiny… (jméno, barva, hlídání, smazání).
+UI: the Groups field in the client and device panel – tags, suggestions of existing groups, and when none matches, creating
+a new one (for the customer or only for the site) right from here. Tags in the list rows, the "Group" filter in the left panel of
+Devices and Clients (including "without a group"), management in the Groups… dialog (name, colour, watch, delete).
 
-Hlídání (`watch`): klient hlídané skupiny, který se 15 minut neozval (a naposledy byl vidět před méně než 14 dny),
-dá alert `group_client_offline` u zařízení, kde byl naposledy vidět, jinak u brány lokality. Klient viděný čerstvě
-v jiné lokalitě se nehlásí. Zařízení mají vlastní alert o nedostupnosti.
+Watching (`watch`): a client of a watched group that has not responded for 15 minutes (and was last seen less than 14 days ago)
+raises the alert `group_client_offline` at the device where it was last seen, otherwise at the site gateway. A client seen freshly
+in another site is not reported. Devices have their own unavailability alert.
 
-## NetFlow – krok 1: pětiminutové součty a nový přehled provozu
+## NetFlow – step 1: five-minute sums and a new traffic overview
 
-Návrh celku je v maketách 20–22 (přehled, klient a konverzace, zjištění a nastavení sběru). Postavený je krok 1:
+The whole design is in mockups 20–22 (overview, client and conversations, detections and collection settings). Step 1 is built:
 
-- **`flow_5min`** (migrace 0053): brána × pětiminutovka × klient → bajty ven / dovnitř, toky. Bez protistrany
-  a služby (ty zůstávají v `flow_hourly`), proto je tabulka malá; na bránu a pětiminutovku nejvýš 2000 klientů,
-  zbytek do řádku 0.0.0.0. Drží se 48 hodin (`flow.FIVE_KEEP_HOURS`), úklid s hodinovou retencí.
-- **`flow.site_traffic`**: řada po 5 minutách, dokud okno nepřesahuje 48 h a data jsou (`step` 300), jinak po hodinách.
-  `from`/`to` vybírají úsek – klienti a součet přesně z pětiminutovek, protistrany a služby z hodin, do kterých úsek
-  zasahuje. `group` (id skupiny) omezí provoz na klienty skupiny (podle jejich adres v lokalitě). U brány
-  `flows_per_s` z poslední uzavřené pětiminutovky.
-- **UI** (Aktivita → Provoz): plošný graf s výběrem úseku tažením, rozsah 1 h, filtr skupiny, karty kdo / kam / co.
+- **`flow_5min`** (migration 0053): gateway × five-minute slot × client → bytes out / in, flows. Without peer
+  and service (those stay in `flow_hourly`), so the table is small; per gateway and five-minute slot at most 2000 clients,
+  the rest into the 0.0.0.0 row. Kept for 48 hours (`flow.FIVE_KEEP_HOURS`), cleanup with the hourly retention.
+- **`flow.site_traffic`**: a series per 5 minutes while the window does not exceed 48 h and there are data (`step` 300), otherwise hourly.
+  `from`/`to` select a range – clients and the sum exactly from the five-minute sums, peers and services from the hours the range
+  touches. `group` (a group id) limits traffic to the group's clients (by their addresses in the site). At the gateway
+  `flows_per_s` from the last closed five-minute slot.
+- **UI** (Activity → Traffic): an area chart with range selection by dragging, range 1 h, a group filter, cards who / where / what.
 
-Další kroky: jména cílů (DNS paměť brány), země a sítě (DB-IP), provoz klienta s konverzacemi, zjištění z provozu
-a pravidla skupin, nastavení uchování a soukromí.
+Next steps: destination names (the gateway DNS cache), countries and networks (DB-IP), client traffic with conversations, traffic detections
+and group rules, retention and privacy settings.
 
-## NetFlow – krok 2a: jména cílů a provoz jednoho klienta
+## NetFlow – step 2a: destination names and the traffic of one client
 
-- **Jména cílů** (`dns_seen`, migrace 0054): worker každých 5 minut čte DNS paměť bran se zapnutým sběrem
-  (`/ip/dns/cache/all`, `worker.poll_dns_names`) a `flow.names_from_cache` z ní skládá adresa → jméno, na které se
-  klient ptal (řetěz CNAME se dohledá zpět k prvnímu jménu). Drží se 30 dní od posledního výskytu. Funguje jen pro
-  klienty, kteří se ptají přes bránu. V přehledu se ukazuje zkrácené jméno (`flow.registrable`), celé v nápovědě.
-  Jména jsou citlivější než adresy: API je vrací jen roli se správou (`names`), ostatní vidí adresy jako dosud.
-  Protistrana z téže lokality se popíše jménem klienta.
-- **Provoz klienta**: `conversations` (protistrana × služba, objemy, kdy, `fresh` = cíl, se kterým klient v předchozím
-  týdnu nemluvil) a `baseline` (průměr za dny předchozího týdne proti posledním 24 hodinám, počet nových cílů).
-  UI zvýrazní, když klient odeslal víc než trojnásobek obvyklého dne a aspoň o 100 MB víc.
+- **Destination names** (`dns_seen`, migration 0054): every 5 minutes the worker reads the DNS cache of gateways with collection enabled
+  (`/ip/dns/cache/all`, `worker.poll_dns_names`) and `flow.names_from_cache` composes from it address → the name the
+  client asked for (the CNAME chain is traced back to the first name). Kept for 30 days since the last occurrence. Works only for
+  clients that resolve via the gateway. The overview shows a shortened name (`flow.registrable`), the full one in a tooltip.
+  Names are more sensitive than addresses: the API returns them only to a role with management (`names`), others see addresses as before.
+  A peer from the same site is described by the client name.
+- **Client traffic**: `conversations` (peer × service, volumes, when, `fresh` = a destination the client did not talk to in the previous
+  week) and `baseline` (the average over the days of the previous week against the last 24 hours, the number of new destinations).
+  The UI highlights when the client sent more than three times a usual day and at least 100 MB more.
 
-Zbývá: země a sítě cílů (DB-IP), zjištění z provozu a pravidla skupin, nastavení uchování a soukromí.
+Remaining: countries and networks of destinations (DB-IP), traffic detections and group rules, retention and privacy settings.
 
-## NetFlow – krok 2b: země a sítě cílů (`geoip.py`)
+## NetFlow – step 2b: countries and networks of destinations (`geoip.py`)
 
-Rozsahy adres z DB-IP Lite (CC BY 4.0, v UI uveden zdroj „IP Geolocation by DB-IP“) v tabulkách `geo_range`
-(`country` → kód země, `asn` → „AS číslo název“) a `geo_meta`; společné pro všechny zákazníky, zapisuje jen
-provozovatel (RLS). Controller si nic nestahuje sám: `mtc-admin geoip-import country|asn soubor.csv[.gz]`
-nahraje stažený soubor, `mtc-admin geoip-download [--month RRRR-MM]` stáhne oba z db-ip.com a nahraje – jen na
-výslovný příkaz (kdo chce pravidelnost, pustí ho z vlastního časovače). Import nahradí celou sadu v jedné transakci;
-nečitelný soubor stará data nesmaže. `geoip.lookup` hledá jen veřejné adresy (největší začátek rozsahu ≤ adresa
-a kontrola konce). `flow.site_traffic` doplní protistranám `cc` a `asn`.
+Address ranges from DB-IP Lite (CC BY 4.0, the UI credits the source "IP Geolocation by DB-IP") in the tables `geo_range`
+(`country` → country code, `asn` → "AS number name") and `geo_meta`; shared by all customers, written only by the
+operator (RLS). The controller downloads nothing by itself: `mtc-admin geoip-import country|asn file.csv[.gz]`
+loads a downloaded file, `mtc-admin geoip-download [--month YYYY-MM]` downloads both from db-ip.com and loads them – only on
+an explicit command (whoever wants regularity runs it from their own timer). The import replaces the whole set in one transaction;
+an unreadable file does not delete the old data. `geoip.lookup` looks up only public addresses (the greatest range start ≤ address
+and a check of the end). `flow.site_traffic` adds `cc` and `asn` to the peers.
 
-## NetFlow – krok 3: zjištění z provozu (`flowwatch.py`)
+## NetFlow – step 3: traffic detections (`flowwatch.py`)
 
-- **Skenování a hádání hesel** pozná kolektor z nezkrácené dávky (`flowwatch.detect`, volá `Collector._watch` při
-  zápisu): `scan` = klient s ≥ 100 různými porty a drobnými pokusy, `sweep` = jeden port na ≥ 200 adresách (mimo DNS,
-  čas, web), `brute` = ≥ 100 spojení jedné protistrany na port vzdálené správy (SSH, Telnet, RDP, WinBox, FTP, VNC,
-  SMB) za dávku. Hodinové součty by tyhle drobné toky slily do řádku „ostatní“. Tabulka `flow_finding` (RLS), řádek
-  na zdroj, aktivní 30 minut od posledního výskytu, úklid po 30 dnech.
-- **Pravidlo skupiny** (`grp.rule`: `none` | `no_internet`): klient skupiny, který za 2 hodiny přenesl do internetu
-  aspoň 1 MB (čas a DNS se nepočítají). Nic neblokuje.
-- **Nezvyklý objem**: odesláno za 24 h víc než trojnásobek obvyklého dne (aspoň 3 dny dat) a aspoň o 1 GB víc;
-  pro alerty se přepočítává jednou za 10 minut.
+- **Scanning and password guessing** are recognized by the collector from the untrimmed batch (`flowwatch.detect`, called by `Collector._watch` when
+  writing): `scan` = a client with ≥ 100 different ports and tiny attempts, `sweep` = one port on ≥ 200 addresses (except DNS,
+  time, web), `brute` = ≥ 100 connections of one peer to a remote management port (SSH, Telnet, RDP, WinBox, FTP, VNC,
+  SMB) per batch. Hourly sums would merge these tiny flows into the "other" row. Table `flow_finding` (RLS), a row
+  per source, active for 30 minutes since the last occurrence, cleaned up after 30 days.
+- **Group rule** (`grp.rule`: `none` | `no_internet`): a group client that transferred at least 1 MB to the internet within 2 hours
+  (time and DNS do not count). It blocks nothing.
+- **Unusual volume**: sent within 24 h more than three times a usual day (at least 3 days of data) and at least 1 GB more;
+  for alerts it is recomputed once per 10 minutes.
 
-Alerty `flow_scan` (kritický), `flow_brute`, `flow_group`, `flow_volume` u brány; `site_traffic` vrací `findings`
-pro kartu v přehledu provozu (klik přepne na provoz klienta).
+Alerts `flow_scan` (critical), `flow_brute`, `flow_group`, `flow_volume` at the gateway; `site_traffic` returns `findings`
+for the card in the traffic overview (a click switches to the client's traffic).
 
-Prahy a vypínače zjištění jsou nastavení lokality (`site.flow_watch`, Nastavení → Zabezpečení → Hlídání provozu,
+The thresholds and switches of the detections are site settings (`site.flow_watch`, Settings → Security → Traffic watch,
 API `/sites/{id}/flow-watch`): `scan`, `scan_ports`, `sweep_peers`, `brute`, `brute_flows`, `volume`, `volume_times`,
-`volume_extra_mb`; ukládají se jen hodnoty odlišné od výchozích (`flowwatch.DEFAULTS`, meze `LIMITS`). Kolektor si
-nastavení načítá s bránami jednou za minutu.
+`volume_extra_mb`; only values different from the defaults are stored (`flowwatch.DEFAULTS`, limits `LIMITS`). The collector
+loads the settings with the gateways once a minute.
 
-## NetFlow – krok 4: uchování, soukromí a čištění dat
+## NetFlow – step 4: retention, privacy and data cleanup
 
-Nastavení → **Data a soukromí** (po lokalitách):
+Settings → **Data and privacy** (per site):
 
-- **Sběr provozu** (`site.flow_conf`, API `/sites/{id}/flow-conf`, `flow.conf` / `clean_conf`): `keep_5min_hours`
-  (6–168, výchozí 48), `keep_days` (1–400, výchozí `flow.retention_days` z konfigurace), `audit_views` (výchozí ano –
-  zobrazení provozu jednoho klienta zapíše audit `flow.view_client`), `nets` – sítě se zvláštním režimem:
-  `no_peers` (kolektor u klientů té sítě nahradí protistranu 0.0.0.0, zůstane objem a služba) nebo `off` (tok se
-  zahodí). Kolektor nastavení bere s bránami jednou za minutu; `flow.retention` maže podle nastavení lokality.
-- **Čištění dat** (`datacare.py`, API `/sites/{id}/data`, `/data/purge`): přehled počtu a stáří provozních záznamů
-  lokality (provoz, vzorky portů, logy zařízení, události portů, změny mimo controller, vyřešené alerty, historie
-  cizích zařízení) a smazání starších než zvolený počet dní (0 = vše). Konfigurace, zálohy a audit mazat nejdou;
-  každé smazání zapíše audit `site.data_purge`.
+- **Traffic collection** (`site.flow_conf`, API `/sites/{id}/flow-conf`, `flow.conf` / `clean_conf`): `keep_5min_hours`
+  (6–168, default 48), `keep_days` (1–400, default `flow.retention_days` from the configuration), `audit_views` (default yes –
+  viewing one client's traffic writes the audit `flow.view_client`), `nets` – networks with a special mode:
+  `no_peers` (for clients of that network the collector replaces the peer by 0.0.0.0, the volume and service stay) or `off` (the flow is
+  dropped). The collector takes the settings with the gateways once a minute; `flow.retention` deletes by the site settings.
+- **Data cleanup** (`datacare.py`, API `/sites/{id}/data`, `/data/purge`): an overview of the count and age of the site's operational records
+  (traffic, port samples, device logs, port events, changes outside the controller, resolved alerts, foreign device
+  history) and deleting those older than a chosen number of days (0 = all). Configuration, backups and the audit cannot be deleted;
+  every deletion writes the audit `site.data_purge`.
 
-## Cíle notifikací
+## Notification targets
 
-Spravují se v administraci: **Systém → Notifikace** (jen provozovatel; odkaz „Kam se posílají…“ je i v Aktivita →
-Alerty a ve vyhledávání). Tabulka `notify_target` (migrace 0060, politika `operator_only`), modul
-`notifytargets.py`: přidání, úprava, vypnutí, smazání, zkušební zpráva; každá změna jde do auditu
-(`notify_target.*`). Tajemství je šifrované přes `SecretBox` s kontextem `notify_target:<id>`, z API se nevrací
-(jen `has_secret`) a při úpravě se prázdné pole nemění. U cíle je vidět stav posledního odeslání (`status`).
+They are managed in the administration: **System → Notifications** (operator only; the link "Where they are sent…" is also in Activity →
+Alerts and in search). Table `notify_target` (migration 0060, policy `operator_only`), module
+`notifytargets.py`: adding, editing, disabling, deleting, a test message; every change goes into the audit
+(`notify_target.*`). The secret is encrypted via `SecretBox` with the context `notify_target:<id>`, it is not returned from the API
+(only `has_secret`) and an empty field does not change it when editing. The target shows the state of the last sending (`status`).
 API: `GET/POST /api/admin/system/notify-targets`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`.
 
-Cíle z `config.toml` (`[[notify]]`) platí dál a v rozhraní jsou jen ke čtení; `notify.all_targets` je spojí
-s cíli z databáze (worker k tomu dostává klíč). Odesílá `notify.send`. Každý cíl má `min_severity`, volitelně
-`tenants` a `language`.
+Targets from `config.toml` (`[[notify]]`) still apply and are read-only in the interface; `notify.all_targets` joins them
+with the targets from the database (the worker gets the key for that). Sending is done by `notify.send`. Every target has `min_severity`, optionally
+`tenants` and `language`.
 
-| kind | co je v `secret_file` | další pole | poznámka |
+| kind | what is in `secret_file` | other fields | note |
 |---|---|---|---|
-| `nextcloud_talk` | tajemství bota | `url` konverzace | podpis HMAC v hlavičce |
-| `json` | tajemství podpisu | `url` | tělo `{alert, resolved, text}`, `X-MTC-Signature` |
-| `email` | heslo SMTP | `url` smtps:// / smtp://, `mail_from`, `mail_to` | STARTTLS povinně |
-| `telegram` | token bota | `chat_id`, volitelně `thread_id`, `url` vlastního Bot API | `sendMessage`, prostý text, nejvýš 4000 znaků |
-| `slack` | celá adresa webhooku | – | `{"text": …}`, znaky `& < >` jako entity; stejný formát berou Mattermost a Rocket.Chat |
+| `nextcloud_talk` | the bot secret | the conversation `url` | an HMAC signature in a header |
+| `json` | the signing secret | `url` | body `{alert, resolved, text}`, `X-MTC-Signature` |
+| `email` | the SMTP password | `url` smtps:// / smtp://, `mail_from`, `mail_to` | STARTTLS mandatory |
+| `telegram` | the bot token | `chat_id`, optionally `thread_id`, `url` of an own Bot API | `sendMessage`, plain text, at most 4000 characters |
+| `slack` | the whole webhook URL | – | `{"text": …}`, the characters `& < >` as entities; Mattermost and Rocket.Chat take the same format |
 
-U Telegramu a Slacku je tajemství součástí adresy: chyba odeslání se proto hlásí jen se stavem a popisem od
-služby (`_secret_post`), adresa se do logu nedostane. Controller se na tyto služby připojuje jen tehdy, když
-provozovatel cíl sám nastaví. Zkouška: `mtc-admin notify-test NÁZEV`.
+For Telegram and Slack the secret is part of the URL: a sending error is therefore reported only with the status and a description from the
+service (`_secret_post`), the URL does not get into the log. The controller connects to these services only when
+the operator sets up the target themselves. Test: `mtc-admin notify-test NAME`.
 
-## Uspořádání rozhraní (makety 24–28)
+## Interface layout (mockups 24–28)
 
-- **Levý pruh s popisky** (ikona + název, pod 1100 px jen ikony): Přehled, Mapa, Zařízení, Porty, Spoje, Klienti,
-  Provoz, Firewall | Upozornění, Nastavení. Nabídka „Správa“ v záhlaví zanikla.
-- **Provoz** a **Upozornění** vznikly rozdělením Aktivity. Sdílejí jeden blok stránky (`view-activity`), každá
-  sekce ukazuje své záložky: Provoz = Provoz + Dostupnost, Upozornění = Alerty + Časová osa + Změny + Audit
+- **A left strip with labels** (icon + name, below 1100 px icons only): Overview, Map, Devices, Ports, Links, Clients,
+  Traffic, Firewall | Alerts, Settings. The "Management" menu in the header disappeared.
+- **Traffic** and **Alerts** were created by splitting Activity. They share one page block (`view-activity`), each
+  section shows its own tabs: Traffic = Traffic + Availability, Alerts = Alerts + Timeline + Changes + Audit
   (`VIEW_DOM`, `SUBTABS.traffic` / `SUBTABS.alerts`).
-- **Firewall** je vlastní sekce (`view-firewall`) se záložkami „Pravidla mezi zónami“ (zóny, matice a pravidla
-  ke čtení) a „Přehled a kontrola“ (viz níže). Úpravy (výjimky mezi zónami, přesměrování portů, blokování) jsou
-  v plánu níže.
-- **Nastavení na jednom místě**: boční menu se skupinami Lokalita / Dohled / Údržba / Controller a hledáním.
-  Dřívější sekce Lokality, Uživatelé, Zálohy a karty Systému jsou panely nastavení; položky provozovatele vidí
-  jen superadmin (`SET_SUPER`). „Upozornění a notifikace“ spojuje cíle notifikací, slučování incidentů
-  a servisní okna. Panely bez vazby na lokalitu se načtou i bez vybrané lokality (`SUB_GLOBAL`).
-- **Staré odkazy fungují dál**: `showView("users")`, `openSub("activity", "flow")`, `openSub("settings", "fw")`
-  a uložené volby se převedou na nové místo (`VIEW_OLD`, `ACT_OLD`).
-- Zatím ne: sloučení Portů a Spojů pod Zařízení a jeden seznam ostatních zařízení (maketa 24) – čeká na rozhodnutí.
+- **Firewall** is its own section (`view-firewall`) with the tabs "Rules between zones" (zones, matrix and rules
+  read-only) and "Overview and check" (see below). Editing (exceptions between zones, port forwarding, blocking) is
+  in the plan below.
+- **Settings in one place**: a side menu with the groups Site / Monitoring / Maintenance / Controller and a search.
+  The former sections Sites, Users, Backups and the System cards are settings panels; operator items are visible
+  only to a superadmin (`SET_SUPER`). "Alerts and notifications" combines notification targets, incident merging
+  and maintenance windows. Panels without a site binding load even without a selected site (`SUB_GLOBAL`).
+- **Old links keep working**: `showView("users")`, `openSub("activity", "flow")`, `openSub("settings", "fw")`
+  and stored choices are converted to the new place (`VIEW_OLD`, `ACT_OLD`).
+- Not yet: merging Ports and Links under Devices and one list of other devices (mockup 24) – waits for a decision.
 
-- **Panel zařízení (prosinec 2026, na přání uživatele zeštíhlený):** hned pod jménem a modelem tři záložky –
-  *Přehled* (stav zařízení, proužek portů, u AP rádia; tlačítka „Porty – nastavení a podrobnosti →“ a
-  „Nastavení Wi-Fi →“), *Řízení* (aktualizace a záloha, obecné údaje, převzetí a řízení, moduly) a *Změny*.
-  Méně časté akce (časová osa, záloha, restart, nástroje, diagnostika a logy, akce ze seznamu zařízení) jsou
-  v ⋯ vedle jména. Klik na port v panelu otevře sekci Porty s tímto zařízením a portem (`jumpPorts`) – tam se
-  porty nastavují. Přepnutí sekce v levém menu panel zavře. Diagnostika a logy jsou zatím dostupné z ⋯;
-  přesunou se do vlastní levé sekce pro všechna zařízení s filtry (maketa). Původní záložka Porty v panelu
-  (pohledy, tabulka, graf, editor) je skrytá – editor portu je společný se sekcí Porty; zbytek se odstraní,
-  až se nový panel osvědčí. Proužek portů v panelu má stejné rozložení jako schéma v sekci Porty (`pmGrid`:
-  sudé nahoře, liché dole, SFP zvlášť); dlaždice se zvětšují podle šířky (container query, `--pm-cols`).
-- **Logy a diagnostika (levá sekce, makety 32–33):** záložky Logy, Nálezy, Rozhraní a VLAN, Nástroje pro všechna
-  zařízení lokality. Logy: `GET /sites/{s}/logs` (filtry zařízení, úroveň err/warn/info ze syslog severity,
-  téma odvozené z témat RouterOS a textu – přihlášení, rozhraní a linky, DHCP, Wi-Fi, firewall, systém;
-  text, `until` z časové osy, stránkování `before`), počty pro filtry za 24 h, `axis=1` = chyby a varování
-  pro jednotnou osu. Opakované řádky (stejné zařízení a text za sebou) se v UI slučují, „Živě“ obnovuje
-  po 15 s, export CSV z načtených řádků, zařízení bez logů jdou jedním tlačítkem zapnout (chyby a varování).
-  Nálezy = stejný panel jako Nastavení → Zabezpečení (přesouvá se mezi sekcemi). Rozhraní a VLAN = porty se
-  zdravím ≠ ok z `/sites/{s}/ports` a nálezy `analysis.analyze_vlan` všech zařízení (`GET /sites/{s}/diag`).
-  Nástroje = ping a traceroute z vybraného zařízení (stejný endpoint jako v panelu). Panel zařízení: ⋯ →
-  Logy a diagnostika otevře sekci s předvybraným zařízením; „Diagnostika zařízení“ zůstává v panelu.
-- **Jednotná časová osa (`timeAxis`):** mapa, Porty i Rozbor připojení mají stejnou svislou osu se stejným
-  měřítkem (24 px na hodinu) a bez voleb období. Nahoře je teď; tažením, kolečkem nebo klikem se posouvá do
-  minulosti (mapa a porty až 30 dní, rozbor klienta 7 dní) a čas pod čarou ukazuje tehdejší stav. Události se
-  dočítají po dnech (`/timeline?hours=24&back=N`), klik na čas nahoře vrací na teď. Grafy v rozboru se podle
-  polohy osy samy rozšíří z 24 h na 48 h a 7 dní.
-- **Klienti → Rozbor připojení:** filtry a seznam klientů jdou skrýt ouškem na pravé hraně sloupce (pamatuje se
-  v prohlížeči). Tažení nahoru/dolů po časové ose posouvá kurzor času (`cvCursor`): svislá čára s časem a hodnotami
-  ve všech grafech rozboru, zvýrazněná nejbližší událost v záznamu; klik na TEĎ kurzor zruší. Ouška pro skrytí
-  panelů mají všude stejnou velikost (22 × 28 px). Karta klienta → Provoz kreslí stejné čárové grafy (`cvChart`).
-- **Klient z tabulky portů:** MAC a IP v tabulce portů vedou do sekce Klienti na kartu klienta (`jumpClient`).
-  Karta ukazuje stav leasu (`GET …/clients/{mac}/dhcp` → `lease`: rezervace, address-listy, známé listy
-  z firewallu a leasů) a dovolí zaškrtnout „Fix – pevná IP“ a doplnit address-listy pro firewall. Obojí je
-  vlastnost leasu na DHCP serveru (`leases.plan`, commit-confirm, audit jako u editoru leasu); listy na leasu
-  RouterOS umí jen u statického leasu, proto bez „Fix“ nejdou.
+- **Device panel (December 2026, slimmed down at the user's request):** three tabs right below the name and model –
+  *Overview* (device state, a strip of ports, radios for an AP; the buttons "Ports – settings and details →" and
+  "Wi-Fi settings →"), *Management* (update and backup, general data, takeover and management, modules) and *Changes*.
+  Less frequent actions (timeline, backup, restart, tools, diagnostics and logs, actions from the device list) are
+  in ⋯ next to the name. A click on a port in the panel opens the Ports section with this device and port (`jumpPorts`) – ports
+  are configured there. Switching the section in the left menu closes the panel. Diagnostics and logs are reachable from ⋯ for now;
+  they will move into their own left section for all devices with filters (mockup). The original Ports tab in the panel
+  (views, table, chart, editor) is hidden – the port editor is shared with the Ports section; the rest will be removed
+  once the new panel proves itself. The port strip in the panel has the same layout as the diagram in the Ports section (`pmGrid`:
+  even on top, odd at the bottom, SFPs separately); tiles grow with the width (container query, `--pm-cols`).
+- **Logs and diagnostics (left section, mockups 32–33):** the tabs Logs, Findings, Interfaces and VLANs, Tools for all
+  devices of the site. Logs: `GET /sites/{s}/logs` (filters by device, level err/warn/info from the syslog severity,
+  a topic derived from RouterOS topics and the text – login, interfaces and links, DHCP, Wi-Fi, firewall, system;
+  text, `until` from the timeline, paging `before`), counts for the filters over 24 h, `axis=1` = errors and warnings
+  for the unified axis. Repeated lines (the same device and text in a row) are merged in the UI, "Live" refreshes
+  every 15 s, CSV export of the loaded lines, devices without logs can be turned on with one button (errors and warnings).
+  Findings = the same panel as Settings → Security (it moves between sections). Interfaces and VLANs = ports with
+  health ≠ ok from `/sites/{s}/ports` and the `analysis.analyze_vlan` findings of all devices (`GET /sites/{s}/diag`).
+  Tools = ping and traceroute from the selected device (the same endpoint as in the panel). Device panel: ⋯ →
+  Logs and diagnostics opens the section with the device preselected; "Device diagnostics" stays in the panel.
+- **Unified timeline (`timeAxis`):** the map, Ports and Connection analysis have the same vertical axis with the same
+  scale (24 px per hour) and without period options. Now is at the top; dragging, the wheel or a click moves into the
+  past (the map and ports up to 30 days, the client analysis 7 days) and the time under the line shows the state of that time. Events are
+  loaded by days (`/timeline?hours=24&back=N`), a click on the time at the top returns to now. The analysis charts extend
+  themselves from 24 h to 48 h and 7 days by the axis position.
+- **Clients → Connection analysis:** the filters and the client list can be hidden by a tab on the column's right edge (remembered
+  in the browser). Dragging up/down along the timeline moves the time cursor (`cvCursor`): a vertical line with the time and values
+  in all analysis charts, the nearest event in the record highlighted; a click on NOW cancels the cursor. The tabs for hiding
+  panels have the same size everywhere (22 × 28 px). Client card → Traffic draws the same line charts (`cvChart`).
+- **A client from the port table:** the MAC and IP in the port table lead into the Clients section to the client card (`jumpClient`).
+  The card shows the lease state (`GET …/clients/{mac}/dhcp` → `lease`: reservation, address lists, known lists
+  from the firewall and leases) and allows checking "Fix – fixed IP" and adding address lists for the firewall. Both are
+  a property of the lease on the DHCP server (`leases.plan`, commit-confirm, audit as in the lease editor); RouterOS
+  supports lists on a lease only for a static lease, so they do not work without "Fix".
 
-### Česání duplicit (makety 34–36)
+### Combing out duplicates (mockups 34–36)
 
-Pravidlo: každé nastavení má jedno místo; jinde smí být jen odkaz. Cílové menu
-Sledovat / Řešit / Chránit / Nastavit.
+Rule: every setting has one place; elsewhere there may only be a link. Target menu
+Watch / Resolve / Protect / Configure.
 
-- **Panel zařízení** má tři záložky jako UniFi: *Přehled* (stav, rychlé akce a
-  „chce pozornost“ – nálezy zabezpečení a chyby z logu za 24 h s odkazem),
-  *Statistiky a historie* (provoz uplinku 24 h, poslední chyby z logu, zálohy a
-  plány, historie změn), *Nastavení* (obecné, skupiny, správa zařízení, funkce,
-  akce). Převzetí do řízení a výjimky jsou v samostatném okně „Řízení zařízení“
-  – průvodce nepatří do bočního panelu. Akce v Nastavení jsou tytéž co v ⋯,
-  nebezpečné dole červeně.
-- **Nastavení** obsahuje jen věci lokality (sítě, Wi-Fi, internet, zálohy,
-  aktualizace, logy a data, čas a DNS), upozornění a controller. Odešly:
-  zabezpečení → Firewall (záložka Zabezpečení), profily portů → sekce na stránce
-  Nastavení → Sítě a DHCP (patří k sítím, ne k jednomu portu), přidání a příprava zařízení → Zařízení → Přidat zařízení,
-  nálezy z Logů → Zabezpečení. Čtení dat a uchování dat jsou sloučené v
-  „Logy a data“, NTP sledovaných zařízení je karta v „Čas a DNS“.
-- **Řízené / sledované** se ukazuje puntíkem (v seznamu, v záhlaví panelu i na kartě v mapě – `controlled` u uzlu) u jména zařízení (plný = controller
-  nastavuje, kroužek = jen čte) a filtrem Správa; stránka Sítě místo štítku za každé
-  zařízení ukazuje jen dva počty s odkazem do Zařízení – stovky zařízení by byla stěna.
-- **Sítě** jsou seznam s úpravou vpravo (jméno, VLAN, účel, podsíť, brána, DNS). Změny
-  sítí i voleb trunků se sbírají v prohlížeči (stav nová / upraveno / smaže se) a na
-  zařízení jdou najednou lištou „Použít“ – jedním `PUT /intent`, stejně jako dřív
-  „Uložit a nasadit“. Zahodit = znovu načíst záměr ze serveru.
+- **The device panel** has three tabs like UniFi: *Overview* (state, quick actions and
+  "wants attention" – security findings and errors from the log over 24 h with a link),
+  *Statistics and history* (uplink traffic 24 h, the latest errors from the log, backups and
+  plans, change history), *Settings* (general, groups, device management, functions,
+  actions). Takeover into management and exceptions are in a separate window "Device management"
+  – a wizard does not belong in a side panel. The actions in Settings are the same as in ⋯,
+  dangerous ones at the bottom in red.
+- **Settings** contain only site things (networks, Wi-Fi, internet, backups,
+  updates, logs and data, time and DNS), alerts and the controller. Moved away:
+  security → Firewall (the Security tab), port profiles → a section on the page
+  Settings → Networks and DHCP (they belong to networks, not to one port), adding and preparing devices → Devices → Add device,
+  findings from Logs → Security. Data polling and data retention are merged in
+  "Logs and data", NTP of monitored devices is a card in "Time and DNS".
+- **Managed / monitored** is shown by a dot (in the list, in the panel header and on the card in the map – `controlled` at the node) at the device name (full = the controller
+  configures, a ring = only reads) and by the Management filter; instead of a tag per
+  device the Networks page shows only two counts with a link into Devices – hundreds of devices would be a wall.
+- **Networks** are a list with editing on the right (name, VLAN, purpose, subnet, gateway, DNS). Changes
+  of networks and trunk options are collected in the browser (state new / edited / to be deleted) and go to the
+  devices at once via the "Apply" bar – with one `PUT /intent`, just like the former
+  "Save and deploy". Discard = reload the intent from the server.
 
-### Zařízení: Přidat a Aktualizace (maketa 38)
+### Devices: Add and Updates (mockup 38)
 
-Zařízení mají záložky Seznam · Přidat · Aktualizace · Cizí · Nespravované; počty na
-záložkách = čekající na schválení a zařízení s dostupnou aktualizací.
+Devices have the tabs List · Add · Updates · Foreign · Unmanaged; the counts on the
+tabs = pending approval and devices with an available update.
 
-- **Přidat** je jedna stránka: čekající na schválení (Adoptovat… / Zahodit), tři cesty
-  (nový kus z krabice = příprava portů a výchozí konfigurace podle role, běžící MikroTik =
-  příkaz pro terminál, cizí zařízení jen pro čtení), připravená zařízení, výchozí
-  konfigurace a hesla ze štítků a **Našlo se v síti** – nespravovaní sousedé z topologie
-  (MikroTik → příkaz, Ubiquiti → přidání jen pro čtení). Nic se nepřidá samo.
-- **Aktualizace**: souhrn (k aktualizaci, aktuální, různé verze, poslední úloha), postupná
-  aktualizace od konce sítě, plán a úlohy. Nastavení → Aktualizace drží jen pravidla
-  (automaticky v servisním okně, odklad nové verze) s odkazem sem.
-- **Záloha před aktualizací** (výchozí zapnuto, i u automatických a plánovaných): krok
-  nejdřív vyžádá zálohu konfigurace (`backup_at = NULL`, stáhne ji worker) a čeká ve stavu
-  `backup`; když se do 10 min nestáhne nebo worker zapíše chybu, úloha se zastaví a zařízení
-  se neaktualizuje. Zařízení s vypnutými zálohami se nezálohuje (v úloze „bez zálohy“).
-- U kandidátů je kanál RouterOS (`update.channel`); long-term je zvýrazněný.
+- **Add** is one page: pending approval (Adopt… / Discard), three ways
+  (a new unit from the box = port preparation and the default configuration by role, a running MikroTik =
+  a command for the terminal, foreign devices read-only), prepared devices, default
+  configuration and passwords from labels and **Found in the network** – unmanaged neighbours from the topology
+  (MikroTik → a command, Ubiquiti → read-only adding). Nothing is added by itself.
+- **Updates**: a summary (to update, current, different versions, the last job), a staged
+  update from the edge of the network, plan and jobs. Settings → Updates keeps only the rules
+  (automatically in a maintenance window, delaying a new version) with a link here.
+- **Backup before the update** (on by default, also for automatic and scheduled ones): the step
+  first requests a configuration backup (`backup_at = NULL`, the worker downloads it) and waits in the state
+  `backup`; when it is not downloaded within 10 min or the worker records an error, the job stops and the device
+  is not updated. A device with backups turned off is not backed up ("without a backup" in the job).
+- The candidates show the RouterOS channel (`update.channel`); long-term is highlighted.
 
-### Karta klienta jen s informacemi
+### A client card with information only
 
-Boční karta klienta drží jen údaje a nastavení klienta (jméno, ikona, skupiny, pevná IP,
-address-listy). Grafy a časové osy mají jedno místo jako v UniFi: **Klienti → Rozbor
-připojení** (signál, roaming, AP, cesta do internetu, záznam připojení a toky na posuvné ose)
-a **Provoz** s filtrem na klienta. Karta na ně vede dvěma tlačítky; Přehled, roaming a porty
-otevírají rovnou Rozbor. Dřívější záložky karty Provoz a Wi-Fi časová osa zmizely
-(API `/wifi/journey` zůstává).
+The client side card keeps only the client's data and settings (name, icon, groups, fixed IP,
+address lists). Charts and timelines have one place as in UniFi: **Clients → Connection
+analysis** (signal, roaming, AP, path to the internet, connection record and flows on a scrolling axis)
+and **Traffic** with a filter on the client. The card leads to them with two buttons; the Overview, roaming and ports
+open the Analysis right away. The former card tabs Traffic and Wi-Fi timeline disappeared
+(the API `/wifi/journey` stays).
 
-### Provoz: zařízení, porty a filtry (maketa 37)
+### Traffic: devices, ports and filters (mockup 37)
 
-Sekce Provoz má rozložení jako Logy: vlevo filtry, vedle jednotná časová osa, uprostřed
-graf, tabulka portů a karty z toků, vpravo vybraný port. Volby 1 h / 24 h / 7 d / 30 d
-zmizely – úsek je 24 h končících časem osy (živě = teď), tažením v grafu se vybere užší.
+The Traffic section has a layout like Logs: filters on the left, the unified timeline next to them, in the middle
+the chart, the port table and cards from flows, on the right the selected port. The options 1 h / 24 h / 7 d / 30 d
+disappeared – the range is 24 h ending at the axis time (live = now), dragging in the chart selects a narrower one.
 
-- **Data portů** (`portstats.py`, `GET /sites/{s}/port-traffic`, `…/port-traffic/port`)
-  jsou z čítačů rozhraní, které se čtou s inventurou: do 48 h z 5min vzorků
-  (`interface_sample`), starší úsek z hodinových agregací. Nic nového se neukládá.
-- **Role portu**: `wan` (DHCP klient / výchozí routa / seznam WAN), `uplink` (STP root
-  port nebo soused = řízený router), `infra` (soused switch/router z MNDP/LLDP), `ap`,
-  `client`, `none`. Stažení je směr k připojenému zařízení; u WAN a uplinku dovnitř (rx).
-- **Hrany** pro graf a součty: WAN brány; zařízení bez vybrané brány svým uplinkem, a to
-  jen když jeho nadřazené zařízení není také vybrané – provoz přes dva switche se tak
-  nepočítá dvakrát. Řada je průměr dílu z bajtů (součet špiček by lhal).
-- **Výběr zařízení** jde na server (porty i toky); typ portu, VLAN, stav a směr filtrují
-  tabulku v prohlížeči. Toky (`/traffic?dev=`) se filtrují na klienty vybraných zařízení,
-  dokud ve výběru není brána (přes ni jde všechno).
-- **Kdo port vytěžuje**: klienti viděni na portu v úseku, objem z `flow_5min` brány podle
-  IP; bez sběru toků jen seznam klientů.
-- **Vytížený port** (`portstats.util_rows`, alert `port_util_high`): port souvisle nad
-  `port_util_pct` % rychlosti linky (průměr každého 5min vzorku) déle než `port_util_min`
-  minut. Prahy jsou v Hlídání provozu lokality (`site.flow_watch`, výchozí 80 % / 10 min),
-  přepočet pro alerty nejvýš jednou za 2 minuty. Funguje i bez sběru toků.
-- **Zjištění z provozu** mají jedno místo: Firewall → Zabezpečení (`GET /flow-findings`);
-  Provoz ukazuje jen počet s odkazem. Sloupce tabulky portů jdou skrýt (pamatuje prohlížeč).
+- **Port data** (`portstats.py`, `GET /sites/{s}/port-traffic`, `…/port-traffic/port`)
+  come from the interface counters read with the inventory: up to 48 h from 5-min samples
+  (`interface_sample`), an older range from hourly aggregates. Nothing new is stored.
+- **Port role**: `wan` (DHCP client / default route / the WAN list), `uplink` (STP root
+  port or a neighbour = a managed router), `infra` (a switch/router neighbour from MNDP/LLDP), `ap`,
+  `client`, `none`. Download is the direction towards the connected device; for WAN and the uplink inward (rx).
+- **Edges** for the chart and the sums: the gateway WAN; devices without a selected gateway by their uplink, and that
+  only when their parent device is not selected too – traffic through two switches is thus
+  not counted twice. The series is the average of the slot from bytes (a sum of peaks would lie).
+- **Device selection** goes to the server (ports and flows); port type, VLAN, state and direction filter
+  the table in the browser. Flows (`/traffic?dev=`) are filtered to the clients of the selected devices
+  while the gateway is not in the selection (everything goes through it).
+- **Who loads the port**: clients seen on the port in the range, the volume from the gateway's `flow_5min` by
+  IP; without flow collection only a list of clients.
+- **Busy port** (`portstats.util_rows`, alert `port_util_high`): a port continuously above
+  `port_util_pct` % of the link speed (the average of each 5-min sample) for longer than `port_util_min`
+  minutes. The thresholds are in the site Traffic watch (`site.flow_watch`, default 80 % / 10 min),
+  recomputed for alerts at most once per 2 minutes. Works even without flow collection.
+- **Traffic detections** have one place: Firewall → Security (`GET /flow-findings`);
+  Traffic shows only a count with a link. The port table columns can be hidden (remembered by the browser).
 
-## Firewall: úprava pravidel mezi zónami (řízená brána)
+## Firewall: editing rules between zones (managed gateway)
 
-Jen na bráně, kterou controller řídí (převzetí v roli Brána); jinde zůstává matice jen ke čtení.
-API `GET/PUT /tenants/{t}/sites/{s}/zone-policy`, v rozhraní Firewall → Pravidla mezi zónami → „Kdo smí kam“
-(dialog buňky podle makety 26).
+Only on a gateway the controller manages (taken over in the Gateway role); elsewhere the matrix stays read-only.
+API `GET/PUT /tenants/{t}/sites/{s}/zone-policy`, in the interface Firewall → Rules between zones → "Who may go where"
+(the cell dialog after mockup 26).
 
-- **Uložení**: úpravy buněk jsou v nastavení brány (`site_policy gateway`, klíč `policy`: `"ZDROJ>CÍL"` →
-  `{action, exceptions[{src, dst, service, note}]}`); formulář WAN/DHCP je nemaže. Buňka bez úpravy má výchozí
-  stav (`gwcfg.default_policies`: každá zóna do internetu, MGMT a LAN i do ostatních zón, zbytek zakázáno).
-  Buňky ze zóny WAN se v matici nenastavují – spojení z internetu jdou přes přesměrování portů.
-- **Na bráně** (`fwmatrix.pair_lines`): buňka bez výjimek = jedno pravidlo ve `forward` (zakázaná bez výjimek
-  nemá žádné – platí výchozí zákaz). Buňka s výjimkami = `jump` ve `forward` (podle seznamů rozhraní obou zón) do
-  vlastního řetězce `mtc-ZDROJ-CÍL`; v něm výjimky s opačnou akcí v pořadí z rozhraní a na konci výchozí akce
-  buňky – řetězec vždy rozhodne sám, `return` se nepoužívá. Každý směr má vlastní řetězec. Řetězce jsou až za
-  výchozím zákazem forward (pořadí ve forward se jimi nemění). Poznámka výjimky zůstává jen v controlleru.
-- **Služby výjimek**: předvolby (`SERVICE_PRESETS`: web, tisk, DNS, NTP, SSH, RDP, SMB, pošta, ICMP, cokoli) nebo
-  vlastní `tcp:8080`, `udp:5000-5100`. Odkud / kam = IPv4 adresa nebo síť, prázdné = celá zóna. Výjimka bez
-  podmínky se odmítne (to je změna výchozí akce).
-- **Nasazení**: uložení zapíše audit `firewall.zone_cell` (před / po) a hned spustí sladění brány (`autoapply`) –
-  plán s automatickým návratem (`CONFIRM_MINUTES`), technik bez práva schvalovat vytvoří jen plán ke schválení.
-  `preview` vrátí změny, příkazy a návrat bez uložení.
-- **Sladění** (`gwcfg.reconcile`): dvojice se porovná podle podpisu (`pair_signature` z modelu proti
-  `rows_signature` z inventury – pravidlo ve forward + pravidla řetězce v pořadí). Jen změna akce bez řetězců =
-  `set action=`; jinak se celá dvojice vymění (staré pravidlo a řetězec pryč, nový řetězec, skok před výchozí
-  zákaz). Návrat vrátí původní pravidla z inventury v původním pořadí. Ruční pravidla v řetězci `mtc-…` bez
-  komentáře `mtc-fw:` se při výměně smažou a návrat je nevrací.
-- **Zpětná kontrola**: matice zón z `firewall.analyze` (skoky se procházejí) ukazuje po nasazení totéž – test
+- **Storage**: cell edits are in the gateway settings (`site_policy gateway`, key `policy`: `"SRC>DST"` →
+  `{action, exceptions[{src, dst, service, note}]}`); the WAN/DHCP form does not delete them. A cell without an edit has the default
+  state (`gwcfg.default_policies`: every zone to the internet, MGMT and LAN also to the other zones, the rest denied).
+  Cells from the WAN zone are not set in the matrix – connections from the internet go via port forwarding.
+- **On the gateway** (`fwmatrix.pair_lines`): a cell without exceptions = one rule in `forward` (a denied one without exceptions
+  has none – the default deny applies). A cell with exceptions = a `jump` in `forward` (by the interface lists of both zones) into
+  its own chain `mtc-SRC-DST`; in it the exceptions with the opposite action in the order from the interface and at the end the cell's default action
+  – the chain always decides by itself, `return` is not used. Each direction has its own chain. The chains come after
+  the forward default deny (they do not change the order in forward). The exception note stays only in the controller.
+- **Exception services**: presets (`SERVICE_PRESETS`: web, print, DNS, NTP, SSH, RDP, SMB, mail, ICMP, anything) or
+  custom `tcp:8080`, `udp:5000-5100`. From / to = an IPv4 address or network, empty = the whole zone. An exception without
+  a condition is refused (that is a change of the default action).
+- **Deployment**: saving writes the audit `firewall.zone_cell` (before / after) and right away starts the gateway reconcile (`autoapply`) –
+  a plan with automatic revert (`CONFIRM_MINUTES`), a technician without the right to approve creates only a plan for approval.
+  `preview` returns the changes, commands and revert without saving.
+- **Reconcile** (`gwcfg.reconcile`): a pair is compared by its signature (`pair_signature` from the model against
+  `rows_signature` from the inventory – the rule in forward + the chain rules in order). Only an action change without chains =
+  `set action=`; otherwise the whole pair is replaced (the old rule and chain gone, a new chain, a jump before the default
+  deny). The revert restores the original rules from the inventory in the original order. Manual rules in an `mtc-…` chain without
+  the comment `mtc-fw:` are deleted on replacement and the revert does not restore them.
+- **Read-back check**: the zone matrix from `firewall.analyze` (jumps are followed) shows the same after deployment – the test
   `test_zone_exceptions_render_and_read_back`.
-- **Neověřeno na skutečné bráně** – zkoušet jen na testovacím MikroTiku.
-- Proti maketě 26 zatím chybí: fronta více změn najednou („Přidat ke změnám“), výběr cíle ze seznamu klientů
-  a zařízení, počet zahozených pokusů za 24 h.
+- **Not verified on a real gateway** – try only on a test MikroTik.
+- Compared to mockup 26 still missing: a queue of several changes at once ("Add to changes"), choosing the target from the list of clients
+  and devices, the number of dropped attempts within 24 h.
 
-## Firewall: přehled a kontrola (`fwcheck.py`)
+## Firewall: overview and check (`fwcheck.py`)
 
-Jen čte z inventury brány (`fwcheck.SECTIONS`); na zařízení nic neposílá a nic nemění, proto nezapisuje audit.
-API `GET /tenants/{t}/devices/{id}/fwcheck` (nálezy) a `POST` tamtéž (zkouška spojení).
+It only reads from the gateway inventory (`fwcheck.SECTIONS`); it sends nothing to the device and changes nothing, so it writes no audit.
+API `GET /tenants/{t}/devices/{id}/fwcheck` (findings) and `POST` at the same path (connection test).
 
-- **Nálezy** (`check`): služba brány otevřená z internetu, přesměrování portu otevřené celému internetu,
-  rizikové porty (`RISKY`), povolený průchod nebo vstup z WAN bez omezení, chybí povolení navázaných spojení,
-  chybí zahazování neplatných, chybí zóny, pravidlo zastíněné dřívějším, pravidlo bez provozu, pravidla mimo
-  správu controlleru. Každý nález nese číslo pravidla; rozhraní na něj skočí a zvýrazní ho.
-- **Co je vidět z internetu** (`_exposed`): přesměrování portů a služby brány dosažitelné z WAN, s cílem
-  a omezením zdroje.
-- **Zkouška „prošlo by to?“** (`trace`): projde pravidla v pořadí, jak je čte RouterOS (dst-nat, pak `forward`
-  nebo `input`, skoky do vlastních řetězců), a vrátí výsledek, rozhodující pravidlo a kroky. Podmínku, kterou
-  z inventury vyhodnotit nejde (stav spojení, address list plněný za běhu, layer7…), označí jako „možná“
-  a výsledek pak není jistý – říká to výslovně, nehádá.
-- **Meze:** počitadla pravidel jsou od posledního startu brány, takže „bez provozu“ se hlásí až po 7 dnech
-  běhu (`uptime_days`). Firewall je pomalá sekce inventury – ruční změna ve WinBoxu se projeví až po dalším
-  čtení. Zkouška je model, ne měření: neposílá žádný paket.
-- Proti maketě 28 zatím chybí: zásahy za 24 hodin, „Převzít“ ruční pravidla a surový výpis pravidla z RouterOS.
+- **Findings** (`check`): a gateway service open from the internet, a port forward open to the whole internet,
+  risky ports (`RISKY`), allowed forwarding or input from WAN without restriction, a missing allow of established connections,
+  missing dropping of invalid ones, missing zones, a rule shadowed by an earlier one, a rule without traffic, rules outside
+  controller management. Every finding carries the rule number; the interface jumps to it and highlights it.
+- **What is visible from the internet** (`_exposed`): port forwards and gateway services reachable from WAN, with the target
+  and the source restriction.
+- **The "would it pass?" test** (`trace`): goes through the rules in the order RouterOS reads them (dst-nat, then `forward`
+  or `input`, jumps into custom chains), and returns the result, the deciding rule and the steps. A condition that cannot be evaluated
+  from the inventory (connection state, an address list filled at runtime, layer7…) is marked as "maybe"
+  and the result is then not certain – it says so explicitly, it does not guess.
+- **Limits:** rule counters are since the last gateway boot, so "without traffic" is reported only after 7 days
+  of uptime (`uptime_days`). The firewall is a slow inventory section – a manual change in WinBox shows only after the next
+  read. The test is a model, not a measurement: it sends no packet.
+- Compared to mockup 28 still missing: hits within 24 hours, "Take over" manual rules and the raw RouterOS rule listing.
 
-## Linky a směrování brány (`wanconf.py`)
+## Gateway links and routing (`wanconf.py`)
 
-Krok 1 záložní linky: jen čtení z inventury brány, na zařízení se nic neposílá. API
-`GET /tenants/{t}/sites/{s}/wan`, zobrazení v Nastavení → Internet („Jak brána vybírá linku“).
+Step 1 of the backup link: read-only from the gateway inventory, nothing is sent to the device. API
+`GET /tenants/{t}/sites/{s}/wan`, shown in Settings → Internet ("How the gateway selects a link").
 
-- **Nové sekce inventury**: `routes_static` (statické trasy – `?dynamic=false`, připojené sítě a BGP se nečtou),
+- **New inventory sections**: `routes_static` (static routes – `?dynamic=false`, connected networks and BGP are not read),
   `routing_tables`, `routing_rules`, `fw_mangle`, `pppoe_client`, `dhcp_client_tables` / `pppoe_client_tables`
-  (`default-route-tables` zvlášť – starší v7 pole nezná), `netwatch`; `routes_default` navíc `check-gateway`,
-  `scope`, `target-scope`, `dns` navíc `dynamic-servers`. Směrování a mangle jsou pomalé sekce (`SLOW`, jednou za
-  hodinu), Netwatch a stav linek se čtou při každé inventuře.
-- **Skripty Netwatch se neukládají** – může v nich být token nebo heslo. `inventory._netwatch_scripts` je při čtení
-  nahradí seznamem, čeho se týkají (`route`, `flush`, `interface`, `firewall`, `notify`, `log`, `script`).
-- **Linky**: rozhraní výchozí trasy (v jakékoli tabulce), DHCP klient s výchozí trasou, PPPoE klient, člen seznamu
-  rozhraní WAN. Rozhraní trasy z `immediate-gw`, jména rozhraní v `gateway`, připojené sítě nebo rekurzivně přes
-  statickou trasu k bráně (rekurzivní hlídání přes vzdálený cíl).
-- **Způsob výběru** (`mode`): `single`, `failover` (různé vzdálenosti), `balance` (stejná vzdálenost nebo PCC),
-  `none`. **Hlídání** linky: `recursive` (vzdálený cíl s check-gateway), `netwatch` (sonda držená na lince, jejíž
-  skript přepíná), `gateway` (check-gateway jen na bránu poskytovatele), `link` (jen stav rozhraní).
-- **Sonda je držená na lince**, když má `src-address` z linky, cíl v připojené síti, trasu /32 přes linku nebo
-  routovací pravidlo podle cíle. Jinak měří tou linkou, která je zrovna aktivní – po přepnutí by se hlavní linka
-  „uzdravila“ sama.
-- **Kdo jde kudy** (`policies`): routovací pravidla a značky `mark-routing` → tabulka → pořadí linek v ní
-  a co se stane při výpadku (`lookup` = hlavní tabulka, `lookup-only-in-table` = jen záloha v tabulce). Značka
-  z mangle má ve v7 přednost před pravidly a připojenými sítěmi; bez pravidla `lookup-only-in-table` podle značky
-  spadne provoz do hlavní tabulky.
-- **Nálezy**: záloha bez hlídání internetu, hlídání jen brány poskytovatele, sonda přepíná, ale není držená na
-  lince, linka bez maškarády, dělení zátěže, tabulka chybí / bez fib / bez výchozí trasy / bez zálohy, provoz
-  z tabulky do vnitřních sítí odchází do internetu, FastTrack obchází značky z mangle, přesměrované porty na
-  neaktivní lince bez značky spojení (odpovědi odejdou aktivní linkou), DNS jen od jednoho poskytovatele, cíl sondy
-  je DNS router, linka mimo provoz.
-- **Aby nebyly plané nálezy**: sonda na cíl ve vnitřní síti (server, tiskárna) se nebere jako hlídání linky;
-  značka jen pro vyjmenované cíle (`dst-address-list`) se vnitřních sítí netýká; jediná linka s neveřejnou adresou
-  bez maškarády je jen varování (může být směrovaná, NAT dělá router poskytovatele).
-- **Meze**: dynamické trasy kromě výchozích se nečtou; rozhraní za VLAN/bondem se ukazuje jménem rozhraní; IPv6
-  zatím ne. Ověřeno jen testy nad vzorovými konfiguracemi, **ne na skutečné bráně se dvěma linkami**.
+  (`default-route-tables` separately – older v7 do not know the field), `netwatch`; `routes_default` additionally `check-gateway`,
+  `scope`, `target-scope`, `dns` additionally `dynamic-servers`. Routing and mangle are slow sections (`SLOW`, once per
+  hour), Netwatch and link state are read at every inventory.
+- **Netwatch scripts are not stored** – they may contain a token or a password. When reading, `inventory._netwatch_scripts`
+  replaces them with a list of what they concern (`route`, `flush`, `interface`, `firewall`, `notify`, `log`, `script`).
+- **Links**: the interface of a default route (in any table), a DHCP client with a default route, a PPPoE client, a member of the WAN interface
+  list. The route interface from `immediate-gw`, interface names in `gateway`, connected networks or recursively via
+  a static route to the gateway (recursive monitoring via a remote target).
+- **Selection method** (`mode`): `single`, `failover` (different distances), `balance` (equal distance or PCC),
+  `none`. Link **monitoring**: `recursive` (a remote target with check-gateway), `netwatch` (a probe held on the link whose
+  script switches), `gateway` (check-gateway only to the provider gateway), `link` (only the interface state).
+- **A probe is held on the link** when it has a `src-address` from the link, a target in a connected network, a /32 route via the link or
+  a routing rule by target. Otherwise it measures via whichever link is currently active – after a failover the main link would
+  "heal" by itself.
+- **Who goes where** (`policies`): routing rules and `mark-routing` marks → table → the order of links in it
+  and what happens on an outage (`lookup` = the main table, `lookup-only-in-table` = only the backup in the table). A mark
+  from mangle takes precedence in v7 over the rules and connected networks; without a `lookup-only-in-table` rule by the mark
+  traffic falls into the main table.
+- **Findings**: a backup without internet monitoring, monitoring only the provider gateway, a probe switches but is not held on the
+  link, a link without masquerade, load balancing, a table missing / without fib / without a default route / without a backup, traffic
+  from a table to internal networks leaving to the internet, FastTrack bypassing mangle marks, forwarded ports on an
+  inactive link without a connection mark (replies leave via the active link), DNS only from one provider, the probe target
+  is the router's DNS, a link out of service.
+- **To avoid false findings**: a probe to a target in an internal network (server, printer) is not taken as link monitoring;
+  a mark only for listed destinations (`dst-address-list`) does not concern internal networks; a single link with a non-public address
+  without masquerade is only a warning (it may be routed, the provider's router does NAT).
+- **Limits**: dynamic routes except the default ones are not read; an interface behind a VLAN/bond is shown by the interface name; IPv6
+  not yet. Verified only by tests over sample configurations, **not on a real gateway with two links**.
 
-## Více linek podle scénáře (`wanscen.py`, makety 41–43)
+## Multiple links by scenario (`wanscen.py`, mockups 41–43)
 
-Nastavení → Internet pod rozborem „Jak brána vybírá linku“. Zatím scénáře **A** (hlavní + záloha, 2–3 linky
-v pořadí), **B** (rozložení zátěže, 2–4 linky s vahami + 1 záloha) a **C** (sítě podle linek, s volbou
-„jinou linkou / počkat“); k nim servery s pevnou linkou (odpovědi stejnou linkou, odchozí porty jen pevnou,
-při výpadku počkat / jinou linkou). D–G z makety 41 přijdou později – v UI nejsou.
+Settings → Internet below the analysis "How the gateway selects a link". So far the scenarios **A** (main + backup, 2–3 links
+in order), **B** (load balancing, 2–4 links with weights + 1 backup) and **C** (networks by link, with the option
+"another link / wait"); plus servers with a fixed link (replies via the same link, outgoing ports only via the fixed one,
+on an outage wait / another link). D–G from mockup 41 will come later – they are not in the UI.
 
-- Konfigurace scénáře je v `site_policy` (modul `wan`, RLS jako ostatní politiky): `config` + `original`
-  (stav DHCP/PPPoE klientů a DNS před prvním nasazením – z něj návrat). Žádná nová tabulka.
-- Rozhoduje **brána sama**: tabulky `mtc-wanN` (výchozí trasa linky, pod ní ostatní jako záloha; `mtc-wanNs`
-  bez zálohy pro „počkat“), v hlavní tabulce linky podle pořadí. Netwatch ICMP na cíle vyhrazené lince
-  (trasa /32 přes linku + blackhole 250 – sonda nikdy neměří jinou linkou), skript `mtc-wan` z plánovače
-  každých 10 s: linka s všemi sondami dole → vypne trasy `mtc-wan wanN dflt`, zruší spojení přeložená na její
-  adresu a se značkou linky, log `mtc-wan: wanN down`; zpět po `back` s odpovídání (`up`). Stav = vypnuté trasy,
-  přežije restart. DHCP klient linky: `add-default-route=no` + skript, který mění bránu tras `mtc-wan`.
-- B a servery: značka spojení podle vstupní linky, PCC (`src-address` / `both-addresses-and-ports`) s vahami
-  jen pro sítě v rozložení, značka směrování jen ven z vnitřních sítí (ne na adresy brány); FastTrack vynechá
-  označená spojení (pravidlo před fasttrack). C: pravidla `src → tabulka linky`, vnitřní cíle v main.
-- Blokace (controller nic nepřepisuje): vlastní mangle se značkami/PCC, vlastní pravidla a trasy v jiných
-  tabulkách, sondy Netwatch se skripty, vlastní skript DHCP klienta, RouterOS < 7.12. Ruční výchozí trasy
-  v main se vypnou s komentářem `mtc-wan-off …`, návrat je zapne.
-- Změna = plán `wan` (MANAGE, schválení, commit-confirm 5 min). Návrat nasazení = úklid všeho `mtc-wan`;
-  odebrání scénáře je plán, jehož návrat scénář nasadí znovu. „Vyzkoušet přepnutí“ = plán bez návratu, který
-  linku vypne jako při výpadku – vrátí ji skript sám, až sondy vydrží odpovídat.
-- Skript DHCP klienta se do inventury neukládá (jen `has_script` / `mtc_script`).
-- Doplňky D–G (k A, B i C, v konfiguraci `saver`, `inbound`, `services`, `vpn`):
-  - **D úsporná záloha**: přes záložní linku jen vybrané sítě (filtr forward `reject` nových spojení ostatních
-    na `out-interface` zálohy, seznam `mtc-wan-saver`), volitelně fronta `mtc-wan-saver` s limitem a výjimkou
-    z FastTracku. Provoz brány (správa, tunel ke controlleru) se neomezuje. Měsíční limit dat zatím ne.
-  - **E příchozí jinou linkou**: dstnat na lince (`mtc-wan prichozi`), odpověď stejnou linkou díky značce vstupu.
-    Upozorní na neveřejnou adresu linky (CGNAT); hairpin NAT zatím ne.
-  - **F služby podle linky**: seznamy `mtc-wan-fN` (adresy, podsítě, domény – překládá brána) → značka spojení
-    linky (bez zálohy = přísná tabulka). U C mají značky přednost před pravidly sítí (`mtc-wan znacka`).
-  - **G VPN přes obě linky**: 2–3 existující tunely WireGuard (inventura `wg` – jen jméno a port, žádné klíče);
-    transport tunelu jen svou linkou (output mangle podle `src-port` = listen-port → přísná tabulka linky),
-    trasy do centrály přes tunely podle pořadí (`mtc-wan vpnN dflt`), sonda na druhý konec tunelu, přepíná stejný
-    skript `mtc-wan`. Sítě centrály jsou v `mtc-wan-lan` (nedělí se do internetu). Centrálu controller nenastavuje.
-- **Neověřeno na skutečné bráně s více linkami** (LTE jako brána trasy, chování značky směrování bez trasy
-  v přísné tabulce, `:timestamp`, výkon bez FastTracku). Zkoušet jen na testovacím MikroTiku. Kontrola
-  v konfiguraci po změně (planverify) pro `wan` zatím není.
+- The scenario configuration is in `site_policy` (module `wan`, RLS like other policies): `config` + `original`
+  (the state of DHCP/PPPoE clients and DNS before the first deployment – the revert goes from it). No new table.
+- **The gateway decides by itself**: tables `mtc-wanN` (the link's default route, the others below it as backup; `mtc-wanNs`
+  without backup for "wait"), in the main table the links by order. Netwatch ICMP to targets reserved for the link
+  (a /32 route via the link + blackhole 250 – the probe never measures via another link), the script `mtc-wan` from the scheduler
+  every 10 s: a link with all probes down → disables the routes `mtc-wan wanN dflt`, drops connections translated to its
+  address and with the link's mark, log `mtc-wan: wanN down`; back after `back` of answering (`up`). State = disabled routes,
+  survives a restart. The link's DHCP client: `add-default-route=no` + a script that changes the gateway of the `mtc-wan` routes.
+- B and servers: a connection mark by the incoming link, PCC (`src-address` / `both-addresses-and-ports`) with weights
+  only for networks in the balancing, a routing mark only outward from internal networks (not to the gateway's addresses); FastTrack skips
+  marked connections (a rule before fasttrack). C: rules `src → the link table`, internal targets in main.
+- Blockers (the controller overwrites nothing): own mangle with marks/PCC, own rules and routes in other
+  tables, Netwatch probes with scripts, an own DHCP client script, RouterOS < 7.12. Manual default routes
+  in main are disabled with the comment `mtc-wan-off …`, the revert enables them.
+- A change = a `wan` plan (MANAGE, approval, commit-confirm 5 min). The deployment revert = cleaning up everything `mtc-wan`;
+  removing the scenario is a plan whose revert deploys the scenario again. "Try failover" = a plan without revert that
+  disables the link as in an outage – the script itself brings it back once the probes keep answering.
+- The DHCP client script is not stored in the inventory (only `has_script` / `mtc_script`).
+- Extras D–G (for A, B and C, in the configuration `saver`, `inbound`, `services`, `vpn`):
+  - **D economical backup**: only selected networks via the backup link (a forward filter `reject` of new connections of the others
+    on the backup's `out-interface`, the list `mtc-wan-saver`), optionally a queue `mtc-wan-saver` with a limit and an exception
+    from FastTrack. Gateway traffic (management, the tunnel to the controller) is not limited. A monthly data limit not yet.
+  - **E inbound via another link**: dstnat on the link (`mtc-wan prichozi`), the reply via the same link thanks to the input mark.
+    It warns about a non-public link address (CGNAT); hairpin NAT not yet.
+  - **F services by link**: lists `mtc-wan-fN` (addresses, subnets, domains – resolved by the gateway) → the link's connection mark
+    (without backup = a strict table). With C the marks take precedence over the network rules (`mtc-wan znacka`).
+  - **G VPN over both links**: 2–3 existing WireGuard tunnels (inventory `wg` – only name and port, no keys);
+    tunnel transport only via its link (output mangle by `src-port` = listen-port → the link's strict table),
+    routes to the headquarters via the tunnels by order (`mtc-wan vpnN dflt`), a probe to the far end of the tunnel, switched by the same
+    `mtc-wan` script. The headquarters networks are in `mtc-wan-lan` (not split into the internet). The controller does not configure the headquarters.
+- **Not verified on a real gateway with multiple links** (LTE as the route gateway, the behaviour of a routing mark without a route
+  in a strict table, `:timestamp`, performance without FastTrack). Try only on a test MikroTik. Verification
+  in the configuration after a change (planverify) does not exist for `wan` yet.
 
-## VPN pro klienty – WireGuard (`vpn.py`, maketa 44)
+## VPN for clients – WireGuard (`vpn.py`, mockup 44)
 
-Nastavení → VPN, jen na řízené bráně (controller spravuje její firewall). Migrace 0066: `vpn_server`,
-`vpn_client` (RLS + FORCE, kontrola 32).
+Settings → VPN, only on a managed gateway (the controller manages its firewall). Migration 0066: `vpn_server`,
+`vpn_client` (RLS + FORCE, check 32).
 
-- **Server** = rozhraní `wg-<zkratka>` s vlastním portem, poolem adres (neveřejná /16–/29, bez překryvu se sítěmi
-  lokality a jinými servery), MTU, DNS a adresou pro připojení (DDNS / veřejná IP – controller se tam nepřipojuje).
-  Název serveru = zóna firewallu `VPN-<ZKRATKA>`. Servery jsou část modelu brány (`gwcfg`): rozhraní (klíč serveru
-  vznikne na bráně – `private-key` se nikdy nečte, inventura `wg` má jen veřejný klíč), adresa `.1` z poolu, člen
-  zóny, pravidlo vstupu `mtc-fw: wireguard wg-…` (UDP port), úprava MSS `mtc-fw: mss wg-…`, volitelně pool do
-  `mtc-admin` (správa brány). Zóna VPN nemá provoz uvnitř zóny (klienti na sebe nevidí); výchozí matice: do
-  internetu ano, do vnitřních zón ne. Zrušení serveru jde jen bez klientů; sladění pak uklidí rozhraní, peery,
-  seznamy adres a pravidla (návrat vrátí rozhraní s novým klíčem – klienti by potřebovali novou konfiguraci).
-- **Klient** = peer s veřejným klíčem, PSK a adresou /32 z poolu; komentář `mtc-vpn <id>`. Automaticky v seznamech
-  adres `wg-<server>-<klient>` a `wg-<server>`. Výjimky v matici zón umí zdroj/cíl `list:<jméno>`
-  (`src-address-list` / `dst-address-list`) – pravidlo pro jednoho klienta nebo celý server.
-- **Klíče**: soukromý klíč a PSK vznikají v prohlížeči (`static/wgkit.js`: X25519 podle TweetNaCl, QR podle qr.py do
-  verze 17). Controller dostane veřejný klíč a PSK; PSK je v DB jen šifrovaný (`SecretBox`, kontext
-  `vpn_client:<id>:psk`) a ve skriptu plánu je token `__MTC_WGPSK_<id>__`, dosazený až při doručení na bránu
-  (`services`, modul `vpn`). PSK zrušeného klienta se po dni smaže (do té doby kvůli návratu zrušení).
-  Konfiguraci controller znovu ukázat neumí – ztracená = nový klient.
-- **Sítě v konfiguraci klienta** (AllowedIPs) = přesně kam smí podle matice (výchozí stav + úpravy + výjimky pro
-  klienta / server / pool) plus pool; „veškerý provoz“ = 0.0.0.0/0. Uloží se ke klientovi; když se matice nebo sítě
-  změní, přehled ukáže „zastaralá konfigurace“ (nová = nový klíč).
-- **Platnost**: plánovač na bráně (`mtc-vpn-<id>`) peer k datu vypne sám, i bez controlleru.
-- **Zrušení** jednoho klienta nebo všech zařízení člověka = jeden plán (MANAGE, pojistka); návrat je vrátí.
-- **Stav** z inventury `wg_peers` (bez PSK): poslední handshake, odkud (current-endpoint), přenos.
-- **Služby brány podle serveru**: DNS a čas brány (vstup UDP 53/123, TCP 53 ze zóny), ping brány (zákaz před
-  `mtc-fw: input ICMP`), správa (pool do `mtc-admin`). Zóny VPN nemají obecná pravidla služeb ze `_zone_rules`.
-  VPN provoz je vyjmutý z FastTracku (`mtc-fw: bez fasttrack wg-…`), aby platil limit rychlosti klienta (fronta).
-- **Limit rychlosti klienta** = `/queue simple` na jeho /32; **obvyklá doba** (dny, od–do): u volby „nepustit“ skok
-  ve forward (před FastTrackem) do řetězce `mtc-vpn-h-<id>` – v době `return`, jinak `drop`; bez volby jen
-  podezření „mimo dobu“. Úprava klienta vymění jen doplňky (plánovač, fronta, řetězec), peer zůstává.
-- **Jednorázový odkaz** (migrace 0067, `vpn_invite`): odkaz `https://<checkin>/vpn/i/<token>` platí 24 h a jednou,
-  k tomu 6místný ověřovací kód (správce ho řekne jinou cestou). V DB jen otisky tokenu a kódu. Stránka je na
-  **check-in hostname** (z internetu – nová veřejná cesta `/vpn/`: nginx bez access logu, přísnější limit,
-  aplikace: CSP `default-src 'none'`, jen `invite.html`, `invite.js`, `wgkit.js`). Klíč a PSK vzniknou v prohlížeči
-  zaměstnance; špatný kód se počítá (zápis se potvrdí před chybou), 5× = odkaz neplatí. Plán schválí autor pozvánky
-  (pozvánka = jeho souhlas). Jazyk stránky podle prohlížeče (`Accept-Language`, první jazyk, který controller
-  umí, jinak angličtina): server vloží jen texty stránky jako `<script type="application/json">` (CSP ho nespouští),
-  `invite.js` přeloží text stránky; chyby serveru se překládají stejně.
-- **Nová konfigurace** (zastaralá, ztracená): klient s `replaces` (odkazem i na místě) – starý klient se zruší sám,
-  až se nový poprvé připojí, nejdéle za 7 dní (`vpnwatch`, plán bez uživatele). Hromadně „Poslat všem zastaralým“.
-- **Historie připojení** (`vpn_session`, 90 dní, pak se maže – údaje o poloze, GDPR): z inventury `wg_peers`
-  (handshake mladší 3 min = připojen; nové připojení = jiná adresa nebo mezera 10 min), země a AS z geoip.
-- **Hlídání zneužití** (`vpnwatch`, každý tick workeru): dvě místa najednou (víc adres během 10 min v historii, nebo
-  log brány `mtc-vpn: dve mista` ze skriptu `mtc-vpn-watch` – každých 30 s porovnává adresy peerů, 6 změn za 10 min =
-  podezření a u serveru s reakcí „vypnout“ brána klíč vypne sama), nová země, klíč 60+ dní nepoužitý a odjinud, mimo
-  obvyklou dobu, zjištění z provozu (`flow_finding`) z adresy klienta. Podezření = alert `vpn_misuse`, reakce
-  serveru „vypnout“ = plán vypnout klíč; „Prověřeno“ podezření uzavře, „Znovu povolit“ klíč zapne. Skript na bráně
-  má v komentáři otisk zdroje – sladění ho přepíše, když se změní reakce serverů.
-- **Upozornění**: podezření (24 h), platnost končí do 3 dnů, klient 90 dní nepřipojen, pool z 90 % plný, server
-  s klienty 7 dní bez spojení. WireGuard kopii od originálu nerozliší – když originál nejede, kopie vypadá jako on.
-  Neověřeno na skutečné bráně.
-- **Adresa pro připojení** (maketa 46, migrace 0068 `vpn_server.endpoint_mode`): DDNS přes IP Cloud brány / vlastní
-  jméno DNS / veřejná IPv4. U DDNS sladění brány zapne `/ip cloud set ddns-enabled=yes` (návrat = původní stav, změna
-  v náhledu říká, že brána pak mluví s cloud.mikrotik.com); jméno do konfigurace klienta bere controller z inventury
-  (`cloud`: ddns-enabled, dns-name, public-address, status). Vypíná jen správce (tlačítko, jen když IP Cloud žádný
-  server nepoužívá) – cloud mohl na bráně běžet už předtím. Veřejná adresa podle cloudu, která na bráně není =
-  NAT před bránou (CGNAT / router poskytovatele).
-- **Test portu zvenku** (jen na tlačítko, nejvýš jednou za 20 s, audit `vpn.port_test`): controller pošle na každou
-  adresu brány 3 pakety UDP a přes REST čte čítač `packets` pravidla `mtc-fw: wireguard wg-…`. Cíle jen adresy brány
-  (veřejné adresy linek z inventury, veřejná adresa podle IP Cloud, adresa pro připojení, pokud je jednou z nich) –
-  jméno, které ukazuje jinam, se jen ohlásí, controller tam nic nepošle. Linky v CGNAT (100.64/10) se nezkouší.
-  Když by controller posílal ze sítě lokality (zdrojová adresa v sítích lokality), výsledek se označí jako
-  bezcenný. Čítač počítá i provoz skutečných klientů – „dorazilo“ se ořízne na 3.
-- **E-mail klienta a pozvánka e-mailem**: `vpn_client.email`, odkaz jde přes e-mailový cíl notifikací (server
-  může určit `mail_via`, jinak první). Ověřovací kód v e-mailu nikdy není – správce ho vidí a řekne jinou cestou.
-  Výsledek odeslání u pozvánky (`mailed_at`, `mail_error`), audit `vpn.invite_mail`, chyba = alert `vpn_mail`.
-- **Pravidelná výměna klíče** (volba u klienta, výchozí vypnuto, 30–730 dní, potřebuje e-mail): `vpn.rotate_due`
-  (tick `vpnwatch`) vytvoří pozvánku s `replaces` (platí 72 h) a pošle ji e-mailem; nejdřív 7 dní po předchozí.
-  Kód je u takové pozvánky zašifrovaný (SecretBox, kontext vázaný na pozvánku) a správce ho uvidí tlačítkem
-  „Ukázat kód“ (audit `vpn.invite_code_show`, alert `vpn_rotate`). Starý klíč zanikne, až se klient připojí novým.
-  Neověřeno na skutečné bráně ani s ostrým SMTP.
-- **Dílek VPN na přehledu lokality** (`dash.vpn_tile`): připojení teď (handshake do 3 min) po serverech, podezření
-  (24 h) a končící platnost; klik → Nastavení → VPN. Lokalita bez VPN serveru dílek nemá.
-- **Provoz → VPN**: historie připojení v období (nejvýš 92 dní, data se drží 90) s filtrem serveru a klienta;
-  „Stáhnout CSV“ = historie / audit změn VPN (`audit_log` s `vpn.*` pro lokalitu) / obojí. CSV skládá prohlížeč
-  z odpovědi `POST …/vpn/export`, který se zapíše do auditu (`vpn.export`: kdo, období, filtr, počet řádků) –
-  „odkud“ je údaj o poloze.
+- **Server** = the interface `wg-<abbr>` with its own port, an address pool (non-public /16–/29, without overlap with the site
+  networks and other servers), MTU, DNS and a connect address (DDNS / public IP – the controller does not connect there).
+  The server name = the firewall zone `VPN-<ABBR>`. Servers are part of the gateway model (`gwcfg`): interface (the server key
+  is created on the gateway – `private-key` is never read, the `wg` inventory has only the public key), the address `.1` from the pool, zone
+  member, input rule `mtc-fw: wireguard wg-…` (UDP port), MSS adjustment `mtc-fw: mss wg-…`, optionally the pool into
+  `mtc-admin` (gateway management). A VPN zone has no traffic inside the zone (clients do not see each other); default matrix: to the
+  internet yes, to internal zones no. A server can be removed only without clients; the reconcile then cleans up the interface, peers,
+  address lists and rules (the revert restores the interface with a new key – clients would need a new configuration).
+- **Client** = a peer with a public key, PSK and a /32 address from the pool; comment `mtc-vpn <id>`. Automatically in the address
+  lists `wg-<server>-<client>` and `wg-<server>`. Exceptions in the zone matrix support the source/destination `list:<name>`
+  (`src-address-list` / `dst-address-list`) – a rule for one client or the whole server.
+- **Keys**: the private key and the PSK are created in the browser (`static/wgkit.js`: X25519 after TweetNaCl, QR after qr.py up to
+  version 17). The controller gets the public key and the PSK; the PSK is in the DB only encrypted (`SecretBox`, context
+  `vpn_client:<id>:psk`) and the plan script has the token `__MTC_WGPSK_<id>__`, substituted only on delivery to the gateway
+  (`services`, module `vpn`). The PSK of a removed client is deleted after a day (until then for reverting the removal).
+  The controller cannot show the configuration again – a lost one = a new client.
+- **Networks in the client configuration** (AllowedIPs) = exactly where it may go by the matrix (default state + edits + exceptions for the
+  client / server / pool) plus the pool; "all traffic" = 0.0.0.0/0. Stored with the client; when the matrix or networks
+  change, the overview shows "outdated configuration" (a new one = a new key).
+- **Validity**: a scheduler on the gateway (`mtc-vpn-<id>`) disables the peer at the date by itself, even without the controller.
+- **Removing** one client or all of a person's devices = one plan (MANAGE, safeguard); the revert restores them.
+- **State** from the inventory `wg_peers` (without the PSK): last handshake, from where (current-endpoint), transfer.
+- **Gateway services per server**: the gateway's DNS and time (input UDP 53/123, TCP 53 from the zone), pinging the gateway (a deny before
+  `mtc-fw: input ICMP`), management (the pool into `mtc-admin`). VPN zones do not have the general service rules from `_zone_rules`.
+  VPN traffic is excluded from FastTrack (`mtc-fw: bez fasttrack wg-…`) so the client rate limit (queue) applies.
+- **Client rate limit** = a `/queue simple` on its /32; **usual time** (days, from–to): with the option "do not let through" a jump
+  in forward (before FastTrack) into the chain `mtc-vpn-h-<id>` – within the time `return`, otherwise `drop`; without the option only
+  an "outside the time" suspicion. Editing a client replaces only the extras (scheduler, queue, chain), the peer stays.
+- **One-time link** (migration 0067, `vpn_invite`): the link `https://<checkin>/vpn/i/<token>` is valid for 24 h and once,
+  plus a 6-digit verification code (the admin tells it by another channel). The DB has only hashes of the token and the code. The page is on the
+  **check-in hostname** (from the internet – a new public path `/vpn/`: nginx without an access log, a stricter limit,
+  application: CSP `default-src 'none'`, only `invite.html`, `invite.js`, `wgkit.js`). The key and the PSK are created in the employee's
+  browser; a wrong code is counted (the record is committed before the error), 5× = the link is invalid. The plan is approved by the invitation's author
+  (the invitation = their consent). The page language by the browser (`Accept-Language`, the first language the controller
+  supports, otherwise English): the server embeds only the page texts as `<script type="application/json">` (the CSP does not run it),
+  `invite.js` translates the page text; server errors are translated the same way.
+- **A new configuration** (outdated, lost): a client with `replaces` (by link or on the spot) – the old client is removed by itself
+  once the new one first connects, at most after 7 days (`vpnwatch`, a plan without a user). In bulk "Send to all outdated".
+- **Connection history** (`vpn_session`, 90 days, then deleted – location data, GDPR): from the inventory `wg_peers`
+  (a handshake younger than 3 min = connected; a new connection = another address or a 10-min gap), country and AS from geoip.
+- **Abuse watching** (`vpnwatch`, every worker tick): two places at once (several addresses within 10 min in the history, or
+  the gateway log `mtc-vpn: dve mista` from the script `mtc-vpn-watch` – every 30 s it compares the peer addresses, 6 changes within 10 min =
+  a suspicion and for a server with the reaction "disable" the gateway disables the key by itself), a new country, a key unused for 60+ days and from elsewhere, outside
+  the usual time, traffic detections (`flow_finding`) from the client's address. Suspicion = alert `vpn_misuse`, the server reaction
+  "disable" = a plan to disable the key; "Checked" closes the suspicion, "Enable again" turns the key on. The script on the gateway
+  has a fingerprint of its source in the comment – the reconcile overwrites it when the server reactions change.
+- **Alerts**: suspicion (24 h), validity ends within 3 days, a client not connected for 90 days, the pool 90 % full, a server
+  with clients without a connection for 7 days. WireGuard cannot tell a copy from the original – when the original is not running, the copy looks like it.
+  Not verified on a real gateway.
+- **Connect address** (mockup 46, migration 0068 `vpn_server.endpoint_mode`): DDNS via the gateway's IP Cloud / an own
+  DNS name / a public IPv4. With DDNS the gateway reconcile turns on `/ip cloud set ddns-enabled=yes` (revert = the original state, the change
+  in the preview says that the gateway then talks to cloud.mikrotik.com); the controller takes the name for the client configuration from the inventory
+  (`cloud`: ddns-enabled, dns-name, public-address, status). Only the admin turns it off (a button, only when no
+  server uses IP Cloud) – the cloud may have been running on the gateway before. A public address by the cloud that is not on the gateway =
+  NAT in front of the gateway (CGNAT / the provider's router).
+- **External port test** (only on the button, at most once per 20 s, audit `vpn.port_test`): the controller sends 3 UDP packets to each
+  gateway address and reads the `packets` counter of the rule `mtc-fw: wireguard wg-…` via REST. Targets are only gateway addresses
+  (the links' public addresses from the inventory, the public address by IP Cloud, the connect address if it is one of them) –
+  a name that points elsewhere is only reported, the controller sends nothing there. Links in CGNAT (100.64/10) are not tested.
+  When the controller would send from the site network (a source address in the site networks), the result is marked as
+  worthless. The counter also counts the traffic of real clients – "arrived" is capped at 3.
+- **Client e-mail and an invitation by e-mail**: `vpn_client.email`, the link goes via an e-mail notification target (the server
+  can set `mail_via`, otherwise the first). The verification code is never in the e-mail – the admin sees it and tells it another way.
+  The sending result at the invitation (`mailed_at`, `mail_error`), audit `vpn.invite_mail`, an error = alert `vpn_mail`.
+- **Regular key rotation** (a client option, off by default, 30–730 days, needs an e-mail): `vpn.rotate_due`
+  (the `vpnwatch` tick) creates an invitation with `replaces` (valid 72 h) and sends it by e-mail; at the earliest 7 days after the previous one.
+  The code of such an invitation is encrypted (SecretBox, context bound to the invitation) and the admin sees it with the button
+  "Show code" (audit `vpn.invite_code_show`, alert `vpn_rotate`). The old key goes away once the client connects with the new one.
+  Not verified on a real gateway nor with a live SMTP.
+- **The VPN tile in the site overview** (`dash.vpn_tile`): connected now (handshake within 3 min) per server, suspicions
+  (24 h) and expiring validity; click → Settings → VPN. A site without a VPN server has no tile.
+- **Traffic → VPN**: the connection history in a period (at most 92 days, the data are kept for 90) with a server and client filter;
+  "Download CSV" = history / audit of VPN changes (`audit_log` with `vpn.*` for the site) / both. The browser composes the CSV
+  from the response of `POST …/vpn/export`, which is recorded in the audit (`vpn.export`: who, period, filter, row count) –
+  "from where" is location data.
 
-## Bezdrátový spoj bod–více bodů (PtMP) (`ptmp.py`, maketa 50, migrace 0069)
+## Point-to-multipoint wireless link (PtMP) (`ptmp.py`, mockup 50, migration 0069)
 
-Rádio = `ref` (`ext:<uuid>` cizí zařízení airOS, `dev:<uuid>:<rozhraní>` rádio MikroTiku). `wradio` = režim zvolený
-správcem (auto / ptp / ptmp_ap / ptmp_sta / wifi, u klienta jeho AP, po kolika minutách hlásit odpadlého klienta),
-`wstation` = klienti vysílače: viděné (airOS každý dotaz v `extdev._store`, MikroTik krok `wlink.discover`) nebo
-přiřazené ručně ze seznamu rádií lokality. Režim auto: airOS AP s víc stanicemi nebo v ap-ptmp, MikroTik rozhraní
-se dvěma a více spoji se spravovanými klienty (wlink). Zvolený režim má přednost.
+Radio = `ref` (`ext:<uuid>` a foreign airOS device, `dev:<uuid>:<interface>` a MikroTik radio). `wradio` = the mode chosen
+by the admin (auto / ptp / ptmp_ap / ptmp_sta / wifi, for a client its AP, after how many minutes to report a dropped client),
+`wstation` = transmitter clients: seen (airOS every poll in `extdev._store`, MikroTik the step `wlink.discover`) or
+assigned manually from the list of the site's radios. Auto mode: an airOS AP with several stations or in ap-ptmp, a MikroTik interface
+with two or more links with managed clients (wlink). The chosen mode takes precedence.
 
-- Kanály cizích spojů (`extdev.build`) se porovnávají po vysílačích – klienti jednoho AP se už „neruší“.
-- Mapa a Topologie (`extdev.placements`, `infra.place_ext`, `overlay_topology`): vysílač PtMP = jeden uzel
-  (`xt.ptmp`), pod ním klienti (`xt.type = "sta"`) a za klientem spravovaná zařízení z jeho tabulky MAC adres.
-- Upozornění `ptmp_lost` (klient vysílače teď není připojený a naposledy byl vidět před víc než `lost_min`;
-  klient-MikroTik u vysílače-MikroTiku hlídá dál wlink) a `ptmp_wrong_ap` (klient s vybraným AP je u jiného).
-- Rádia spojů (`ptmp.backbone`: strany wlink + zvolené ptp / ptmp_ap / ptmp_sta, `wifi` je vrací zpět) nejsou
-  v plánu kanálů Wi-Fi, v optimalizaci (rfopt) ani v CAPsMANu – přeladění by spoje shodilo.
+- Channels of foreign links (`extdev.build`) are compared per transmitter – the clients of one AP no longer "interfere".
+- Map and Topology (`extdev.placements`, `infra.place_ext`, `overlay_topology`): a PtMP transmitter = one node
+  (`xt.ptmp`), below it the clients (`xt.type = "sta"`) and behind a client the managed devices from its MAC address table.
+- Alerts `ptmp_lost` (a transmitter client is not connected now and was last seen more than `lost_min` ago;
+  a MikroTik client at a MikroTik transmitter is still watched by wlink) and `ptmp_wrong_ap` (a client with a chosen AP is at another one).
+- Link radios (`ptmp.backbone`: the wlink sides + the chosen ptp / ptmp_ap / ptmp_sta, `wifi` returns them back) are not
+  in the Wi-Fi channel plan, the optimization (rfopt) or CAPsMAN – retuning would bring the links down.
 
-Neověřeno na skutečném PtMP (hlavně jak airOS v ap-ptmp hlásí víc stanic a registrace MikroTiku jako vysílače).
+Not verified on a real PtMP (mainly how airOS in ap-ptmp reports several stations and the registration of a MikroTik as a transmitter).
 
-## WireGuard mezi lokalitami (`s2s.py`, maketa 48, migrace 0070)
+## WireGuard between sites (`s2s.py`, mockup 48, migration 0070)
 
-Spoj dvou řízených bran (tabulka `s2s_link`, RLS, kontrola 35), jedna nebo dvě cesty. Cesta = tunel
-`s2s-<slug>-a|b` na obou branách, síť /30 z 10.255.0.0/16 (strana A .1, B .2). Spoj je v modelu brány pod
-klíčem `s2s` (None = model bez spojů, sladění je nechá být) a ve sladění (`s2s.reconcile`) za VPN servery.
+A link between two managed gateways (table `s2s_link`, RLS, check 35), one or two paths. Path = the tunnel
+`s2s-<slug>-a|b` on both gateways, a /30 network from 10.255.0.0/16 (side A .1, B .2). The link is in the gateway model under
+the key `s2s` (None = a model without links, the reconcile leaves them alone) and in the reconcile (`s2s.reconcile`) after the VPN servers.
 
-- **Klíče** vznikají na branách při vytvoření rozhraní. Controller čte z inventury jen veřejný klíč protistrany,
-  peer přibude při dalším sladění (spojení naskočí po druhém nasazení). PSK v první verzi není.
-- **Adresa protistrany po cestě**: DDNS (jméno z inventury IP Cloud protistrany; sladění IP Cloud zapne jako u
-  VPN serverů), jméno DNS, IP, nebo žádná – strana za CGNAT jen volá ven (udržování spojení vynucené 25 s).
-  Skript `mtc-s2s-watch` (30 s) jméno přeloží a při změně přepíše `endpoint-address` sám; má-li cesta
-  vybranou linku a brána nasazený scénář linek, drží pravidlo `/routing rule` dst /32 → `mtc-wanNs`.
-- **Peer** má v komentáři otisk (klíč, sítě, adresa, port, udržování) – při změně se celý přenastaví.
-- **Trasy** do sítí protistrany (sítě lokality z IPAM) po každé cestě, vzdálenost 1/2; `blackhole` 254
-  jako pojistka, aby vnitřní provoz při výpadku obou cest neodtekl do internetu.
-- **Hlídání**: rychlé = skript `mtc-s2s` (plánovač po `probe_s`) pinguje protistranu v tunelu, po `loss`
-  ztrátách za sebou trasy cesty vypne, zapne po `back_s` s odpovídání; standardní = `check-gateway=ping`.
-- **Firewall**: zóna `S2S-<SLUG>` (rozhraní tunelů; přístup řídí matice zón), vstup na port tunelu
-  (`mtc-fw: s2s <iface>`), výjimka z NAT `place-before=0` (`s2s-local-<slug>` → `s2s-<slug>`), MSS clamp na
-  zóně. Seznamy adres `s2s-<slug>`, `s2s-local-<slug>`, `s2s-all` se při změně sítí vymění celé.
-- **Upozornění** `s2s_down` (žádná cesta bez handshake do 3 min) a `s2s_backup` (provoz po záložní cestě).
-- Port spoje a VPN serveru se na jedné bráně hlídají navzájem.
-- **Známá omezení**: strana, která jen přijímá (protistrana za CGNAT) a má víc linek, odpovídá výchozí
-  trasou – přijímající linku nejde vybrat. Zrušená zóna S2S-… zůstane na bráně prázdná. Neověřeno na
-  skutečných branách: `:resolve` a přepis endpointu, `/ping` ve skriptu po 1 s, `blackhole=yes`, pořadí
-  NAT `place-before=0` vedle dynamických pravidel.
+- **Keys** are created on the gateways when the interface is created. The controller reads only the peer's public key from the inventory,
+  the peer is added at the next reconcile (the connection comes up after the second deployment). There is no PSK in the first version.
+- **The peer address per path**: DDNS (the name from the peer's IP Cloud inventory; the reconcile turns IP Cloud on as with
+  VPN servers), a DNS name, an IP, or none – a side behind CGNAT only calls out (keepalive forced at 25 s).
+  The script `mtc-s2s-watch` (30 s) resolves the name and on a change rewrites `endpoint-address` by itself; if the path has
+  a chosen link and the gateway has a link scenario deployed, it keeps a `/routing rule` dst /32 → `mtc-wanNs`.
+- **The peer** has a fingerprint in the comment (key, networks, address, port, keepalive) – on a change it is reconfigured whole.
+- **Routes** to the peer's networks (site networks from IPAM) per path, distance 1/2; a `blackhole` 254
+  as a safeguard so internal traffic does not leak to the internet when both paths are down.
+- **Monitoring**: fast = the script `mtc-s2s` (scheduler every `probe_s`) pings the peer in the tunnel, after `loss`
+  consecutive losses it disables the path's routes, enables them after `back_s` of answering; standard = `check-gateway=ping`.
+- **Firewall**: zone `S2S-<SLUG>` (the tunnel interfaces; access is controlled by the zone matrix), input to the tunnel port
+  (`mtc-fw: s2s <iface>`), a NAT exception `place-before=0` (`s2s-local-<slug>` → `s2s-<slug>`), MSS clamp on the
+  zone. The address lists `s2s-<slug>`, `s2s-local-<slug>`, `s2s-all` are replaced whole when the networks change.
+- **Alerts** `s2s_down` (no path with a handshake within 3 min) and `s2s_backup` (traffic over the backup path).
+- The ports of a link and a VPN server on one gateway are checked against each other.
+- **Known limitations**: a side that only receives (the peer behind CGNAT) and has several links answers by the default
+  route – the receiving link cannot be chosen. A removed S2S-… zone stays empty on the gateway. Not verified on
+  real gateways: `:resolve` and rewriting the endpoint, `/ping` in the script every 1 s, `blackhole=yes`, the order of
+  NAT `place-before=0` next to dynamic rules.
 
-## Kontrola příkazů proti slovníku konzole (`cmdcheck.py`, migrace 0071)
+## Checking commands against the console dictionary (`cmdcheck.py`, migration 0071)
 
-Před schválením každého plánu (`plans.approve_plan` → `cmdcheck.gate`) a na tlačítko „Zkontrolovat příkazy“
-v náhledu plánu se skript i návratový skript rozloží na příkazy (bloky `{ … }` rekurzivně, řetězce a `[ … ]`
-jako jedno slovo). Příkaz začínající `/` se projde stromem `/console/inspect request=child` zařízení: cesta
-(dir/path) → příkaz (cmd) → jména parametrů (arg). Strom se čte jen pro použité cesty a ukládá do `console_dict`
-podle zařízení a verze RouterOS (RLS, kontrola 36). Výsledek je u plánu v `config_plan.cmd_check`.
+Before every plan is approved (`plans.approve_plan` → `cmdcheck.gate`) and on the "Check commands" button
+in the plan preview, the script and the revert script are split into commands (blocks `{ … }` recursively, strings and `[ … ]`
+as one word). A command starting with `/` is walked through the device's `/console/inspect request=child` tree: path
+(dir/path) → command (cmd) → parameter names (arg). The tree is read only for the paths used and stored in `console_dict`
+per device and RouterOS version (RLS, check 36). The result is at the plan in `config_plan.cmd_check`.
 
-- Režim (Nastavení → Stav systému, `system_setting` `cmdcheck`, jen provozovatel): `block` (výchozí) chyba
-  zastaví schválení – audit `plan.check_failed` se zapíše dřív než výjimka; `warn` jen uloží; `off`.
-- Nekontroluje hodnoty, `[find where …]`, obsah řetězců (`source=`), relativní příkazy ani záměr.
-- Bez slovníku (zařízení neodpovídá, nic v mezipaměti) plán projde jako „nezkontrolováno“.
-- Zdroj je jen vlastní zařízení – hotové výpisy (tikoci/restraml) se nestahují.
-- Neověřeno na skutečném zařízení: tvar odpovědi REST `/console/inspect` a oprávnění účtu `mtc-ctl` k ní.
+- Mode (Settings → System state, `system_setting` `cmdcheck`, operator only): `block` (default) an error
+  stops the approval – the audit `plan.check_failed` is written before the exception; `warn` only stores it; `off`.
+- It does not check values, `[find where …]`, string contents (`source=`), relative commands or the intent.
+- Without a dictionary (the device does not answer, nothing in the cache) the plan passes as "not checked".
+- The source is only the device itself – ready-made listings (tikoci/restraml) are not downloaded.
+- Not verified on a real device: the shape of the REST `/console/inspect` response and the `mtc-ctl` account's permission for it.
 
-## IPv6 na WAN řízené brány (`ipv6gw.py`)
+## IPv6 on the WAN of a managed gateway (`ipv6gw.py`)
 
-Nastavení brány má klíč `ipv6` (`mode` off / pd / static); bez klíče controller IPv6 na bráně nespravuje (starší
-brány, dokud nastavení neuloží). Sítě mají `dhcp[vid].ipv6` (výchozí zapnuto). Formulář: zařízení → Řízení →
-brána, blok IPv6 a sloupec IPv6 u sítí; WAN zůstává zamčená, IPv6 jde měnit za provozu.
+The gateway settings have the key `ipv6` (`mode` off / pd / static); without the key the controller does not manage IPv6 on the gateway (older
+gateways, until the settings are saved). Networks have `dhcp[vid].ipv6` (on by default). Form: device → Management →
+gateway, the IPv6 block and an IPv6 column at the networks; the WAN stays locked, IPv6 can be changed in operation.
 
-- **pd**: `/ipv6 dhcp-client` na rozhraní linky (PPPoE / VLAN / port), `request=prefix` (volitelně i adresa),
-  pool `mtc-v6` po /64; na ethernetové lince `accept-router-advertisements=yes` (výchozí trasa z RA).
-- **static**: adresa linky, `::/0` přes bránu poskytovatele (link-local s `%rozhraní`), pool z přiděleného prefixu
-  (/48–/64; víc sítí než /64 v prefixu = překážka).
-- Sítě: `::1/64 from-pool=mtc-v6 advertise=yes` (SLAAC), `nd` výchozí `advertise-dns=yes`.
-- Firewall IPv6 `fwmatrix.v6_lines` (i v bootstrapu): router jen ICMPv6, DHCPv6 klient, DNS/NTP z vnitřních zón,
-  jinak zákaz (správa jen IPv4); forward podle akcí matice zón bez výjimek (ty mají adresy IPv4), uvnitř zóny
-  povoleno, z WAN nic. Sladění porovná pořadí komentářů `mtc-fw: v6 …` a při rozdílu sadu vymění celou.
-- Inventura: `ipsix_dhcp_client`, `ipsix_addresses` (rychlé), `ipsix_pools`, `ipsix_routes`, `ipsix_settings`,
-  `ipsix_nd`, `ipsix_fw_filter` (pomalé).
-- Neověřeno na skutečném zařízení a u českých poskytovatelů (PD přes PPPoE, `add-default-route` DHCPv6 klienta).
-  Přesměrování portů a VPN pro IPv6 nejsou.
+- **pd**: `/ipv6 dhcp-client` on the link interface (PPPoE / VLAN / port), `request=prefix` (optionally the address too),
+  pool `mtc-v6` per /64; on an ethernet link `accept-router-advertisements=yes` (the default route from RA).
+- **static**: the link address, `::/0` via the provider gateway (link-local with `%interface`), a pool from the assigned prefix
+  (/48–/64; more networks than /64s in the prefix = a blocker).
+- Networks: `::1/64 from-pool=mtc-v6 advertise=yes` (SLAAC), `nd` default `advertise-dns=yes`.
+- IPv6 firewall `fwmatrix.v6_lines` (in the bootstrap too): the router only ICMPv6, DHCPv6 client, DNS/NTP from internal zones,
+  otherwise deny (management IPv4 only); forward by the zone matrix actions without exceptions (those have IPv4 addresses), inside a zone
+  allowed, nothing from WAN. The reconcile compares the order of the `mtc-fw: v6 …` comments and on a difference replaces the whole set.
+- Inventory: `ipsix_dhcp_client`, `ipsix_addresses` (fast), `ipsix_pools`, `ipsix_routes`, `ipsix_settings`,
+  `ipsix_nd`, `ipsix_fw_filter` (slow).
+- Not verified on a real device and with Czech providers (PD over PPPoE, `add-default-route` of the DHCPv6 client).
+  Port forwarding and VPN for IPv6 are not there.
 
-## Statické záznamy DNS a kontrola DNS v sítích (`dnsrec.py`, maketa 47)
+## Static DNS records and the DNS check in networks (`dnsrec.py`, mockup 47)
 
-Nastavení → Čas a DNS (u lokality s řízenou bránou). Záznamy A / CNAME jsou v `site_policy` (modul `dns_static`,
-bez migrace) a jsou součást modelu brány (`gw.dns_records`): sladění přidá / změní / odebere záznamy s komentářem
-`mtc-dns`; ruční záznamy (jiný komentář) ukáže a nechá být, stejný ruční záznam převezme jen změnou komentáře
-(`find where … comment!="mtc-dns"`). Bez inventury `dns_static` (pomalá sekce) se nic neslaďuje; model bez klíče
-`dns_records` (None) záznamy nechá být – nic nesmaže omylem. Otisk plánu (`switchcfg.basis`) obsahuje záznamy mtc-dns.
+Settings → Time and DNS (for a site with a managed gateway). A / CNAME records are in `site_policy` (module `dns_static`,
+without a migration) and are part of the gateway model (`gw.dns_records`): the reconcile adds / changes / removes records with the comment
+`mtc-dns`; manual records (another comment) are shown and left alone, the same manual record is taken over only by a comment change
+(`find where … comment!="mtc-dns"`). Without the `dns_static` inventory (a slow section) nothing is reconciled; a model without the key
+`dns_records` (None) leaves the records alone – nothing is deleted by mistake. The plan fingerprint (`switchcfg.basis`) includes the mtc-dns records.
 
-Kontrola: každá síť záměru (DNS v DHCP sítí brány z inventury `dhcp_networks`) a každý VPN server (`dns`, prázdné =
-brána) – první DNS = adresa brány v té síti a firewall pouští DNS ze zóny (`mtc-fw: input sluzby <zóna>`, u VPN
-`svc_dns`); navíc `allow-remote-requests`. Výsledek ok / veřejné DNS / jiný server / bez DHCP. Neshodu jde potvrdit
-jako záměr (`ack`), upozornění `dns_mismatch` jen když lokalita záznamy má a upozornění nevypnula. Audit
-`dns.records_save`, `dns.check_options`. Neověřeno na skutečné bráně (hlavně `find type=A` u záznamů bez typu).
+Check: every intent network (DNS in the DHCP of the gateway networks from the inventory `dhcp_networks`) and every VPN server (`dns`, empty =
+the gateway) – the first DNS = the gateway address in that network and the firewall lets DNS in from the zone (`mtc-fw: input sluzby <zone>`, for VPN
+`svc_dns`); additionally `allow-remote-requests`. The result ok / public DNS / another server / without DHCP. A mismatch can be confirmed
+as intended (`ack`), the alert `dns_mismatch` only when the site has records and has not turned the alert off. Audit
+`dns.records_save`, `dns.check_options`. Not verified on a real gateway (mainly `find type=A` for records without a type).
 
-## Revize bezpečnosti 3. 12. 2026
+## Security review 3 Dec 2026
 
-Nezávislá revize kódu (druhá relace) našla dvě střední a šest drobných slabin. Stav:
+An independent code review (a second session) found two medium and six minor weaknesses. State:
 
-- **Průzkum sítě přes „Přidat cizí zařízení“ (střední) – opraveno.** Dřív šlo controller poslat na jakoukoli
-  IP a port (`extdev.parse_address` vyřadil jen loopback apod.) – průzkum sítí, adresa controlleru, otisky
-  certifikátů u zařízení jiných zákazníků přes tunely. Nově `extdev.check_site_address`: jen neveřejné adresy
-  z vnitřních sítí lokality (`site_networks` = podsítě ze záměru + připojené sítě z inventury zařízení
-  lokality, bez /31 a /32), nikdy rozsah tunelů ani adresa controlleru. Platí pro zkoušku, přidání, změnu
-  přístupu i pravidelné dotazování (i dřív přidaná zařízení mimo sítě lokality hlásí chybu místo dotazu).
-- **Klíč lokality + automatická adopce (střední) – opraveno.** Klíč lokality je ve výchozí konfiguraci každého
-  připraveného zařízení (i v souborech pro Netinstall), takže trvale zapnutá automatická adopce pustila do
-  správy (ve vzdáleném režimu i s účtem SSTP) kohokoli, kdo klíč získal. Nově (migrace 0061)
-  `site.auto_adopt_until` – adopce se zapíná jen na 1–168 h a sama se zavře – a volitelně
-  `site.auto_adopt_serials`: automaticky jen vyjmenovaná sériová čísla, ostatní čekají na člověka (audit
-  `device.auto_adopt_skipped`). Lokality, které ji měly zapnutou, dostaly okno 24 h od aktualizace. UI při
-  zapínání vysvětlí riziko. Výměna klíče lokality už byla (Nasazení → Vyměnit klíč).
-- **Podvržený zdroj logů a NetFlow – opraveno pro vzdálený režim.** Koncentrátor má `rp-filter=strict`: paket
-  z tunelu musí mít zdroj dosažitelný přes tentýž tunel, zařízení se nevydá za jiné. *Omezení:* koncentrátor
-  s více linkami a asymetrickým směrováním by strict rozbil – takový koncentrátor nepodporujeme. V lokálním
-  režimu (bez tunelů) může zdroj podvrhnout kdokoli v síti správy; řešení je oddělená síť správy.
-- **Databázové testy v GitHub CI – opraveno.** CI instaluje PostgreSQL z Debianu, spouští celé testy dvakrát
-  (pgwire i skutečný psycopg) a `tests/db/run.sh` (migrace tam a zpět, kontroly RLS). `MTC_REQUIRE_DB=1`
-  zajistí, že se databázové testy v CI nepřeskočí potichu. Místní CI před každým commitem je spouštělo i dřív.
-- **„Otevřít zařízení“ přes `http://` – opraveno:** HTTPS; jen u SwOS (HTTPS nemá) HTTP s upozorněním.
-- **Zjištění, jestli e-mail v systému existuje (správce zákazníka při přidání uživatele) – zatím ne.**
-  Odpověď prozradí, jestli účet už existuje (nový dostane dočasné heslo). Čisté řešení je pozvánka e-mailem
-  s odkazem pro obě varianty; přijde s pozvánkami. Dopad je nízký (jen správce zákazníka, zapisuje se audit).
-- **Zámek účtu po 5 chybách jde zneužít ke schválnému zamčení – vědomý kompromis.** Zvážit postupné zpomalování
-  místo tvrdého zámku a počítání podle zdrojové adresy.
-- **`role_binding` bez RLS – záměr** (přihlášení ji potřebuje dřív, než je znám zákazník); přístup jen přes
-  služby, které filtrují podle zákazníka.
+- **Network scanning via "Add foreign device" (medium) – fixed.** Formerly the controller could be sent to any
+  IP and port (`extdev.parse_address` excluded only loopback etc.) – scanning networks, the controller address, certificate
+  fingerprints of devices of other customers through tunnels. Now `extdev.check_site_address`: only non-public addresses
+  from the site's internal networks (`site_networks` = subnets from the intent + connected networks from the inventory of the site's
+  devices, without /31 and /32), never the tunnel range or the controller address. It applies to the test, adding, an access
+  change and regular polling (even previously added devices outside the site networks report an error instead of a query).
+- **Site key + automatic adoption (medium) – fixed.** The site key is in the default configuration of every
+  prepared device (in the Netinstall files too), so permanently enabled automatic adoption let into
+  management (in remote mode even with an SSTP account) anyone who obtained the key. Now (migration 0061)
+  `site.auto_adopt_until` – adoption is turned on only for 1–168 h and closes by itself – and optionally
+  `site.auto_adopt_serials`: automatically only listed serial numbers, the others wait for a human (audit
+  `device.auto_adopt_skipped`). Sites that had it on got a 24 h window from the update. The UI explains the risk when
+  turning it on. Rotating the site key already existed (Deployment → Rotate key).
+- **A spoofed source of logs and NetFlow – fixed for remote mode.** The concentrator has `rp-filter=strict`: a packet
+  from a tunnel must have a source reachable via the same tunnel, a device cannot pose as another. *Limitation:* a concentrator
+  with several links and asymmetric routing would be broken by strict – we do not support such a concentrator. In local
+  mode (without tunnels) anyone in the management network can spoof the source; the solution is a separate management network.
+- **Database tests in GitHub CI – fixed.** CI installs PostgreSQL from Debian, runs the whole test suite twice
+  (pgwire and real psycopg) and `tests/db/run.sh` (migrations there and back, RLS checks). `MTC_REQUIRE_DB=1`
+  ensures the database tests are not silently skipped in CI. The local CI before every commit ran them before too.
+- **"Open device" via `http://` – fixed:** HTTPS; only for SwOS (which has no HTTPS) HTTP with a warning.
+- **Finding out whether an e-mail exists in the system (a customer admin when adding a user) – not yet.**
+  The response reveals whether the account already exists (a new one gets a temporary password). The clean solution is an e-mail invitation
+  with a link for both variants; it will come with invitations. The impact is low (only a customer admin, the audit is written).
+- **The account lock after 5 failures can be abused for deliberate locking – a conscious compromise.** Consider progressive slowing
+  instead of a hard lock and counting by source address.
+- **`role_binding` without RLS – intentional** (the login needs it before the customer is known); access only via
+  services that filter by customer.
 
-## Plán (dohodnuto, zatím neuděláno)
+## Plan (agreed, not done yet)
 
-Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.
+The order as agreed; each item says what needs to be decided or verified beforehand.
 
-1. **Délka klíče vlastní CA a certifikátů** – dnes RSA 2048 (kvůli `fetch` a SSTP na RouterOS, který jiné než
-   RSA šifry nenabízí); doplnit volbu 3072/4096 bitů. **Nejdřív ověřit na skutečném MikroTiku**, že delší klíč
-   zvládne `fetch` i SSTP. Data v databázi se to netýká (AES-256-GCM, `SecretBox`).
-2. **Firewall** (makety 26–28), postupně: ~~přehled a kontrola~~ (hotovo, viz výše) → ~~úprava pravidel mezi zónami s výjimkami~~ (hotovo, viz výše) → přesměrování portů s kontrolou rizika → blokování
-   a dočasné výjimky. Úpravy jen na bráně řízené controllerem, vždy s náhledem příkazů a samočinným návratem;
-   **zkoušet jen na testovacím MikroTiku**. Hromadné převzetí zařízení a import z The Dude se nedělá.
-3. **Náhled změny před použitím** (maketa 17) – porovnání, co se změní, ruční úprava příkazu jen pro vybrané
-   role, „Vrátit tuto změnu“.
-   - **Kontrola příkazů proti slovníku konzole**: ručně upravený příkaz se před odesláním ověří proti seznamu
-     cest, příkazů a parametrů pro verzi RouterOS daného zařízení (překlep v cestě nebo parametru, neplatná
-     hodnota, neuzavřené uvozovky). Kontroluje syntaxi, ne záměr. Zdroj slovníku: výpis `/console/inspect`
-     z vlastního zařízení, nebo hotové výpisy projektu restraml (tikoci) – **nejdřív ověřit jejich licenci**
-     a velikost; do balíčku jen to, co licence dovolí, a nic se nestahuje bez pokynu provozovatele.
-3a. **Záložní linka a směrování sítí přes jinou linku** (zadání „Dual-WAN Failover, SLA Monitoring a PBR“),
-   postupně: ~~čtení a rozbor dnešního nastavení~~ (hotovo, viz výše) → přepínání linek (Netwatch se sondami
-   drženými na lince přes pravidla podle cíle, víc cílů, prodleva před návratem, mazání spojení přeložených na
-   mrtvou linku, jednotný zápis do logu → alert a incident) → směrování sítí přes jinou linku se zálohou (tabulky
-   plněné přes `default-route-tables`, pravidla pro vnitřní cíle napřed) → NAT a příchozí spojení (maškaráda na
-   každé lince, značka spojení podle příchozí linky, FastTrack jen pro spojení bez značky). O přepnutí rozhoduje
-   router sám, controller jen nastavuje a ukazuje. Jen RouterOS 7.25+, jen REST API. **Zkoušet jen na testovacím
-   MikroTiku se dvěma linkami.**
-3b. **Nápady z TikManageru** (astukestarr/tikmanager, MIT; makety 29–31, pořadí odsouhlaseno 3. 12. 2026).
-   ~~Kontrola device-mode při adopci~~ (hotovo, viz Device-mode). Dál, každý krok až po „postav to“:
-   - **Blokování** (maketa 29, záložka Firewall → Blokování a výjimky), platí pro zákazníka s výjimkami lokality,
-     jen na řízených branách, přes plán s náhledem a samočinným návratem:
-     - *Země*: rozsahy z DB-IP Lite (country, CC BY 4.0, už je v `geoip.py`; nahrává / stahuje jen provozovatel).
-       Na bránu jako address-list `mtc-geo` s položkami s `timeout` – ty se neukládají do konfigurace, po
-       restartu zmizí a nezvětšují export ani zálohu. Nahrává se skriptem po dávkách s `:delay` a kontrolou
-       `cpu-load`; brány pod 128 MB RAM se přeskočí. Zahazuje se v `/ip firewall raw` (před sledováním
-       spojení, levné pro CPU), před ním `accept` pro `mtc-never`. Režim „povolit jen vybrané“ při prázdném
-       seznamu by zablokoval vše – pravidlo proto po startu vypne plánovač a zapne ho až nahrání seznamu.
-     - *Známé škodlivé sítě*: Spamhaus DROP, FireHOL Level 1, stejný mechanismus (`mtc-bad`, oba směry).
-       **Před stavbou ověřit licence obou seznamů** (FireHOL je složený z cizích zdrojů) a že se stahují jen
-       po zapnutí provozovatelem.
-     - *Hádání hesel*: řádky `login failure … from <adresa> via …` z logů zařízení (`devlog.py`, syslog přes
-       tunel) se sčítají napříč všemi branami; po N pokusech za M minut adresa do `mtc-block` s `timeout` na
-       všech řízených branách. Nastavuje provozovatel (data přes zákazníky), výchozí vypnuto.
-     - *Nikdy neblokovat* (`mtc-never`): controller, brány a zařízení, adresy, ze kterých se za 30 dní
-       přihlásili uživatelé controlleru, ruční seznam; neveřejné adresy se nikdy nepočítají.
-   - **WinBox přes controller** (maketa 30) – *postaveno 12/2026*: `winbox.py` (relace, uživatel a pojistka na
-     zařízení, `reap` ve workeru), `wbrelay.py` (služba `mtc-winbox`, asyncio relay), tabulka `winbox_session`
-     (migrace 0063, RLS), nastavení Nastavení → Vzdálený přístup (výchozí vypnuto), u zařízení ⋯ → WinBox přes
-     controller. Uživatel `mtc-wbx-<jméno>-<hex>`, pojistka = jednorázový plánovač se stejným jménem na čas
-     zařízení + nejdelší délka relace. Nečinnost = žádné otevřené spojení přes relay po `idle_min`.
-     Původní návrh: technik klikne „Otevřít WinBox“ (s důvodem → audit); controller
-     založí na zařízení dočasného uživatele `mtc-<jméno>-<náhoda>` (skupina full pro správce, read pro
-     technika, `address=` jen adresa controlleru v tunelu, náhodné heslo v `SecretBox` jen po dobu relace)
-     a otevře TCP port z rozsahu (výchozí 40000–40049), který přijme spojení jen z veřejné adresy technika
-     a přeposílá ho tunelem na 8291 zařízení (asyncio, bez závislostí; WinBox je šifrovaný end-to-end,
-     controller vidí jen šifrovaný proud). Relace 30 min, prodloužení do 4 h, konec po 10 min nečinnosti; po
-     konci uživatel pryč, záloha + export → změny v historii konfigurace. Pojistka na zařízení: plánovač smaže
-     uživatele sám po max. délce relace, kdyby controller vypadl. WinBox na zařízení zůstává povolený jen pro
-     adresu controlleru (už dnes).
-   - **Výpadek poskytovatele a povinné cíle** (maketa 31): poskytovatel linky z veřejné adresy (DB-IP Lite ASN,
-     ruční přepis). Když u stejného ASN vypadnou aspoň 2 lokality do 5 minut, incidenty se spojí do „pravděpodobně
-     výpadek poskytovatele“. Provozovatel vidí lokality všech zákazníků, správce zákazníka jen své (cizí
-     zákazníky jen jako počet). Povinné cíle = tabulka zákazníka (RLS): název, adresa, lokality, ping z vnitřní
-     adresy brány; na zařízení jako Netwatch `mtc-req:<id>` se `src-address` (měří router každou minutu),
-     stav čte inventura (sekce `netwatch` už je) → alert / incident.
-4. **Incidenty, druhý krok** – zvýraznění příčiny a následků na mapě, další druhy příčin (smyčka, STP), kdo
-   incident řeší.
-5. **Export pro podporu** se skrytím citlivých údajů – až bude, nesmí projít hesla a klíče, sériová čísla,
-   SNMP community, proměnné kontejnerů ani veřejné adresy v podobě, která jde převést zpět.
+1. **Key length of the own CA and certificates** – today RSA 2048 (because of `fetch` and SSTP on RouterOS, which offers no ciphers
+   other than RSA); add a choice of 3072/4096 bits. **First verify on a real MikroTik** that a longer key
+   works with both `fetch` and SSTP. Data in the database are not affected (AES-256-GCM, `SecretBox`).
+2. **Firewall** (mockups 26–28), step by step: ~~overview and check~~ (done, see above) → ~~editing rules between zones with exceptions~~ (done, see above) → port forwarding with a risk check → blocking
+   and temporary exceptions. Edits only on a gateway managed by the controller, always with a command preview and an automatic revert;
+   **try only on a test MikroTik**. Bulk device takeover and import from The Dude are not done.
+3. **Change preview before applying** (mockup 17) – a comparison of what changes, manual editing of the command only for selected
+   roles, "Revert this change".
+   - **Checking commands against the console dictionary**: a manually edited command is verified before sending against a list
+     of paths, commands and parameters for the RouterOS version of the given device (a typo in a path or a parameter, an invalid
+     value, unclosed quotes). It checks the syntax, not the intent. Dictionary source: a `/console/inspect` listing
+     from the device itself, or ready-made listings of the restraml project (tikoci) – **first verify their licence**
+     and size; only what the licence allows goes into the package, and nothing is downloaded without an operator instruction.
+3a. **A backup link and routing networks via another link** (the brief "Dual-WAN Failover, SLA Monitoring and PBR"),
+   step by step: ~~reading and analysing today's setup~~ (done, see above) → link switching (Netwatch with probes
+   held on the link via rules by target, several targets, a delay before returning, deleting connections translated to
+   a dead link, uniform logging → alert and incident) → routing networks via another link with a backup (tables
+   filled via `default-route-tables`, rules for internal targets first) → NAT and inbound connections (masquerade on
+   every link, a connection mark by the incoming link, FastTrack only for connections without a mark). The router itself
+   decides about the switchover, the controller only configures and shows. Only RouterOS 7.25+, only the REST API. **Try only on a test
+   MikroTik with two links.**
+3b. **Ideas from TikManager** (astukestarr/tikmanager, MIT; mockups 29–31, order agreed on 3 Dec 2026).
+   ~~device-mode check at adoption~~ (done, see Device-mode). Further, each step only after "postav to":
+   - **Blocking** (mockup 29, the tab Firewall → Blocking and exceptions), applies to a customer with site exceptions,
+     only on managed gateways, via a plan with a preview and an automatic revert:
+     - *Countries*: ranges from DB-IP Lite (country, CC BY 4.0, already in `geoip.py`; only the operator uploads / downloads it).
+       Onto the gateway as an address list `mtc-geo` with entries with a `timeout` – those are not stored in the configuration, they disappear after a
+       restart and do not grow the export or the backup. Uploaded by a script in batches with `:delay` and a `cpu-load`
+       check; gateways below 128 MB RAM are skipped. Dropped in `/ip firewall raw` (before connection
+       tracking, cheap for the CPU), with an `accept` for `mtc-never` before it. The mode "allow only selected" with an empty
+       list would block everything – so after boot a scheduler disables the rule and only uploading the list enables it.
+     - *Known malicious networks*: Spamhaus DROP, FireHOL Level 1, the same mechanism (`mtc-bad`, both directions).
+       **Before building, verify the licences of both lists** (FireHOL is composed of third-party sources) and that they are downloaded only
+       after the operator turns them on.
+     - *Password guessing*: lines `login failure … from <address> via …` from device logs (`devlog.py`, syslog through the
+       tunnel) are summed across all gateways; after N attempts within M minutes the address goes into `mtc-block` with a `timeout` on
+       all managed gateways. Set by the operator (data across customers), off by default.
+     - *Never block* (`mtc-never`): the controller, gateways and devices, addresses from which controller users logged in
+       within 30 days, a manual list; non-public addresses are never counted.
+   - **WinBox through the controller** (mockup 30) – *built 12/2026*: `winbox.py` (sessions, the user and the safeguard on the
+     device, `reap` in the worker), `wbrelay.py` (the `mtc-winbox` service, an asyncio relay), table `winbox_session`
+     (migration 0063, RLS), the setting Settings → Remote access (off by default), at a device ⋯ → WinBox through the
+     controller. User `mtc-wbx-<name>-<hex>`, safeguard = a one-time scheduler with the same name at the device time
+     + the longest session length. Idleness = no open connection through the relay after `idle_min`.
+     The original design: the technician clicks "Open WinBox" (with a reason → audit); the controller
+     creates a temporary user `mtc-<name>-<random>` on the device (group full for an admin, read for a
+     technician, `address=` only the controller's address in the tunnel, a random password in `SecretBox` only for the duration of the session)
+     and opens a TCP port from a range (default 40000–40049) that accepts connections only from the technician's public address
+     and forwards them through the tunnel to 8291 of the device (asyncio, without dependencies; WinBox is end-to-end encrypted,
+     the controller sees only an encrypted stream). A session of 30 min, extension up to 4 h, end after 10 min of inactivity; after
+     the end the user is gone, backup + export → the changes in the configuration history. A safeguard on the device: a scheduler deletes
+     the user by itself after the max. session length, in case the controller goes down. WinBox on the device stays allowed only for
+     the controller's address (already today).
+   - **Provider outage and required targets** (mockup 31): the link provider from the public address (DB-IP Lite ASN,
+     manual override). When at least 2 sites with the same ASN go down within 5 minutes, the incidents are joined into "probably a
+     provider outage". The operator sees the sites of all customers, a customer admin only their own (other
+     customers only as a count). Required targets = a customer table (RLS): name, address, sites, a ping from the gateway's internal
+     address; on the device as Netwatch `mtc-req:<id>` with `src-address` (the router measures every minute),
+     the state is read by the inventory (the `netwatch` section already exists) → alert / incident.
+4. **Incidents, the second step** – highlighting the cause and the consequences in the map, further kinds of causes (loop, STP), who
+   is handling the incident.
+5. **An export for support** with sensitive data hidden – when it comes, passwords and keys, serial numbers,
+   SNMP communities, container variables and public addresses in a reversible form must not get through.
