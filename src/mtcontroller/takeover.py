@@ -224,6 +224,11 @@ def gateway_view(db: Database, box: SecretBox, tenant_id: Any, device_id: Any) -
                             "plan": next((x for x in part["nets"] if x["vid"] == int(n["vlan_id"])), None)}
                            for n in site_intent["networks"]]
         out["zones"], out["policies"] = part["zones"], part["policies"]
+    from . import ipv6gw
+
+    out["ipv6"] = gw.get("ipv6") or {"mode": "off"}
+    out["ipv6_managed"] = gw.get("ipv6") is not None
+    out["ipv6_status"] = ipv6gw.status(inv or {}, gw.get("ipv6")) if inv else None
     return out
 
 

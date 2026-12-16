@@ -13739,6 +13739,10 @@ function gwModeFields() {
   const m = $("gw-mode").value;
   $("gw-static").hidden = m !== "static";
   $("gw-pppoe").hidden = m !== "pppoe";
+  const v6 = $("gw-v6mode").value;
+  $("gw-v6static").hidden = v6 !== "static";
+  $("gw-v6req-wrap").hidden = v6 !== "pd";
+  for (const x of $("gw-nets").querySelectorAll(".gw-v6")) x.disabled = v6 === "off" || !canManage();
 }
 
 function renderGateway() {
@@ -13756,7 +13760,13 @@ function renderGateway() {
   $("gw-user").value = w.user || ""; $("gw-pass").value = "";
   $("gw-pass").placeholder = w.has_password ? __("uloženo – vyplň jen pro změnu") : "";
   for (const id of ["gw-port", "gw-mode", "gw-vlan", "gw-addr", "gw-gate", "gw-dns", "gw-user", "gw-pass"]) $(id).disabled = lock || !canManage();
-  gwModeFields();
+  const v6 = g.ipv6 || { mode: "off" }, v6s = g.ipv6_status || {};
+  $("gw-v6mode").value = v6.mode || "off"; $("gw-v6req").checked = !!v6.request_address;
+  $("gw-v6addr").value = v6.address || ""; $("gw-v6gate").value = v6.gateway || ""; $("gw-v6pfx").value = v6.prefix || "";
+  for (const id of ["gw-v6mode", "gw-v6req", "gw-v6addr", "gw-v6gate", "gw-v6pfx"]) $(id).disabled = !canManage();
+  $("gw-v6note").textContent = v6.mode === "pd" ? (v6s.prefix ? __`Prefix od poskytovatele: ${v6s.prefix}${v6s.client ? " (" + v6s.client + ")" : ""}` : __("Prefix od poskytovatele zatím není – ukáže se po nasazení a další inventuře."))
+    : v6.mode === "static" ? __`Sítě dostanou /64 z ${v6.prefix}.`
+    : __("Firewall IPv6 kopíruje matici zón: router přijme jen ICMPv6, DHCPv6 a DNS/NTP z vnitřních sítí, z internetu do sítí nic. Správa brány jen přes IPv4.");
   const tb = $("gw-nets"); tb.textContent = "";
   for (const n of g.networks) {
     const tr = el("tr"); tr.dataset.vid = n.vid;
@@ -13764,7 +13774,7 @@ function renderGateway() {
     tr.append(el("td", `${n.name} (${n.vid})`));
     if (!pl) {
       const td = el("td", n.subnet ? __("podsíť nejde použít") : __("bez podsítě – brána ji nesměruje (doplň v Nastavení → Sítě)"), "muted");
-      td.colSpan = 6; tr.appendChild(td); tb.appendChild(tr); continue;
+      td.colSpan = 7; tr.appendChild(td); tb.appendChild(tr); continue;
     }
     const on = el("input"); on.type = "checkbox"; on.className = "gw-on"; on.checked = o.enabled !== false; on.setAttribute("aria-label", __("DHCP server"));
     const rng = (pl.dhcp ? pl.dhcp.ranges : "").split(",");
@@ -13776,7 +13786,11 @@ function renderGateway() {
     lease.placeholder = pl.dhcp ? pl.dhcp.lease : "12h";
     from.setAttribute("aria-label", __("Rozsah od")); to.setAttribute("aria-label", __("Rozsah do")); lease.setAttribute("aria-label", __("Zápůjčka"));
     const cell = (x) => { const td = el("td"); td.appendChild(x); return td; };
-    tr.append(el("td", ZONE_LABEL[pl.zone] || pl.zone), el("td", pl.address), cell(on), cell(from), cell(to), cell(lease));
+    const v6on = el("input"); v6on.type = "checkbox"; v6on.className = "gw-v6"; v6on.checked = o.ipv6 !== false; v6on.setAttribute("aria-label", "IPv6");
+    const v6td = cell(v6on);
+    const v6a = (g.ipv6_status && g.ipv6_status.nets || {})[String(n.vid)];
+    if (v6a) v6td.appendChild(el("span", " " + v6a, "muted"));
+    tr.append(el("td", ZONE_LABEL[pl.zone] || pl.zone), el("td", pl.address), v6td, cell(on), cell(from), cell(to), cell(lease));
     for (const x of [on, from, to, lease]) x.disabled = !canManage();
     tb.appendChild(tr);
   }
@@ -13802,9 +13816,11 @@ function renderGateway() {
     box.appendChild(t);
   }
   $("gw-save").disabled = !canManage() || !!g.other_gateway;
+  gwModeFields();
 }
 
 $("gw-mode").addEventListener("change", gwModeFields);
+$("gw-v6mode").addEventListener("change", gwModeFields);
 $("gw-save").addEventListener("click", async () => {
   const wan = { port: $("gw-port").value, mode: $("gw-mode").value, vlan: $("gw-vlan").value.trim() || null };
   if (wan.mode === "static") Object.assign(wan, { address: $("gw-addr").value.trim(), gateway: $("gw-gate").value.trim(),
@@ -13818,10 +13834,14 @@ $("gw-save").addEventListener("click", async () => {
       l = tr.querySelector(".gw-lease").value.trim();
     if (f || t) { o.start = f; o.end = t; }
     if (l) o.lease = l;
+    if (!tr.querySelector(".gw-v6").checked) o.ipv6 = false;
     dhcp[tr.dataset.vid] = o;
   }
+  const m6 = $("gw-v6mode").value, ipv6 = { mode: m6 };
+  if (m6 === "pd") ipv6.request_address = $("gw-v6req").checked;
+  if (m6 === "static") Object.assign(ipv6, { address: $("gw-v6addr").value.trim(), gateway: $("gw-v6gate").value.trim(), prefix: $("gw-v6pfx").value.trim() });
   try {
-    const r = await api("PUT", `/tenants/${tenantId}/devices/${detailId}/gateway`, { wan, dhcp });
+    const r = await api("PUT", `/tenants/${tenantId}/devices/${detailId}/gateway`, { wan, dhcp, ipv6 });
     msg(__("Nastavení brány uloženo")); showApply(r.apply); loadControl(detailId);
   } catch (e) { msg(e.message, true); }
 });

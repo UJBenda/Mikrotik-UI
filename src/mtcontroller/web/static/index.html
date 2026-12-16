@@ -1158,8 +1158,20 @@
             <label class="pe-field">Jméno PPPoE <input id="gw-user" autocomplete="off" aria-label="Jméno PPPoE"></label>
             <label class="pe-field">Heslo PPPoE <input id="gw-pass" type="password" autocomplete="new-password" aria-label="Heslo PPPoE"></label>
           </div>
+          <h4>IPv6</h4>
+          <div class="pe-grid">
+            <label class="pe-field">IPv6 z linky <select id="gw-v6mode" aria-label="IPv6 z linky">
+              <option value="off">vypnuto</option><option value="pd">prefix od poskytovatele (DHCPv6-PD)</option><option value="static">pevně přidělený prefix</option></select></label>
+            <label class="pe-field" id="gw-v6req-wrap"><span><input id="gw-v6req" type="checkbox"> žádat i adresu linky</span></label>
+          </div>
+          <div class="pe-grid" id="gw-v6static" hidden>
+            <label class="pe-field">Adresa linky <input id="gw-v6addr" placeholder="2001:db8::2/64" aria-label="Adresa linky IPv6"></label>
+            <label class="pe-field">Brána poskytovatele <input id="gw-v6gate" placeholder="fe80::1" aria-label="Brána poskytovatele IPv6"></label>
+            <label class="pe-field">Přidělený prefix <input id="gw-v6pfx" placeholder="2001:db8:1200::/56" aria-label="Přidělený prefix"></label>
+          </div>
+          <p id="gw-v6note" class="muted"></p>
           <h4>Sítě na bráně</h4>
-          <div class="ptable-wrap"><table class="gw-nets"><thead><tr><th>Síť</th><th>Zóna</th><th>Adresa brány</th><th>DHCP</th><th>Rozsah od</th><th>Rozsah do</th><th>Zápůjčka</th></tr></thead><tbody id="gw-nets"></tbody></table></div>
+          <div class="ptable-wrap"><table class="gw-nets"><thead><tr><th>Síť</th><th>Zóna</th><th>Adresa brány</th><th>IPv6</th><th>DHCP</th><th>Rozsah od</th><th>Rozsah do</th><th>Zápůjčka</th></tr></thead><tbody id="gw-nets"></tbody></table></div>
           <h4>Firewall – kdo kam smí</h4>
           <p class="muted">Výchozí pravidla podle účelu sítě. Úprava matice přijde v dalším kroku.</p>
           <div id="gw-matrix" class="fw"></div>

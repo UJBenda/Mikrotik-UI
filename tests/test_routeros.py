@@ -524,3 +524,19 @@ def test_s2s_scripts():
             assert _balanced(ln), ln
             if ln:
                 assert "mtc-s2s" in ln or "mtc-fw" in ln or "s2s-" in ln, ln
+
+
+def test_ipv6gw_lines():
+    """IPv6 brány: bootstrap i sladění – ASCII, vyvážené."""
+    from mtcontroller import ipv6gw
+    from test_gwcfg import _build, managed_inv
+    from test_ipv6gw import _gw
+
+    for v in ({"mode": "pd", "request_address": True},
+              {"mode": "static", "prefix": "2a00:1028:9000::/56", "address": "2a00:1028:1::2/64", "gateway": "fe80::1"}):
+        m = _build(gw=_gw(v))
+        v6 = m["gw"]["ipv6"]
+        pairs, _ch = ipv6gw.reconcile(managed_inv(m), v6)
+        for ln in ipv6gw.config_lines(v6) + [x for p in pairs for x in p]:
+            ln.encode("ascii")
+            assert _balanced(ln), ln

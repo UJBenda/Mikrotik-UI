@@ -228,6 +228,43 @@ def validate(zones: dict[str, list[str]], policies: list[dict], admin: list[str]
             raise MatrixError(f"neplatná adresa správy {a!r}") from None
 
 
+V6_PREFIX = "mtc-fw: v6"
+
+
+def v6_lines(zones: dict[str, list[str]], policies: list[dict], wan: str = "WAN", intra_allow: bool = True) -> list[str]:
+    """Firewall IPv6 brány: router jen ICMPv6, DHCPv6 klient a služby (DNS, NTP) z vnitřních zón, jinak zákaz;
+    forward podle matice zón (akce buňky – výjimky s adresami IPv4 platí jen pro IPv4), z WAN nic.
+    Komentáře `mtc-fw: v6 …` jsou jedinečné – sladění (ipv6gw.py) porovnává jejich pořadí."""
+    g = "/ipv6 firewall filter add"
+    inner = [z for z in zones if z != wan]
+    L = [f'{g} chain=input action=accept connection-state=established,related,untracked comment="{V6_PREFIX} input navazana"',
+         f'{g} chain=input action=drop connection-state=invalid comment="{V6_PREFIX} input neplatne"',
+         f'{g} chain=input action=accept protocol=icmpv6 comment="{V6_PREFIX} input ICMP"',
+         f'{g} chain=input action=accept protocol=udp dst-port=546 src-address=fe80::/10 comment="{V6_PREFIX} DHCP klient"']
+    for z in inner:
+        if z.startswith(VPN_ZONE_PREFIX):
+            continue
+        for k, (proto, ports) in enumerate(SERVICES):
+            L.append(f'{g} chain=input action=accept in-interface-list={q(z)} protocol={proto} dst-port={ports} '
+                     f'comment="{V6_PREFIX} input sluzby {z} {k + 1}"')
+    L += [f'{g} chain=input action=drop comment="{V6_PREFIX} input vychozi zakaz"',
+          f'{g} chain=forward action=accept connection-state=established,related,untracked comment="{V6_PREFIX} navazana"',
+          f'{g} chain=forward action=drop connection-state=invalid comment="{V6_PREFIX} neplatne"',
+          f'{g} chain=forward action=accept protocol=icmpv6 comment="{V6_PREFIX} ICMP"',
+          f'{g} chain=forward action=drop in-interface-list={wan} comment="{V6_PREFIX} z {wan}"']
+    for p in policies:
+        if p["action"] == "accept" and p["src"] != wan:
+            L.append(f'{g} chain=forward action=accept in-interface-list={q(p["src"])} out-interface-list={q(p["dst"])} '
+                     f'comment="{V6_PREFIX} {p["src"]} -> {p["dst"]}"')
+    if intra_allow:
+        for z in inner:
+            if not z.startswith(VPN_ZONE_PREFIX):
+                L.append(f'{g} chain=forward action=accept in-interface-list={q(z)} out-interface-list={q(z)} '
+                         f'comment="{V6_PREFIX} {z} -> {z}"')
+    L.append(f'{g} chain=forward action=drop comment="{V6_PREFIX} forward vychozi zakaz"')
+    return L
+
+
 def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], wan: str = "WAN",
            intra_allow: bool = True) -> str:
     """Celý firewall pro čistou konfiguraci (výchozí konfigurace role firewall).
@@ -284,17 +321,8 @@ def render(zones: dict[str, list[str]], policies: list[dict], admin: list[str], 
     L += ["# --- NAT ---",
           f'/ip firewall nat add chain=srcnat action=masquerade out-interface-list={wan} ipsec-policy=out,none '
           f'comment="mtc-fw: maskarada {wan}"',
-          "# --- IPv6: jen odchozi, z WAN nic ---"]
-    g = "/ipv6 firewall filter add"
-    L += [f'{g} chain=input action=accept connection-state=established,related,untracked comment="mtc-fw: v6 navazana"',
-          f'{g} chain=input action=drop connection-state=invalid comment="mtc-fw: v6 neplatne"',
-          f'{g} chain=input action=accept protocol=icmpv6 comment="mtc-fw: v6 ICMP"',
-          f'{g} chain=input action=accept protocol=udp dst-port=546 src-address=fe80::/10 comment="mtc-fw: v6 DHCP klient"',
-          f'{g} chain=input action=drop in-interface-list={wan} comment="mtc-fw: v6 input z {wan}"',
-          f'{g} chain=forward action=accept connection-state=established,related,untracked comment="mtc-fw: v6 navazana"',
-          f'{g} chain=forward action=drop connection-state=invalid comment="mtc-fw: v6 neplatne"',
-          f'{g} chain=forward action=accept protocol=icmpv6 comment="mtc-fw: v6 ICMP"',
-          f'{g} chain=forward action=drop in-interface-list={wan} comment="mtc-fw: v6 z {wan}"']
+          "# --- IPv6: stejna matice zon, z WAN nic ---"]
+    L += v6_lines(zones, policies, wan, intra_allow)
     return "\n".join(L) + "\n"
 
 

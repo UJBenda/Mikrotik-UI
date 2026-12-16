@@ -2872,6 +2872,25 @@ podle zařízení a verze RouterOS (RLS, kontrola 36). Výsledek je u plánu v `
 - Zdroj je jen vlastní zařízení – hotové výpisy (tikoci/restraml) se nestahují.
 - Neověřeno na skutečném zařízení: tvar odpovědi REST `/console/inspect` a oprávnění účtu `mtc-ctl` k ní.
 
+## IPv6 na WAN řízené brány (`ipv6gw.py`)
+
+Nastavení brány má klíč `ipv6` (`mode` off / pd / static); bez klíče controller IPv6 na bráně nespravuje (starší
+brány, dokud nastavení neuloží). Sítě mají `dhcp[vid].ipv6` (výchozí zapnuto). Formulář: zařízení → Řízení →
+brána, blok IPv6 a sloupec IPv6 u sítí; WAN zůstává zamčená, IPv6 jde měnit za provozu.
+
+- **pd**: `/ipv6 dhcp-client` na rozhraní linky (PPPoE / VLAN / port), `request=prefix` (volitelně i adresa),
+  pool `mtc-v6` po /64; na ethernetové lince `accept-router-advertisements=yes` (výchozí trasa z RA).
+- **static**: adresa linky, `::/0` přes bránu poskytovatele (link-local s `%rozhraní`), pool z přiděleného prefixu
+  (/48–/64; víc sítí než /64 v prefixu = překážka).
+- Sítě: `::1/64 from-pool=mtc-v6 advertise=yes` (SLAAC), `nd` výchozí `advertise-dns=yes`.
+- Firewall IPv6 `fwmatrix.v6_lines` (i v bootstrapu): router jen ICMPv6, DHCPv6 klient, DNS/NTP z vnitřních zón,
+  jinak zákaz (správa jen IPv4); forward podle akcí matice zón bez výjimek (ty mají adresy IPv4), uvnitř zóny
+  povoleno, z WAN nic. Sladění porovná pořadí komentářů `mtc-fw: v6 …` a při rozdílu sadu vymění celou.
+- Inventura: `ipsix_dhcp_client`, `ipsix_addresses` (rychlé), `ipsix_pools`, `ipsix_routes`, `ipsix_settings`,
+  `ipsix_nd`, `ipsix_fw_filter` (pomalé).
+- Neověřeno na skutečném zařízení a u českých poskytovatelů (PD přes PPPoE, `add-default-route` DHCPv6 klienta).
+  Přesměrování portů a VPN pro IPv6 nejsou.
+
 ## Statické záznamy DNS a kontrola DNS v sítích (`dnsrec.py`, maketa 47)
 
 Nastavení → Čas a DNS (u lokality s řízenou bránou). Záznamy A / CNAME jsou v `site_policy` (modul `dns_static`,

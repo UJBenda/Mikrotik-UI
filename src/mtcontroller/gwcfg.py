@@ -87,6 +87,8 @@ def validate(data: dict, old: dict | None = None) -> dict:
         if not str(vid).isdigit() or not isinstance(o, dict):
             continue
         item: dict[str, Any] = {"enabled": bool(o.get("enabled", True))}
+        if o.get("ipv6") is False:
+            item["ipv6"] = False          # síť bez IPv6 (výchozí: IPv6 ze sítě brány, když je zapnuté)
         if o.get("start") or o.get("end"):
             a, b = ipaddress.IPv4Address(_ip(o.get("start"), f"DHCP VLAN {vid} od")), \
                 ipaddress.IPv4Address(_ip(o.get("end"), f"DHCP VLAN {vid} do"))
@@ -99,7 +101,17 @@ def validate(data: dict, old: dict | None = None) -> dict:
             item["lease"] = str(o["lease"])
         dhcp[str(int(vid))] = item
     # politiky zón se ukládají zvlášť (set_policy) – formulář WAN/DHCP je nesmí smazat
-    return {"device_id": old.get("device_id"), "wan": wan, "dhcp": dhcp, "policy": dict(old.get("policy") or {})}
+    out = {"device_id": old.get("device_id"), "wan": wan, "dhcp": dhcp, "policy": dict(old.get("policy") or {})}
+    # IPv6 (ipv6gw.py): z formuláře, jinak beze změny; bez klíče = IPv6 controller na bráně nespravuje
+    from . import ipv6gw
+
+    v6 = data.get("ipv6") if "ipv6" in data else old.get("ipv6")
+    if v6 is not None:
+        try:
+            out["ipv6"] = ipv6gw.validate(v6)
+        except ipv6gw.Ipv6Error as e:
+            raise GatewayError(str(e)) from None
+    return out
 
 
 def policy_key(src: str, dst: str) -> str:
@@ -254,10 +266,16 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
                 blockers.append(f"WAN adresa {w['address']} leží v některé síti lokality")
         except (KeyError, ValueError):
             blockers.append("WAN: chybí statická adresa")
+    # IPv6 (ipv6gw.py); None = nastavení brány IPv6 nezná – sladění ho nechá být
+    from . import ipv6gw
+
+    ipv6 = ipv6gw.model(gw, w, nets, zones, policies)
+    if ipv6 and ipv6.get("capacity") is not None and len(ipv6["nets"]) > ipv6["capacity"]:
+        blockers.append(f"IPv6: přidělený prefix má jen {ipv6['capacity']} sítí /64, sítí s IPv6 je {len(ipv6['nets'])}")
     # statické záznamy DNS (dnsrec.py); None = model bez nich – sladění je pak nechá být
     dns_records = [dict(r) for r in gw["dns_records"]] if isinstance(gw.get("dns_records"), list) else None
     return ({"wan": w, "nets": nets, "zones": zones, "policies": policies, "admin": admin, "vpn": vpn,
-             "admin_zone": admin_zone, "dns_records": dns_records, "s2s": s2s,
+             "admin_zone": admin_zone, "dns_records": dns_records, "s2s": s2s, "ipv6": ipv6,
              "cells": {policy_key(s, d): {"action": c["action"], "exceptions": c["exceptions"],
                                           "default": defaults[(s, d)], "custom": bool(c.get("custom"))}
                        for (s, d), c in cells.items()}}, blockers, warnings)
@@ -322,6 +340,9 @@ def config_lines(model: dict, secrets: dict | None = None) -> list[str]:
     for n in g["nets"]:
         L += _net_lines(n)
     L.append("/ip dns set allow-remote-requests=yes")
+    from . import ipv6gw
+
+    L += ipv6gw.config_lines(g.get("ipv6"))
     if g.get("vpn"):
         L.append("# --- brana: VPN servery (WireGuard) ---")
         for v in g["vpn"]:
@@ -619,6 +640,12 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
     vp, vc = _vpn_reconcile(inv, g, members)
     pairs += vp
     changes += vc
+    if g.get("ipv6") is not None:
+        from . import ipv6gw
+
+        ip6, c6 = ipv6gw.reconcile(inv, g["ipv6"])
+        pairs += ip6
+        changes += c6
     if g.get("s2s") is not None:
         from . import s2s
 

@@ -43,7 +43,8 @@ SLOW = frozenset({
     "mac_winbox", "neighbor_discovery", "dns", "snmp", "socks", "proxy", "bw_server", "romon", "device_mode", "upnp", "smb", "ssh",
     "fw_filter", "fw_nat", "fw_admin", "fw_addrlists", "if_lists", "if_list_members", "scripts", "wifi_prov",
     "wifi_capsman", "wifi_cap", "bridge_cost", "routes_static", "routing_tables", "routing_rules", "fw_mangle",
-    "dhcp_client_tables", "pppoe_client_tables", "dns_static"})
+    "dhcp_client_tables", "pppoe_client_tables", "dns_static", "ipsix_pools", "ipsix_routes", "ipsix_settings", "ipsix_nd",
+    "ipsix_fw_filter"})
 
 SECTIONS: list[Section] = [
     Section("identity", "/system/identity"),
@@ -125,6 +126,17 @@ SECTIONS: list[Section] = [
     Section("dns", "/ip/dns", "allow-remote-requests,servers,dynamic-servers"),
     # IP Cloud (DDNS jméno brány pro VPN, veřejná adresa podle cloudu MikroTiku – rozdíl proti lince = CGNAT)
     Section("cloud", "/ip/cloud", "ddns-enabled,dns-name,public-address,status"),
+    # IPv6 brány (ipv6gw.py): prefix od poskytovatele, adresy sítí, firewall IPv6
+    Section("ipsix_dhcp_client", "/ipv6/dhcp-client",
+            "interface,request,pool-name,pool-prefix-length,prefix,address,status,disabled,add-default-route,comment"),
+    Section("ipsix_addresses", "/ipv6/address", "address,interface,from-pool,advertise,dynamic,disabled,comment,link-local"),
+    Section("ipsix_pools", "/ipv6/pool", "name,prefix,prefix-length,dynamic"),
+    Section("ipsix_routes", "/ipv6/route", "dst-address,gateway,comment,disabled", (("dynamic", "false"),)),
+    Section("ipsix_settings", "/ipv6/settings", "accept-router-advertisements,forward,disable-ipv6"),
+    Section("ipsix_nd", "/ipv6/nd", "interface,advertise-dns,default,disabled"),
+    Section("ipsix_fw_filter", "/ipv6/firewall/filter",
+            "chain,action,comment,disabled,dynamic,connection-state,protocol,dst-port,src-address,in-interface-list,"
+            "out-interface-list"),
     # statické záznamy DNS (mtc-dns spravuje controller, ostatní jen ukazuje)
     Section("dns_static", "/ip/dns/static", "name,type,address,cname,disabled,dynamic,comment"),
     Section("snmp", "/snmp", "enabled"),
