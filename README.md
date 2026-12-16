@@ -19,7 +19,7 @@
   <a href="#-how-it-works">How it works</a> ·
   <a href="#-roadmap">Roadmap</a> ·
   <a href="#-contributing">Contributing</a> ·
-  <a href="docs/README.cs.md">Česky</a>
+  <a href="docs/cs/README.md">Česky</a>
 </p>
 
 ---
@@ -104,7 +104,7 @@ generates certificates and the backup password, and shows a recovery sheet to ke
 Then add your first device: *Devices → Add device*, paste the command into the MikroTik terminal,
 pick a role. Check the server any time with `sudo mtc-admin doctor`.
 
-More details: [docs/install.md](docs/install.md) (Czech).
+More details: [docs/install.md](docs/install.md) · step-by-step test deployment: [docs/test-plan.md](docs/test-plan.md).
 
 ## 🧭 How it works
 
@@ -137,8 +137,8 @@ flowchart LR
   that the device reverts by itself if it loses contact.
 - Secrets are encrypted at rest and never written to logs.
 
-Architecture notes: [docs/architecture.md](docs/architecture.md) (Czech) ·
-UniFi feature mapping: [docs/unifi-parity.md](docs/unifi-parity.md) (Czech).
+Architecture notes: [docs/architecture.md](docs/architecture.md) ·
+UniFi feature mapping: [docs/unifi-parity.md](docs/unifi-parity.md) · Czech versions in [docs/cs/](docs/cs/).
 
 ## 🗺️ Roadmap
 

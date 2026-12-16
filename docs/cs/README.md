@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../.github/assets/banner.svg" alt="MikroTik Controller – vlastní správa MikroTiků ve stylu UniFi" width="100%">
+  <img src="../../.github/assets/banner.svg" alt="MikroTik Controller – vlastní správa MikroTiků ve stylu UniFi" width="100%">
 </p>
 
-> Česká verze úvodní stránky. Hlavní (anglická) verze: [README.md](../README.md).
+> Česká verze úvodní stránky. Hlavní (anglická) verze: [README.md](../../README.md).
 
 **MikroTik Controller** dává switchům, AP a routerům MikroTik to, na co jsou zvyklí uživatelé UniFi:
 jednu webovou konzoli s živou mapou lokality, přehled všech klientů a portů, Wi-Fi spravovanou jako
@@ -50,10 +50,10 @@ na routeru zákazníka.
 
 | | |
 |---|---|
-| ![Porty](screenshots/ports.png) **Porty** – rychlost, PoE, co je připojeno, chybovost s pravděpodobnou příčinou, provoz, VLAN | ![Bezdrátový spoj](screenshots/wireless-link.png) **Bezdrátové spoje** – provoz, signál, rychlost, ztrátovost a šum na jedné časové ose |
-| ![Zařízení](screenshots/device-detail.png) **Zařízení** – seznam s filtry, detail jako boční panel | ![Klienti](screenshots/clients.png) **Klienti** – kde je který klient a jak se mu daří |
+| ![Porty](../screenshots/ports.png) **Porty** – rychlost, PoE, co je připojeno, chybovost s pravděpodobnou příčinou, provoz, VLAN | ![Bezdrátový spoj](../screenshots/wireless-link.png) **Bezdrátové spoje** – provoz, signál, rychlost, ztrátovost a šum na jedné časové ose |
+| ![Zařízení](../screenshots/device-detail.png) **Zařízení** – seznam s filtry, detail jako boční panel | ![Klienti](../screenshots/clients.png) **Klienti** – kde je který klient a jak se mu daří |
 
-![Časová osa](screenshots/timeline.png)
+![Časová osa](../screenshots/timeline.png)
 **Časová osa** – alerty, události portů a klientů a změny konfigurace na jednom místě.
 
 <sub>Snímky jsou z vestavěných testovacích dat (vymyšlená zařízení a adresy).</sub>
@@ -106,15 +106,15 @@ vyzkoušené na skutečných sítích. Dál:
 ## 🤝 Zapojte se
 
 - **Vyzkoušejte** v labu nebo na méně důležité lokalitě a [napište, co nefunguje](https://github.com/UJBenda/Mikrotik-UI/issues/new/choose).
-- **Přeložte** rozhraní do svého jazyka – je to jeden soubor JSON, viz [TRANSLATING.md](TRANSLATING.md).
-- **Programujte** – vývojové prostředí a pravidla v [CONTRIBUTING.md](../CONTRIBUTING.md).
+- **Přeložte** rozhraní do svého jazyka – je to jeden soubor JSON, viz [TRANSLATING.md](../TRANSLATING.md).
+- **Programujte** – vývojové prostředí a pravidla v [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
-Bezpečnostní chybu prosím hlaste podle [SECURITY.md](../SECURITY.md), ne veřejným issue.
+Bezpečnostní chybu prosím hlaste podle [SECURITY.md](../../SECURITY.md), ne veřejným issue.
 Pokud vám projekt pomáhá, ⭐ na GitHubu pomůže dalším ho najít.
 
 ## ⚖️ Licence
 
-GNU Affero General Public License verze 3 – viz [LICENSE](../LICENSE). Bez záruky. Kdo provozuje
+GNU Affero General Public License verze 3 – viz [LICENSE](../../LICENSE). Bez záruky. Kdo provozuje
 upravenou verzi jako síťovou službu, musí jejím uživatelům nabídnout zdrojový kód.
 
 <sub>MikroTik Controller je nezávislý projekt, není spojen se společnostmi MikroTik ani Ubiquiti.

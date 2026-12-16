@@ -1,155 +1,155 @@
-# UniFi → MikroTik Controller: mapování funkcí
+# UniFi → MikroTik Controller: feature mapping
 
-Stav k 2026-10-17. Cíl: nabídnout to, co dělá UniFi Network / Site Manager
-užitečným, nad zařízeními MikroTik, a přitom nepřepisovat konfiguraci, kterou
-správce nepředal do správy controlleru.
+> Czech version: [cs/unifi-parity.md](cs/unifi-parity.md).
 
-## Princip převzetí (rozdíl proti UniFi)
+State as of 2026-10-17. Goal: offer what makes UniFi Network / Site Manager useful, on top of MikroTik devices,
+without overwriting configuration that the administrator has not handed over to the controller.
 
-UniFi zařízení po adopci vždy plně řídí controller. MikroTik v terénu má
-existující konfiguraci, kterou nelze bezhlavě přepsat. Proto:
+## Takeover principle (difference from UniFi)
 
-- Adopce mění jen objekty `mtc` (tunel, servisní účet, check-in).
-- Každý modul má na zařízení režim **observe** (výchozí – jen čte a hlásí
-  odchylky) nebo **manage** (zapíná admin, předem vidí plán změn).
-- Změny jdou vždy jako **plán** (vygenerovaný skript + popis), který admin
-  schválí; aplikace je auditovaná.
-- Konfigurace, kterou controller nespravuje, zůstává netknutá.
+A UniFi device is always fully controlled by the controller after adoption. A MikroTik in the field has an
+existing configuration that cannot be overwritten blindly. Therefore:
 
-To odpovídá UniFi **Blueprints + Drift Inspector**: požadovaný stav lokality,
-viditelná odchylka zařízení, vědomé srovnání.
+- Adoption changes only `mtc` objects (tunnel, service account, check-in).
+- Each module has a mode per device: **observe** (default – only reads and reports deviations) or **manage**
+  (enabled by the admin, who sees the change plan beforehand).
+- Changes always go as a **plan** (generated script + description) that the admin approves; applying it is audited.
+- Configuration the controller does not manage stays untouched.
 
-## Mapování
+This corresponds to UniFi **Blueprints + Drift Inspector**: the desired state of a site, a visible device
+deviation, a deliberate reconciliation.
 
-| UniFi | MikroTik / RouterOS v7 | Modul controlleru | Stav |
+## Mapping
+
+| UniFi | MikroTik / RouterOS v7 | Controller module | Status |
 | --- | --- | --- | --- |
-| Adopce zařízení | `/tool fetch` + import, SSTP tunel | adopce | hotovo (F0) |
-| Multi-site, role, MSP skupiny | – | tenanti, lokality, role | hotovo (F0) |
-| Admin Activity log | – | audit_log (append-only) | hotovo (F0) |
-| Remote management (Site Manager) | outbound 443 (SSTP + HTTPS) | konektivita | hotovo (F0) |
-| Site overview, seznam zařízení | `/system/resource`, `/system/routerboard` | inventura | F1 – tato noc |
-| Backups | `/export` + `/file/read` po 32 KiB přes REST | zálohy | F1 – tato noc (experimentální) |
-| Update Manager | `/system/package/update`, `/system/routerboard` | verze a aktualizace | aktualizace RouterOS a RouterBOOT jedním tlačítkem (blokuje verze s kritickým známým problémem, alert když se nepovede); postupná aktualizace lokality hotová |
-| Release notes u aktualizace | `download.mikrotik.com/routeros/<verze>/CHANGELOG` | aktualizace | changelogy všech mezilehlých verzí, filtr na komponenty, které zařízení používá; důležité změny (`!)`) nahoře |
-| Topology | `/ip/neighbor` (MNDP/LLDP), bridge host | topologie | F2 (sousedé už v inventuře) |
-| Client list / insights | DHCP lease, ARP, bridge host, wifi registration | klienti | hotovo (seznam + poloha) |
-| Port Manager, VLAN viewer | `/interface/bridge/port`, `/interface/bridge/vlan`, `/interface/ethernet/monitor`, `poe/monitor` | VLAN | tabulka portů (rychlost, duplex, SFP, PoE, PVID/tagované VLAN) + analýza hotové (jen čtení), správa F3 |
-| STP stav (port insights) | `/interface/bridge/monitor`, role portů v `/interface/bridge/port` | STP | root bridge, blokované porty, varování (STP vypnuté s více linkami, cizí root) – jen čtení |
-| Networks (VLAN per lokalita) | VLAN rozhraní, `/ip address`, DHCP server/relay, pool + leases | Sítě a DHCP | tabulka sítí (VLAN, router, podsíť, DHCP server/relay, leases, volné, na kolika zařízeních je VLAN) + nastavení bridgů (STP, VLAN filtering, IGMP/DHCP snooping, trusted) hotovo (jen čtení); vytváření sítí F3 |
-| Statické IP / DHCP reservations (Client → Fixed IP) | `/ip dhcp-server lease` make-static/set/add, `/ip dhcp-server option`, ARP | Sítě a DHCP | přehled leases serveru (IP, MAC, výrobce, hostname, typ, poloha, poznámka, DHCP options), ruční IP z ARP, konflikty, mapa adres, návrh volné IP, rezervace/změna/zrušení, DHCP options per klient, address-listy, blokování, export CSV – plán s návratem ✅ (UniFi má jen Fixed IP v detailu klienta) | ✅ |
-| Rogue DHCP Server Detection, DHCP Guard | `/ip dhcp-server alert` (unknown-server), bridge `dhcp-snooping` + port `trusted` | Sítě a DHCP | alert z DHCP alertu; trusted porty spočítané z cesty k DHCP serverům (servery, relay a jejich cíl dohledaný v klientech, DHCP klient zařízení, ruční zdroje); plán po zařízeních s automatickým návratem; při neznámé cestě se zařízení přeskočí | 
-| Blueprints + Drift Inspector | – | politiky lokality + plány | základ tato noc (NTP) |
-| NTP / čas (UniFi řeší implicitně) | `/system/ntp/client`, `/system/ntp/server` | NTP | tato noc (první zápisový modul) |
-| WiFi networks (SSID) | `/interface/wifi`, `/interface/wireless` + CAPsMAN | CAPsMAN | přehled rádií/SSID/klientů/signálu a CAPsMAN AP hotový (jen čtení); správa SSID F4 |
+| Device adoption | `/tool fetch` + import, SSTP tunnel | adoption | done (F0) |
+| Multi-site, roles, MSP groups | – | tenants, sites, roles | done (F0) |
+| Admin Activity log | – | audit_log (append-only) | done (F0) |
+| Remote management (Site Manager) | outbound 443 (SSTP + HTTPS) | connectivity | done (F0) |
+| Site overview, device list | `/system/resource`, `/system/routerboard` | inventory | F1 – tonight |
+| Backups | `/export` + `/file/read` in 32 KiB chunks over REST | backups | F1 – tonight (experimental) |
+| Update Manager | `/system/package/update`, `/system/routerboard` | versions and updates | RouterOS and RouterBOOT update with one button (blocks versions with a critical known issue, alert when it fails); staged site update done |
+| Release notes for an update | `download.mikrotik.com/routeros/<version>/CHANGELOG` | updates | changelogs of all intermediate versions, filtered to components the device uses; important changes (`!)`) on top |
+| Topology | `/ip/neighbor` (MNDP/LLDP), bridge host | topology | F2 (neighbors already in the inventory) |
+| Client list / insights | DHCP lease, ARP, bridge host, wifi registration | clients | done (list + location) |
+| Port Manager, VLAN viewer | `/interface/bridge/port`, `/interface/bridge/vlan`, `/interface/ethernet/monitor`, `poe/monitor` | VLAN | port table (speed, duplex, SFP, PoE, PVID/tagged VLANs) + analysis done (read-only), management F3 |
+| STP state (port insights) | `/interface/bridge/monitor`, port roles in `/interface/bridge/port` | STP | root bridge, blocked ports, warnings (STP off with multiple links, foreign root) – read-only |
+| Networks (VLAN per site) | VLAN interfaces, `/ip address`, DHCP server/relay, pool + leases | Networks and DHCP | network table (VLAN, router, subnet, DHCP server/relay, leases, free, on how many devices the VLAN is) + bridge settings (STP, VLAN filtering, IGMP/DHCP snooping, trusted) done (read-only); creating networks F3 |
+| Static IP / DHCP reservations (Client → Fixed IP) | `/ip dhcp-server lease` make-static/set/add, `/ip dhcp-server option`, ARP | Networks and DHCP | server lease overview (IP, MAC, vendor, hostname, type, location, note, DHCP options), manual IPs from ARP, conflicts, address map, free IP suggestion, reservation/change/removal, DHCP options per client, address lists, blocking, CSV export – plan with revert ✅ (UniFi only has Fixed IP in the client detail) | ✅ |
+| Rogue DHCP Server Detection, DHCP Guard | `/ip dhcp-server alert` (unknown-server), bridge `dhcp-snooping` + port `trusted` | Networks and DHCP | alert from the DHCP alert; trusted ports computed from the path to the DHCP servers (servers, relays and their target found among clients, the device's DHCP client, manual sources); plan per device with automatic revert; a device with an unknown path is skipped | |
+| Blueprints + Drift Inspector | – | site policies + plans | base tonight (NTP) |
+| NTP / time (implicit in UniFi) | `/system/ntp/client`, `/system/ntp/server` | NTP | tonight (first write module) |
+| WiFi networks (SSID) | `/interface/wifi`, `/interface/wireless` + CAPsMAN | CAPsMAN | overview of radios/SSIDs/clients/signal and CAPsMAN APs done (read-only); SSID management F4 |
 | Radio Manager, RF scan | `/interface/wifi/radio`, `/interface/wifi/scan` | CAPsMAN | F4 |
-| Alerty a notifikace | netwatch, log, polling | alerty | F1 (offline už je) |
-| ISP Viewer (latence, ztráty, uptime) | `/tool/netwatch`, ping z gatewaye | WAN monitor | F1 |
-| Traffic Insights | traffic-flow (IPFIX); DPI v RouterOS není | provoz | F2 |
-| Speed test | `/tool/speed-test`, `/tool/bandwidth-test` | diagnostika | F2 |
-| Site Magic SD-WAN | WireGuard mezi gatewayi | site-to-site | později |
-| Guest portal, vouchery | Hotspot | hotspot | později |
-| Zone-based firewall | `/ip/firewall` | firewall | F5 (address-listy → vlastní chainy → plná správa) |
-| Remote web/SSH na zařízení | – | PAM přes controller | F3 |
+| Alerts and notifications | netwatch, log, polling | alerts | F1 (offline already exists) |
+| ISP Viewer (latency, loss, uptime) | `/tool/netwatch`, ping from the gateway | WAN monitor | F1 |
+| Traffic Insights | traffic-flow (IPFIX); RouterOS has no DPI | traffic | F2 |
+| Speed test | `/tool/speed-test`, `/tool/bandwidth-test` | diagnostics | F2 |
+| Site Magic SD-WAN | WireGuard between gateways | site-to-site | later |
+| Guest portal, vouchers | Hotspot | hotspot | later |
+| Zone-based firewall | `/ip/firewall` | firewall | F5 (address lists → own chains → full management) |
+| Remote web/SSH to the device | – | PAM via the controller | F3 |
 
-## Hlídání vývoje RouterOS
+## Tracking RouterOS development
 
-RouterOS se mění rychle a opravy i regrese přicházejí v patch verzích.
-Controller proto má tabulku známých problémů (`ros_versions.py`), které
-se ho týkají, a ukazuje je u zařízení. Aktuálně v ní je:
+RouterOS changes fast and fixes as well as regressions arrive in patch versions. The controller therefore keeps a
+table of known issues (`ros_versions.py`) that affect it and shows them on devices. Currently it contains:
 
-| Verze | Problém | Dopad na controller | Zdroj |
+| Version | Issue | Impact on the controller | Source |
 | --- | --- | --- | --- |
-| 7.24 – 7.24.4 | Scheduler s výchozím startem se nespouští (opraveno v 7.24.5) | Check-in by neběžel – obejito explicitním startem | [7.24.5 changelog](https://forum.mikrotik.com/t/7-24-5-stable-is-released/273494) |
-| 7.24+ | Hlášený únik paměti u skriptů ze scheduleru s velkým výstupem (SUP-222576) | Check-in výstup potlačuje (`as-value`); sledovat paměť | [vlákno 7.24](https://forum.mikrotik.com/t/7-24-stable-is-released/272381?page=8) |
+| 7.24 – 7.24.4 | A scheduler with the default start does not run (fixed in 7.24.5) | Check-in would not run – worked around with an explicit start | [7.24.5 changelog](https://forum.mikrotik.com/t/7-24-5-stable-is-released/273494) |
+| 7.24+ | Reported memory leak for scheduler scripts with large output (SUP-222576) | Check-in suppresses output (`as-value`); watch memory | [7.24 thread](https://forum.mikrotik.com/t/7-24-stable-is-released/272381?page=8) |
 
-Další poznatky z průzkumu:
+Further findings from the research:
 
-- RouterOS v7 má nově i kanál long-term (LTS) – controller ho zobrazuje
-  a do budoucna umožní vybrat kanál per tenant/lokalita.
-- REST API má limit 60 s na požadavek a neumí průběžný monitoring
-  (`monitor` jen s `once`) – polling proto pracuje s krátkými dotazy
+- RouterOS v7 now also has a long-term (LTS) channel – the controller shows it and in the future will allow
+  choosing the channel per tenant/site.
+- The REST API has a 60 s limit per request and cannot do continuous monitoring (`monitor` only with `once`) –
+  polling therefore works with short queries
   ([REST API](https://help.mikrotik.com/docs/spaces/ROS/pages/47579162/REST%2BAPI)).
-- Obsah souboru přes API dříve šel jen do 4 KiB; `/file/read` čte po
-  částech až 32 KiB, čímž jde stáhnout celý export
-  ([fórum](https://forum.mikrotik.com/t/max-variable-size-and-reading-from-or-writing-to-files/183209)).
+- File contents over the API used to be limited to 4 KiB; `/file/read` reads in chunks of up to 32 KiB, which
+  makes it possible to download the whole export
+  ([forum](https://forum.mikrotik.com/t/max-variable-size-and-reading-from-or-writing-to-files/183209)).
 
-Do budoucna: worker bude jednou denně porovnávat nainstalované verze
-s dostupnými (`/system/package/update/check-for-updates` na zařízení)
-a admin dostane přehled „co je zastaralé a proč".
+In the future: the worker will compare installed versions with available ones once a day
+(`/system/package/update/check-for-updates` on the device) and the admin will get an overview "what is outdated and why".
 
-## Zdroje k UniFi
+## UniFi sources
 
 - [UniFi Remote Management via Site Manager](https://help.ui.com/hc/en-us/articles/20680072882967-UniFi-Remote-Management-via-Site-Manager)
 - [UniFi site management (Blueprints, Drift Inspector, Update Manager, ISP Viewer)](https://www.unihosted.com/blog/unifi-site-management)
 - [UniFi Network Application 8 – Radio Manager, Port Manager, VLAN viewer, Admin Activity](https://virtualizationhowto.com/2023/12/unifi-network-application-8-new-features-and-enhancements)
 
-## Navíc oproti UniFi
+## Beyond UniFi
 
-- Bezpečnostní audit konfigurace každého zařízení (`hardening.py`): veřejná IP bez filtru na input, otevřený DNS resolver, nešifrované služby, MAC server na WAN, SNMP public, SOCKS/proxy (častý znak kompromitace), výchozí `admin`. Každý nález s návrhem opravy.
-- Release notes filtrované na komponenty, které konkrétní zařízení používá.
-- STP přehled s detekcí rizika smyček.
+- Security audit of every device's configuration (`hardening.py`): public IP without an input filter, open DNS
+  resolver, unencrypted services, MAC server on WAN, SNMP public, SOCKS/proxy (a frequent sign of compromise),
+  default `admin`. Every finding with a suggested fix.
+- Release notes filtered to the components a specific device uses.
+- STP overview with loop risk detection.
 
-## UniFi Network 9.x–10.x (2025–2026) – novinky a jejich protějšek v RouterOS
+## UniFi Network 9.x–10.x (2025–2026) – new features and their RouterOS counterpart
 
-Rešerše 17. 10. 2026 (zdroje dole). Stav: ✅ hotovo · 🟡 částečně · ⏳ plán.
+Research of 17 Oct 2026 (sources below). Status: ✅ done · 🟡 partial · ⏳ planned.
 
-### Switche
+### Switches
 
-| UniFi | Co dělá | RouterOS / náš návrh | Stav |
+| UniFi | What it does | RouterOS / our design | Status |
 | --- | --- | --- | --- |
-| Infrastructure Topology (10.2) | mapa páteře: WAN → gateway → switche, STP, CPU, rozpojené linky | strom ze sousedů MNDP/LLDP, WAN z výchozích rout, STP root, CPU/RAM, porty na spojích (`infra.py`) | ✅ |
-| Port Manager + Ports Insights | přední panel, připojená zařízení, tabulka portů, profily portů, PoE, VLAN | panel portů s pohledy (linka, native VLAN, VLAN tagování se jménem a podsítí, PoE, chyby, anomálie), nad/pod porty ikona a jméno připojeného zařízení (soused MNDP/LLDP nebo klient z korelace, typ odhadem z modelu/hostname) a PoE W, řaditelná tabulka portů (anomálie, STP, připojeno, PoE, rychlost, MAC, IP, profil, native/tagované VLAN) + editor portu | ✅ |
-| Time Machine portů (10.2, 10.6) | 24h historie stavů portů | `port_event` z porovnání inventur (linka, výpadky z `link-downs`, rychlost, duplex, PoE, PVID, tagované VLAN, STP role, soused, popis), 90 dní; časová osa v detailu zařízení a v editoru portu | ✅ (přetáčení panelu portů v čase zbývá) |
-| Port Anomaly (9.5) | flapping, smyčky, včasné alerty, 24h skóre | alerty flapping, chyby, half-duplex ✅; skóre anomálie 0–100 za 24 h na port (výpadky z historie portů, přírůstek chyb, half-duplex, 100 Mb/s na gigabitu, smyčka) ✅; `loop-protect` v editoru portu, kritický alert a ↻ na portu při `loop-protect-status=disable`, záznam v historii portu ✅ | ✅ |
-| STP Edge / Auto STP Edge (10.2) | edge porty k zařízením, rychlejší konvergence | bridge port `edge=yes/auto`; varování „konvergence STP“ v Infrastruktuře | 🟡 |
-| Ethernet Port Profiles | šablona portu (VLAN, PoE, STP, storm control) | profil = sada vlastností bridge port + bridge vlan + ethernet (poe-out, storm-rate…); aplikace přes plán změn s potvrzením | ✅ profily tenanta (PVID, tagované VLAN, PoE, edge, PoE hlídač), úprava profilu, hromadné použití na porty víc switchů (záložka Porty, výběr více portů v detailu); storm control zbývá |
-| Bulk port edit (Meraki) | změna mnoha portů najednou | `portcfg.plan_many` – jeden plán s návratem na switch, členství ve VLAN se skládá přes porty | ✅ |
-| Link aggregation, MLAG | LACP, MC-LAG | `bondcfg`: 802.3ad bond z vybraných portů (VLAN a PVID se přenesou), MLAG dvojice (7.22+ `mlag-peer-port`, starší `/interface bridge mlag`), zrušení bondu | ✅ (MLAG ověřit v labu) |
-| Port locking (10.6) | port uzamčený na konkrétní zařízení | `learn=no` + statický bridge host + ACL čipu (CRS3xx/5xx), jinak bridge filtr | ✅ (ověřit na HW) |
-| Device Supervisor (10.2), Omada IntelliRecover | ping watchdog, power-cycle přes PoE | nativně v RouterOS: `/interface ethernet poe power-cycle-ping-*`, cíl IP/MAC zařízení na portu (navržený ze souseda/klienta), v editoru portu i v profilu | ✅ |
-| Live Tools (Meraki) | ping, traceroute, test kabelu, restart portu, WoL, blikání LED | `porttools`: REST `/ping`, `/tool/traceroute`, `/tool/wol`, `/interface/ethernet/cable-test`, `/interface/ethernet/blink` (ověřit), restart portu a PoE frontou příkazů | ✅ (test kabelu a blikání ověřit na HW) |
+| Infrastructure Topology (10.2) | backbone map: WAN → gateway → switches, STP, CPU, broken links | tree from MNDP/LLDP neighbors, WAN from default routes, STP root, CPU/RAM, ports on links (`infra.py`) | ✅ |
+| Port Manager + Ports Insights | front panel, connected devices, port table, port profiles, PoE, VLAN | port panel with views (link, native VLAN, VLAN tagging with name and subnet, PoE, errors, anomalies), above/below ports the icon and name of the connected device (MNDP/LLDP neighbor or client from correlation, type guessed from model/hostname) and PoE W, sortable port table (anomalies, STP, connected, PoE, speed, MAC, IP, profile, native/tagged VLANs) + port editor | ✅ |
+| Port Time Machine (10.2, 10.6) | 24h history of port states | `port_event` from comparing inventories (link, drops from `link-downs`, speed, duplex, PoE, PVID, tagged VLANs, STP role, neighbor, description), 90 days; timeline in the device detail and in the port editor | ✅ (scrubbing the port panel through time remains) |
+| Port Anomaly (9.5) | flapping, loops, early alerts, 24h score | flapping, error and half-duplex alerts ✅; anomaly score 0–100 over 24 h per port (drops from port history, error growth, half-duplex, 100 Mb/s on gigabit, loop) ✅; `loop-protect` in the port editor, critical alert and ↻ on the port at `loop-protect-status=disable`, record in the port history ✅ | ✅ |
+| STP Edge / Auto STP Edge (10.2) | edge ports to devices, faster convergence | bridge port `edge=yes/auto`; "STP convergence" warning in Infrastructure | 🟡 |
+| Ethernet Port Profiles | port template (VLAN, PoE, STP, storm control) | profile = set of bridge port + bridge vlan + ethernet properties (poe-out, storm-rate…); applied via a change plan with confirmation | ✅ tenant profiles (PVID, tagged VLANs, PoE, edge, PoE watchdog), profile editing, bulk apply to ports of several switches (Ports tab, multi-port selection in the detail); storm control remains |
+| Bulk port edit (Meraki) | change many ports at once | `portcfg.plan_many` – one plan with revert per switch, VLAN membership is composed across ports | ✅ |
+| Link aggregation, MLAG | LACP, MC-LAG | `bondcfg`: 802.3ad bond from selected ports (VLAN and PVID carried over), MLAG pair (7.22+ `mlag-peer-port`, older `/interface bridge mlag`), bond removal | ✅ (verify MLAG in a lab) |
+| Port locking (10.6) | port locked to a specific device | `learn=no` + static bridge host + switch chip ACL (CRS3xx/5xx), otherwise a bridge filter | ✅ (verify on HW) |
+| Device Supervisor (10.2), Omada IntelliRecover | ping watchdog, power cycle via PoE | native in RouterOS: `/interface ethernet poe power-cycle-ping-*`, target IP/MAC of the device on the port (suggested from neighbor/client), in the port editor and in the profile | ✅ |
+| Live Tools (Meraki) | ping, traceroute, cable test, port restart, WoL, LED blink | `porttools`: REST `/ping`, `/tool/traceroute`, `/tool/wol`, `/interface/ethernet/cable-test`, `/interface/ethernet/blink` (verify), port and PoE restart via the command queue | ✅ (verify cable test and blink on HW) |
 
 ### Wi-Fi / AP
 
-| UniFi | Co dělá | RouterOS / náš návrh | Stav |
+| UniFi | What it does | RouterOS / our design | Status |
 | --- | --- | --- | --- |
-| Radio Manager, Radios Overview + Time Machine | rádia, kanály, klienti, historie | přehled Wi-Fi (rádia, SSID, kanály, signál, CAPsMAN) | 🟡 bez historie |
-| Channel AI (9.5) | noční plán kanálů pro celou lokalitu | skutečný kanál z `/interface/wifi/monitor once`; plán kanálů lokality bez RF skenu (sken přeruší provoz): vyrovnané rozložení AP na EU kanály, bez meteoradarů 120–128, přednost non-DFS a současnému kanálu běžících AP s klienty, šířka podle hustoty (jen zúžení), počet překryvů teď → po; příkaz ke zkopírování ✅; ⏳ aplikace přes plán s návratem, RF sken v noci | 🟡 |
-| Auto TX power, band balancing (Meraki, Aruba) | výkon podle hustoty AP | `txpower.py`: 5 GHz podle počtu AP, 2,4 GHz o 6 dB níž, korekce podle signálu klientů; `tx-power` v master konfiguraci CAPsMAN | ✅ (řízená Wi-Fi) |
-| 802.11k/v (Client Balancing, ClientMatch) | navádění klientů | `/interface wifi steering` rrm+wnm (výchozí zapnuto, přepínač v nastavení Wi-Fi); CAPsMAN to sám nezapíná | ✅ |
-| Air Marshal (rogue AP) | podvržená AP s naším SSID | sken rádií AP (`/interface/wifi/scan`) ručně nebo v noci, třídění own/rogue/neighbor, alert `rogue_ap`, označení známých | ✅ (sken přeruší klienty na pár s) |
-| Multicast Suppressor | méně broadcastů ve vzduchu | `multicast-enhance`, IGMP snooping na bridge, filtrace mDNS | ⏳ |
-| OWE (Enhanced Open) | šifrované otevřené SSID | `security.authentication-types=owe` (wifi balík) | ⏳ |
+| Radio Manager, Radios Overview + Time Machine | radios, channels, clients, history | Wi-Fi overview (radios, SSIDs, channels, signal, CAPsMAN) | 🟡 no history |
+| Channel AI (9.5) | nightly channel plan for the whole site | actual channel from `/interface/wifi/monitor once`; site channel plan without RF scan (a scan interrupts traffic): balanced spread of APs over EU channels, no weather radar 120–128, preference for non-DFS and the current channel of running APs with clients, width by density (narrowing only), number of overlaps now → after; command to copy ✅; ⏳ apply via a plan with revert, RF scan at night | 🟡 |
+| Auto TX power, band balancing (Meraki, Aruba) | power by AP density | `txpower.py`: 5 GHz by the number of APs, 2.4 GHz 6 dB lower, correction by client signal; `tx-power` in the CAPsMAN master configuration | ✅ (managed Wi-Fi) |
+| 802.11k/v (Client Balancing, ClientMatch) | client steering | `/interface wifi steering` rrm+wnm (on by default, switch in the Wi-Fi settings); CAPsMAN does not enable it by itself | ✅ |
+| Air Marshal (rogue AP) | spoofed APs with our SSID | AP radio scan (`/interface/wifi/scan`) manually or at night, classification own/rogue/neighbor, `rogue_ap` alert, marking known ones | ✅ (scan interrupts clients for a few s) |
+| Multicast Suppressor | fewer broadcasts in the air | `multicast-enhance`, IGMP snooping on the bridge, mDNS filtering | ⏳ |
+| OWE (Enhanced Open) | encrypted open SSID | `security.authentication-types=owe` (wifi package) | ⏳ |
 
-### Gateway, firewall, routování
+### Gateway, firewall, routing
 
-| UniFi | Co dělá | RouterOS / náš návrh | Stav |
+| UniFi | What it does | RouterOS / our design | Status |
 | --- | --- | --- | --- |
-| Zone-Based Firewall (9.0) | zóny (Internal, External, Gateway, VPN, Hotspot, DMZ), matice zón, politiky Allow/Block, „auto allow return traffic“ | zóna = `/interface list`; politika = pravidlo ve `forward` (mezi zónami) nebo `input` (zóna → Gateway) s `in-/out-interface-list`; návratový provoz = `established,related` na začátku; objekty = `address-list`; plán = `time=` | ◐ matice zón, pravidla filtru a NAT jen pro čtení (`firewall.py`); úpravy s commit-confirm zbývají |
-| Master Policy Table (9.4) | firewall, NAT, routy, QoS na jedné stránce | jedna tabulka z `/ip firewall filter`, `nat`, `mangle`, `/ip route`, `/queue` | ◐ filtr + NAT v detailu zařízení (jen čtení) |
-| Object Oriented Networking (9.4) | pravidla pro skupiny klientů | address-listy plněné z DHCP (`address-lists=` na lease / síti) | ⏳ |
-| High Availability Readiness (10.6) | skóre: ISP, napájení, gateway jako SPOF | víc WAN (výchozí routy s `distance`/`check-gateway`) ✅ v Infrastruktuře; ⏳ skóre (2 WAN, 2 koncentrátory, VRRP, záložní napájení PSU z `/system health`) | 🟡 |
+| Zone-Based Firewall (9.0) | zones (Internal, External, Gateway, VPN, Hotspot, DMZ), zone matrix, Allow/Block policies, "auto allow return traffic" | zone = `/interface list`; policy = rule in `forward` (between zones) or `input` (zone → Gateway) with `in-/out-interface-list`; return traffic = `established,related` at the start; objects = `address-list`; schedule = `time=` | ◐ zone matrix, filter and NAT rules read-only (`firewall.py`); edits with commit-confirm remain |
+| Master Policy Table (9.4) | firewall, NAT, routes, QoS on one page | one table from `/ip firewall filter`, `nat`, `mangle`, `/ip route`, `/queue` | ◐ filter + NAT in the device detail (read-only) |
+| Object Oriented Networking (9.4) | rules for groups of clients | address lists filled from DHCP (`address-lists=` on a lease / network) | ⏳ |
+| High Availability Readiness (10.6) | score: ISP, power, gateway as SPOF | multiple WANs (default routes with `distance`/`check-gateway`) ✅ in Infrastructure; ⏳ score (2 WANs, 2 concentrators, VRRP, PSU backup power from `/system health`) | 🟡 |
 
-### Správa
+### Management
 
-| UniFi | Co dělá | RouterOS / náš návrh | Stav |
+| UniFi | What it does | RouterOS / our design | Status |
 | --- | --- | --- | --- |
-| SafeOps (10.6) | test-and-confirm, návrat na poslední funkční konfiguraci | commit-confirm: návratový skript + scheduler s počítadlem, potvrzení dalším check-inem | ✅ pro porty (ověřit na HW) |
-| Granular bulk updates (10.6) | řízené hromadné aktualizace | postupná aktualizace lokality | ✅ |
-| Firmware revert (10.2) | návrat verze | `/system package downgrade` (balíčky nahrát) – s varováním | ⏳ |
-| Drift Inspector (Site Manager) | odchylky konfigurace mezi lokalitami | drift ze záloh ✅; ⏳ porovnání se šablonou lokality | 🟡 |
-| Topology Spotlight (10.6) | zvýraznění důležitých klientů | ⏳ v Infrastruktuře zvýraznit cestu k vybranému klientovi | ⏳ |
-| Alarm Manager | vlastní pravidla upozornění | alerty + notifikace (webhook, Talk, e-mail) ✅; ⏳ uživatelské prahy | 🟡 |
+| SafeOps (10.6) | test-and-confirm, revert to the last working configuration | commit-confirm: revert script + scheduler with a counter, confirmation by the next check-in | ✅ for ports (verify on HW) |
+| Granular bulk updates (10.6) | controlled bulk updates | staged site update | ✅ |
+| Firmware revert (10.2) | version revert | `/system package downgrade` (upload packages) – with a warning | ⏳ |
+| Drift Inspector (Site Manager) | configuration deviations between sites | drift from backups ✅; ⏳ comparison with a site template | 🟡 |
+| Topology Spotlight (10.6) | highlighting important clients | ⏳ highlight the path to a selected client in Infrastructure | ⏳ |
+| Alarm Manager | custom alert rules | alerts + notifications (webhook, Talk, e-mail) ✅; ⏳ user thresholds | 🟡 |
 
-### Doporučené pořadí
+### Recommended order
 
-1. **Commit-confirm (SafeOps)** – bez něj nejde bezpečně měnit VLAN ani firewall. Ověřit test-plan 9b body 5–6.
-2. **Profily portů + změny portů** (PVID, tagované VLAN, PoE on/off, power-cycle, edge) – nejčastější každodenní práce na switchích.
-3. **Firewall – matice zón jen pro čtení** ze stávajících pravidel (interface listy jako zóny), pak politiky s návratem.
-4. **Časová osa portů** (Time Machine) – uložit změny stavu portů při každé inventuře.
-5. **Channel plán pro Wi-Fi** a OWE.
+1. **Commit-confirm (SafeOps)** – without it VLANs and the firewall cannot be changed safely. Verify test plan 9b items 5–6.
+2. **Port profiles + port changes** (PVID, tagged VLANs, PoE on/off, power cycle, edge) – the most common daily work on switches.
+3. **Firewall – read-only zone matrix** from existing rules (interface lists as zones), then policies with revert.
+4. **Port timeline** (Time Machine) – store port state changes at every inventory.
+5. **Wi-Fi channel plan** and OWE.
 
-### Zdroje
+### Sources
 
 - [Introducing UniFi Network 10.6](https://blog.ui.com/article/introducing-unifi-network-10-6)
 - [What's new with UniFi Network 10.2 (HostiFi)](https://www.hostifi.com/blog/what-is-new-with-unifi-network-10-2)

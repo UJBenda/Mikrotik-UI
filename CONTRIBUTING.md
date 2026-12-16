@@ -45,6 +45,9 @@ These keep the controller safe to run against production networks:
 - **Interface texts** go through `__("…")` in JavaScript. Czech is the source language and the key;
   after adding texts run `python3 tools/i18n.py template && python3 tools/i18n.py sync en` and fill
   in the English text in `src/mtcontroller/i18n/en.json`.
+- **Code comments, docstrings and documentation are in English.** Documentation lives in `docs/`; the
+  Czech versions are in `docs/cs/` and are updated together with the English ones. Older modules still
+  carry Czech comments – they are being translated module by module.
 
 ## Pull requests
 

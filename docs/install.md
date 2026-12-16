@@ -1,226 +1,235 @@
-# Instalace na Debian 13
+# Installing on Debian 13
 
-## Balíček .deb a webový průvodce (doporučeno)
+> Czech version: [cs/install.md](cs/install.md).
 
-Balíček je `Architecture: all` (čistý Python) – jeden soubor pro amd64, arm64 i armhf.
+## .deb package and web wizard (recommended)
 
-| Systém | Stav |
+The package is `Architecture: all` (pure Python) – one file for amd64, arm64 and armhf.
+
+| System | Status |
 | --- | --- |
-| Debian 13 (trixie), amd64 / arm64 | podporováno – cílová platforma |
-| Raspberry Pi OS na Debianu 13, arm64 | podporováno (Raspberry Pi 4/5) |
-| Ubuntu 24.04 LTS | **nejde** – má jen pydantic 1.10 (aplikace potřebuje 2.x); apt instalaci odmítne |
-| Debian 12 (bookworm) | **nejde** – pydantic 1.10, Python 3.11 |
-| novější Ubuntu (26.04 LTS…) | mělo by jít, pokud má `python3-pydantic` ≥ 2 – zatím neověřeno |
+| Debian 13 (trixie), amd64 / arm64 | supported – target platform |
+| Raspberry Pi OS on Debian 13, arm64 | supported (Raspberry Pi 4/5) |
+| Ubuntu 24.04 LTS | **does not work** – ships only pydantic 1.10 (the app needs 2.x); apt refuses the install |
+| Debian 12 (bookworm) | **does not work** – pydantic 1.10, Python 3.11 |
+| newer Ubuntu (26.04 LTS…) | should work if it has `python3-pydantic` ≥ 2 – not verified yet |
 
-Závislosti v balíčku hlídají minimální verze (`python3 >= 3.12`, `python3-pydantic >= 2`,
-`python3-psycopg >= 3`), takže na nepodporovaném systému apt rovnou řekne, co chybí.
+The package dependencies enforce minimum versions (`python3 >= 3.12`, `python3-pydantic >= 2`,
+`python3-psycopg >= 3`), so on an unsupported system apt tells you right away what is missing.
 
 ```sh
-packaging/build-deb.sh            # → dist/mtcontroller_<verze>_all.deb (na libovolném stroji s dpkg-deb)
-sudo apt install ./mtcontroller_<verze>_all.deb
+packaging/build-deb.sh            # → dist/mtcontroller_<version>_all.deb (on any machine with dpkg-deb)
+sudo apt install ./mtcontroller_<version>_all.deb
 ```
 
-Instalace doinstaluje závislosti z Debianu, založí databázi, master klíč a pustí migrace.
-Na konci vypíše adresu `https://<IP serveru>/` a **kód průvodce** (znovu: `sudo mtc-admin setup-code`).
-V prohlížeči se zvolí režim:
+The install pulls dependencies from Debian, creates the database and the master key and runs the migrations.
+At the end it prints the address `https://<server IP>/` and the **wizard code** (again: `sudo mtc-admin setup-code`).
+In the browser you pick the mode:
 
-- **Lokální controller** – Raspberry Pi / mini PC / VM ve stejné síti jako MikroTiky. Stačí IP adresa,
-  bez DNS a bez koncentrátoru. Certifikát vydá vlastní CA controlleru; zařízení si ji při adopci
-  stáhnou z `http://<adresa>/mtc-ca.crt` a ponechají jen při shodě otisku vloženého do příkazu.
-- **Centrální vzdálená správa** – dvě DNS jména (admin, check-in), Let's Encrypt nebo vlastní CA;
-  koncentrátory se doplní do `/etc/mtcontroller/config.toml` jako dřív.
+- **Local controller** – Raspberry Pi / mini PC / VM in the same network as the MikroTiks. An IP address is
+  enough, no DNS and no concentrator. The certificate is issued by the controller's own CA; devices download it
+  during adoption from `http://<address>/mtc-ca.crt` and keep it only if it matches the fingerprint embedded in
+  the command.
+- **Central remote management** – two DNS names (admin, check-in), Let's Encrypt or your own CA;
+  concentrators are added to `/etc/mtcontroller/config.toml` as before.
 
-Certifikáty HTTPS nejsou na Let's Encryptu závislé: průvodce (i skript) vždy nejdřív vydá certifikát
-z vlastní CA controlleru, takže nginx naběhne i bez DNS a internetu (prohlížeč ho jen označí za
-nedůvěryhodný). Let's Encrypt se zkusí navíc; když selže, instalace doběhne s varováním. Později se
-dá kdykoli nastavit v UI **Systém → Certifikát HTTPS** (Let's Encrypt, nahrání vlastního PEM, nové
-vydání z CA controlleru) nebo `sudo mtc-admin tls …`:
+HTTPS certificates do not depend on Let's Encrypt: the wizard (and the script) always first issues a certificate
+from the controller's own CA, so nginx starts even without DNS and internet (the browser only marks it as
+untrusted). Let's Encrypt is attempted on top; if it fails, the install finishes with a warning. You can change it
+any time in the UI **System → HTTPS certificate** (Let's Encrypt, upload your own PEM, reissue from the
+controller CA) or with `sudo mtc-admin tls …`:
 
 ```sh
-mtc-admin tls                                  # stav: druh, jména, platnost
-mtc-admin tls letsencrypt it@firma.cz --slot admin
+mtc-admin tls                                  # status: kind, names, validity
+mtc-admin tls letsencrypt it@company.com --slot admin
 mtc-admin tls custom cert.pem key.pem --slot admin
-mtc-admin tls own                              # zpět na CA controlleru
+mtc-admin tls own                              # back to the controller CA
 ```
 
-nginx ukazuje na `/etc/ssl/mtc/{admin,checkin}.{crt,key}`; když nový certifikát neprojde `nginx -t`,
-vrátí se předchozí. Obnovy Let's Encrypt přenáší hook `/etc/letsencrypt/renewal-hooks/deploy/mtcontroller`.
-Zařízení ověřují check-in: CA controlleru znají, veřejnou CA jen RouterOS 7.19+ s
-vestavěnými kořenovými CA povolenými pro fetch (`/certificate/settings builtin-trust-store`) – proto u vzdálené správy stačí Let's Encrypt
-pro administraci a check-in nechat na CA controlleru.
+nginx points to `/etc/ssl/mtc/{admin,checkin}.{crt,key}`; if a new certificate fails `nginx -t`, the previous one
+is restored. Let's Encrypt renewals are carried over by the hook `/etc/letsencrypt/renewal-hooks/deploy/mtcontroller`.
+Devices verify the check-in: they know the controller CA; a public CA only on RouterOS 7.19+ with the built-in
+root CAs enabled for fetch (`/certificate/settings builtin-trust-store`) – that is why for remote management it is
+enough to use Let's Encrypt for the administration and keep the check-in on the controller CA.
 
-Průvodce se zeptá i na zemi (regulace Wi-Fi), časovou zónu a NTP, založí superadmina (MFA při prvním
-přihlášení), první firmu a lokalitu, zapíše konfiguraci, nginx, zapne služby `mtc-web`, `mtc-worker`,
-`mtc-syslog` a denní zálohy a udělá první zálohu. Na konci ukáže **záchranné údaje** – hlavně heslo
-záloh; ulož si je (stáhnout / vytisknout). Databáze žádná hesla nemá (jen lokální peer přihlášení).
-Místo nové instalace jde zvolit **Obnovit ze zálohy** (soubor `.mtcbak` + heslo záloh).
+The wizard also asks for the country (Wi-Fi regulation), time zone and NTP, creates the superadmin (MFA at first
+login), the first company and site, writes the configuration and nginx, enables the services `mtc-web`,
+`mtc-worker`, `mtc-syslog` and daily backups and makes the first backup. At the end it shows the **recovery
+details** – above all the backup password; keep them (download / print). The database has no passwords (local
+peer login only). Instead of a new install you can choose **Restore from backup** (`.mtcbak` file + backup password).
 
-Zálohy: `/var/backups/mtcontroller`, výchozí plán denně ve 2:30 a 14 posledních; plán (čas, dny,
-počet) a kopie mimo server se nastavují v UI **Systém → Zálohy**; ručně `sudo mtc-admin backup`.
-Heslo záloh znovu: `sudo mtc-admin recovery-kit`. Webová část průvodce běží neprivilegovaně,
-nastavení systému provádí root služba `mtc-setup-apply` a požadavek ověřuje znovu.
+Backups: `/var/backups/mtcontroller`, default schedule daily at 2:30, last 14 kept; the schedule (time, days,
+count) and off-site copies are set in the UI **System → Backups**; manually `sudo mtc-admin backup`.
+Backup password again: `sudo mtc-admin recovery-kit`. The web part of the wizard runs unprivileged;
+system settings are applied by the root service `mtc-setup-apply`, which verifies the request again.
 
-Aktualizace: `sudo apt install ./mtcontroller_<novější>_all.deb` (migrace a restart služeb).
+Upgrade: `sudo apt install ./mtcontroller_<newer>_all.deb` (migrations and service restart).
 
-## Skript deploy/install.sh
+## The deploy/install.sh script
 
-Instalace i aktualizace z gitu se dělá skriptem `deploy/install.sh`. Používá jen
-balíčky z Debianu (žádné PyPI) a dá se spouštět opakovaně.
+Installing and upgrading from git is done by the script `deploy/install.sh`. It uses only Debian packages
+(no PyPI) and can be run repeatedly.
 
 ```sh
 git clone https://github.com/UJBenda/Mikrotik-UI /root/Mikrotik-UI
 cd /root/Mikrotik-UI
-./deploy/install.sh --admin-host mtc-admin.firma.cz --checkin-host mtc-checkin.firma.cz \
-  --controller-ip 10.10.0.10 --admin-net 10.10.0.0/24 --certbot admin@firma.cz
+./deploy/install.sh --admin-host mtc-admin.company.com --checkin-host mtc-checkin.company.com \
+  --controller-ip 10.10.0.10 --admin-net 10.10.0.0/24 --certbot admin@company.com
 ```
 
-Bez `--certbot` (nebo když Let's Encrypt selže) poběží nginx s certifikátem z CA controlleru
-a Let's Encrypt se nastaví později (`mtc-admin tls letsencrypt EMAIL` nebo v UI). `--lab` navíc
-vypne ověřování certifikátů na MikroTicích – jen laboratoř, viz [test-plan.md](test-plan.md).
+Without `--certbot` (or when Let's Encrypt fails) nginx runs with a certificate from the controller CA and
+Let's Encrypt can be set up later (`mtc-admin tls letsencrypt EMAIL` or in the UI). `--lab` additionally
+disables certificate verification on the MikroTiks – lab only, see [test-plan.md](test-plan.md).
 
-Aktualizace: `git pull && ./deploy/install.sh` (konfigurace, klíče i DB zůstanou,
-aplikují se nové migrace, služby se restartují).
+Upgrade: `git pull && ./deploy/install.sh` (configuration, keys and DB stay, new migrations are applied,
+services are restarted).
 
-## Co skript udělá
+## What the script does
 
-| Krok | Výsledek |
+| Step | Result |
 | --- | --- |
-| Balíčky | `python3-starlette`, `python3-uvicorn`, `python3-psycopg`, `python3-pydantic`, `python3-cryptography`, `postgresql`, `nginx`, `ieee-data` (výrobci podle MAC) |
-| Uživatel | systémový `mtcontroller`, bez shellu |
-| Aplikace | `/opt/mtcontroller/app` (root-owned, jen ke čtení), wrapper `/usr/local/sbin/mtc-admin` |
-| Konfigurace | `/etc/mtcontroller/config.toml`, `master.key`, `vpn1.password`, `vpn2.password` (0640 root:mtcontroller) |
-| Databáze | role `mtc_owner` (vlastník schématu, jen migrace jako root) a `mtc_app` (aplikace, `NOBYPASSRLS`); peer autentizace přes unix socket, žádná hesla po síti |
-| Migrace | `mtc-admin migrate` |
-| Služby | `mtc-web`, `mtc-worker` se systemd sandboxem |
-| nginx | admin hostname jen z admin sítě, check-in hostname jen `/api/checkin`, `/adopt/`, `/enroll/`, `/healthz`; neznámý hostname = TLS odmítnut |
+| Packages | `python3-starlette`, `python3-uvicorn`, `python3-psycopg`, `python3-pydantic`, `python3-cryptography`, `postgresql`, `nginx`, `ieee-data` (vendors by MAC) |
+| User | system user `mtcontroller`, no shell |
+| Application | `/opt/mtcontroller/app` (root-owned, read-only), wrapper `/usr/local/sbin/mtc-admin` |
+| Configuration | `/etc/mtcontroller/config.toml`, `master.key`, `vpn1.password`, `vpn2.password` (0640 root:mtcontroller) |
+| Database | roles `mtc_owner` (schema owner, migrations only as root) and `mtc_app` (application, `NOBYPASSRLS`); peer authentication over the unix socket, no passwords over the network |
+| Migrations | `mtc-admin migrate` |
+| Services | `mtc-web`, `mtc-worker` with a systemd sandbox |
+| nginx | admin hostname only from the admin network, check-in hostname only `/api/checkin`, `/adopt/`, `/enroll/`, `/healthz`; unknown hostname = TLS refused |
 
-## Po instalaci
+## After the install
 
-1. Doplň `[[tunnel.concentrators]]` v config.toml a `systemctl restart mtc-web mtc-worker`.
-2. `mtc-admin create-superadmin admin@firma.cz`
-3. `mtc-admin concentrator-script vpn1` → vložit do koncentrátoru, otisk do config.toml.
-4. `mtc-admin concentrator-check`, pak `mtc-admin doctor` (kontrola celé instalace)
-5. Routa na tunelový pool přes koncentrátor.
-6. Firewall hostu: z internetu jen 443 (a 80 pro obnovu certifikátu), SSH jen z admin sítě.
+1. Fill in `[[tunnel.concentrators]]` in config.toml and `systemctl restart mtc-web mtc-worker`.
+2. `mtc-admin create-superadmin admin@company.com`
+3. `mtc-admin concentrator-script vpn1` → paste into the concentrator, fingerprint into config.toml.
+4. `mtc-admin concentrator-check`, then `mtc-admin doctor` (checks the whole installation)
+5. Route to the tunnel pool via the concentrator.
+6. Host firewall: from the internet only 443 (and 80 for certificate renewal), SSH only from the admin network.
 
-## Dva koncentrátory
+## Two concentrators
 
-V `[tunnel]` nastav `manage_routes = true` a spusť znovu `./deploy/install.sh`.
-Skript přidá drop-in `/etc/systemd/system/mtc-worker.service.d/routes.conf`
-(CAP_NET_ADMIN a netlink – nic jiného) a worker udržuje routy `/32` na zařízení
-přes koncentrátor, ke kterému jsou připojená (`ip route show proto 186`).
-Brána je adresa z `api_url`, jinak `route_via` u koncentrátoru.
+In `[tunnel]` set `manage_routes = true` and run `./deploy/install.sh` again.
+The script adds the drop-in `/etc/systemd/system/mtc-worker.service.d/routes.conf`
+(CAP_NET_ADMIN and netlink – nothing else) and the worker maintains `/32` routes to devices
+via the concentrator they are connected to (`ip route show proto 186`).
+The gateway is the address from `api_url`, otherwise `route_via` of the concentrator.
 
-## Zálohy
+## Backups
 
-Šifrovaná záloha (`.mtcbak`) obsahuje databázi, konfiguraci, `master.key`, CA controlleru
-i certifikáty nginx. Plán a cíle: UI **Systém → Zálohy**. Bez hesla záloh (záchranné údaje,
-`sudo mtc-admin recovery-kit`) ji nikdo neobnoví – ani ty.
+The encrypted backup (`.mtcbak`) contains the database, configuration, `master.key`, the controller CA
+and the nginx certificates. Schedule and targets: UI **System → Backups**. Without the backup password
+(recovery details, `sudo mtc-admin recovery-kit`) nobody can restore it – not even you.
 
-### Kopie mimo server
+### Off-site copies
 
-Všechno kolem záloh je v administraci pod **Správa → Zálohy**: kdy zálohovat, jak dlouho zálohy držet
-a kam je kopírovat.
+Everything about backups is in the administration under **Management → Backups**: when to back up, how long
+to keep backups and where to copy them.
 
-**Retence** má tři stupně, které se sčítají: posledních N záloh, týdenní (po jedné z každého z posledních
-W týdnů) a měsíční (po jedné z každého z posledních M měsíců). Z týdne a měsíce se nechává první záloha.
-Příklad „14 záloh zpět a k tomu měsíční po dobu roku“ = posledních 14, měsíční 12. Retenci má zvlášť
-server a zvlášť každý cíl v cloudu – na serveru tak může zůstat krátká historie a v cloudu dlouhý archiv.
+**Retention** has three tiers that add up: the last N backups, weekly (one from each of the last W weeks)
+and monthly (one from each of the last M months). The first backup of a week and month is kept.
+Example "14 backups back plus monthly for a year" = last 14, monthly 12. The server and each cloud target
+have their own retention – the server can keep a short history and the cloud a long archive.
 
-Controller po každé záloze zkopíruje soubor do všech zapnutých cílů a promaže tam staré (každý
-cíl má vlastní retenci). Cloudu není potřeba věřit – záloha je šifrovaná už na serveru.
-Každý controller potřebuje vlastní složku (retence maže nejstarší zálohy ve složce).
+After each backup the controller copies the file to all enabled targets and prunes old ones there (each
+target has its own retention). The cloud does not need to be trusted – the backup is encrypted on the server.
+Every controller needs its own folder (retention deletes the oldest backups in the folder).
 
-**Nextcloud** – v Nextcloudu Nastavení → Zabezpečení → *Vytvořit nové heslo aplikace*; do cíle
-adresu (`https://cloud.firma.cz`), uživatele, heslo aplikace a složku. Tlačítko *Ověřit* zkusí
-přihlášení a založí složku.
+**Nextcloud** – in Nextcloud Settings → Security → *Create new app password*; in the target enter the
+address (`https://cloud.company.com`), user, app password and folder. The *Verify* button tries to log in
+and creates the folder.
 
-**Google Drive** – jednou si vytvoř vlastní OAuth klienta (Google sdílené ID pro všechny instalace nedovolí):
+**Google Drive** – create your own OAuth client once (Google does not allow a shared ID for all installations):
 
-1. [Google Cloud Console](https://console.cloud.google.com/) → nový projekt → *API a služby →
-   Knihovna* → zapni **Google Drive API**.
-2. *OAuth consent screen*: typ External (nebo Internal ve Workspace), název aplikace, e-mail;
-   scope `…/auth/drive.file`. **Publish app → In production** – ve stavu Testing vyprší
-   přihlášení po 7 dnech. Scope `drive.file` ověření Googlem nepotřebuje.
-3. *Credentials → Create credentials → OAuth client ID* → typ **TVs and Limited Input devices**.
-4. Client ID a Client secret vlož do cíle v administraci, *Uložit*; v tabulce se ukáže kód –
-   zadej ho na <https://www.google.com/device> pod účtem, kam se má zálohovat.
+1. [Google Cloud Console](https://console.cloud.google.com/) → new project → *APIs & Services →
+   Library* → enable **Google Drive API**.
+2. *OAuth consent screen*: type External (or Internal in Workspace), app name, e-mail;
+   scope `…/auth/drive.file`. **Publish app → In production** – in the Testing state the login expires
+   after 7 days. The `drive.file` scope does not need Google verification.
+3. *Credentials → Create credentials → OAuth client ID* → type **TVs and Limited Input devices**.
+4. Paste the Client ID and Client secret into the target in the administration, *Save*; a code shows in the
+   table – enter it at <https://www.google.com/device> under the account that should receive the backups.
 
-Controller vidí jen soubory, které sám vytvořil (složka *MikroTik-Controller*), ne celý disk.
+The controller sees only files it created itself (folder *MikroTik-Controller*), not the whole drive.
 
-**Dropbox** – jednou si vytvoř vlastní aplikaci:
+**Dropbox** – create your own app once:
 
 1. [Dropbox App Console](https://www.dropbox.com/developers/apps) → *Create app*: **Scoped access**,
-   **App folder**, libovolný název.
-2. Záložka *Permissions*: zaškrtni `files.content.write` a `files.content.read`, *Submit*.
-3. **App key** (ne App secret) vlož do cíle v administraci, *Uložit*. V tabulce se ukáže odkaz – otevři
-   ho pod účtem, kam se má zálohovat, povol přístup a kód, který Dropbox zobrazí, vlož do pole vedle.
+   **App folder**, any name.
+2. *Permissions* tab: tick `files.content.write` and `files.content.read`, *Submit*.
+3. Paste the **App key** (not the App secret) into the target in the administration, *Save*. A link shows in the
+   table – open it under the account that should receive the backups, allow access and paste the code Dropbox
+   shows into the field next to it.
 
-Zálohy budou ve složce *Aplikace/<název aplikace>* (volitelně v podsložce); controller jinam nevidí.
+Backups will be in the folder *Apps/<app name>* (optionally in a subfolder); the controller sees nothing else.
 
-**OneDrive** (osobní i firemní):
+**OneDrive** (personal and business):
 
-1. [Microsoft Entra](https://entra.microsoft.com/) → *Registrace aplikací → Nová registrace*:
-   *Účty v libovolném adresáři organizace a osobní účty Microsoft*; přesměrování nevyplňovat.
-2. *Ověřování → Povolit toky veřejného klienta*: **Ano**.
-3. *Oprávnění rozhraní API → Microsoft Graph → Delegovaná*: `Files.ReadWrite.AppFolder`
-   (a `offline_access`).
-4. *Application (client) ID* vlož do cíle (tenant `common`; jen firemní účty: `organizations`
-   nebo ID tenanta), *Uložit* a kód zadej na <https://microsoft.com/devicelogin>.
+1. [Microsoft Entra](https://entra.microsoft.com/) → *App registrations → New registration*:
+   *Accounts in any organizational directory and personal Microsoft accounts*; leave the redirect empty.
+2. *Authentication → Allow public client flows*: **Yes**.
+3. *API permissions → Microsoft Graph → Delegated*: `Files.ReadWrite.AppFolder`
+   (and `offline_access`).
+4. Paste the *Application (client) ID* into the target (tenant `common`; business accounts only:
+   `organizations` or the tenant ID), *Save* and enter the code at <https://microsoft.com/devicelogin>.
 
-Zálohy budou ve složce *Aplikace/<název aplikace>*; controller jinam nevidí.
+Backups will be in the folder *Apps/<app name>*; the controller sees nothing else.
 
-Stav cílů ukazuje Správa → Zálohy a `mtc-admin doctor`; když záloha chybí déle, než plán dovoluje,
-nebo se kopie dvakrát nepovede, přijde notifikace cílům `[[notify]]` bez omezení na tenanty.
+The state of the targets is shown in Management → Backups and by `mtc-admin doctor`; when a backup is missing for
+longer than the schedule allows, or a copy fails twice, a notification goes to the `[[notify]]` targets without
+tenant restriction.
 
-### Obnova na čistém serveru
+### Restore on a clean server
 
-Nainstaluj balíček, v průvodci zvol **Obnovit ze zálohy**, nahraj `.mtcbak` (ze serveru, z UI nebo
-z cloudu) a zadej heslo záloh. Obnoví se data, uživatelé, cíle záloh, CA controlleru i vlastní
-certifikát nginx; starší záloha se domigruje. Starý server vypni – oba by zapisovaly do stejné
-složky v cloudu. Z příkazové řádky: `sudo mtc-admin restore SOUBOR`.
+Install the package, choose **Restore from backup** in the wizard, upload the `.mtcbak` (from the server, the UI
+or the cloud) and enter the backup password. Data, users, backup targets, the controller CA and your own nginx
+certificate are restored; an older backup is migrated forward. Switch the old server off – both would write into
+the same cloud folder. From the command line: `sudo mtc-admin restore FILE`.
 
-### Obnova na jiný server nebo jinou verzi
+### Restore on another server or another version
 
-Nejdřív zálohu posuď nanečisto – nic se nezmění:
+First assess the backup with a dry run – nothing changes:
 
-    sudo mtc-admin restore SOUBOR --check
+    sudo mtc-admin restore FILE --check
 
-Vypíše verzi aplikace a schématu v záloze, kolik migrací po obnově poběží, verzi PostgreSQL zálohy a tohoto
-serveru a adresy, na které se připojují zařízení, i s tím, kam teď vedou.
+It prints the application and schema version in the backup, how many migrations will run after the restore, the
+PostgreSQL version of the backup and of this server, and the addresses devices connect to, including where they
+point now.
 
-- **Starší záloha, novější aplikace:** jde. Po obnově databáze se samy pustí chybějící migrace.
-- **Novější záloha, starší aplikace:** obnova se odmítne dřív, než se na cokoli sáhne. Nainstaluj aspoň
-  stejnou verzi balíčku, z jaké záloha pochází.
-- **PostgreSQL:** server musí mít stejnou nebo novější hlavní verzi než ten, kde záloha vznikla.
-- **Adresy:** zařízení se připojují na jména z konfigurace v záloze (`ui_host`, `checkin_host`, adresy SSTP).
-  Nový server musí být dostupný pod stejnými jmény (přesměruj DNS) nebo stejnou IP. Původní controller vypni.
-- **Server, který už data má:** obnova chce `--force` a před přepsáním udělá pojistnou zálohu současného stavu
-  (šifrovanou dosavadním heslem záloh – poznamenej si ho). Vynechat ji jde jen vědomě: `--no-safety-backup`.
+- **Older backup, newer application:** works. Missing migrations run by themselves after the database restore.
+- **Newer backup, older application:** the restore is refused before anything is touched. Install at least the
+  same package version the backup comes from.
+- **PostgreSQL:** the server must have the same or a newer major version than the one where the backup was made.
+- **Addresses:** devices connect to the names from the configuration in the backup (`ui_host`, `checkin_host`,
+  SSTP addresses). The new server must be reachable under the same names (redirect DNS) or the same IP. Switch the
+  original controller off.
+- **A server that already has data:** the restore needs `--force` and makes a safety backup of the current state
+  before overwriting (encrypted with the existing backup password – note it down). Skipping it only deliberately:
+  `--no-safety-backup`.
 
-## Užitečné příkazy
+## Useful commands
 
 ```sh
-mtc-admin devices Lab                 # přehled zařízení tenanta
-mtc-admin device-check Lab SERIAL     # REST přes tunel: identita, otisk, porty, aktualizace
-mtc-admin device-trust                # zařízení hlásí „no trusted CA certificate found“: příkaz pro jeho terminál
-mtc-admin token Lab "Stůl"            # adopční příkaz z CLI
+mtc-admin devices Lab                 # tenant device overview
+mtc-admin device-check Lab SERIAL     # REST over the tunnel: identity, fingerprint, ports, updates
+mtc-admin device-trust                # device reports "no trusted CA certificate found": command for its terminal
+mtc-admin token Lab "Desk"            # adoption command from the CLI
 journalctl -u mtc-web -u mtc-worker -f
 systemd-analyze security mtc-web
 ```
 
-## Země a sítě cílů provozu (volitelné)
+## Countries and networks of traffic destinations (optional)
 
-Přehled provozu umí u cílů ukázat zemi a síť (ASN). Potřebuje k tomu volně dostupnou databázi DB-IP Lite
-(<https://db-ip.com/db/lite.php>, licence CC BY 4.0). Controller ji sám nestahuje:
+The traffic overview can show the country and network (ASN) of destinations. It needs the freely available
+DB-IP Lite database (<https://db-ip.com/db/lite.php>, licence CC BY 4.0). The controller does not download it
+by itself:
 
 ```
-# ručně: stáhni „IP to Country Lite“ a „IP to ASN Lite“ (CSV) a nahraj
+# manually: download "IP to Country Lite" and "IP to ASN Lite" (CSV) and import
 sudo mtc-admin geoip-import country dbip-country-lite-2026-12.csv.gz
 sudo mtc-admin geoip-import asn dbip-asn-lite-2026-12.csv.gz
 
-# nebo jedním příkazem (controller se při něm připojí na download.db-ip.com)
+# or with one command (the controller connects to download.db-ip.com for it)
 sudo mtc-admin geoip-download
 ```
 
-Databáze vychází jednou měsíčně; starší verze funguje dál, jen je méně přesná.
+The database is published monthly; an older version keeps working, it is just less accurate.
