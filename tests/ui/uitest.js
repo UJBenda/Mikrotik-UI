@@ -1,4 +1,4 @@
-// Minimální DOM + fetch pro spuštění app.js v Node (jen pro test vykreslení).
+// Minimal DOM + fetch for running app.js in Node (only for the rendering test).
 "use strict";
 const fs = require("fs");
 const vm = require("vm");
@@ -18,7 +18,7 @@ class El {
   set textContent(v) { this._text = v === null || v === undefined ? "" : String(v); this.children = []; }
   get textContent() { return this._text + this.children.map((c) => (c instanceof El ? c.textContent : String(c))).join(""); }
   set innerHTML(v) { throw new Error("innerHTML nesmí být použito (XSS): " + this.id); }
-  // prvky vytvořené skriptem s id jsou dostupné přes getElementById (navigace)
+  // elements created by the script with an id are reachable via getElementById (navigation)
   set id(v) { this._id = v; if (v) byId[v] = this; }
   get id() { return this._id || ""; }
   appendChild(c) { this.children.push(c); return c; }
@@ -37,7 +37,7 @@ class El {
 }
 
 for (const m of html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"/g)) byId[m[2]] = new El(m[1], m[2]);
-// pole formulářů jako vlastnosti formuláře (f.upstream.value)
+// form fields as form properties (f.upstream.value)
 for (const m of html.matchAll(/<form[^>]*id="([^"]+)"[\s\S]*?<\/form>/g)) {
   const form = byId[m[1]];
   for (const f of m[0].matchAll(/name="([^"]+)"/g)) form[f[1]] = new El("input");
@@ -52,10 +52,10 @@ const document = {
 
 function route(method, url, body) {
   requests.push(method + " " + url);
-  const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at")   // čas v dotazu se mění
+  const p = url.replace(/^\/api\/admin/, "/api/admin").replace(/\/ports\/at\?t=.*$/, "/ports/at")   // the time in the query changes
     .replace(/\/infra-at\?at=.*$/, "/infra-at").replace(/\/port-traffic\/port\?.*$/, "/port-traffic/port")
     .replace(/\/adoption-rejections\?.*$/, "/adoption-rejections");
-  // posuvná časová osa dočítá starší dny (back=24, 48…): v zachycených datech jsou události jen v prvním dni
+  // the scrolling timeline loads older days (back=24, 48…): in the captured data the events are only on the first day
   if (method === "GET" && /\/(timeline|logs)\?.*[?&]back=\d+/.test(p)) return { ok: true, status: 200, json: async () => ({ events: [], total: 0 }) };
   if (method !== "GET" && api.responses[method + " " + p]) return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(api.responses[method + " " + p])) };
   if (method !== "GET" && !(/\/ext\/probe$/.test(p) && api.responses[p])) return { ok: true, status: 200, json: async () => ({ ok: true, detail: "ok", command_id: 1 }) };
@@ -83,21 +83,21 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
     if (visible.join() !== "app") errors.push("po bootu je vidět " + visible.join());
     const devRows = byId["devices"].children.length;
-    // přehled zařízení: třídění, filtr, volba sloupců
+    // device overview: sorting, filter, column choice
     {
       const head = () => byId["devices-head"].children.map((th) => th.textContent);
       if (!head().some((h) => h.startsWith("Uptime")) || head().some((h) => h.startsWith("Alerty"))) errors.push("zařízení: výchozí sloupce " + head());
       const iUp = head().findIndex((h) => h.startsWith("Uptime"));
       await byId["devices-head"].children[iUp].fire("click");
       if (!byId["devices"].children[0].textContent.includes("SW1")) errors.push("zařízení: třídění podle uptime");
-      // řazení podle topologie má přednost; klik na hlavičku ho vypne, aby třídění podle sloupce platilo
+      // sorting by topology takes precedence; a click on the header turns it off so sorting by column applies
       byId["dev-topo"].checked = true; await byId["dev-topo"].fire("change");
       await byId["devices-head"].children[iUp].fire("click");
       if (byId["dev-topo"].checked || !byId["devices-head"].children[iUp].className.includes("sorted")) errors.push("zařízení: klik na sloupec nevypnul řazení podle topologie");
       if (!byId["devices"].children[0].children[iUp].textContent.includes("20 min")) errors.push("zařízení: uptime " + byId["devices"].children[0].children[iUp].textContent);
       await byId["devices-head"].children[iUp].fire("click");
       if (!byId["devices"].children[0].textContent.includes("GW1")) errors.push("zařízení: třídění sestupně");
-      // skupiny (štítky): štítek v řádku, filtr Skupina, pole s našeptávačem a založením nové, správa
+      // groups (tags): a tag in the row, the Group filter, a field with suggestions and creating a new one, management
       {
         const find = (n, pred) => { if (pred(n)) return n; for (const x of n.children || []) { if (x instanceof El) { const r = find(x, pred); if (r) return r; } } return null; };
         const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
@@ -119,7 +119,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (byId["grp-dlg"].hidden || !byId["grp-body"].textContent.includes("celý zákazník · 1 zařízení · 0 klientů · hlídá se")) errors.push("skupiny: správa " + byId["grp-body"].textContent.slice(0, 160));
         await byId["grp-close"].fire("click");
       }
-      // levý panel: skupiny filtrů s počty; zaškrtnutí zúží seznam, „Zrušit filtry“ vrátí vše
+      // left panel: filter groups with counts; checking narrows the list, "Clear filters" restores everything
       {
         const groups = byId["dev-facets"].children.map((x) => x.children[0].textContent);
         if (!groups.includes("Typ zařízení") || !groups.includes("RouterOS")) errors.push("zařízení: skupiny filtrů " + groups.join(","));
@@ -129,7 +129,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (byId["devices"].children.length >= before || byId["dev-clear"].disabled) errors.push("zařízení: filtr RouterOS nezúžil seznam");
         await byId["dev-clear"].fire("click");
         if (byId["devices"].children.length !== before) errors.push("zařízení: Zrušit filtry");
-        // řazení podle topologie: potomek (sw) je pod bránou a odsazený
+        // sorting by topology: the child (sw) is below the gateway and indented
         byId["dev-topo"].checked = true; await byId["dev-topo"].fire("change");
         const rows = byId["devices"].children;
         if (!rows[0].textContent.includes("gw") || rows[1].attrs["data-depth"] !== "1")
@@ -144,12 +144,12 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["dev-state"].children[4].fire("click");
       if (byId["devices"].children.length !== 2) errors.push("zařízení: s problémem " + byId["devices"].children.length);
       await byId["dev-state"].children[0].fire("click");
-      byId["dev-cols-pop"].hidden = true;  // falešný DOM nečte atribut hidden z HTML
+      byId["dev-cols-pop"].hidden = true;  // the fake DOM does not read the hidden attribute from HTML
       await byId["dev-cols"].fire("click");
       const cb = byId["dev-cols-pop"].children.find((l) => l.textContent.includes("Alerty")).children[0];
       cb.checked = true; await cb.fire("change");
       if (!head().some((h) => h.startsWith("Alerty"))) errors.push("zařízení: přidání sloupce");
-      await byId["devices-head"].children[1].fire("click");   // zpět podle jména
+      await byId["devices-head"].children[1].fire("click");   // back by name
     }
     {
       const r0 = byId["devices"].children[0];
@@ -167,41 +167,41 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       else { byId["ask-input"].value = "GW-praha"; byId["ask-ok"].onclick(); await pr; for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); }
       if (!requests.slice(n1).some((r) => r.startsWith("POST") && r.endsWith("/identity"))) errors.push("přehled: odeslání jména");
     }
-    // CSP (style-src 'self') blokuje atribut style – styly se smí nastavovat jen přes CSSOM nebo třídy
+    // the CSP (style-src 'self') blocks the style attribute – styles may be set only via CSSOM or classes
     {
       const src = require("fs").readFileSync(process.argv[2], "utf8");
       if (/setAttribute\(\s*["']style["']/.test(src) || /[{,]\s*style:\s*[`"']/.test(src) || /style\s*=\s*["'`][^"'`]*:/.test(src.replace(/\.style\.[a-zA-Z]+ = /g, ""))) errors.push("app.js nastavuje atribut style – v produkci ho zablokuje CSP");
       if (/\sstyle="/.test(require("fs").readFileSync(process.argv[3], "utf8"))) errors.push("index.html obsahuje atribut style – zablokuje ho CSP");
     }
-    // levá navigace: 11 sekcí s popisky (Provoz, Firewall a Upozornění jsou vlastní sekce), odznaky, přepínání
+    // left navigation: 11 sections with labels (Traffic, Firewall and Alerts are their own sections), badges, switching
     const navBtns = byId["nav-items"].children.filter((b) => b.tagName === "BUTTON");
     if (navBtns.map((b) => b.id).join(",") !== "nav-dash,nav-map,nav-devices,nav-ports,nav-links,nav-clients,nav-traffic,nav-logs,nav-firewall,nav-alerts,nav-settings") errors.push("navigace: pořadí " + navBtns.map((b) => b.id));
     if (navBtns.length !== 11 || navBtns[0].textContent !== "Přehled" || navBtns[0].title !== "Přehled lokality" || navBtns[1].textContent !== "Mapa") errors.push("navigace: sekce " + navBtns.map((b) => b.textContent));
-    // správa zákazníka a controlleru je v Nastavení (boční menu se skupinami a hledáním); zvonek nese počet k řešení
+    // customer and controller management is in Settings (a side menu with groups and search); the bell carries the count to resolve
     {
-      byId["umenu-list"].hidden = true;  // falešný DOM nečte atribut hidden z HTML
+      byId["umenu-list"].hidden = true;  // the fake DOM does not read the hidden attribute from HTML
       await byId["umenu-btn"].fire("click", { stopPropagation() {} });
       if (byId["umenu-list"].hidden) errors.push("záhlaví: nabídka uživatele se neotevřela");
       if (byId["umenu"].hidden || !byId["umenu-btn"].textContent.includes("@") || !byId["who"].textContent.includes("Odhlásit") || !byId["who"].textContent.includes("Změnit heslo")) errors.push("záhlaví: nabídka uživatele " + byId["who"].textContent);
       if (byId["tmenu-btn"] || byId["nav-users"] || byId["nav-system"]) errors.push("záhlaví: nabídka Správa už nemá existovat");
-      // jen nastavení: Lokalita · Upozornění · Controller (zabezpečení je ve Firewallu, profily v Portech, přidání v Zařízeních)
+      // settings only: Site · Alerts · Controller (security is in Firewall, profiles in Ports, adding in Devices)
       const SETIDS = ["set-h-site", "net-btn", "wifi-btn", "inet-btn", "vpn-btn", "devbk-btn", "upd-btn", "logdata-btn", "settime-btn", "set-h-watch", "setnt-btn",
         "set-h-ctl", "setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"];
       if (["setsec-btn", "prof-btn", "poll-btn", "data-btn", "sys-btn", "set-h-maint"].some((id) => byId[id])) errors.push("nastavení: staré položky zůstaly");
       if (SETIDS.some((id) => !byId[id])) errors.push("nastavení: v bočním menu chybí " + SETIDS.filter((id) => !byId[id]));
-      // falešný DOM nezná texty z HTML – popisky pro zkoušku hledání doplníme ručně
+      // the fake DOM does not know texts from HTML – labels for the search test are filled in manually
       const LABELS = { "setusers-btn": "Uživatelé a heslo", "devbk-btn": "Zálohy zařízení", "setcbk-btn": "Zálohy controlleru", "net-btn": "Sítě a DHCP" };
       for (const [id, t] of Object.entries(LABELS)) byId[id].textContent = t;
       await byId["setusers-btn"].fire("click");
       if (byId["view-settings"].hidden || byId["view-users"].hidden || !byId["net-wrap"].hidden || byId["nav-settings"].className !== "navbtn active" || byId["setusers-btn"].className !== "active") errors.push("nastavení: uživatelé jako panel nastavení");
       if (byId["setcbk-btn"].hidden || byId["setsys-btn"].hidden) errors.push("nastavení: položky provozovatele má superadmin vidět");
-      // hledání v menu: zůstanou jen odpovídající položky a nadpisy jejich skupin
+      // search in the menu: only matching items and the headings of their groups remain
       byId["set-search"].value = "záloh"; await byId["set-search"].fire("input");
       const vis = SETIDS.filter((id) => !byId[id].hidden).join("|");
       if (vis !== "set-h-site|devbk-btn|set-h-ctl|setcbk-btn") errors.push("nastavení: hledání v menu " + vis);
       byId["set-search"].value = ""; await byId["set-search"].fire("input");
       if (byId["setusers-btn"].hidden || byId["net-btn"].hidden) errors.push("nastavení: zrušení hledání");
-      // Zálohy controlleru: panel nastavení – plán, stupňovaná retence, cíl Dropbox s vložením kódu
+      // Controller backups: the settings panel – plan, tiered retention, a Dropbox target with pasting the code
       await byId["setcbk-btn"].fire("click");
       for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
       if (byId["view-backups"].hidden || !byId["view-system"].hidden) errors.push("zálohy: sekce");
@@ -215,7 +215,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!requests.slice(nb).some((r) => r.startsWith("PUT") && r.endsWith("/system/backup-plan"))) errors.push("zálohy: uložení plánu");
       const drow = byId["bt-list"].children[0];
       if (!drow.textContent.includes("Dropbox · 14 posledních + 12 měsíčních") || !drow.textContent.includes("Otevři Dropbox") || !drow.textContent.includes("Dokončit")) errors.push("zálohy: cíl Dropbox " + drow.textContent);
-      // externí úložiště: ověření, že záloha v úložišti je; tlačítko „Ověřit zálohu“ volá kontrolu
+      // external storage: verifying the backup is in the storage; the "Verify backup" button calls the check
       const nrow = byId["bt-list"].children[1];
       if (!nrow.textContent.includes("✓ záloha je v úložišti (12 celkem)") || !nrow.textContent.includes("Ověřit zálohu") || !nrow.textContent.includes("Test spojení")) errors.push("zálohy: ověření v úložišti " + nrow.textContent);
       if (!byId["bt-list"].children[2].textContent.includes("zatím neověřeno")) errors.push("zálohy: neověřené úložiště");
@@ -228,15 +228,15 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     }
     await byId["nav-dash"].fire("click");
     if (byId["view-dash"].hidden || !byId["view-activity"].hidden) errors.push("navigace: výchozí pohled");
-    // Provoz a Upozornění sdílejí blok stránky: každá sekce ukáže jen své záložky a svůj nadpis
+    // Traffic and Alerts share a page block: each section shows only its own tabs and its own heading
     await byId["nav-traffic"].fire("click");
     if (byId["view-activity"].hidden || byId["act-title"].textContent !== "Provoz" || byId["flow-btn"].hidden || byId["avail-btn"].hidden || !byId["alerts-btn"].hidden || !byId["audit-btn"].hidden || byId["flow-wrap"].hidden || !byId["alerts-wrap"].hidden) errors.push("navigace: Provoz");
     await byId["nav-alerts"].fire("click");
     if (byId["act-title"].textContent !== "Upozornění" || !byId["flow-btn"].hidden || byId["alerts-btn"].hidden || byId["tl-btn"].hidden || !byId["flow-wrap"].hidden || byId["alerts-wrap"].hidden) errors.push("navigace: Upozornění");
     if (byId["view-activity"].hidden || !byId["view-dash"].hidden || byId["nav-alerts"].className !== "navbtn active" || byId["nav-traffic"].className !== "navbtn") errors.push("navigace: přepnutí na upozornění");
-    // 2 plány + 7 upozornění k řešení (ztlumené se nepočítá)
+    // 2 plans + 7 alerts to resolve (a muted one does not count)
     if (byId["nav-alerts"].children[1].textContent !== "9") errors.push("navigace: odznak upozornění " + byId["nav-alerts"].children[1].textContent);
-    // výchozí záložka Upozornění jsou alerty; časová osa (historie): graf, dny, řádky; hledání a přechod na alerty
+    // the default Alerts tab is alerts; the timeline (history): chart, days, rows; search and going to alerts
     const tlTick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
     await tlTick();
     if (byId["alerts-wrap"].hidden || !byId["tl-wrap"].hidden) errors.push("upozornění: výchozí záložka");
@@ -253,7 +253,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["tl-list"].children.filter((x) => x.className.startsWith("tl-row")).length !== 3) errors.push("časová osa: hledání");
       byId["tl-q"].value = ""; await byId["tl-q"].fire("input");
     }
-    // Přehled: souhrn brány a linky, graf internetu, nej AP a klienti, co je pod dohledem
+    // Overview: gateway and link summary, internet chart, top APs and clients, what is being watched
     {
       await byId["nav-dash"].fire("click"); await tlTick(); await tlTick(); await tlTick();
       const hl = byId["dash-health"].textContent;
@@ -271,7 +271,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["dash-range"].children.length !== 4 || byId["dash-layers"].children.length !== 3) errors.push("přehled: ovládání grafu");
       await byId["nav-map"].fire("click"); await tlTick();
       if (byId["view-map"].hidden || !byId["view-dash"].hidden) errors.push("navigace: mapa je samostatná sekce");
-      // mapa: pohled Topologie ukáže klienty a filtry místo karet zařízení
+      // map: the Topology view shows clients and filters instead of device cards
       await byId["map-mode"].children[0].fire("click");
       const mf = byId["map-filters"];
       if (mf.hidden || !byId["infra-list"].hidden || !mf.textContent.includes("Drátoví (") || !mf.textContent.includes("Stav zařízení") || !mf.textContent.includes("Popisky")) errors.push("mapa: filtry topologie " + mf.textContent.slice(0, 200));
@@ -283,21 +283,21 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["map-mode"].children[1].fire("click");
       if (!byId["map-filters"].hidden || byId["infra-list"].hidden) errors.push("mapa: návrat na infrastrukturu");
     }
-    // časová osa vedle mapy: značky událostí (shluknuté), souhrn
+    // timeline next to the map: event marks (clustered), summary
     {
       const evs = byId["itl-move"].children.filter((x) => x.className.startsWith("itl-ev"));
       if (!evs.length || !evs.some((x) => x.className.includes("tl-s-critical"))) errors.push("mapa: časová osa " + evs.length);
       if (!byId["itl-sum"].textContent.includes("9")) errors.push("mapa: souhrn osy " + byId["itl-sum"].textContent);
-      // posun osy do minulosti: čas místo „TEĎ“, mapa dostane tehdejší stav a pruh s návratem
+      // moving the axis into the past: a time instead of "NOW", the map gets the state of that time and a bar with a way back
       await byId["itl-axis"].fire("wheel", { deltaY: 400 });
-      await ctx.itlLoadState(); await tlTick();      // časovač v testu neběží – načtení stavu se zavolá přímo
-      // jedno měřítko všude: kolečko 400 = 200 px = 8 h 20 min do minulosti
+      await ctx.itlLoadState(); await tlTick();      // the timer does not run in the test – loading the state is called directly
+      // one scale everywhere: wheel 400 = 200 px = 8 h 20 min into the past
       const atReq = requests.filter((r) => r.includes("/infra-at?at=")).pop() || "";
       const atMs = atReq ? new Date(decodeURIComponent(atReq.split("at=")[1])).getTime() : 0;
       if (byId["itl-now"].textContent.includes("TEĎ") || Math.abs(Date.now() - atMs - 500 * 60000) > 2 * 60000) errors.push("mapa: posun osy " + byId["itl-now"].textContent + " " + atReq);
       if (!byId["infra-warn"].textContent.includes("Stav k") || !byId["infra-warn"].textContent.includes("1 zařízení offline")) errors.push("mapa: stav v minulosti " + byId["infra-warn"].textContent);
       {
-        // cestování v čase: mapa kreslí tehdejší snímek (ap-hala tam ještě nebyl), po návratu zase živý stav
+        // time travel: the map draws the snapshot of that time (ap-hala was not there yet), after returning the live state again
         const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
         const devs = () => all(byId["infra-svg"], (n) => n.attrs && n.attrs["data-dev"]).map((n) => n.attrs["data-dev"]).sort().join(",");
         if (!byId["infra-warn"].textContent.includes("jsou z té doby") || devs() !== "gw,lost,sw") errors.push("mapa: tehdejší topologie " + devs() + " " + byId["infra-warn"].textContent.slice(0, 160));
@@ -309,7 +309,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       }
       if (!byId["itl-now"].textContent.includes("TEĎ") || byId["infra-warn"].textContent.includes("Stav k")) errors.push("mapa: návrat na teď");
     }
-    // dostupnost: řádek na zařízení, 30 sloupečků dnů, trvající výpadek
+    // availability: a row per device, 30 day columns, an ongoing outage
     await byId["avail-btn"].fire("click"); await tlTick();
     {
       const rows = byId["avail-rows"].children;
@@ -336,7 +336,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     const tiles = byId["overview"].children.length;
     if (tiles < 4 || byId["overview"].textContent.includes("Online")) errors.push("přehled: K řešení bez „Online“, je " + tiles);
     if (!byId["dash-state"].textContent.includes("k řešení: ")) errors.push("přehled: stav lokality " + byId["dash-state"].textContent);
-    // proklik z dlaždic přehledu: seznam zařízení a problémů s akcemi
+    // click-through from the overview tiles: a list of devices and problems with actions
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
@@ -359,7 +359,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!byId["ov-drill"].hidden) errors.push("přehled: druhý klik má proklik zavřít");
     }
     const alertRows = byId["alerts"].children.length;
-    // cíle notifikací v administraci: seznam, stav, cíl ze souboru jen ke čtení, formulář podle druhu, uložení bez tajemství
+    // notification targets in the administration: list, state, a target from the file read-only, a form by kind, storing without secrets
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
@@ -383,7 +383,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await btn(byId["nt-list"].children[0], "Poslat zkoušku").fire("click"); await tick();
       if (!requests.slice(n1).some((r) => r.startsWith("POST ") && r.endsWith("/test"))) errors.push("notifikace: zkouška");
     }
-    // incidenty: výpadky sloučené podle topologie – příčina, následky, přepnutí na jednotlivá upozornění, nastavení
+    // incidents: outages merged by topology – cause, consequences, switching to individual alerts, settings
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
       const box = byId["incidents"], find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
@@ -406,7 +406,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!requests.slice(n0).some((r) => r.startsWith("PUT ") && r.endsWith("/incident-conf"))) errors.push("incidenty: uložení nastavení");
       await byId["inc-conf-btn"].fire("click"); await tick();
     }
-    // upozornění: skupina stejného druhu, ztlumené zvlášť, počítadlo jen toho, co čeká na člověka
+    // alerts: a group of the same kind, muted ones separately, the counter only of what waits for a human
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
       const tb = byId["alerts"], txt = () => tb.textContent, btn = (t) => { const out = []; const walk = (n) => { if (n.tagName === "BUTTON" && n.textContent.includes(t)) out.push(n); for (const x of n.children || []) if (x instanceof El) walk(x); }; walk(tb); return out[0]; };
@@ -429,11 +429,11 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!requests.slice(n2).some((r) => r.startsWith("POST ") && r.endsWith("/mute"))) errors.push("upozornění: ztlumení druhu");
     }
     const plansN = byId["plans"].children.length;
-    // lokalita: topologie a klienti
+    // site: topology and clients
     await byId["topo-btn"].fire("click");
     if (byId["topo-wrap"].hidden || !byId["infra-wrap"].hidden) errors.push("přehled: podzáložka topologie");
-    // bezdrátové spoje: seznam se stavem, karta spoje s pásy grafu, štítky odchylek a seznam úseků
-    // Zařízení → Nespravované: nový nález se stavem, schválení, hlídání úseku pingem
+    // wireless links: a list with state, the link card with chart bands, deviation tags and a list of periods
+    // Devices → Unmanaged: a new finding with state, approval, watching a segment by ping
     await byId["nav-devices"].fire("click");
     await byId["unm-btn"].fire("click");
     await tlTick();
@@ -442,7 +442,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["unm-wrap"].hidden || !t.includes("Nespravované switche") || !t.includes("sw-hala ether7") || !t.includes("3 klientů + spravované zařízení") || !t.includes("Nový") || !t.includes("Výchozí stav") || !t.includes("Schválit") || !t.includes("Hlídat pingem") || !t.includes("Zatím se nehlídá žádný úsek")) errors.push("nespravované: tabulka " + t.slice(-300));
       if (!byId["unm-side"].textContent.includes("Z toho nových1")) errors.push("nespravované: počet nových");
     }
-    // Zařízení → Cizí zařízení: seznam i s protistranou „přes“, zjištění, přidání s potvrzením otisku, karta spoje ve Spojích
+    // Devices → Foreign devices: the list including the peer "via", findings, adding with fingerprint confirmation, the link card in Links
     await byId["ext-btn"].fire("click");
     await tlTick();
     {
@@ -454,7 +454,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!t.includes("Co cizí zařízení hlásí · 4") || !t.includes("signál o 12 dB horší, než má být") || !t.includes("vysílají na překrývajících se kanálech")) errors.push("cizí zařízení: zjištění " + t.slice(-600));
       if (!byId["ext-list-side"].textContent.includes("K řešení3")) errors.push("cizí zařízení: počty " + byId["ext-list-side"].textContent);
       if (all(main, (n) => n.tagName === "BUTTON" && n.textContent === "Přístup").length !== 3) errors.push("cizí zařízení: Přístup jen u přidaných");
-      // zařízení čtené přes SNMP: řádek, detail s hodnotami ze šablony a porty
+      // a device read via SNMP: row, detail with values from the template and ports
       if (!t.includes("sw-dilna") || !t.includes("SNMP v2c") || !t.includes("MikroTik CSS326 (SwOS)") || !t.includes("1 z 2 portů aktivních") || !t.includes("sw-kravin · ether12")) errors.push("cizí zařízení: řádek SNMP " + t.slice(0, 900));
       const srow = all(main, (n) => n.tagName === "TR" && n.className === "clickable").find((r) => r.textContent.includes("sw-dilna"));
       await srow.fire("click");
@@ -462,7 +462,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const b = byId["ext-side-body"].textContent;
         if (byId["ext-side"].hidden || byId["ext-side-title"].textContent !== "sw-dilna" || !b.includes("CSS326-24G-2S+ SwOS v2.18") || !b.includes("MikroTik · CSS326 (SwOS) · v3")
           || !b.includes("Teplota41,5 °C") || !b.includes("Porty · 1 z 2 aktivních") || !b.includes("Port1 uplink1 Gb/s") || !b.includes("Controller zařízení jen čte")) errors.push("cizí zařízení: detail SNMP " + b);
-        // změna přístupu: community, verze, šablona → jedno PUT
+        // access change: community, version, template → one PUT
         await find(byId["ext-side-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Přístup a šablona").fire("click"); await tlTick();
         const sel = all(byId["ext-side-body"], (n) => n.tagName === "SELECT");
         if (sel.length !== 2 || sel[1].value !== "t-sw" || !byId["ext-side-body"].textContent.includes("MikroTik · CSS326 (SwOS) · v3") || !byId["ext-side-body"].textContent.includes("nešifrovaně")) errors.push("cizí zařízení: přístup SNMP " + byId["ext-side-body"].textContent);
@@ -470,7 +470,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await find(byId["ext-side-body"], (n) => n.className === "ext-go").children[0].fire("click"); await tlTick();
         if (!requests.slice(before).some((r) => r.startsWith("PUT ") && r.endsWith("/ext/e9")) || !byId["ext-side"].hidden) errors.push("cizí zařízení: uložení přístupu SNMP " + requests.slice(before));
       }
-      // přidání: zkouška ukáže otisk, bez zaškrtnutí nejde dál, po přihlášení shrnutí a „oba konce“
+      // adding: the test shows the fingerprint, no going on without checking it, after login a summary and "both ends"
       await find(byId["ext-list-side"], (n) => n.tagName === "BUTTON" && n.textContent === "Přidat cizí zařízení").fire("click");
       const body = byId["ext-side-body"], inputs = () => all(body, (n) => n.tagName === "INPUT");
       const go = () => find(body, (n) => n.className === "ext-go").children[0];
@@ -486,7 +486,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (sent !== 2) errors.push("cizí zařízení: dvě zkoušky (otisk, přihlášení), bylo " + sent);
       inputs()[2].value = "y"; await inputs()[2].fire("input");
       if (go().textContent !== "Vyzkoušet připojení") errors.push("cizí zařízení: změna údajů vrací na začátek");
-      // SNMP: přepnutí druhu, zkouška navrhne šablonu a ukáže, co zařízení vrací
+      // SNMP: switching the kind, the test suggests a template and shows what the device returns
       const kindBtn = find(body, (n) => n.tagName === "BUTTON" && n.textContent.startsWith("SNMP"));
       api.responses[Object.keys(api.responses).find((k) => k.endsWith("/ext/probe"))] = { template: "t-sw", summary: { name: "sw-dilna", descr: "CSS326-24G-2S+ SwOS v2.18", object_id: "1.3.6.1.4.1.14988.2", uptime: 7200, ports: 26, ports_up: 9,
         values: [{ label: "Teplota", value: 41.5, unit: "°C", state: "ok" }, { label: "Napětí", value: null, unit: "V", state: "missing" }] } };
@@ -499,7 +499,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         || tsel.value !== "t-sw" || go().textContent !== "Přidat zařízení" || go().disabled) errors.push("cizí zařízení: zkouška SNMP " + body.textContent + " / " + tsel.value);
       await byId["ext-side-x"].fire("click");
       if (!byId["ext-side"].hidden) errors.push("cizí zařízení: × zavře panel");
-      // řádek otevře kartu spoje
+      // the row opens the link card
       const row = find(main, (n) => n.tagName === "TR" && n.className === "clickable");
       await row.fire("click"); await tlTick(); await tlTick();
       const m = byId["wl-main"].textContent, side = byId["wl-side"].textContent;
@@ -515,7 +515,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!byId["wl-main"].textContent.includes("Spoje cizích zařízení (Ubiquiti airOS)") || !byId["wl-main"].textContent.includes("−67 dBm / −75 dBm")) errors.push("cizí spoj: seznam ve Spojích " + byId["wl-main"].textContent.slice(-400));
       await byId["nav-devices"].fire("click");
     }
-    // Systém → Šablony SNMP: seznam s verzí, úprava přidá hodnotu a uloží, nepoužívaná jde smazat
+    // System → SNMP templates: a list with the version, editing adds a value and saves, an unused one can be deleted
     {
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
@@ -534,11 +534,11 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!byId["ext-side-title"].textContent.includes("Nová šablona SNMP") || !byId["ext-side-body"].textContent.includes("Hodnoty · 0")) errors.push("šablony SNMP: nová");
       await byId["ext-side-x"].fire("click");
     }
-    // jednotné zavírání: Esc (closeTopLayer) zavře vždy jen nejvyšší vrstvu; × a klik mimo dialog
+    // unified closing: Esc (closeTopLayer) always closes only the topmost layer; × and a click outside the dialog
     {
       const t = ctx.__t, vis = (id) => !byId[id].hidden;
       for (const id of ["maint-x", "rfopt-x", "lacp-x", "fault-x"]) if (!byId[id] || !(byId[id].listeners.click || []).length) errors.push("zavírání: chybí křížek " + id);
-      for (let i = 0; i < 20 && t.closeTopLayer(); i++);   // co zůstalo otevřené z předchozích kroků
+      for (let i = 0; i < 20 && t.closeTopLayer(); i++);   // what stayed open from previous steps
       byId["detail"].hidden = false; byId["cl-dlg"].hidden = false; byId["maint-dlg"].hidden = false;
       if (!t.closeTopLayer() || vis("maint-dlg") || !vis("cl-dlg") || !vis("detail")) errors.push("zavírání: Esc má zavřít jen dialog");
       if (!t.closeTopLayer() || vis("cl-dlg") || !vis("detail")) errors.push("zavírání: Esc má zavřít panel klienta a nechat detail");
@@ -555,7 +555,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["lacp-x"].fire("click");
       if (vis("lacp-dlg")) errors.push("zavírání: křížek");
     }
-    // chyba serveru: místo „HTTP 500“ trvalá hláška s kódem (jen jedna) a dialog s podrobnostmi ke zkopírování
+    // server error: instead of "HTTP 500" a persistent message with a code (only one) and a dialog with details to copy
     {
       const key = Object.keys(api.responses).find((k) => k.endsWith("/prep")), keep = api.responses[key];
       api.responses[key] = { __status: 500, detail: "Vnitřní chyba controlleru (kód ab12cd34)", error_id: "ab12cd34", kind: "internal" };
@@ -570,11 +570,11 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (byId["fault"].hidden || !t.includes("journalctl -u mtc-web | grep -A40 ab12cd34") || !t.includes("GET /tenants/") || !t.includes("HTTP 500")) errors.push("chyba serveru: podrobnosti " + t);
         await byId["fault-close"].fire("click");
         if (!byId["fault"].hidden) errors.push("chyba serveru: dialog nejde zavřít");
-        await toasts[0].children[1].children[1].fire("click");   // křížek (falešný DOM prvek neodebírá, jen nesmí spadnout)
+        await toasts[0].children[1].children[1].fire("click");   // the cross (the fake DOM does not remove the element, it just must not crash)
       }
       api.responses[key] = keep;
     }
-    // Zařízení → Příprava: seznam návrhů, průvodce (výběr portů tažením/Shift, použití VLAN), kontrola a skript
+    // Devices → Preparation: list of designs, wizard (selecting ports by dragging/Shift, applying VLANs), check and script
     await byId["nav-devices"].fire("click");
     await byId["prep-btn"].fire("click");
     await tlTick();
@@ -582,7 +582,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const body = { attrs: {}, tagName: "", children: [byId["prep-side"], byId["prep-body"]], get textContent() { return this.children.map((x) => x.textContent).join(" "); } }, btn = (txt) => all(body, (n) => n.tagName === "BUTTON" && n.textContent.startsWith(txt))[0];
       if (byId["prep-wrap"].hidden || !body.textContent.includes("sw-sklad-2") || !body.textContent.includes("skript stažen") || !btn("Připravit porty a VLAN")) errors.push("příprava: seznam " + body.textContent.slice(0, 200));
-      // fáze nasazení, porovnání nasazeného návrhu se skutečností, štítek
+      // deployment phases, comparing the deployed design with reality, label
       if (!body.textContent.includes("skript stažen – čeká se") || !body.textContent.includes("ve správě")) errors.push("příprava: fáze nasazení");
       await btn("Porovnat s návrhem").fire("click"); await tlTick();
       const ct = body.textContent;
@@ -596,7 +596,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!port("ether1").className.includes("hybrid") || !port("ether24").className.includes("trunk") || !port("ether12").className.includes("unset")) errors.push("příprava: stav portů");
       if (!body.textContent.includes("Správa bude dostupná") || !body.textContent.includes("23–24")) errors.push("příprava: dostupnost správy");
       if (!body.textContent.includes("1–10") || !body.textContent.includes("Kancelar (5) bez tagu · Hlas (10) s tagem")) errors.push("příprava: co je nastavené");
-      // výběr: klik na 11, Shift+klik na 14 → 4 porty; nastavit VLAN Hlas bez tagu a použít
+      // selection: click on 11, Shift+click on 14 → 4 ports; set VLAN Hlas untagged and apply
       await port("ether11").fire("mousedown", { buttons: 1 });
       await port("ether14").fire("mousedown", { shiftKey: true });
       if (!body.textContent.includes("4 portů · 11–14")) errors.push("příprava: výběr rozsahu");
@@ -604,7 +604,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       selVlan.value = "10"; await selVlan.fire("change");
       await btn("Použít na 4").fire("click");
       if (!port("ether12").className.includes("access") || !body.textContent.includes("Nastaveno 16 z 28")) errors.push("příprava: použití na výběr");
-      // LACP: dva porty spojit do bondu; klik na jednoho člena pak vybere oba a nastavují se společně
+      // LACP: join two ports into a bond; a click on one member then selects both and they are configured together
       await port("ether11").fire("mousedown", { buttons: 1 }); await port("ether12").fire("mousedown", { ctrlKey: true });
       const lacp = all(body, (n) => n.tagName === "LABEL" && n.textContent.includes("Spojit do LACP"))[0];
       if (!lacp) errors.push("příprava: chybí volba LACP");
@@ -616,14 +616,14 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await port("ether12").fire("mousedown", { buttons: 1 });
         if (!body.textContent.includes("2 portů · 11–12") || !body.textContent.includes("porty se nastavují společně")) errors.push("příprava: klik na člena má vybrat celý bond");
         if (!port("ether11").className.includes("sel")) errors.push("příprava: zvýraznění celého bondu");
-        // Shift přes bond ho vezme celý; Vyčistit bond zruší
+        // Shift across a bond takes it whole; Clear bond removes it
         await port("ether13").fire("mousedown", { buttons: 1 }); await port("ether12").fire("mousedown", { shiftKey: true });
         if (!body.textContent.includes("3 portů · 11–13")) errors.push("příprava: rozsah přes bond");
         await port("ether11").fire("mousedown", { buttons: 1 });
         const l2 = all(body, (n) => n.tagName === "LABEL" && n.textContent.includes("Spojit do LACP"))[0];
         if (!l2.children[0].checked) errors.push("příprava: u vybraného bondu má být LACP zaškrtnuté");
       }
-      // bez cesty pro VLAN správy průvodce nepustí dál
+      // without a path for the management VLAN the wizard does not let you go on
       await port("ether23").fire("mousedown", {}); await port("ether24").fire("mousedown", { ctrlKey: true });
       await btn("Vyčistit").fire("click");
       if (!body.textContent.includes("Správa nevede ven")) errors.push("příprava: varování bez správy");
@@ -681,7 +681,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (!find(byId["wl-main"], (n) => n.tagName === "TABLE")) errors.push("spoje: návrat na seznam");
       }
     }
-    // mapa: bezdrátový spoj je čára v barvě stavu a klik otevře kartu spoje
+    // map: a wireless link is a line in the state colour and a click opens the link card
     await byId["nav-dash"].fire("click");
     await tlTick(); await tlTick();
     {
@@ -695,7 +695,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (byId["view-links"].hidden || !byId["wl-side"].textContent.includes("Všechny spoje (1)")) errors.push("mapa: klik na spoj neotevřel kartu");
       }
     }
-    // zálohy zařízení: pravidla zákazníka, výběr zařízení, verze a porovnání s aktuální konfigurací
+    // device backups: customer rules, device selection, versions and comparison with the current configuration
     await byId["nav-settings"].fire("click");
     await byId["devbk-btn"].fire("click");
     await tlTick(); await tlTick();
@@ -723,7 +723,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await byId["dbv-close"].fire("click");
       }
     }
-    // sekce Porty: schéma, filtry, tabulka s připojeným zařízením/klientem, přehled VLAN
+    // Ports section: diagram, filters, a table with the connected device/client, VLAN overview
     await byId["nav-ports"].fire("click");
     await tlTick();
     {
@@ -732,19 +732,19 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const tiles = tilesOf(), rows = byId["pm-body"].children;
       if (byId["view-ports"].hidden || tiles.length !== 3 || rows.length !== 3) errors.push(`porty: schéma ${tiles.length}, řádků ${rows.length}`);
       {
-        // popisek u portu: ikonka, celé jméno a IP po najetí, klik otevře zařízení / kartu klienta
+        // label at a port: an icon, the full name and IP on hover, a click opens the device / client card
         const who = []; find(byId["pm-diagram"], (n) => { if (n.tagName === "BUTTON" && n.className.includes("pm-who")) who.push(n); return false; });
         if (who.length !== 2 || !who[0].title.includes("AP-1 · ether1") || !who[1].title.includes("tiskarna · 10.0.10.21 · AA:BB:CC:00:00:01") || who[1].children.length !== 2) errors.push("porty: popisky s ikonkou " + who.map((w) => w.title));
         else {
           byId["cl-dlg"].hidden = true; await who[1].fire("click");
           if (byId["cl-dlg"].hidden || !byId["cl-title"].textContent.includes("tiskarna")) errors.push("porty: proklik na klienta");
-          // karta klienta z portu zná místo připojení; grafy a časové osy už v kartě nejsou (Rozbor připojení, Provoz)
+          // the client card from a port knows the connection place; charts and timelines are no longer in the card (Connection analysis, Traffic)
           if (!byId["cl-addr"].textContent.includes("sw · ether3")) errors.push("porty: klient bez místa připojení " + byId["cl-addr"].textContent);
           if (byId["clt-tr"] || byId["clp-jr"] || !byId["cl-insight"] || byId["cl-flow"].disabled) errors.push("klient: karta jen s informacemi a odkazy");
           byId["cl-dlg"].hidden = true;
         }
       }
-      // cestování v čase: porty tak, jak byly – ether3 tehdy bez linky a bez klienta, na ether1 jiný klient; chyby se v minulosti neukazují
+      // time travel: ports as they were – ether3 then without a link and without a client, another client on ether1; errors are not shown in the past
       {
         await ctx.__t.pmAtSet(Date.now() - 3600e3); await tlTick();
         const t2 = tilesOf(), r2 = byId["pm-body"].children, bn = byId["pm-banners"].textContent;
@@ -756,14 +756,14 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const r3 = byId["pm-body"].children;
         if (byId["pm-banners"].textContent.includes("Stav portů k") || r3[2].children[8].textContent !== "AA:BB:CC:00:00:01") errors.push("porty v čase: návrat na teď");
       }
-      // upozornění nad schématem (port s chybami); časová osa je i pro celou lokalitu
+      // alerts above the diagram (a port with errors); the timeline is for the whole site too
       if (!byId["pm-banners"].textContent.includes("ether3: 1310 chyb za 24 h") || byId["pm-tl"].hidden) errors.push("porty: upozornění / osa " + byId["pm-banners"].textContent);
       else {
         if (!tiles[1].className.includes("s-1g") || !tiles[2].className.includes("s-100")) errors.push("porty: barva podle rychlosti " + tiles.map((t) => t.className));
         if (!rows[1].children[4].textContent.includes("AP-1") || !rows[1].children[4].textContent.includes("ether1")) errors.push("porty: protější port " + rows[1].children[4].textContent);
         if (rows[2].children[4].textContent !== "tiskarna" || rows[2].children[8].textContent !== "AA:BB:CC:00:00:01") errors.push("porty: klient na portu");
         if (rows[1].children[11].textContent !== "Sprava (20)") errors.push("porty: nativní VLAN " + rows[1].children[11].textContent);
-        // zdraví portu: značka na dlaždici, sloupec chyb, filtr, detail s důvody a hodinovým průběhem
+        // port health: a mark on the tile, an error column, a filter, a detail with reasons and the hourly course
         if (!tiles[2].className.includes("h-warning") || tiles[1].className.includes("h-")) errors.push("porty: značka chyb " + tiles.map((t) => t.className));
         if (!rows[2].children[7].textContent.includes("1310 · FCS") || rows[1].children[7].textContent !== "–") errors.push("porty: sloupec chyb " + rows[2].children[7].textContent);
         if (!tiles[2].title.includes("240 chyb za poslední hodinu") || !tiles[2].title.includes("kabel, konektor nebo rušení")) errors.push("porty: důvod " + tiles[2].title);
@@ -771,7 +771,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (!groups.includes("Zdraví portu") || !groups.includes("Rychlost linky") || !groups.includes("PoE") || !groups.includes("Nativní VLAN")) errors.push("porty: filtry " + groups);
         await tiles[2].fire("click");
         await tlTick();
-        // výběr portu: tabulka zůstává celá, vpravo se otevře panel portu – Nastavení (editor portu bez odskoku do detailu zařízení)
+        // port selection: the table stays whole, the port panel opens on the right – Settings (the port editor without jumping to the device detail)
         if (byId["pm-body"].children.length !== 3 || !byId["pm-body"].children[2].className.includes("selected")) errors.push("porty: výběr portu má jen zvýraznit řádek");
         if (byId["pm-side"].hidden || !byId["pm-side-title"].textContent.includes("sw · ether3") || byId["pm-side-set"].hidden || !byId["detail"].hidden) errors.push("porty: panel portu");
         if (!requests.some((r) => r.endsWith("/devices/06813aef-ac70-438a-a7d6-7859862f16ed/ports/ether3"))) errors.push("porty: editor portu v panelu se nenačetl");
@@ -779,7 +779,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await byId["pm-side-t-stat"].fire("click"); await tlTick();
         if (byId["pm-side-stat"].hidden || !byId["pm-side-kv"].textContent.includes("Nativní VLAN") || !byId["pm-side-kv"].textContent.includes("100Mbps")) errors.push("porty: statistiky portu " + byId["pm-side-kv"].textContent);
         if (!requests.some((r) => r.includes("/port-history?days=7&actions=1&port=ether3"))) errors.push("porty: deník portu");
-        // deník: změna udělaná člověkem je vidět i s tím, kdo ji udělal; tabulka MAC s VLAN a dobou připojení
+        // journal: a change made by a human is visible including who made it; a MAC table with VLAN and connection time
         const lg = byId["pm-side-log"].textContent, mt = byId["pm-port"].textContent;
         if (!lg.includes("native VLAN 1 → 10 – provedeno") || !lg.includes("admin@example.cz") || !lg.includes("linka dole")) errors.push("porty: deník s akcemi " + lg);
         if (!mt.includes("tiskarna") || !mt.includes("Připojeno") || !/\d+ d \d+ h/.test(mt)) errors.push("porty: tabulka MAC " + mt.slice(0, 300));
@@ -799,7 +799,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     await byId["nav-settings"].fire("click");
     await byId["wifi-btn"].fire("click");
     if (byId["wifiset-wrap"].hidden || !byId["net-wrap"].hidden) errors.push("nastavení: podzáložka Wi-Fi");
-    // Wi-Fi: roaming lokality a časová osa klienta
+    // Wi-Fi: site roaming and the client timeline
     {
       const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
@@ -818,36 +818,36 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["roam-matrix"].children[0].children.length !== 2 || !byId["roam-matrix"].textContent.includes("AP-chodba wifi1"))
         errors.push("roaming: matice " + byId["roam-matrix"].textContent.slice(0, 120));
       if (!find(byId["roam-banner"], (n) => n.tagName === "BUTTON" && n.textContent.includes("Zapnout Wi-Fi události"))) errors.push("roaming: zapnutí událostí");
-      // klik na klienta v roamingu otevře Rozbor připojení s tímto klientem (ne boční panel)
+      // a click on a client in roaming opens Connection analysis with this client (not the side panel)
       await rows[0].fire("click"); await tlTick(); await tlTick();
       if (byId["clv-wrap"].hidden || !byId["cl-dlg"].hidden) errors.push("roaming: klik vede do Rozboru připojení");
     }
     await byId["nav-dash"].fire("click");
     await byId["stp-btn"].fire("click");
     if (byId["stp-wrap"].hidden) errors.push("přehled: podzáložka STP");
-    // sítě a DHCP snooping
+    // networks and DHCP snooping
     await byId["nav-settings"].fire("click");
     await byId["setov-btn"].fire("click"); await tlTick(); await tlTick();
     {
-      // nastavení: levé menu, Přehled s bloky Wi-Fi, Sítě a Internet; Internet má linky a porty brány
+      // settings: left menu, an Overview with the Wi-Fi, Networks and Internet blocks; Internet has the gateway links and ports
       const ov = byId["setov-body"].textContent;
       if (byId["setov-wrap"].hidden || byId["setov-btn"].className !== "active" || byId["setov-body"].children.length !== 3) errors.push("nastavení: přehled " + byId["setov-body"].children.length);
       if (!ov.includes("Firma") || !ov.includes("1 / 100") || !ov.includes("192.168.10.0/24") || !ov.includes("ether1 · O2") || !ov.includes("99,65 %")) errors.push("nastavení: obsah přehledu " + ov.slice(0, 300));
       await byId["inet-btn"].fire("click"); await tlTick(); await tlTick(); await tlTick();
       const it = byId["inet-body"].textContent;
       if (byId["inet-wrap"].hidden || !byId["setov-wrap"].hidden || !it.includes("193.165.120.1") || !it.includes("118.0 GB") || !it.includes("záloha / neaktivní") || !it.includes("Porty brány gw-hala")) errors.push("nastavení: internet " + it.slice(0, 300));
-      // jak brána vybírá linku: pořadí, nález, kdo jde kudy, sondy (jen čtení z inventury)
+      // how the gateway selects a link: order, finding, who goes where, probes (read-only from the inventory)
       for (const want of ["Jak brána vybírá linku", "Záloha podle pořadí: ether1 → lte1. Teď jde provoz přes ether1.", "Přesměrování portů přijímá spojení i na lince lte1",
         "sonda Netwatch na 9.9.9.9", "jen stav linky", "maškaráda", "src-address=192.168.30.0/24", "pres-lte", "hlavní tabulka", "ostatní provoz", "ether1 ● → lte1", "jako ostatní provoz", "funguje",
         "o2-internet (9.9.9.9)", "přepne trasy", "jen zapíše nebo oznámí", "poslední čtení"])
-        if (!it.includes(want)) errors.push("nastavení: internet – chybí " + want);      // VPN: servery, klienti, zastaralá konfigurace, zrušení všech zařízení člověka
+        if (!it.includes(want)) errors.push("nastavení: internet – chybí " + want);      // VPN: servers, clients, outdated configuration, removing all of a person's devices
       await byId["vpn-btn"].fire("click"); await tlTick(); await tlTick(); await tlTick();
       const vt = byId["vpn-body"].textContent;
       for (const want of ["Servery WireGuard", "wg-tech", "VPN-TECH", "51821/udp", "běží", "wg-tech-petr-dvorak-notebook", "připojen · 1m5s",
         "zastaralá konfigurace", "čeká na bránu", "+ Přidat klienta", "podezření", "klíč vypnula brána", "20 Mb/s", "07:00–18:00",
         "Odeslané odkazy", "Eva Malá · mobil", "Historie připojení", "AS24940 Hetzner", "Poslat novou konfiguraci všem zastaralým (1)"])
         if (!vt.includes(want)) errors.push("nastavení: VPN – chybí " + want);
-      // VPN → Mezi lokalitami: spoj, cesty obou stran, stav a hlídání
+      // VPN → Between sites: link, paths of both sides, state and monitoring
       const fnd = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? fnd(x, pred) : null), null));
       const tab = fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Mezi lokalitami");
       if (!tab) errors.push("nastavení: VPN – záložka Mezi lokalitami");
@@ -867,14 +867,14 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       }
     }
     {
-      // nastavení → firewall: zóny, matice a pravidla brány; klik na buňku vyfiltruje pravidla
+      // settings → firewall: zones, matrix and gateway rules; a click on a cell filters the rules
       await byId["nav-firewall"].fire("click"); await tlTick(); await tlTick(); await tlTick();
       if (byId["view-firewall"].hidden || !byId["view-settings"].hidden || byId["setfw-btn"]) errors.push("firewall: má být vlastní sekce mimo nastavení");
       const fb = byId["setfw-body"], all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const cells = all(fb, (n) => n.tagName === "BUTTON" && n.className.startsWith("fwz-c"));
       if (byId["setfw-wrap"].hidden || !fb.textContent.includes("Matice zón") || !fb.textContent.includes("Všechna pravidla (") || cells.length < 4) errors.push("nastavení: firewall " + cells.length + " " + fb.textContent.slice(0, 200));
       else {
-        // obecná pravidla se do buněk nepočítají, vypnutá pravidla jsou označená a jdou odfiltrovat
+        // general rules are not counted into cells, disabled rules are marked and can be filtered out
         const txt = () => byId["setfw-body"].textContent;
         if (!txt().includes("Obecná pravidla (4)") || !txt().includes("bez adresy") || !txt().includes("vypnuté") || !txt().includes("Vypnutá (2)")) errors.push("nastavení: firewall – obecná / vypnutá " + txt().slice(0, 300));
         const offRows = () => all(byId["setfw-body"], (n) => n.tagName === "TR" && n.className === "fw-off").length;
@@ -886,7 +886,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       }
     }
     {
-      // Firewall → Kdo smí kam (řízená brána): buňka → dialog, výjimka, náhled příkazů, uložení
+      // Firewall → Who may go where (managed gateway): cell → dialog, exception, command preview, saving
       const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       await byId["nav-firewall"].fire("click"); await tick();
@@ -905,7 +905,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await byId["zc-preview"].fire("click"); await tick();
         if (!requests.slice(n0).some((r) => r.startsWith("PUT ") && r.endsWith("/zone-policy")) || byId["zc-prev"].hidden
           || !byId["zc-prev"].textContent.includes("GUEST → LAN zakázat, výjimek: 2") || !byId["zc-prev"].textContent.includes("mtc-GUEST-LAN")) errors.push("firewall úpravy: náhled " + byId["zc-prev"].textContent);
-        // přepnutí na „zakázat vše“ výjimky skryje a neodešle
+        // switching to "deny all" hides the exceptions and does not send them
         const r0 = all(byId["zc-opts"], (n) => n.tagName === "INPUT" && n.value === "drop")[0];
         await r0.fire("change");
         if (!byId["zc-exc-box"].hidden) errors.push("firewall úpravy: režim bez výjimek");
@@ -914,7 +914,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       }
     }
     {
-      // Firewall → Přehled a kontrola: souhrn, nálezy s odkazem na pravidlo, co je vidět z internetu, zkouška průchodu
+      // Firewall → Overview and check: summary, findings with a link to the rule, what is visible from the internet, a pass test
       const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       await byId["fwc-btn"].fire("click"); await tick();
@@ -929,12 +929,12 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const out = byId["fwt-out"].textContent;
       if (!requests.slice(n0).some((r) => r.startsWith("POST ") && r.endsWith("/fwcheck"))) errors.push("firewall zkouška: požadavek");
       if (!out.includes("Neprošlo by.") || !out.includes("Rozhodne pravidlo 10") || !out.includes("zóny WAN → LAN") || !out.includes("IPsec")) errors.push("firewall zkouška: výsledek " + out);
-      // odkaz z nálezu přepne na seznam pravidel a pravidlo zvýrazní
+      // the link from a finding switches to the rule list and highlights the rule
       await all(byId["fwc-find"], (n) => n.tagName === "BUTTON" && n.textContent === "pravidlo 12")[0].fire("click"); await tick();
       if (byId["setfw-wrap"].hidden || all(byId["setfw-body"], (n) => n.tagName === "TR" && n.className.includes("fw-mark")).length !== 1) errors.push("firewall kontrola: zvýraznění pravidla");
     }
     {
-      // přehled → nejvytíženější klient: otevře Rozbor připojení (graf portu, toky, cesta)
+      // overview → busiest client: opens Connection analysis (port chart, flows, path)
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       ctx.showView("dash"); await tlTick(); await tlTick();
       const b = all(byId["dash-clients"], (n) => n.tagName === "BUTTON")[0];
@@ -943,19 +943,19 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const n0 = requests.length;
         await b.fire("click"); await tlTick(); await tlTick(); await tlTick();
         if (byId["clv-wrap"].hidden || !requests.slice(n0).some((r) => r.includes("/client-insight?mac="))) errors.push("přehled: klient → Rozbor připojení " + requests.slice(n0));
-        // NAS je na kabelu – výchozí filtr Wi-Fi se kvůli němu zrušil; další testy Rozboru čekají výchozí stav
+        // the NAS is on a cable – the default Wi-Fi filter was cleared because of it; further Analysis tests expect the default state
         const cvs = ctx.__t.cv; if (!cvs.f.conn.size && cvs.sel === "11:11:11:11:11:11") { cvs.f.state.add("online"); cvs.f.conn.add("wifi"); cvs.sel = null; cvs.data = null; }
         else errors.push("přehled: Rozbor nezrušil filtr kvůli klientovi na kabelu " + cvs.sel);
       }
     }
     {
-      // Přidat zařízení: odmítnuté ohlášení (už ve správě) se ukáže v dialogu místo „Čekám…“
+      // Add device: a rejected report (already under management) shows in the dialog instead of "Waiting…"
       await ctx.__t.addRejected();
       const w = byId["add-wait"];
       if (!w.className.includes("rej") || !w.textContent.includes("AP02-MICH (HE20A1B2C3D)") || !w.textContent.includes("už je ve správě") || !w.textContent.includes("Otevřít zařízení")) errors.push("přidat: odmítnuté ohlášení " + w.textContent);
     }
     {
-      // Klienti → Adresy (IPAM, maketa 40): podsítě, mapa, filtry, konflikt, vyhrazení, pohled zákazníka
+      // Clients → Addresses (IPAM, mockup 40): subnets, map, filters, conflict, reservation, customer view
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       ctx.openSub("clients", "ipam"); await tlTick(); await tlTick(); await tlTick();
       if (byId["ipam-wrap"].hidden || byId["ip-subnets"].children.length !== 3) errors.push("adresy: podsítě " + byId["ip-subnets"].children.length);
@@ -973,7 +973,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await cells[56].fire("click");
       const det = byId["ip-detail"].textContent;
       if (!det.includes("10.20.90.57") || !det.includes("02:00:00:00:00:06") || !det.includes("02:00:00:00:00:07") || !det.includes("tiskarna-hala") || !det.includes("Návrh")) errors.push("adresy: detail konfliktu " + det);
-      // volná adresa → Vyhradit… → formulář → POST
+      // a free address → Reserve… → form → POST
       await byId["ip-map"].children[1].fire("click");
       const res = all(byId["ip-detail"], (n) => n.tagName === "BUTTON" && n.textContent === "Vyhradit…")[0];
       if (!res) errors.push("adresy: tlačítko Vyhradit");
@@ -987,10 +987,10 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
           if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/ipam/reserve"))) errors.push("adresy: uložení vyhrazení " + requests.slice(n0));
         }
       }
-      // jiná podsíť
+      // another subnet
       { const n0 = requests.length; await byId["ip-subnets"].children[1].fire("click"); await tlTick(); await tlTick();
         if (!requests.slice(n0).some((r) => r.includes("/ipam?cidr=10.20.93.0%2F27")) || byId["ip-table"].children[0].children[1].children.length !== 2) errors.push("adresy: přepnutí podsítě"); }
-      // celý zákazník: plán, překryvy, podsítě všech lokalit
+      // the whole customer: plan, overlaps, subnets of all sites
       await byId["ip-scope-all"].fire("click"); await tlTick(); await tlTick();
       const tn = byId["ip-tenant"].textContent;
       if (byId["ip-tenant"].hidden || !byId["ip-map-card"].hidden || !tn.includes("Plán zákazníka") || !tn.includes("10.20.0.0/16") || !tn.includes("Olomouc 10.20.90.128/25") || !tn.includes("další volná /24: 10.20.0.0/24")) errors.push("adresy: celý zákazník " + tn.slice(0, 300));
@@ -998,7 +998,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["ip-map-card"].hidden) errors.push("adresy: zpět na lokalitu");
     }
     {
-      // přihlášení: režim nastavení 2FA (QR s pevnými rozměry, širší karta) a chyba přímo ve formuláři
+      // login: 2FA setup mode (QR with fixed dimensions, a wider card) and the error directly in the form
       ctx.mfaMode(true);
       if (byId["mfa-setup"].hidden || byId["mfa-card"].className !== "auth-card wide" || byId["mfa-title"].textContent !== "Nastav ověření ve dvou krocích") errors.push("2FA: režim nastavení");
       ctx.drawQr(byId["mfa-qr"], ["101", "010", "101"]);
@@ -1011,14 +1011,14 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       ctx.authErr("login-err", ""); if (!byId["login-err"].hidden) errors.push("přihlášení: skrytí chyby");
     }
     {
-      // aktivita → provoz: součty, klienti, služby, protistrany; klik na klienta filtruje; vypnutí sběru se ptá
+      // activity → traffic: sums, clients, services, peers; a click on a client filters; turning off collection asks
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       ctx.openSub("activity", "flow"); await tlTick(); await tlTick();
       const txt = () => byId["flow-body"].textContent;
       if (byId["flow-wrap"].hidden || !txt().includes("Nejaktivnější klienti") || !txt().includes("pc-martina") || !txt().includes("QUIC") || !txt().includes("gw-hala · sbírá")) errors.push("provoz: přehled " + txt().slice(0, 200));
       if (!all(byId["flow-body"], (n) => n.className === "pt-chart").length || !txt().includes("Kam provoz směřuje") || !txt().includes("uchovávají se 30 dní") || !txt().includes("Provoz na portech"))
         errors.push("provoz: graf / protistrany");
-      // provoz na portech: řazení podle využití, filtry vlevo, port vpravo, výběr zařízení jde na server
+      // traffic on ports: sorting by utilization, filters on the left, the port on the right, the device selection goes to the server
       {
         const rows = () => all(byId["flow-body"], (n) => n.tagName === "TR" && /^lg-row/.test(n.className || ""));
         if (rows().length !== 4 || !rows()[0].textContent.includes("ether5") || !rows()[0].textContent.includes("80 %") || !rows()[0].textContent.includes("18 chyb"))
@@ -1031,7 +1031,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const c2 = cb("využití nad 70 %"); c2.checked = true; await c2.fire("change");
         if (rows().length !== 2) errors.push("provoz: filtr stavu " + rows().length);
         c2.checked = false; await c2.fire("change");
-        // sloupce: skrytí Průběhu přes menu, zapamatuje se; zpět ukázat
+        // columns: hiding Course via the menu, it is remembered; showing it again
         const colBtn = () => all(byId["flow-body"], (n) => n.tagName === "BUTTON" && /^Sloupce/.test(n.textContent))[0];
         const nTh = () => all(byId["flow-body"], (n) => n.tagName === "TH").length;
         const th0 = nTh(); await colBtn().fire("click");
@@ -1049,7 +1049,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
           errors.push("provoz: výběr zařízení " + requests.slice(n1));
         await byId["pt-clear"].fire("click"); await tlTick(); await tlTick();
       }
-      // zjištění mají jedno místo (Firewall → Zabezpečení); v Provozu jen počet s odkazem
+      // detections have one place (Firewall → Security); in Traffic only a count with a link
       if (!txt().includes("zjištění z provozu") || txt().includes("zkouší 412 různých portů")) errors.push("provoz: odkaz na zjištění");
       if (all(byId["flow-body"], (n) => n.className === "dz-card fl-card").length !== 3 || !txt().includes("Všechny skupiny")) errors.push("provoz: karty kdo / kam / co a výběr skupiny");
       await all(byId["flow-body"], (n) => n.tagName === "BUTTON" && n.className === "dz-bar" && n.textContent.startsWith("pc-martina"))[0].fire("click"); await tlTick(); await tlTick();
@@ -1065,8 +1065,8 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       ctx.showView("settings"); await tlTick();
     }
     {
-      // nastavení → zabezpečení: skóre lokality, oblasti, nálezy zařízení, filtr závažnosti a oprava jedním klikem
-      // Logy a data: čtení dat i uchování a soukromí na jedné stránce nastavení
+      // settings → security: site score, areas, device findings, severity filter and one-click fix
+      // Logs and data: data polling and retention and privacy on one settings page
       await byId["logdata-btn"].fire("click"); await tlTick(); await tlTick();
       { const db = byId["data-body"].textContent, nets = [];
         (function walk(n) { if (n.tagName === "INPUT" && n.value === "192.168.40.0/24") nets.push(n); for (const x of n.children || []) if (x instanceof El) walk(x); })(byId["data-body"]);
@@ -1075,7 +1075,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const pb = byId["poll-body"].textContent;
       if (!pb.includes("KR-TELE-SW") || !pb.includes("zpomaleno: procesor zařízení je na 97 %") || !pb.includes("216 čtení za hodinu") || !pb.includes("140 ms"))
         errors.push("čtení dat: přehled zátěže " + pb.slice(0, 200));
-      // zabezpečení je teď záložka sekce Firewall
+      // security is now a tab of the Firewall section
       ctx.showView("firewall"); await byId["fws-btn"].fire("click"); await tlTick(); await tlTick();
       await tlTick();
       { const fw = byId["setsec-body"].textContent;
@@ -1103,7 +1103,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (!byId["net-rows"].textContent.includes("Relay → 192.168.30.10") || !byId["net-rows"].textContent.includes("1 / 100"))
       errors.push("sítě: DHCP sloupce " + byId["net-rows"].textContent.slice(0, 200));
     if (byId["net-bridges"].children.length !== 4) errors.push("sítě: bridge");
-    // záměr lokality (řízený režim)
+    // site intent (managed mode)
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
     if (byId["intent-rows"].children.length !== 3) errors.push("záměr: řádky " + byId["intent-rows"].children.length);
     if (byId["intent-access"].value !== "10" || !byId["intent-native"].checked) errors.push("záměr: volby");
@@ -1115,7 +1115,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!dots.length || !dots.every((d) => /full|watch/.test(d.className))) errors.push("zařízení: puntík řízené/sledované " + dots.length);
     }
     {
-      // seznam → úprava vpravo → lišta neuložených změn
+      // list → edit on the right → bar of unsaved changes
       const allI = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) allI(x, pred, out); return out; };
       if (!byId["intent-bar"].hidden || !byId["intent-ed"].hidden) errors.push("sítě: lišta/editor bez změn");
       await byId["intent-rows"].children[1].fire("click");
@@ -1141,7 +1141,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!rq.some((r) => r.startsWith("PUT") && r.endsWith("/intent"))) errors.push("záměr: uložení");
       if (!rq.some((r) => r.startsWith("POST") && r.endsWith("/intent/reconcile"))) errors.push("záměr: sladění");
     }
-    // Wi-Fi: CAPsMAN jen z řízených zařízení, karty SSID, editor, skupiny AP, pravé tlačítko, nasazení přes dialog
+    // Wi-Fi: CAPsMAN only from managed devices, SSID cards, editor, AP groups, right button, deployment via a dialog
     {
       const tick = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
@@ -1153,13 +1153,13 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!cards[1].textContent.includes("2× heslo") || !cards[1].textContent.includes("Sklad") || !cards[0].textContent.includes("všechna AP"))
         errors.push("wifi: karta " + cards[1].textContent);
       if (byId["wifi-deploy"].disabled) errors.push("wifi: nasazení zakázané");
-      // tabule skupin: bez skupiny + 2 skupiny, AP ve správných sloupcích
+      // group board: without a group + 2 groups, APs in the right columns
       const cols = byId["apg-board"].children;
       if (cols.length !== 3 || !cols[0].textContent.includes("AP-chodba") || !cols[1].textContent.includes("AP-sklad"))
         errors.push("wifi: tabule skupin " + cols.length + " " + (cols[1] || {}).textContent);
       if (!cols[1].textContent.includes("Hoste") || cols[0].textContent.includes("Hoste")) errors.push("wifi: SSID ve skupině");
       let n0 = requests.length;
-      // pravé tlačítko na kartě SSID
+      // right button on an SSID card
       await cards[1].fire("contextmenu", { clientX: 50, clientY: 60 });
       if (byId["ctx"].hidden || !ctxItem("Zobrazit hesla") || !ctxItem("Kancelář")) errors.push("ctx: menu SSID " + byId["ctx"].textContent);
       else {
@@ -1167,7 +1167,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (!byId["ctx"].hidden) errors.push("ctx: menu se po volbě nezavřelo");
         if (!requests.slice(n0).some((r) => r.startsWith("PUT") && r.includes("/ssids/0b9a3c1e-0000-4000-8000-000000000002"))) errors.push("ctx: vypnutí SSID");
       }
-      // editor SSID: skupiny, více hesel, uložení
+      // SSID editor: groups, multiple passwords, saving
       await tick();
       await byId["ssid-cards"].children[0].fire("click", { target: byId["ssid-cards"].children[0] });
       if (byId["ssid-dlg"].hidden || byId["sd-ssid"].value !== "Firma") errors.push("wifi: editor SSID");
@@ -1183,7 +1183,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!requests.slice(n0).some((r) => r.startsWith("PUT") && r.includes("/ssids/"))) errors.push("wifi: uložení SSID");
       if (!byId["ssid-dlg"].hidden) errors.push("wifi: editor po uložení zůstal");
       await tick();
-      // AP: pravé tlačítko → přesun do skupiny; přetažení do sloupce
+      // AP: right button → move to a group; dragging into a column
       const chip = find(byId["apg-board"], (n) => /^ap-chip/.test(n.className) && n.textContent.includes("AP-chodba"));
       n0 = requests.length;
       await chip.fire("contextmenu", {});
@@ -1193,7 +1193,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const col = byId["apg-board"].children[2];
       await col.fire("drop", { dataTransfer: { getData: () => "d1" } });
       if (requests.slice(n0).filter((r) => r.startsWith("POST") && r.endsWith("/ap-groups")).length !== 2) errors.push("wifi: přesun AP");
-      // nová skupina přes dialog
+      // a new group via a dialog
       n0 = requests.length;
       const pg = byId["apg-add"].fire("click");
       await tick();
@@ -1201,7 +1201,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       else { byId["ask-input"].value = "Venku"; byId["ask-ok"].onclick(); await pg; }
       if (!requests.slice(n0).some((r) => r.startsWith("PUT") && r.endsWith("/intent"))) errors.push("wifi: uložení skupiny");
       await tick();
-      // pravé tlačítko na řádku zařízení
+      // right button on a device row
       await byId["devices"].children[0].fire("contextmenu", {});
       if (!ctxItem("Restart") || !ctxItem("Otevřít detail")) errors.push("ctx: menu zařízení " + byId["ctx"].textContent);
       byId["ctx"].hidden = true;
@@ -1214,7 +1214,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["wifi-result"].children.length < 5 || !byId["wifi-result"].textContent.includes("doladí")) errors.push("wifi: přehled rádií");
     }
     if (byId["maint-bar"].hidden || !byId["maint-bar"].textContent.includes("výměna switche")) errors.push("servisní okno: lišta");
-    // optimalizace kanálů: karta s tlačítkem, dialog s návrhem
+    // channel optimization: a card with a button, a dialog with the proposal
     if (!byId["rfopt-card"].textContent.includes("Optimalizovat kanály")) errors.push("rfopt: karta");
     else {
       const ob = byId["rfopt-card"].children[0].children[1];
@@ -1234,7 +1234,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     await byId["dg-manual"].fire("submit");
     if (!requests.slice(before).some((r) => r.startsWith("POST") && r.endsWith("/policy/dhcp_snooping"))) errors.push("DHCP: uložení ručního zdroje");
     await byId["dg-generate"].fire("click");
-    // leases: klik na počet → přehled, mapa, filtr, editace
+    // leases: click on the count → overview, map, filter, editing
     const leaseBtn = byId["net-rows"].children[0].children[5].children[0];
     if (!leaseBtn || leaseBtn.className !== "linkbtn") errors.push("sítě: leases nejsou klikací");
     else {
@@ -1249,7 +1249,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["lease-filter"].children[3].fire("click");
       if (byId["lease-rows"].children.filter((r) => /^lease /.test(r.className)).length !== 3) errors.push("leases: filtr ruční IP");
       await byId["lease-filter"].children[0].fire("click");
-      // úprava dynamického klienta → rezervace
+      // editing a dynamic client → reservation
       const dyn = byId["lease-rows"].children.find((r) => r.className.startsWith("lease dynamic"));
       await dyn.children[8].children[0].fire("click");
       const ed = byId["lease-rows"].children.find((r) => r.className === "lease-edit-row");
@@ -1261,15 +1261,15 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await findB(ed, "Vytvořit rezervaci a použít").fire("click");
         if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/dhcp/dhcp10/lease"))) errors.push("leases: odeslání plánu");
       }
-      // klik na volnou adresu v mapě = nová rezervace s předvyplněnou IP
+      // a click on a free address in the map = a new reservation with the IP prefilled
       await byId["lease-map"].children[200].fire("click");
       if (!byId["lease-rows"].children[0] || byId["lease-rows"].children[0].className !== "lease-edit-row") errors.push("leases: nová rezervace z mapy");
     }
     if (!requests.some((r) => r.startsWith("POST") && r.endsWith("/plans/dhcp_snooping"))) errors.push("DHCP: generování plánů");
-    // nasazení: výchozí konfigurace podle role, výchozí hesla
+    // deployment: default configuration by role, default passwords
     {
       const tick = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-      // příprava, adopce a hesla ze štítků jsou v Zařízení → Přidat zařízení
+      // preparation, adoption and passwords from labels are in Devices → Add device
       ctx.showView("devices"); await byId["prep-btn"].fire("click"); await tick();
       if (byId["prep-wrap"].hidden || !byId["prep-body"].children.includes(byId["deploy-wrap"])) errors.push("zařízení: přidat zařízení – příprava a hesla");
       if (byId["deploy-wrap"].hidden || byId["deploy-roles"].children.length !== 5) errors.push("nasazení: role " + byId["deploy-roles"].children.length);
@@ -1281,17 +1281,17 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["fpw-rows"].children[0].children[3].children[0].fire("click");
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/factory-passwords/import"))) errors.push("nasazení: import");
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/reveal"))) errors.push("nasazení: zobrazení hesla");
-      // maketa 38: Přidat = čekající, tři cesty, připravená, nalezená v síti
+      // mockup 38: Add = pending, three ways, prepared, found in the network
       const pt = byId["prep-body"].textContent;
       if (!pt.includes("Přidat zařízení") || !pt.includes("Nový kus z krabice") || !pt.includes("Běžící MikroTik") || !pt.includes("Cizí zařízení") || !pt.includes("Našlo se v síti"))
         errors.push("přidat: stránka " + pt.slice(0, 200));
     }
-    // Zařízení → Aktualizace: souhrn, tabulka, úlohy; v Nastavení jen pravidla s odkazem sem
+    // Devices → Updates: summary, table, jobs; in Settings only the rules with a link here
     ctx.showView("devices"); await byId["devupd-btn"].fire("click");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
     if (!byId["upg-cands"].textContent.includes("long-term")) errors.push("aktualizace: kanál long-term");
     {
-      // rychlý výběr: nic → role → vše; hlavička tabulky ukazuje stav
+      // quick selection: none → role → all; the table header shows the state
       const rows = () => byId["upg-cands"].children.filter((r) => r.children[0] && r.children[0].children[0]);
       const picked = () => rows().filter((r) => r.children[0].children[0].checked).length;
       const chip = (t) => byId["upg-pick"].children.find((c) => c.tagName === "BUTTON" && c.textContent.startsWith(t));
@@ -1306,7 +1306,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     }
     if (byId["devupd-wrap"].hidden || byId["upg-stats"].children.length !== 4 || !byId["upg-pol"].textContent) errors.push("zařízení: aktualizace " + byId["upg-stats"].textContent);
     if (byId["devupd-wrap"].children.includes(byId["upg-auto-form"]) || !byId["upd-go"]) errors.push("aktualizace: pravidla zůstala v Zařízení");
-    // aktualizace mají vlastní stránku v Nastavení
+    // updates have their own page in Settings
     ctx.showView("settings"); await byId["upd-btn"].fire("click");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
     if (byId["upd-wrap"].hidden || byId["au-enabled"] == null) errors.push("nastavení: Aktualizace");
@@ -1322,7 +1322,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     byId["infra-ext"].checked = true;
     await byId["infra-ext"].fire("change");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-    // infrastruktura: klienti s MAC u zařízení (seznam i strom)
+    // infrastructure: clients with MAC at devices (list and tree)
     {
       const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
@@ -1334,18 +1334,18 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const pill = find(byId["infra-svg"], (n) => n.attrs && n.attrs.class === "client");
       if (!pill || !pill.textContent.includes("NAS kancelář") || !find(byId["infra-svg"], (n) => n.tagName === "IMAGE"))
         errors.push("infrastruktura: klienti ve stromu " + before);
-      // klik na klienta → editor klienta
+      // click on a client → client editor
       await pill.fire("click");
       if (byId["cl-dlg"].hidden || byId["cl-label"].value !== "NAS kancelář") errors.push("infrastruktura: editor klienta");
       byId["cl-dlg"].hidden = true;
     }
-    // klienti: avatar, editor (popisek, ikona), statická IP a nastavení sítě DHCP
+    // clients: avatar, editor (label, icon), static IP and DHCP network settings
     {
       const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
       await byId["nav-clients"].fire("click"); await tick(); await tick();
       {
-        // klienti → rozbor připojení: výchozí filtr Online + Wi-Fi, první klient se vybere a načte se jeho rozbor
+        // clients → connection analysis: the default filter Online + Wi-Fi, the first client is selected and its analysis loads
         const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
         await byId["clv-btn"].fire("click"); await tlTick(); await tlTick(); await tlTick(); await tlTick();
         const main = () => byId["cv-main"].textContent;
@@ -1360,7 +1360,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const charts = all(byId["cv-main"], (n) => n.tagName === "SVG" && (n.attrs.class || "") === "cv-chart");
         if (charts.length !== 3 || !all(charts[0], (n) => n.tagName === "CIRCLE").length) errors.push("rozbor: grafy a značky " + charts.length);
         if (!all(byId["cv-tl"], (n) => n.tagName === "BUTTON" && /^itl-ev/.test(n.className)).length || byId["cv-ax-now"].textContent !== "TEĎ" || byId["cv-tl"].textContent.includes("7 dní")) errors.push("rozbor: časová osa");
-        // jednotná osa: posun v čase → čas nahoře místo TEĎ; kurzor v grafech; klik na čas = zpět na teď
+        // unified axis: moving in time → a time at the top instead of NOW; a cursor in the charts; a click on the time = back to now
         {
           const cvs = ctx.__t.cv;
           cvs.ax.go(Date.now() - 3 * 3600e3); await tlTick();
@@ -1371,12 +1371,12 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
           if (curs.length !== 3) errors.push("rozbor: kurzor v grafech " + curs.length);
           await byId["cv-ax-now"].fire("click", { stopPropagation() {} }); await tlTick();
           if (cvs.at || byId["cv-ax-now"].textContent !== "TEĎ" || all(byId["cv-main"], (n) => n.tagName === "LINE" && (n.attrs.class || "") === "cur" && n.attrs.display === "inline").length) errors.push("rozbor: návrat na teď");
-          // ouška: skrytí filtrů a seznamu
+          // tabs: hiding the filters and the list
           await byId["cv-tog-side"].fire("click"); await byId["cv-tog-list"].fire("click");
           if (!/noside/.test(byId["clv-wrap"].className) || !/nolist/.test(byId["clv-wrap"].className) || byId["cv-tog-side"].textContent !== "›") errors.push("rozbor: ouška " + byId["clv-wrap"].className);
           await byId["cv-tog-side"].fire("click"); await byId["cv-tog-list"].fire("click");
         }
-        // kabel: jiný klient, panel s portem; zrušení filtrů ukáže všechny
+        // cable: another client, a panel with the port; clearing the filters shows all
         await byId["cv-clear"].fire("click"); await tlTick(); await tlTick();
         if (byId["cv-list"].children.length !== 3) errors.push("rozbor: zrušení filtrů " + byId["cv-list"].children.length);
         await all(byId["cv-main"], (n) => n.tagName === "BUTTON" && n.textContent === "Provoz (NetFlow)")[0].fire("click");
@@ -1388,7 +1388,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (rows.length !== 2 || rows[0].children[0].children[0].textContent !== "🗄️" || !rows[1].textContent.includes("TP-LINK"))
         errors.push("klienti: avatar " + rows.length + " " + (rows[0] && rows[0].children[0].textContent));
       if (!find(rows[1], (n) => n.tagName === "IMG")) errors.push("klienti: logo výrobce");
-      // časová osa a filtry: posuvník na konci = teď, typ připojení filtruje řádky
+      // timeline and filters: the slider at the end = now, the connection type filters rows
       if (byId["cl-slider"].max !== "96" || !byId["cl-time-sum"].textContent.includes("nejvíc za období")) errors.push("klienti: časová osa " + byId["cl-time-sum"].textContent);
       if (!/^2 · \d Wi-Fi · \d kabel$/.test(byId["cl-count"].textContent)) errors.push("klienti: počty " + byId["cl-count"].textContent);
       const nWifi = Number(byId["cl-count"].textContent.split(" · ")[1].split(" ")[0]);
@@ -1402,7 +1402,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await rows[1].fire("click", { target: rows[1] });
       if (byId["cl-dlg"].hidden || byId["cl-icons"].children.length < 20) errors.push("klienti: editor");
       await tick();
-      // pevná IP a address-listy: nabídnutý list se přidá, uložení jde na lease DHCP serveru
+      // fixed IP and address lists: an offered list is added, saving goes to the DHCP server lease
       const chip = find(byId["cl-list-chips"], (n) => n.tagName === "BUTTON" && n.textContent.includes("tiskarny"));
       if (byId["cl-fw"].hidden || !chip) errors.push("klienti: pevná IP a address-listy");
       else {
@@ -1430,7 +1430,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/dhcp/dhcp10/network"))) errors.push("DHCP síť: uložení");
     }
     const topoEls = byId["topo"].children.length;
-    // topologie s cizím spojem a zařízením SNMP: uzel se značkou, bezdrátový úsek za spojem, popisky
+    // topology with a foreign link and an SNMP device: a node with a mark, a wireless segment behind the link, labels
     {
       const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
       const xl = { type: "link", key: "K1", label: "MLtoKR", sub: "MICH-AP-MLYN ↔ Kravin-CL", bad: true, signal: -75, cap: 363285, distance: 150 };
@@ -1459,7 +1459,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     const stpTxt = byId["stp-bridges"].textContent;
     if (!stpTxt.includes("110× za hodinu") || !stpTxt.includes("poslední před chvílí") || !stpTxt.includes("nejvíc portem sfp1"))
       errors.push("stp: změny topologie v tabulce: " + stpTxt.slice(0, 200));
-    // adopce na jeden krok: dialog (jméno, role podle modelu, skupina AP) a průběh u zařízení
+    // one-step adoption: dialog (name, role by model, AP group) and progress at the device
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
       await ctx.__t.openAdopt({ id: "p1", serial: "HGX1", model: "cAP ax", state: "pending" }); await tick();
@@ -1474,7 +1474,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const fb = ctx.__t.flowBanner({ id: "x", serial: "S", adopt_flow: { step: "needs_confirm", msg: "vlastní konfigurace", removed: ["firewall: 3 pravidel"] } });
       if (!fb.textContent.includes("Přepsat načisto") || !fb.textContent.includes("firewall")) errors.push("adopce: banner rozhodnutí");
     }
-    // přidání zařízení: jeden dialog s příkazem; zakládání tenanta je ve Všech lokalitách
+    // adding a device: one dialog with the command; creating a tenant is in All sites
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
       const n0 = requests.length;
@@ -1485,9 +1485,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["tenant-card"].hidden) errors.push("nový tenant: karta superadmina");
       if (byId["onboard"] && !byId["onboard"].hidden) errors.push("první kroky: jen v prázdné lokalitě");
     }
-    // detail gw a sw (legacy) + náhled migrace + diff zálohy
+    // detail of gw and sw (legacy) + migration preview + backup diff
     await ctx.__t.openDetail(api.gw);
-    // panel zařízení: aplikace zůstává vidět, záložky Přehled · Porty · Wi-Fi · Diagnostika
+    // device panel: the application stays visible, tabs Overview · Ports · Wi-Fi · Diagnostics
     for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
     if (byId["detail"].hidden || byId["app"].hidden) errors.push("panel zařízení: viditelnost");
     if (byId["dp-over"].hidden || !byId["dp-ports"].hidden) errors.push("panel zařízení: výchozí záložka Přehled");
@@ -1497,7 +1497,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     {
       const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
       const find = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? find(x, pred) : null), null));
-      // historie změn: seznam, rozklik na příkazy, filtr podle zdroje
+      // change history: list, expanding to commands, filter by source
       await byId["dt-chg"].fire("click"); await tick();
       const cl = byId["chg-list"];
       if (byId["dp-chg"].hidden || cl.children.length !== 2 || !cl.textContent.includes("WinBox · 192.168.93.20") || !cl.textContent.includes("mimo controller"))
@@ -1537,7 +1537,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     }
     {
       for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
-      // detail: poznámka v poli a uložení formuláře (PATCH, ne odeslání stránky)
+      // detail: a note in the field and saving the form (PATCH, not submitting the page)
       if (byId["d-edit-note"].value !== "rozvaděč 2. patro") errors.push("detail: poznámka v poli " + byId["d-edit-note"].value);
       if (byId["d-edit-name"].value !== "gw") errors.push("detail: jméno v poli " + byId["d-edit-name"].value);
       const n0 = requests.length;
@@ -1549,7 +1549,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (byId["d-notes"].hidden || byId["d-notes-list"].children.length !== 2) errors.push("release notes se nezobrazily");
     if (byId["d-upgrade"].hidden) errors.push("tlačítko aktualizace chybí");
     if (byId["d-security"].children.length < 5) errors.push("bezpečnostní nálezy se nezobrazily");
-    // povolení správy modulu: vlastní dialog (ne confirm), Zrušit nic nepošle, Potvrdit pošle POST
+    // allowing module management: our own dialog (not confirm), Cancel sends nothing, Confirm sends POST
     {
       const tick = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
       const findB = (n, re) => n.tagName === "BUTTON" && re.test(n.textContent) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? findB(x, re) : null), null);
@@ -1569,7 +1569,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         await tick();
       }
     }
-    // řízení: náhled převzetí, výjimka portu, plán přes vlastní dialog
+    // management: takeover preview, port exception, plan via our own dialog
     {
       const tick = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
       await byId["dt-manage"].fire("click"); await tick();
@@ -1578,7 +1578,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         errors.push("řízení: jména/důvody portů");
       if (byId["ctl-vlans"].children.length !== 3 || byId["ctl-badge"].textContent !== "sledované") errors.push("řízení: VLAN/stav");
       if (byId["ctl-go"].disabled) errors.push("řízení: tlačítko převzetí");
-      // role: switch / switch + CAPsMAN (jen řízené) / AP (lokalita má CAPsMAN jinde)
+      // role: switch / switch + CAPsMAN (managed only) / AP (the site has CAPsMAN elsewhere)
       if (byId["ctl-role"].children.length !== 3 || byId["ctl-role"].children[2].disabled || !byId["ctl-role"].children[1].disabled)
         errors.push("řízení: role AP / CAPsMAN");
       const sel = byId["ctl-ports"].children[1].children[1].children[0];
@@ -1592,7 +1592,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       else { byId["ask-ok"].onclick(); await p; }
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/takeover"))) errors.push("řízení: plán převzetí");
       await byId["dt-ports"].fire("click");
-      // rychlé hledání: sekce podle klíčového slova (bez diakritiky) i zařízení podle jména
+      // quick search: sections by keyword (without diacritics) and devices by name
       byId["gs-in"].value = "kanaly"; await byId["gs-in"].fire("input");
       if (byId["gs-list"].hidden || byId["gs-list"].children.length !== 1) errors.push("hledání: sekce Wi-Fi " + byId["gs-list"].children.length);
       byId["gs-in"].value = "gw"; await byId["gs-in"].fire("input");
@@ -1601,14 +1601,14 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["gs-list"].children[0].className !== "muted") errors.push("hledání: nic nenalezeno");
       byId["gs-in"].value = ""; await byId["gs-in"].fire("input");
     }
-    // historie portů: dva dny, výběr portu filtruje
+    // port history: two days, port selection filters
     const ph = byId["d-ph"].children;
     if (ph.length !== 4 || ph[0].tagName !== "H4" || ph[1].children.length !== 2) errors.push("historie portů: " + ph.length);
     if (byId["d-ph-port"].children.length !== 3) errors.push("historie portů: výběr portu");
     byId["d-ph-port"].value = "ether2"; await byId["d-ph-port"].onchange();
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
     if (byId["d-ph"].children.length !== 4 || byId["d-ph-n"].textContent !== "(2 změny)") errors.push("historie portů: filtr portu");
-    // firewall: matice zón (WAN, LAN, GUEST + Router), klik na buňku, přepnutí na pravidla
+    // firewall: zone matrix (WAN, LAN, GUEST + Router), click on a cell, switching to rules
     const fwT = byId["d-fw"].children[0];
     if (!fwT || fwT.className !== "fw-matrix" || fwT.children.length !== 4) errors.push("firewall: matice zón");
     else {
@@ -1626,17 +1626,17 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (!pg || !/^port-group/.test(pg.className) || !pg.children.some((c) => /^port( |$)/.test(c.className)))
       errors.push("panel portů se nevykreslil");
     if (byId["d-traffic"].hidden) errors.push("graf celého zařízení se po otevření detailu nezobrazil");
-    // přepínání pohledů portů
+    // switching port views
     const views = byId["d-ports-views"].children;
     if (views.length !== 6) errors.push("přepínač pohledů portů: " + views.length);
-    // připojená zařízení: ikona + jméno nad portem 1 (kamera), tooltip s IP
+    // connected devices: icon + name above port 1 (camera), tooltip with IP
     const lbl = pg.children.find((c) => /^port-label above/.test(c.className));
     const dev = lbl && lbl.children.find((c) => /^dev/.test(c.className || ""));
     if (!dev || !/camera/.test(dev.children[0].attrs.class || "") || !lbl.title.includes("192.168.10.50"))
       errors.push("panel portů: chybí ikona připojeného zařízení");
-    // tabulka portů: 4 fyzické porty (2 v LACP bondu), řazení podle anomálie, profil, jméno VLAN
+    // port table: 4 physical ports (2 in a LACP bond), sorting by anomaly, profile, VLAN name
     if (byId["d-ptable-wrap"].hidden || byId["d-ptable-b"].children.length !== 4) errors.push("tabulka portů");
-    // LACP bond pod panelem portů (porty 5 a 7 – ne vedle sebe)
+    // LACP bond below the port panel (ports 5 and 7 – not adjacent)
     if (!byId["d-ports"].textContent.includes("bond-mtc1") || !byId["d-ports"].textContent.includes("5, 7")) errors.push("chybí LACP bond pod porty");
     const ptxt = byId["d-ptable-b"].textContent;
     if (!ptxt.includes("AP trunk") || !ptxt.includes("vlan10-lan (10)") || !ptxt.includes("GW-centrala")) errors.push("tabulka portů: obsah " + ptxt);
@@ -1654,14 +1654,14 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     await byId["d-ports-views"].children[3].fire("click");
     if (byId["d-ports"].children[0].className !== "port-row") errors.push("pohled PoE");
     await byId["d-ports-views"].children[0].fire("click");
-    // přepínače grafu: metrika Chyby, jen přijato
+    // chart switches: the Errors metric, received only
     await byId["tr-metric"].children[1].fire("click");
     await byId["tr-dir"].children[1].fire("click");
     const pl = byId["d-traffic-svg"].children.filter((c) => c.tagName === "POLYLINE").length;
     if (pl !== 1) errors.push("graf: po volbě RX čekána 1 křivka, je " + pl);
     await byId["tr-dir"].children[0].fire("click");
     await byId["tr-metric"].children[0].fire("click");
-    // seznam rozhraní (diagnostika) už vede do sekce Porty; editor portu je společný se sekcí Porty – zkouší se přímo
+    // the interface list (diagnostics) now leads to the Ports section; the port editor is shared with the Ports section – tested directly
     ctx.__t.selectPortTraffic(byId["d-ifaces"].children[0].children[0].textContent);
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
     const lines = byId["d-traffic-svg"].children.filter((c) => c.tagName === "POLYLINE").length;
@@ -1671,7 +1671,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (byId["port-edit"].hidden) errors.push("editor portu se neotevřel");
     const pe = JSON.stringify(byId["port-edit"].textContent);
     if (!pe.includes("Povolit správu portů") || !pe.includes("Použít")) errors.push("editor portu: chybí akce " + pe.slice(0, 120));
-    // profil portu: výběr „AP trunk“ zaškrtne VLAN 10 a 40 a doplní 50
+    // port profile: choosing "AP trunk" checks VLANs 10 and 40 and adds 50
     const find = (n, pred) => pred(n) ? n : (n.children || []).reduce((a, c) => a || (c instanceof El ? find(c, pred) : null), null);
     const prof = find(byId["port-edit"], (n) => n.className === "pe-prof");
     if (!prof || byId["port-edit"].children.indexOf(prof) > byId["port-edit"].children.findIndex((c) => c.className === "pe-grid"))
@@ -1695,11 +1695,11 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (l7 !== 4) errors.push("graf 7 dní: čekány 2 křivky + 2 špičky, je " + l7);
     await byId["tr-range"].children[1].fire("click");
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
-    // panel: ⋯ vedle jména, přehled portů vede do sekce Porty, přepnutí sekce panel zavře
+    // panel: ⋯ next to the name, the port overview leads to the Ports section, switching the section closes the panel
     {
       const tick = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
       await ctx.__t.openDetail(api.gw); await tick();
-      // panel: tři záložky jako UniFi – Přehled (co chce pozornost), Statistiky a historie, Nastavení (funkce, akce, okno řízení)
+      // panel: three tabs like UniFi – Overview (what wants attention), Statistics and history, Settings (functions, actions, management window)
       {
         const allP = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) allP(x, pred, out); return out; };
         await byId["dt-over"].fire("click"); await tick();
@@ -1721,7 +1721,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["ctx"].hidden || !diag || !items.some((c) => c.textContent.includes("Časová osa"))) errors.push("panel: menu ⋯ " + byId["ctx"].textContent.slice(0, 120));
       else { await diag.fire("click"); if (byId["dp-diag"].hidden) errors.push("panel: diagnostika z menu ⋯"); }
       const allN = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) allN(x, pred, out); return out; };
-      // Logy a diagnostika: z ⋯ přeskok do sekce s předvybraným zařízením
+      // Logs and diagnostics: from ⋯ a jump into the section with the device preselected
       {
         await byId["d-more"].fire("click");
         const li = byId["ctx"].children.find((c) => /^ctx-item/.test(c.className || "") && c.textContent.includes("Logy a diagnostika"));
@@ -1749,7 +1749,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (byId["lgt-dev"].children.length !== 2) errors.push("logy: nástroje – výběr zařízení");
       }
       await ctx.__t.openDetail(api.gw); await tick();
-      // WinBox přes controller: z ⋯ → dialog s důvodem → relace s adresou, uživatelem, heslem a koncem
+      // WinBox through the controller: from ⋯ → a dialog with a reason → a session with address, user, password and end
       {
         await byId["d-more"].fire("click");
         const wbi = byId["ctx"].children.find((c) => /^ctx-item/.test(c.className || "") && c.textContent.includes("WinBox přes controller"));
@@ -1773,7 +1773,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       else {
         await tile.fire("click"); await tick();
         if (!byId["detail"].hidden || !/active/.test(byId["nav-ports"].className)) errors.push("panel: klik na port → sekce Porty");
-        // MAC/IP klienta v tabulce portů → sekce Klienti s kartou klienta
+        // client MAC/IP in the port table → the Clients section with the client card
         const cl = all(byId["pm-body"], (n) => n.tagName === "A" && /^[0-9A-F]{2}:/.test(n.textContent))[0];
         if (!cl) errors.push("porty: MAC klienta jako odkaz");
         else {

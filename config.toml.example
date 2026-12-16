@@ -1,60 +1,60 @@
 # /etc/mtcontroller/config.toml (root:mtcontroller, 0640).
-# Každou hodnotu lze přepsat proměnnou MTC_<SEKCE>__<KLÍČ>, např. MTC_WEB__UI_HOST.
+# Every value can be overridden by a variable MTC_<SECTION>__<KEY>, e.g. MTC_WEB__UI_HOST.
 
-# Jazyk textů, které controller posílá sám (notifikace, záchranné údaje): "cs" nebo kód slovníku ("en", …).
-# Jazyk rozhraní si každý uživatel volí v prohlížeči. Musí být nad první sekcí.
+# Language of the texts the controller sends itself (notifications, recovery data): "cs" or a dictionary code ("en", …).
+# Each user chooses the interface language in the browser. Must be above the first section.
 # language = "en"
 
 [database]
-# libpq conninfo; unix socket + peer autentizace, žádné heslo po síti.
+# libpq conninfo; unix socket + peer authentication, no password over the network.
 dsn = "dbname=mtcontroller user=mtc_app host=/run/postgresql"
-# Migrace běží jako root (pg_ident mapuje root -> mtc_owner).
+# Migrations run as root (pg_ident maps root -> mtc_owner).
 migrate_dsn = "dbname=mtcontroller user=mtc_owner host=/run/postgresql"
 app_role = "mtc_app"
 
 [web]
 listen_host = "127.0.0.1"
 listen_port = 8080
-# Admin UI – nginx ho pustí jen z admin sítě / VPN.
+# Admin UI – nginx lets it through only from the admin network / VPN.
 ui_host = "mtc-admin.example.cz"
-# Check-in a adopce – dostupné z internetu.
+# Check-in and adoption – reachable from the internet.
 checkin_host = "mtc-checkin.example.cz"
 session_hours = 8
 
 [security]
 master_key_file = "/etc/mtcontroller/master.key"
 adoption_token_ttl_minutes = 60
-# Kontrola certifikátu při /tool fetch na zařízení. "no" jen v laboratoři!
+# Certificate check for /tool fetch on the device. "no" only in a lab!
 device_check_certificate = "yes-without-crl"
 
 [paths]
 data_dir = "/var/lib/mtcontroller"
 
 [tunnel]
-# "mikrotik" = vzdálená správa přes SSTP koncentrátory (níže)
-# "none"     = lokální režim: controller je ve stejné síti jako zařízení, žádné tunely ani
-#              koncentrátory; controller_ip = LAN adresa tohoto serveru, ze které jde správa
+# "mikrotik" = remote management via SSTP concentrators (below)
+# "none"     = local mode: the controller is in the same network as the devices, no tunnels or
+#              concentrators; controller_ip = the LAN address of this server management comes from
 provider = "mikrotik"
 pool = "10.200.0.0/16"
 tenant_block_prefix = 24
-# IP controlleru, ze které jde správa do tunelů (statická routa poolu přes koncentrátor).
+# Controller IP management into the tunnels comes from (a static route of the pool via the concentrator).
 controller_ip = "10.10.0.10"
-# Dva koncentrátory: worker udržuje routy /32 na zařízení přes ten, ke kterému
-# jsou právě připojená (jinak po failoveru nejde REST). Potřebuje CAP_NET_ADMIN –
-# viz docs/install.md (drop-in pro mtc-worker). U jednoho koncentrátoru netřeba.
+# Two concentrators: the worker maintains /32 routes to devices via the one they are
+# currently connected to (otherwise REST does not work after a failover). Needs CAP_NET_ADMIN –
+# see docs/install.md (drop-in for mtc-worker). Not needed with one concentrator.
 manage_routes = false
 
-# Jeden blok na každý koncentrátor. První je primární.
+# One block per concentrator. The first is the primary.
 [[tunnel.concentrators]]
 name = "vpn1"
 connect_host = "vpn1.example.cz"
 api_url = "https://10.10.0.1:8443"
 api_user = "mtc-controller"
 api_password_file = "/etc/mtcontroller/vpn1.password"
-# SHA-256 otisk certifikátu www-ssl na koncentrátoru:
-#   vypíše ho concentrator-script po nastavení koncentrátoru (certifikát mtc-api)
+# SHA-256 fingerprint of the www-ssl certificate on the concentrator:
+#   printed by concentrator-script after the concentrator is set up (certificate mtc-api)
 api_fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
-# route_via = "10.10.0.1"   # brána na tunely, výchozí = adresa z api_url
+# route_via = "10.10.0.1"   # gateway to the tunnels, default = the address from api_url
 
 # [[tunnel.concentrators]]
 # name = "vpn2"
@@ -64,16 +64,16 @@ api_fingerprint = "0000000000000000000000000000000000000000000000000000000000000
 # api_password_file = "/etc/mtcontroller/vpn2.password"
 # api_fingerprint = "..."
 
-# Notifikace alertů (volitelné). Tajemství v samostatném souboru (0640 root:mtcontroller).
-# Nextcloud Talk bot: occ talk:bot:install "MikroTik" "<tajemství>" "https://mtc-admin.example.cz" ;
-# pak bota povol v konverzaci a url = .../ocs/v2.php/apps/spreed/api/v1/bot/<token konverzace>/message
+# Alert notifications (optional). Secrets in a separate file (0640 root:mtcontroller).
+# Nextcloud Talk bot: occ talk:bot:install "MikroTik" "<secret>" "https://mtc-admin.example.cz" ;
+# then enable the bot in the conversation and url = .../ocs/v2.php/apps/spreed/api/v1/bot/<conversation token>/message
 # [[notify]]
 # name = "talk"
 # kind = "nextcloud_talk"
 # url = "https://cloud.example.cz/ocs/v2.php/apps/spreed/api/v1/bot/abcd1234/message"
 # secret_file = "/etc/mtcontroller/talk.secret"
 # min_severity = "warning"
-# language = "en"            # jazyk zpráv tohoto cíle; bez něj platí `language` výše
+# language = "en"            # message language of this target; without it `language` above applies
 #
 # [[notify]]
 # name = "webhook"
@@ -82,18 +82,18 @@ api_fingerprint = "0000000000000000000000000000000000000000000000000000000000000
 # secret_file = "/etc/mtcontroller/webhook.secret"
 # min_severity = "critical"
 #
-# Telegram: bota založ u @BotFather, token ulož do secret_file; bota přidej do skupiny nebo mu napiš.
-# chat_id zjistíš z https://api.telegram.org/bot<token>/getUpdates (u skupin je záporné).
+# Telegram: create the bot at @BotFather, store the token in secret_file; add the bot to a group or message it.
+# find chat_id at https://api.telegram.org/bot<token>/getUpdates (negative for groups).
 # [[notify]]
 # name = "telegram"
 # kind = "telegram"
 # chat_id = "-1001234567890"
-# # thread_id = 12                    # téma ve skupině (nepovinné)
+# # thread_id = 12                    # topic in the group (optional)
 # secret_file = "/etc/mtcontroller/telegram.token"
 # min_severity = "warning"
 #
-# Slack (i Mattermost, Rocket.Chat): příchozí webhook. Celou adresu webhooku ulož do secret_file –
-# kdo ji zná, může do kanálu psát, proto není v url.
+# Slack (also Mattermost, Rocket.Chat): incoming webhook. Store the whole webhook URL in secret_file –
+# whoever knows it can post to the channel, so it is not in url.
 # [[notify]]
 # name = "slack"
 # kind = "slack"
@@ -103,21 +103,21 @@ api_fingerprint = "0000000000000000000000000000000000000000000000000000000000000
 # [[notify]]
 # name = "mail"
 # kind = "email"
-# url = "smtp://alerts%40firma.cz@mail.firma.cz:587"   # STARTTLS povinně; smtps://…:465 = TLS od začátku
-# secret_file = "/etc/mtcontroller/smtp.secret"           # heslo k SMTP účtu
+# url = "smtp://alerts%40firma.cz@mail.firma.cz:587"   # STARTTLS mandatory; smtps://…:465 = TLS from the start
+# secret_file = "/etc/mtcontroller/smtp.secret"           # SMTP account password
 # mail_from = "mtc@firma.cz"
 # mail_to = ["noc@firma.cz"]
 # min_severity = "critical"
 
-# Výchozí hodnoty pro nové lokality a výchozí konfiguraci zařízení (nastaví průvodce).
+# Defaults for new sites and the default device configuration (set by the wizard).
 [site_defaults]
 timezone = "Europe/Prague"
-# země pro regulaci Wi-Fi – jméno, jak ho zná RouterOS
+# country for Wi-Fi regulation – the name as RouterOS knows it
 country = "Czech Republic"
 ntp = ["tik.cesnet.cz", "tak.cesnet.cz"]
 
-# Zálohy controlleru (DB, konfigurace, klíče) – šifrované heslem z passphrase_file (0600 root).
-# Denně mtc-backup.timer, na požádání Systém → Zálohy; obnova: průvodce nebo mtc-admin restore.
+# Controller backups (DB, configuration, keys) – encrypted with the password from passphrase_file (0600 root).
+# Daily by mtc-backup.timer, on request System → Backups; restore: the wizard or mtc-admin restore.
 [backup]
 dir = "/var/backups/mtcontroller"
 keep = 14

@@ -1,5 +1,5 @@
--- 0011: historie portů (jako Port Time Machine v UniFi) – změny stavu a nastavení
--- fyzických portů zjištěné porovnáním po sobě jdoucích inventur. Retence 90 dní.
+-- 0011: port history (like Port Time Machine in UniFi) – changes of state and settings
+-- of physical ports found by comparing consecutive inventories. Retention 90 days.
 
 CREATE TABLE port_event (
     id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

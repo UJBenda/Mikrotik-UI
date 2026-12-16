@@ -1,14 +1,14 @@
--- Šablony SNMP (snmptpl.py) a cizí zařízení čtená přes SNMP (extdev.py, druh 'snmp').
--- Šablona říká, co se z daného výrobce a modelu čte: porty (IF-MIB) a seznam hodnot (OID, popis, jednotka,
--- násobitel, meze). Je společná pro všechny zákazníky – spravuje ji provozovatel, zákazníci ji jen čtou.
--- `version` je verze šablony; zvýší se při každé změně obsahu.
+-- SNMP templates (snmptpl.py) and foreign devices read via SNMP (extdev.py, kind 'snmp').
+-- A template says what is read from a given vendor and model: ports (IF-MIB) and a list of values (OID, description, unit,
+-- multiplier, limits). It is shared by all customers – managed by the operator, customers only read it.
+-- `version` is the template version; it is increased with every content change.
 CREATE TABLE snmp_template (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     vendor     varchar(60) NOT NULL,
     model      varchar(60) NOT NULL,
     version    integer NOT NULL DEFAULT 1,
-    match_oid  varchar(120),                    -- začátek sysObjectID, podle kterého se šablona nabídne
-    ports      boolean NOT NULL DEFAULT true,   -- číst tabulku rozhraní (IF-MIB)
+    match_oid  varchar(120),                    -- the sysObjectID prefix by which the template is offered
+    ports      boolean NOT NULL DEFAULT true,   -- read the interface table (IF-MIB)
     items      jsonb NOT NULL DEFAULT '[]',     -- [{label, oid, unit, scale, min, max}]
     builtin    boolean NOT NULL DEFAULT false,
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -16,7 +16,7 @@ CREATE TABLE snmp_template (
     UNIQUE (vendor, model)
 );
 
--- výchozí šablony (vkládají se před zapnutím RLS); druhá je ověřená na NanoStation 5AC loco (airOS 8.7, SNMP v1)
+-- default templates (inserted before RLS is enabled); the second one is verified on a NanoStation 5AC loco (airOS 8.7, SNMP v1)
 INSERT INTO snmp_template (vendor, model, match_oid, ports, items, builtin) VALUES
  ('Obecné', 'Porty a systém (IF-MIB)', NULL, true, '[]', true),
  ('Ubiquiti', 'airMAX AC (airOS 8, SNMP v1)', '1.3.6.1.4.1.10002.1', true,
@@ -37,7 +37,7 @@ CREATE POLICY operator_update ON snmp_template FOR UPDATE USING (mtc_is_operator
 CREATE POLICY operator_delete ON snmp_template FOR DELETE USING (mtc_is_operator());
 GRANT SELECT, INSERT, UPDATE, DELETE ON snmp_template TO {app_role};
 
--- cizí zařízení přes SNMP: community je v zabaleném tajemství, uživatel ani certifikát nejsou
+-- a foreign device via SNMP: the community is in the wrapped secret, there is no user or certificate
 ALTER TABLE ext_device DROP CONSTRAINT ext_device_kind_check;
 ALTER TABLE ext_device ADD CONSTRAINT ext_device_kind_check CHECK (kind IN ('airos', 'snmp'));
 ALTER TABLE ext_device ALTER COLUMN username DROP NOT NULL;

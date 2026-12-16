@@ -1,5 +1,5 @@
--- Jména cílů provozu: co si klienti u brány přeložili (DNS paměť brány) → adresa × jméno, naposledy viděno.
--- Slouží jen k popisu protistran v přehledu provozu; drží se 30 dní od posledního výskytu.
+-- Traffic destination names: what clients resolved at the gateway (the gateway DNS cache) → address × name, last seen.
+-- Used only for describing peers in the traffic overview; kept for 30 days since the last occurrence.
 CREATE TABLE dns_seen (
     tenant_id uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     site_id   uuid NOT NULL,

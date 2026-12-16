@@ -1,4 +1,4 @@
--- 0012: poznámky ke klientům (podle MAC) – jen v controlleru, na zařízení se nepíší.
+-- 0012: client notes (by MAC) – only in the controller, not written to devices.
 
 CREATE TABLE client_note (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

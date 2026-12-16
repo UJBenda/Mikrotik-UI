@@ -1,5 +1,5 @@
--- VPN pro klienty (WireGuard, maketa 44): servery na řízené bráně lokality a klienti (zařízení lidí).
--- Soukromý klíč klienta controller nikdy nemá; PSK je jen zašifrovaný (SecretBox, kontext vázaný na klienta).
+-- VPN for clients (WireGuard, mockup 44): servers on the site's managed gateway and clients (people's devices).
+-- The controller never has the client's private key; the PSK is only encrypted (SecretBox, context bound to the client).
 CREATE TABLE vpn_server (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
@@ -45,7 +45,7 @@ CREATE TABLE vpn_client (
     UNIQUE (server_id, slug),
     FOREIGN KEY (server_id, tenant_id) REFERENCES vpn_server(id, tenant_id) ON DELETE CASCADE
 );
--- adresa a klíč jen u platných klientů (zrušený klient adresu uvolní)
+-- address and key only for valid clients (a removed client frees its address)
 CREATE UNIQUE INDEX vpn_client_addr ON vpn_client (server_id, address) WHERE state = 'active';
 CREATE UNIQUE INDEX vpn_client_key ON vpn_client (public_key) WHERE state = 'active';
 ALTER TABLE vpn_client ENABLE ROW LEVEL SECURITY;

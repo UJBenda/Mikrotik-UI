@@ -1,5 +1,5 @@
--- Hodinové průměry vytížení zařízení (CPU, paměť): podklad pro „obvyklý stav“ zařízení v danou hodinu
--- a hlášení odchylek od něj. Jeden řádek na zařízení a hodinu; last_at = stáří posledního započteného vzorku.
+-- Hourly averages of device load (CPU, memory): the basis for the "usual state" of a device at a given hour
+-- and reporting deviations from it. One row per device and hour; last_at = age of the last counted sample.
 CREATE TABLE device_hourly (
     tenant_id uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     device_id uuid NOT NULL,

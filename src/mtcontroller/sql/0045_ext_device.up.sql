@@ -1,12 +1,12 @@
--- Cizí zařízení (extdev.py): zařízení jiných výrobců, kterých se controller jen ptá na stav – nic v nich nemění.
--- Zatím druh 'airos' (Ubiquiti airOS 8 přes webové rozhraní). Heslo je zabalené SecretBoxem s kontextem
--- vázaným na záznam; cert_fp je připnutý otisk certifikátu zařízení (bez shody se přihlašovací údaje nepošlou).
+-- Foreign devices (extdev.py): devices of other vendors the controller only polls for state – it changes nothing in them.
+-- So far the kind 'airos' (Ubiquiti airOS 8 via the web interface). The password is wrapped by SecretBox with a context
+-- bound to the record; cert_fp is the pinned fingerprint of the device certificate (without a match the credentials are not sent).
 CREATE TABLE ext_device (
     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id   uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     site_id     uuid NOT NULL,
     kind        varchar(20) NOT NULL CHECK (kind IN ('airos')),
-    address     varchar(64) NOT NULL,          -- IP adresa, volitelně s portem
+    address     varchar(64) NOT NULL,          -- IP address, optionally with a port
     username    varchar(100) NOT NULL,
     wrapped_key bytea NOT NULL,
     ciphertext  bytea NOT NULL,
@@ -16,10 +16,10 @@ CREATE TABLE ext_device (
     state       varchar(10) NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'ok', 'error')),
     error       text,
     fails       integer NOT NULL DEFAULT 0,
-    data        jsonb,                          -- poslední stav v naší podobě (extdev.normalize)
-    polled_at   timestamptz,                    -- poslední pokus
-    seen_at     timestamptz,                    -- poslední úspěšná odpověď
-    link_lost   timestamptz,                    -- od kdy nemá spoj protistranu
+    data        jsonb,                          -- the last state in our form (extdev.normalize)
+    polled_at   timestamptz,                    -- the last attempt
+    seen_at     timestamptz,                    -- the last successful answer
+    link_lost   timestamptz,                    -- since when the link has had no peer
     created_at  timestamptz NOT NULL DEFAULT now(),
     created_by  uuid REFERENCES app_user(id),
     UNIQUE (id, tenant_id),
@@ -28,15 +28,15 @@ CREATE TABLE ext_device (
 );
 CREATE INDEX ext_device_site ON ext_device (site_id);
 
--- průběh spoje pro graf (jeden řádek na zařízení a protistranu, po pěti minutách)
+-- link course for the chart (one row per device and peer, every five minutes)
 CREATE TABLE ext_sample (
     tenant_id     uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     ext_id        uuid NOT NULL,
     peer_mac      varchar(17) NOT NULL DEFAULT '',
     at            timestamptz NOT NULL DEFAULT now(),
     up            boolean NOT NULL,
-    signal        smallint,       -- dBm, jak zařízení slyší protistranu
-    signal_remote smallint,       -- dBm, jak protistrana slyší zařízení
+    signal        smallint,       -- dBm, how the device hears the peer
+    signal_remote smallint,       -- dBm, how the peer hears the device
     cap_dl        integer,        -- kb/s, kapacita AP → stanice
     cap_ul        integer,
     PRIMARY KEY (ext_id, peer_mac, at),

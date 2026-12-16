@@ -1,4 +1,4 @@
-/* Průvodce prvního spuštění – samostatný vzhled (bez app CSS). */
+/* First-run wizard – a standalone look (without the app CSS). */
 :root {
   --bg: #f3f5fb; --bg2: #e9eefb; --card: rgba(255, 255, 255, .86); --solid: #fff; --text: #141824; --muted: #5d6576;
   --line: #dfe4ee; --accent: #3b6cff; --accent2: #7a5cff; --accent-weak: #e9eeff; --ok: #12a150; --bad: #d93a3a;

@@ -1,19 +1,19 @@
 #!/bin/sh
-# Instalace / aktualizace MikroTik Controlleru na Debian 13 (trixie).
-# Vše z apt, žádné PyPI. Skript je idempotentní – spouští se i pro aktualizaci.
+# Installation / update of MikroTik Controller on Debian 13 (trixie).
+# Everything from apt, no PyPI. The script is idempotent – it is run for updates too.
 #
 #   sudo ./deploy/install.sh --admin-host mtc-admin.firma.cz \
 #        --checkin-host mtc-checkin.firma.cz --controller-ip 10.10.0.10 \
 #        --admin-net 10.10.0.0/24 [--lab] [--certbot admin@firma.cz]
 #
-#   Certifikáty: nginx vždy naběhne s certifikátem z CA controlleru (prohlížeč ho bez importu
-#   CA hlásí jako nedůvěryhodný, zařízení si CA ověří otiskem). Let's Encrypt nebo vlastní
-#   certifikát se nastaví kdykoli potom: mtc-admin tls … nebo v UI Systém → Certifikát HTTPS.
+#   Certificates: nginx always starts with a certificate from the controller CA (without importing the
+#   CA the browser reports it as untrusted, devices verify the CA by fingerprint). Let's Encrypt or a custom
+#   certificate can be set up any time later: mtc-admin tls … or in the UI System → HTTPS certificate.
 #
-#   --lab       laboratoř: vypnuté ověřování certifikátů na MikroTicích
-#               (device_check_certificate = "no"). NIKDY v produkci.
-#   --certbot   zkusí hned Let's Encrypt (DNS obou hostname musí mířit sem, port 80 otevřený);
-#               když selže, instalace pokračuje s certifikátem z CA controlleru.
+#   --lab       lab: certificate verification on the MikroTiks turned off
+#               (device_check_certificate = "no"). NEVER in production.
+#   --certbot   tries Let's Encrypt right away (DNS of both hostnames must point here, port 80 open);
+#               when it fails, the installation continues with a certificate from the controller CA.
 set -eu
 
 ADMIN_HOST="" CHECKIN_HOST="" CONTROLLER_IP="" ADMIN_NET="" LAB=0 CERTBOT=""
@@ -31,8 +31,8 @@ done
 
 [ "$(id -u)" = 0 ] || { echo "spusť jako root" >&2; exit 1; }
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
-# Controller z balíčku .deb (webový průvodce) se aktualizuje balíčkem – tenhle skript má jinou
-# šablonu nginx (dvě jména), přepsal by systemd jednotky i mtc-admin a rozbil lokální režim.
+# A controller from the .deb package (web wizard) is updated by the package – this script has a different
+# nginx template (two names), it would overwrite the systemd units and mtc-admin and break local mode.
 if dpkg-query -W -f='${Status}' mtcontroller 2>/dev/null | grep -q "install ok installed" && [ "${MTC_FORCE_SCRIPT:-}" != 1 ]; then
   cat >&2 <<EOM
 !! Controller je nainstalovaný balíčkem .deb – tenhle skript ho neaktualizuje.
@@ -123,7 +123,7 @@ fi
 say "sysctl (ignorovat ICMP redirecty)"
 mtc_sysctl
 
-# routy na zařízení přes aktivní koncentrátor (tunnel.manage_routes) potřebují CAP_NET_ADMIN
+# routes to devices via the active concentrator (tunnel.manage_routes) need CAP_NET_ADMIN
 if grep -Eq '^[[:space:]]*manage_routes[[:space:]]*=[[:space:]]*true' "$ETC/config.toml"; then
   install -d -m 0755 /etc/systemd/system/mtc-worker.service.d
   install -m 0644 "$SRC/deploy/systemd/mtc-worker-routes.conf" /etc/systemd/system/mtc-worker.service.d/routes.conf
@@ -146,15 +146,15 @@ H_CHECKIN=$(sed -n 's/^checkin_host = "\(.*\)"/\1/p' "$ETC/config.toml")
 NET="${ADMIN_NET:-$(sed -n 's/^ *allow \([0-9./]*\);.*mtc-admin-net/\1/p' "$NGX" 2>/dev/null || true)}"
 [ -n "$NET" ] || NET=10.10.0.0/24
 mtc_tls_hook
-# CA controlleru pro zařízení (zařízení si ji stáhnou a ověří otiskem) – i když check-in poběží na LE
+# controller CA for devices (devices download it and verify it by fingerprint) – even if check-in runs on LE
 if ! grep -q '^device_ca_file' "$ETC/config.toml"; then
   sed -i '/^\[security\]/a device_ca_file = "/etc/mtcontroller/device-ca.crt"' "$ETC/config.toml"
   CA_ADDED=1
 fi
-# 1) vždy nejdřív certifikáty, se kterými nginx naběhne (CA controlleru, nebo převzatý starší LE)
+# 1) always first the certificates nginx starts with (the controller CA, or a taken-over older LE)
 mtc-admin tls bootstrap
 [ "${CA_ADDED:-0}" = 1 ] && systemctl restart mtc-web mtc-worker
-# 2) Let's Encrypt jen nad tím: když selže (DNS, port 80), zůstane CA controlleru a jde se dál
+# 2) Let's Encrypt only on top: when it fails (DNS, port 80), the controller CA stays and we go on
 NGX_CERT_DIR=/etc/ssl/mtc
 sed -e "s|mtc-admin.example.cz|$H_ADMIN|g" -e "s|mtc-checkin.example.cz|$H_CHECKIN|g" \
     -e "s|10.10.0.0/24;|$NET;|" \
@@ -170,7 +170,7 @@ else
   echo "!! nginx -t selhal – zkontroluj $NGX" >&2
 fi
 if [ -n "$CERTBOT" ]; then
-  # webroot přes běžící nginx (port 80 obsluhuje /.well-known/acme-challenge/ vždy)
+  # webroot via the running nginx (port 80 always serves /.well-known/acme-challenge/)
   mtc-admin tls letsencrypt "$CERTBOT" --slot admin --slot checkin \
     || echo "!! Let's Encrypt se nepodařil – běží certifikát z CA controlleru. Později: mtc-admin tls letsencrypt EMAIL, nebo v UI Systém → Certifikát HTTPS"
 fi

@@ -1,7 +1,7 @@
--- 0003: inventura (jen čtení), metriky rozhraní, zálohy, režimy modulů,
--- politiky lokality a plány změn.
+-- 0003: inventory (read-only), interface metrics, backups, module modes,
+-- site policies and change plans.
 
--- poslední stav jednotlivých částí konfigurace zařízení (REST, jen čtení)
+-- the last state of the individual parts of the device configuration (REST, read-only)
 CREATE TABLE device_inventory (
     tenant_id    uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     device_id    uuid NOT NULL,
@@ -18,7 +18,7 @@ ALTER TABLE device
   ADD COLUMN backup_at       timestamptz,
   ADD COLUMN update_checked_at timestamptz;
 
--- surové vzorky čítačů rozhraní (retence krátká, viz hourly)
+-- raw interface counter samples (short retention, see hourly)
 CREATE TABLE interface_sample (
     id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
@@ -35,7 +35,7 @@ CREATE TABLE interface_sample (
 CREATE INDEX interface_sample_dev ON interface_sample (device_id, name, at DESC);
 CREATE INDEX interface_sample_at ON interface_sample (at);
 
--- hodinové agregace (dlouhá retence): průměrná/špičková rychlost a přírůstky chyb
+-- hourly aggregates (long retention): average/peak rate and error increments
 CREATE TABLE interface_hourly (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     device_id  uuid NOT NULL,
@@ -52,7 +52,7 @@ CREATE TABLE interface_hourly (
 );
 CREATE INDEX interface_hourly_hour ON interface_hourly (hour);
 
--- zálohy konfigurace (export se show-sensitive) – vždy šifrovaně
+-- configuration backups (export with show-sensitive) – always encrypted
 CREATE TABLE device_backup (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id   uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
@@ -61,7 +61,7 @@ CREATE TABLE device_backup (
     reason      varchar(30) NOT NULL DEFAULT 'scheduled',
     size_bytes  integer NOT NULL,
     sha256      char(64) NOT NULL,
-    -- sha256 exportu bez hlavičky s datem (pro detekci změn)
+    -- sha256 of the export without the dated header (for change detection)
     content_sha char(64) NOT NULL,
     changed     boolean NOT NULL,
     wrapped_key bytea NOT NULL,
@@ -71,7 +71,7 @@ CREATE TABLE device_backup (
 );
 CREATE INDEX device_backup_dev ON device_backup (device_id, taken_at DESC);
 
--- režim modulu na zařízení: observe (jen čte, výchozí) / manage (smí zapisovat)
+-- module mode on the device: observe (read-only, default) / manage (may write)
 CREATE TYPE module_mode AS ENUM ('observe', 'manage');
 CREATE TABLE device_module (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
@@ -84,7 +84,7 @@ CREATE TABLE device_module (
     FOREIGN KEY (device_id, tenant_id) REFERENCES device(id, tenant_id) ON DELETE CASCADE
 );
 
--- požadovaný stav modulu pro lokalitu (např. NTP: primární zařízení, upstream servery)
+-- required module state for the site (e.g. NTP: primary device, upstream servers)
 CREATE TABLE site_policy (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     site_id    uuid NOT NULL,
@@ -96,7 +96,7 @@ CREATE TABLE site_policy (
     FOREIGN KEY (site_id, tenant_id) REFERENCES site(id, tenant_id) ON DELETE CASCADE
 );
 
--- plán změn: vygenerovaný skript + lidsky čitelný popis; aplikuje se až po schválení
+-- change plan: a generated script + a human-readable description; applied only after approval
 CREATE TYPE plan_status AS ENUM ('draft', 'queued', 'applied', 'failed', 'discarded', 'superseded');
 CREATE TABLE config_plan (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -106,7 +106,7 @@ CREATE TABLE config_plan (
     summary     text NOT NULL,
     changes     jsonb NOT NULL,
     script      text NOT NULL,
-    -- hash inventury, ze které plán vznikl – změní-li se zařízení, plán propadne
+    -- hash of the inventory the plan was created from – if the device changes, the plan expires
     basis_sha   char(64) NOT NULL,
     status      plan_status NOT NULL DEFAULT 'draft',
     created_by  uuid REFERENCES app_user(id),
@@ -121,7 +121,7 @@ CREATE INDEX config_plan_dev ON config_plan (device_id, status);
 
 ALTER TABLE device_command ADD COLUMN plan_id bigint REFERENCES config_plan(id);
 
--- RLS pro všechny nové tabulky
+-- RLS for all new tables
 ALTER TABLE device_inventory ENABLE ROW LEVEL SECURITY;
 ALTER TABLE device_inventory FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON device_inventory USING (mtc_is_operator() OR tenant_id = mtc_current_tenant());

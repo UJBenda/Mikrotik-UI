@@ -1,5 +1,5 @@
--- Cestování v čase na mapě: snímky topologie (ukládají se jen při změně) a přesuny klientů mezi porty / AP.
--- Z přesunů se navíc pozná přeskakování MAC mezi porty (smyčka, duplicitní MAC). Retence 30 dní.
+-- Time travel in the map: topology snapshots (stored only on change) and client moves between ports / APs.
+-- From the moves MAC flapping between ports is also recognized (a loop, a duplicate MAC). Retention 30 days.
 CREATE TABLE infra_snapshot (
     id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

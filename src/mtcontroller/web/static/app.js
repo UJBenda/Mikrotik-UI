@@ -1,14 +1,14 @@
 "use strict";
-// Admin UI – vanilla JS, žádné externí knihovny (CSP: jen 'self').
-// Veškerý text z API se vkládá přes textContent, nikdy přes innerHTML.
+// Admin UI – vanilla JS, no external libraries (CSP: only 'self').
+// All text from the API is inserted via textContent, never via innerHTML.
 
 const $ = (id) => document.getElementById(id);
 
-// --- překlady ---------------------------------------------------------------------------------
-// Zdrojové texty jsou česky a slouží jako klíče (jako gettext). Slovník jazyka načte i18n.js před
-// tímto skriptem do window.MTC_DICT; bez slovníku (čeština, testy) se vrací zdrojový text.
-//   __("Uložit")                        prostý text
-//   __`Smazat ${name}?`                 text s hodnotami – klíč ve slovníku je "Smazat {0}?"
+// --- translations ---------------------------------------------------------------------------------
+// Source texts are in Czech and serve as keys (like gettext). i18n.js loads the language dictionary before
+// this script into window.MTC_DICT; without a dictionary (Czech, tests) the source text is returned.
+//   __("Uložit")                        plain text
+//   __`Smazat ${name}?`                 text with values – the dictionary key is "Smazat {0}?"
 const MTC_DICT = (typeof window !== "undefined" && window.MTC_DICT) || null;
 const LOCALE = (typeof window !== "undefined" && window.MTC_LOCALE) || "cs-CZ";
 function __(strings, ...vals) {
@@ -18,9 +18,9 @@ function __(strings, ...vals) {
   const out = (MTC_DICT && MTC_DICT[key]) || key;
   return out.replace(/\{(\d+)\}/g, (m, i) => (Number(i) < vals.length ? String(vals[Number(i)]) : m));
 }
-// Texty, které skládá server (chyby, alerty, nálezy kontrol), přicházejí česky – čeština je zdrojový jazyk i tam.
-// Překládají se tady stejným slovníkem: přesná shoda, jinak podle šablony s hodnotami ({0}, {1}, …), jinak po
-// částech oddělených ": " / "; " / " · " / " – " / " → ". Hodnoty vytažené ze šablony se zkusí přeložit také.
+// Texts composed by the server (errors, alerts, check findings) arrive in Czech – Czech is the source language there too.
+// They are translated here with the same dictionary: exact match, otherwise by a template with values ({0}, {1}, …), otherwise by
+// parts separated by ": " / "; " / " · " / " – " / " → ". Values extracted from a template are tried to be translated too.
 let trIndex = null;
 function trBuild() {
   trIndex = { byHead: new Map(), any: [] };
@@ -33,7 +33,7 @@ function trBuild() {
     if (head.length === 4) { if (!trIndex.byHead.has(head)) trIndex.byHead.set(head, []); trIndex.byHead.get(head).push(item); }
     else trIndex.any.push(item);
   }
-  const byLit = (a, b) => b.lit - a.lit;                    // nejdřív šablony s nejdelším pevným textem
+  const byLit = (a, b) => b.lit - a.lit;                    // templates with the longest fixed text first
   trIndex.any.sort(byLit); for (const l of trIndex.byHead.values()) l.sort(byLit);
 }
 function trPattern(text, depth, semi) {
@@ -46,10 +46,10 @@ function trPattern(text, depth, semi) {
       const vals = {}; let ok = true;
       it.order.forEach((n, i) => {
         const raw = m[i + 1];
-        // jedno slovo s velkým písmenem je nejspíš jméno zadané uživatelem (síť „Kamery“) – nepřekládat
+        // a single capitalized word is most likely a name entered by the user (network "Kamery") – do not translate
         const own = !!raw && !raw.includes(" ") && raw[0] !== raw[0].toLowerCase();
         vals[n] = depth < 3 && !own ? trServer(raw, depth + 1) : raw;
-        // šablona skoro bez pevného textu („na {0}“) nesmí spolknout celou nepřeloženou větu
+        // a template with almost no fixed text ("na {0}") must not swallow a whole untranslated sentence
         if (it.lit <= 8 && vals[n] === raw && raw.split(" ").length > 3) ok = false;
       });
       if (!ok) continue;
@@ -62,7 +62,7 @@ function trOne(text, depth) {
   if (MTC_DICT[text]) return MTC_DICT[text];
   const hit = trPattern(text, depth);
   if (hit != null) return hit;
-  // server občas text začne velkým písmenem (hlášení alertu) – zkusit i s malým
+  // the server sometimes starts a text with a capital letter (alert message) – try lowercase too
   const low = text[0].toLowerCase() + text.slice(1);
   if (low !== text) {
     const t = MTC_DICT[low] || trPattern(low, depth);
@@ -79,8 +79,8 @@ function trServer(text, depth = 0) {
     const parts = text.split(sep), out = parts.map((p) => trServer(p, depth + 1));
     return out.some((x, i) => x !== parts[i]) ? out.join(sep) : null;
   };
-  // výčet oddělený středníkem se překládá po položkách dřív, než ho celý spolkne hodnota nějaké šablony;
-  // přednost mají jen šablony, které středník samy obsahují
+  // a semicolon-separated list is translated item by item before the value of some template swallows it whole;
+  // only templates that contain a semicolon themselves take precedence
   if (text.includes("; ")) {
     const own = trPattern(text, depth, true) || trPattern(text[0].toLowerCase() + text.slice(1), depth, true);
     if (own != null) return own;
@@ -89,14 +89,14 @@ function trServer(text, depth = 0) {
   }
   const whole = trOne(text, depth);
   if (whole != null) return whole;
-  const core = text.trim();                                 // klíče textů ze serveru jsou bez mezer na krajích
+  const core = text.trim();                                 // keys of server texts have no surrounding spaces
   if (core !== text) { const t = trServer(core, depth); return t === core ? text : text.replace(core, () => t); }
   for (const sep of [": ", " · ", " – ", " → "]) { const t = split(sep); if (t != null) return t; }
-  const par = depth < 3 && /^(.+) \((.+)\)$/.exec(text);     // „uplink (MAC brány v tabulce bridge)“
+  const par = depth < 3 && /^(.+) \((.+)\)$/.exec(text);     // "uplink (MAC brány v tabulce bridge)"
   if (par) { const a = trServer(par[1], depth + 1), b = trServer(par[2], depth + 1); if (a !== par[1] || b !== par[2]) return `${a} (${b})`; }
   return text;
 }
-// pole odpovědí API, která nesou text složený serverem (ne data zadaná uživatelem)
+// API response fields that carry text composed by the server (not data entered by the user)
 const TR_KEYS = new Set(["detail", "message", "text", "summary", "title", "hint", "why", "error", "reason", "status_text", "problem",
   "advice", "fix", "origin", "step", "steps", "note_auto", "warning", "warnings", "errors", "info", "state_text", "progress", "check", "result",
   "reasons", "notes", "how", "changes", "tx_reason", "vendor", "resolution"]);
@@ -111,29 +111,29 @@ let me = null;
 let tenantId = null;
 let sites = [];
 
-// výběr jazyka: seznam ze serveru (balíčkové i vlastní slovníky), volba se pamatuje v prohlížeči
+// language selection: the list from the server (packaged and custom dictionaries), the choice is remembered in the browser
 (async () => {
   const sel = $("lang-sel");
   if (!sel || typeof fetch !== "function") return;
   const cur = (typeof window !== "undefined" && window.MTC_LANG) || "cs";
   let langs = [{ code: "cs", language: "Čeština" }];
-  try { const r = await fetch("/i18n/index.json"); if (r.ok) langs = (await r.json()).languages || langs; } catch (e) { /* jen čeština */ }
-  window.MTC_LANGS = langs;                 // i pro výběr jazyka zpráv u cíle notifikací
+  try { const r = await fetch("/i18n/index.json"); if (r.ok) langs = (await r.json()).languages || langs; } catch (e) { /* Czech only */ }
+  window.MTC_LANGS = langs;                 // also for choosing the message language of a notification target
   sel.textContent = "";
   for (const l of langs) {
     const o = document.createElement("option"); o.value = l.code;
-    // neúplný jazyk: kolik rozhraní má přeloženo (zbytek je anglicky)
+    // incomplete language: how much of the interface is translated (the rest is in English)
     o.textContent = l.done !== undefined && l.done < 100 ? `${l.language} (${l.done} %)` : l.language; sel.appendChild(o);
   }
   sel.value = cur;
   sel.addEventListener("change", () => {
-    try { localStorage.setItem("mtc-lang", sel.value); } catch (e) { /* soukromý režim */ }
+    try { localStorage.setItem("mtc-lang", sel.value); } catch (e) { /* private mode */ }
     location.reload();
   });
 })();
 
 function msg(text, error = false) {
-  // chybu controlleru už ukazuje trvalá hláška s podrobnostmi – druhá stejná by jen přibyla
+  // the controller error is already shown by the persistent message with details – a second identical one would only pile up
   if (error && typeof faults !== "undefined") for (const o of faults.values()) if (text === o.node.children[0].textContent || text === faultText(o.info)) return;
   const d = document.createElement("div");
   d.textContent = text;
@@ -142,8 +142,8 @@ function msg(text, error = false) {
   setTimeout(() => d.remove(), error ? 8000 : 4000);
 }
 
-// potvrzení akce vlastním dialogem ve stránce: systémový confirm() prohlížeč umí potlačit
-// (Firefox „nepovolit další dialogy“) a pak tlačítka tiše nic nedělají
+// confirming an action with our own in-page dialog: the browser can suppress the system confirm()
+// (Firefox "don't allow further dialogs") and then buttons silently do nothing
 let askDone = null;
 function ask(text, okLabel = __("Potvrdit")) {
   if (askDone) askDone(false);
@@ -156,26 +156,26 @@ function ask(text, okLabel = __("Potvrdit")) {
     $("ask-ok").onclick = () => done(true);
     $("ask-cancel").onclick = () => done(false);
     box.hidden = false;
-    try { $("ask-ok").focus(); } catch (_e) { /* fokus není podstatný */ }
+    try { $("ask-ok").focus(); } catch (_e) { /* focus is not essential */ }
   });
 }
 if (typeof document.addEventListener === "function") {
   document.addEventListener("keydown", (e) => { if (askDone && e.key === "Escape") askDone(false); });
 }
-// dotaz na krátký text (jméno skupiny…) ve stejném dialogu jako ask()
+// a prompt for a short text (group name…) in the same dialog as ask()
 async function askText(text, value = "", okLabel = __("Uložit"), maxLength = 40) {
   const inp = $("ask-input");
   inp.hidden = false; inp.value = value; inp.maxLength = maxLength;
   const p = ask(text, okLabel);
-  try { inp.focus(); if (inp.select) inp.select(); } catch (_e) { /* fokus není podstatný */ }
+  try { inp.focus(); if (inp.select) inp.select(); } catch (_e) { /* focus is not essential */ }
   inp.onkeydown = (e) => { if (e.key === "Enter") $("ask-ok").onclick(); };
   const ok = await p;
   inp.hidden = true;
   return ok ? inp.value.trim() : null;
 }
 
-// --- kontextové menu (pravé tlačítko, klávesa Menu / Shift+F10, tlačítko ⋯) -------------------------
-// položka: {label, act, danger, disabled, hint, checked} | {sep: true} | {head: "text"}; falsy položky se vynechají
+// --- context menu (right button, Menu key / Shift+F10, the ⋯ button) -------------------------
+// item: {label, act, danger, disabled, hint, checked} | {sep: true} | {head: "text"}; falsy items are skipped
 function ctxMenu(ev, title, items) {
   if (ev && ev.preventDefault) ev.preventDefault();
   if (ev && ev.stopPropagation) ev.stopPropagation();
@@ -197,22 +197,22 @@ function ctxMenu(ev, title, items) {
   }
   if (!buttons.length) return;
   m.hidden = false; ctxOpenedAt = Date.now();
-  // pozice u kurzoru, ale vždy celé v okně
+  // position at the cursor, but always fully inside the window
   const W = window.innerWidth || 1e4, H = window.innerHeight || 1e4;
   const w = m.offsetWidth || 220, h = m.offsetHeight || 200;
   let x = ev && ev.clientX != null ? ev.clientX : 0, y = ev && ev.clientY != null ? ev.clientY : 0;
   if ((!x && !y) && ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect) {
-    const r = ev.currentTarget.getBoundingClientRect(); x = r.left + 12; y = r.bottom - 4;  // z klávesnice
+    const r = ev.currentTarget.getBoundingClientRect(); x = r.left + 12; y = r.bottom - 4;  // from the keyboard
   }
   m.style.left = Math.max(4, Math.min(x, W - w - 4)) + "px";
   m.style.top = Math.max(4, Math.min(y, H - h - 4)) + "px";
-  try { buttons.find((b) => !b.disabled).focus(); } catch (_e) { /* fokus není podstatný */ }
+  try { buttons.find((b) => !b.disabled).focus(); } catch (_e) { /* focus is not essential */ }
 }
 let ctxOpenedAt = 0;
 function ctxHide() { const m = $("ctx"); if (m && !m.hidden) m.hidden = true; }
-// posun stránky menu zavře – ale ne posun, který vyvolalo samo otevření (fokus řádku)
+// scrolling the page closes the menu – but not the scroll caused by opening it (row focus)
 function ctxHideOnScroll() { if (Date.now() - ctxOpenedAt > 250) ctxHide(); }
-// prvek s menu: pravé tlačítko i klávesnice (prvek musí jít zaměřit)
+// an element with a menu: right button and keyboard (the element must be focusable)
 function withCtx(node, title, items) {
   node.addEventListener("contextmenu", (ev) => ctxMenu(ev, typeof title === "function" ? title() : title, items()));
   if (node.tabIndex == null || node.tabIndex < 0) node.tabIndex = 0;
@@ -243,7 +243,7 @@ if (typeof document.addEventListener === "function") {
 }
 function copyText(t, what) { navigator.clipboard.writeText(String(t)).then(() => msg(__`${what} zkopírováno`)); }
 
-// chyba ve skriptu se ukáže v UI, ne jen v konzoli (jinak tlačítko „nic nedělá“)
+// a script error is shown in the UI, not only in the console (otherwise the button "does nothing")
 if (typeof window.addEventListener === "function") {
   window.addEventListener("error", (e) => msg(__("Chyba v UI: ") + (e.message || e), true));
   window.addEventListener("unhandledrejection", (e) => msg(__("Chyba v UI: ") + ((e.reason && e.reason.message) || e.reason), true));
@@ -261,7 +261,7 @@ async function api(method, path, body) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     if (r.status === 401 && path !== "/login" && !path.startsWith("/mfa")) show("login");
-    // 5xx není chyba uživatele: místo holého „HTTP 500“ srozumitelná hláška s podrobnostmi
+    // 5xx is not a user error: instead of a bare "HTTP 500" an understandable message with details
     if (r.status >= 500) throw fault({ kind: data.kind === "internal" ? "internal" : "gateway", status: r.status, code: data.error_id || "", method, path });
     throw new Error(trServer(data.detail) || ("HTTP " + r.status));
   }
@@ -269,8 +269,8 @@ async function api(method, path, body) {
   return MTC_DICT ? trDeep(data) : data;
 }
 
-// --- chyby controlleru: hláška, která zůstane, + podrobnosti ke zkopírování -------------------------------
-const faults = new Map();   // klíč → { info, node, count }
+// --- controller errors: a message that stays, + details to copy -------------------------------
+const faults = new Map();   // key → { info, node, count }
 function faultText(f) {
   if (f.kind === "network") return __("Controller neodpovídá. Zkouším to dál – až se ozve, hláška zmizí.");
   if (f.kind === "gateway") return __`Controller se restartuje nebo neběží (HTTP ${f.status}). Až naběhne, hláška zmizí.`;
@@ -285,7 +285,7 @@ function faultDetails(f) {
 }
 function fault(info) {
   const f = { ...info, at: new Date().toLocaleString("cs-CZ") }, text = faultText(f);
-  // výpadek spojení je jedna hláška, ať dotazů selže kolik chce; vnitřní chyba jedna na akci
+  // a connection outage is one message however many requests fail; an internal error one per action
   const key = f.kind === "internal" ? `${f.method} ${f.path}` : "down", old = faults.get(key);
   if (old) { old.info = f; old.count++; old.text.textContent = text + (old.count > 1 && f.kind === "internal" ? ` (${old.count}×)` : ""); }
   else {
@@ -299,7 +299,7 @@ function fault(info) {
   const e = new Error(text); e.fault = f; return e;
 }
 function faultsClear() {
-  // controller zase odpovídá → hláška o výpadku zmizí sama (vnitřní chyby zůstávají, dokud je uživatel nezavře)
+  // the controller answers again → the outage message disappears by itself (internal errors stay until the user closes them)
   const o = faults.get("down"); if (o) { o.node.remove(); faults.delete("down"); }
 }
 $("fault-close").addEventListener("click", () => { $("fault").hidden = true; });
@@ -315,7 +315,7 @@ function faultOpen(f) {
 }
 
 function show(which) {
-  // detail zařízení je panel vpravo nad aplikací (jako v UniFi) – aplikace zůstává vidět
+  // the device detail is a panel on the right above the application (as in UniFi) – the application stays visible
   if (which === "detail") { $("detail").hidden = false; return; }
   for (const s of ["login", "mfa", "app"]) $(s).hidden = s !== which;
   $("detail").hidden = true;
@@ -340,7 +340,7 @@ function fmtTime(t) {
   return d.toLocaleString(LOCALE);
 }
 
-// --- přihlášení -------------------------------------------------------------
+// --- login -------------------------------------------------------------
 
 async function boot() {
   try {
@@ -364,17 +364,17 @@ $("login-form").addEventListener("submit", async (ev) => {
     startMfa(r.mfa === "setup");
   } catch (e) { authErr("login-err", e.message); }
 });
-// chyba přímo ve formuláři (u přihlášení je srozumitelnější než vyskakovací hláška)
+// the error directly in the form (for login it is clearer than a popup message)
 function authErr(id, text) { const p = $(id); p.textContent = text || ""; p.hidden = !text; }
 
-// QR kód z matice ze serveru (řádky znaků 1/0) jako SVG – vždy tmavý na bílém, s tichým okrajem
+// QR code from the matrix from the server (rows of 1/0 characters) as SVG – always dark on white, with a quiet zone
 function drawQr(box, rows) {
   box.textContent = ""; box.hidden = !rows || !rows.length;
   if (box.hidden || typeof document.createElementNS !== "function") return;
   const NS = "http://www.w3.org/2000/svg", n = rows.length, q = 4;
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", `0 0 ${n + 2 * q} ${n + 2 * q}`); svg.setAttribute("shape-rendering", "crispEdges");
-  // pevné rozměry: bez nich některé prohlížeče SVG jen s viewBoxem nevykreslí (výška 0)
+  // fixed dimensions: without them some browsers do not render an SVG with only a viewBox (height 0)
   svg.setAttribute("width", "200"); svg.setAttribute("height", "200");
   const bg = document.createElementNS(NS, "rect");
   bg.setAttribute("width", "100%"); bg.setAttribute("height", "100%"); bg.setAttribute("fill", "#fff");
@@ -404,7 +404,7 @@ async function startMfa(setup) {
       drawQr($("mfa-qr"), s.qr);
       mfaMode(true);
     } catch (e) {
-      // „už je nastavené“ = stačí kód; cokoli jiného (vypršelá relace, chyba serveru) musí být vidět – jinak chybí QR bez vysvětlení
+      // "already set up" = the code is enough; anything else (expired session, server error) must be visible – otherwise the QR is missing without an explanation
       if (setup) authErr("mfa-err", __`QR kód se nepodařilo připravit: ${e.message}`);
     }
   }
@@ -414,7 +414,7 @@ async function startMfa(setup) {
 let mfaSecret = "";
 $("mfa-copy").addEventListener("click", () => copyText(mfaSecret, __("Klíč")));
 $("mfa-back").addEventListener("click", async () => { await api("POST", "/logout").catch(() => {}); me = null; authErr("login-err", ""); show("login"); });
-// kód: jen číslice; po šesté se formulář odešle sám
+// code: digits only; after the sixth the form submits itself
 $("mfa-form").addEventListener("input", (ev) => {
   const i = ev.target; if (!i || i.name !== "code") return;
   const v = String(i.value || "").replace(/\D/g, "").slice(0, 6);
@@ -448,7 +448,7 @@ async function startApp() {
   const pw = el("button", __("Změnit heslo"), "hitem");
   pw.type = "button";
   pw.onclick = () => { hmenuClose(); showView("users"); $("pw-card").hidden = false; };
-  // jazyk patří k uživateli: po přihlášení se přepínač přestěhuje do jeho nabídky
+  // the language belongs to the user: after login the switcher moves into their menu
   const lang = document.querySelector ? document.querySelector(".lang-pick") : null;
   who.append(id, pw);
   if (lang) { lang.classList && lang.classList.add("in-menu"); who.appendChild(lang); }
@@ -493,7 +493,7 @@ $("tenant-form").addEventListener("submit", async (ev) => {
 });
 
 async function loadTenant() {
-  await loadSites();  // nejdřív lokality – výběr lokality u čekajících zařízení je potřebuje
+  await loadSites();  // sites first – the site selection for pending devices needs them
   await Promise.all([loadDevices(), loadAudit(), loadPlans(), loadAlerts(), loadUsers()]);
   renderOverview();
   await loadSitePanel();
@@ -501,7 +501,7 @@ async function loadTenant() {
 
 let alertsCache = [];
 
-// --- Uložit = nasadit: neblokující ukazatel průběhu (plány s automatickým návratem běží dál) ---
+// --- Save = deploy: a non-blocking progress indicator (plans with automatic revert keep running) ---
 const APPLY_FINAL = { applied: __("hotovo"), rolled_back: __("vráceno zařízením"), failed: __("selhalo"), superseded: __("zastaralé"), discarded: __("zahozeno") };
 let applyTimer = null;
 function showApply(ap) {
@@ -539,11 +539,11 @@ function showApply(ap) {
   applyTimer = setInterval(tick, 3000);
 }
 
-// --- přehled: dlaždice s proklikem na seznam zařízení a problémů (s akcemi k řešení) ---
-let ovDrill = null;          // klíč otevřené dlaždice
-let securityCache = null;    // nálezy všech zařízení (načtou se při otevření dlaždice)
+// --- overview: tiles with click-through to the list of devices and problems (with actions to resolve) ---
+let ovDrill = null;          // key of the open tile
+let securityCache = null;    // findings of all devices (loaded when the tile opens)
 const OV_TILES = [
-  // klíč, popis, výběr zařízení / problémů, třída podle počtu
+  // key, description, selection of devices / problems, class by count
   ["online", __("Online"), () => siteDevices().filter((d) => d.state === "adopted"), ""],
   ["offline", __("Offline"), () => siteDevices().filter((d) => d.state === "offline"), "bad"],
   ["pending", __("Čeká na schválení"), () => siteDevices().filter((d) => d.state === "pending"), "warn"],
@@ -555,7 +555,7 @@ const OV_TILES = [
   ["security", __("Bezpečnostní nálezy"), null, "warn"],
 ];
 
-// zařízení vybrané lokality; čekající na adopci bez lokality patří ke všem
+// devices of the selected site; those pending adoption without a site belong to all
 function siteDevices() {
   const sid = siteId();
   return devicesCache.filter((d) => !sid || d.site_id === sid || (d.state === "pending" && !d.site_id));
@@ -565,7 +565,7 @@ function siteAlerts() {
   return alertsCache.filter((a) => !a.device_id || ids.has(a.device_id));
 }
 
-// „K řešení“ v Přehledu (maketa 39): místo dlaždic s nulami jen to, co opravdu čeká; klik otevře proklik s akcemi
+// "To resolve" in the Overview (mockup 39): instead of tiles with zeros only what really waits; a click opens the click-through with actions
 const OV_SEV = { offline: 0, critical: 0, ros: 0, pending: 1, warning: 1, security: 1, provisioning: 2, updates: 2 };
 function ovItems() {
   const out = [];
@@ -585,7 +585,7 @@ function ovItems() {
   return out.sort((x, y) => (OV_SEV[x.key] ?? 3) - (OV_SEV[y.key] ?? 3));
 }
 function renderOverview() {
-  // prázdná lokalita: místo nul první kroky
+  // an empty site: first steps instead of zeros
   $("onboard").hidden = !(siteId() && devicesLoaded && !siteDevices().length);
   const box = $("overview"); box.textContent = "";
   const items = ovItems();
@@ -607,18 +607,18 @@ function renderOverview() {
 }
 
 const devName = (d) => d.identity || d.serial;
-// lokální režim = controller v LAN, bez tunelů (tunnel_ip je pak adresa správy zařízení)
+// local mode = the controller in the LAN, without tunnels (tunnel_ip is then the device management address)
 const isLocal = () => !!(me && me.mode === "local");
 function devOf(id) { return devicesCache.find((d) => d.id === id) || { id }; }
 
-// tlačítko akce v řádku problému
+// action button in a problem row
 function actBtn(label, fn, cls = "secondary") {
   const b = el("button", label, "small " + cls); b.type = "button";
   b.addEventListener("click", async (ev) => { if (ev.stopPropagation) ev.stopPropagation(); b.disabled = true; try { await fn(); } finally { b.disabled = false; } });
   return b;
 }
 
-// skupina „zařízení + jeho problémy“
+// group "device + its problems"
 function drillDevice(d, lines) {
   const g = el("div", null, "dr-dev");
   const h = el("div", null, "dr-head");
@@ -634,7 +634,7 @@ function drillDevice(d, lines) {
   for (const ln of lines) g.appendChild(ln);
   return g;
 }
-// řádek problému: závažnost, text, rada, akce
+// problem row: severity, text, advice, action
 function drillLine(sev, text, hint, actions) {
   const r = el("div", null, "dr-line");
   r.appendChild(el("span", { critical: __("kritické"), warning: __("varování"), info: "info" }[sev] || "", "dr-sev " + (sev || "none")));
@@ -646,7 +646,7 @@ function drillLine(sev, text, hint, actions) {
   return r;
 }
 
-// co dělat u alertu podle druhu
+// what to do with an alert by kind
 function alertReactions(a) {
   const d = devOf(a.device_id);
   const cmd = (kind, label) => actBtn(label, () => sendCommand(d, kind, label), "small");
@@ -781,7 +781,7 @@ async function renderDrill() {
   }
 }
 
-// oprava nálezu: plán s návratem → schválit hned (nebo čeká na druhého schvalovatele)
+// fixing a finding: a plan with revert → approve right away (or it waits for a second approver)
 async function hardeningFix(d, codes) {
   if (!(await ask(__`${devName(d)}: opravit ${codes.length === 1 ? __("nález") : codes.length + __(" nálezy")}?\n\nVznikne plán změny s automatickým návratem: když se zařízení po změně do 5 minut neozve, vrátí se samo.`, __("Opravit")))) return;
   try {
@@ -799,7 +799,7 @@ async function loadSites() {
   const ul = $("sites"), ts = $("token-site");
   ul.textContent = ""; ts.textContent = "";
   for (const s of sites) {
-    // klik = otevřít lokalitu (Přehled a topologie)
+    // click = open the site (Overview and topology)
     const li = el("li", null, "clickable");
     li.append(el("b", s.name), el("span", __` – ${s.devices} zař.`, "muted"));
     li.addEventListener("click", () => { $("site-sel").value = s.id; showView("dash"); loadSitePanel(); });
@@ -820,7 +820,7 @@ $("site-form").addEventListener("submit", async (ev) => {
   } catch (e) { msg(e.message, true); }
 });
 
-// --- Přidat zařízení: jeden dialog – příkaz, čekání na ohlášení, pak rovnou adopce -----------
+// --- Add device: one dialog – command, waiting for the report, then adoption right away -----------
 let addTimer = null, addKnown = null, addSince = null, devicesLoaded = false;
 $("ob-net").addEventListener("click", () => openSub("settings", "net"));
 $("ob-wifi").addEventListener("click", () => openSub("settings", "wifi"));
@@ -870,7 +870,7 @@ async function addPoll() {
   if (d.state === "pending") w.appendChild(actBtn(__("Adoptovat…"), () => { addClose(); openAdopt(d); }, "primary"));
   else w.appendChild(el("span", __("– adoptuje se automaticky"), "muted"));
 }
-// odmítnuté ohlášení (typicky zařízení, které už je ve správě): ukázat důvod místo nekonečného „Čekám…“
+// a rejected report (typically a device already under management): show the reason instead of an endless "Waiting…"
 async function addRejected() {
   let r;
   try { r = await api("GET", `/tenants/${tenantId}/adoption-rejections?since=${encodeURIComponent(addSince)}`); } catch (_e) { return; }
@@ -900,15 +900,15 @@ $("add-auto").addEventListener("change", async (ev) => {
   } catch (e) { ev.target.checked = !on; msg(e.message, true); }
 });
 
-// nespravované MikroTiky, které řízená zařízení vidí jako sousedy → nabídnout přidání
-// počty na záložkách Zařízení: čekající na schválení (Přidat) a zařízení s aktualizací (Aktualizace)
+// unmanaged MikroTiks that managed devices see as neighbours → offer adding
+// counts on the Devices tabs: pending approval (Add) and devices with an update (Updates)
 function devTabCounts() {
   const mine = siteDevices();
   const nP = mine.filter((d) => d.state === "pending").length, nU = mine.filter((d) => d.update_available && d.state === "adopted").length;
   $("prep-n").hidden = !nP; $("prep-n").textContent = String(nP);
   $("devupd-n").hidden = !nU; $("devupd-n").textContent = String(nU);
 }
-// Přidat → „Našlo se v síti“: sousedé z MNDP/LLDP, kteří v controlleru nejsou (z topologie lokality)
+// Add → "Found in the network": MNDP/LLDP neighbours that are not in the controller (from the site topology)
 const FOUND_UBNT = /ubiquiti|unifi|airos|^u(ap|6|7|sw)|nanostation|litebeam|powerbeam|airmax|rocket/i;
 async function addFoundCard(box) {
   const sid = siteId(); if (!sid) return;
@@ -947,7 +947,7 @@ $("token-copy").addEventListener("click", () => {
 });
 
 
-// odebrání jen v controlleru – když zařízení „Odebrat“ neprovede (nedostupné, zaseknuté)
+// removal only in the controller – when the device does not carry out "Remove" (unreachable, stuck)
 function forgetButton(d) {
   const b = el("button", d.state === "pending" ? __("Zahodit") : __("Zapomenout"), "small danger");
   b.title = __("Odebrat jen z controlleru, bez úklidu na zařízení");
@@ -955,7 +955,7 @@ function forgetButton(d) {
   return b;
 }
 
-// akce zařízení pro pravé tlačítko na řádku (stejné jako tlačítka v řádku)
+// device actions for the right button on a row (the same as the buttons in the row)
 function deviceMenu(d) {
   if (d.state === "pending") return [{ label: __("Zahodit"), danger: true, act: () => forgetDevice(d) }];
   const live = d.state !== "removed";
@@ -979,7 +979,7 @@ function deviceMenu(d) {
   ];
 }
 
-// přejmenování v RouterOS (/system identity); v controlleru se jméno změní po potvrzení zařízením
+// renaming in RouterOS (/system identity); in the controller the name changes after the device confirms
 async function renameDevice(d, name) {
   if (name === undefined) {
     name = await askText(__`Nové jméno pro ${d.identity || d.serial} (pošle se do RouterOS):`, d.identity_pending || d.identity || "", __("Přejmenovat"), 63);
@@ -1013,7 +1013,7 @@ async function forgetDevice(d) {
   catch (e) { msg(e.message, true); }
 }
 
-// adopce na jeden krok: jméno, role, skupina AP – zbytek (převzetí, Wi-Fi) udělá controller sám
+// one-step adoption: name, role, AP group – the controller does the rest (takeover, Wi-Fi) by itself
 function approveControls(d) {
   const b = el("button", __("Adoptovat…"), "small primary"); b.type = "button";
   b.disabled = !canOperate();
@@ -1021,7 +1021,7 @@ function approveControls(d) {
   return b;
 }
 
-// výchozí role podle modelu: AP řady (cAP, wAP, hAP…) → AP + switch, routery → jen sledovat
+// default role by model: AP series (cAP, wAP, hAP…) → AP + switch, routers → monitor only
 function suggestMode(d, hasNets) {
   const m = String(d.model || "");
   if (/^(cAP|wAP|hAP|Audience|Chateau|wsAP|mAP)/i.test(m)) return hasNets ? "ap" : "switch";
@@ -1040,7 +1040,7 @@ async function openAdopt(d) {
   $("ad-site-f").hidden = sites.length < 2 || !!d.site_id;
   await adoptSiteChanged(true);
   $("adopt-dlg").hidden = false;
-  try { $("ad-name").focus(); } catch (_e) { /* fokus není podstatný */ }
+  try { $("ad-name").focus(); } catch (_e) { /* focus is not essential */ }
 }
 async function adoptSiteChanged(suggest) {
   let it = null;
@@ -1082,7 +1082,7 @@ $("ad-ok").addEventListener("click", async () => {
   } catch (e) { msg(e.message, true); }
 });
 
-// průběh adopce na jeden krok (řádek zařízení, panel)
+// progress of one-step adoption (device row, panel)
 const FLOW_STEP = { provision: __("zakládám správu"), inventory: __("inventura"), wifi_pkg: __("ovladač Wi-Fi"), takeover: __("převzetí"),
   takeover_wait: __("převzetí"), wifi: __("Wi-Fi"), needs_confirm: __("čeká na rozhodnutí"), failed: __("nepovedlo se"), done: __("hotovo") };
 function flowActive(d) { return d.adopt_flow && d.adopt_flow.step !== "done"; }
@@ -1154,7 +1154,7 @@ async function loadAudit() {
 
 $("refresh").addEventListener("click", () => loadTenant());
 
-// --- lokalita: NTP politika, plány, topologie ------------------------------------------
+// --- site: NTP policy, plans, topology ------------------------------------------
 
 let devicesCache = [];
 
@@ -1165,17 +1165,17 @@ async function loadSitePanel() {
   const prev = sel.value;
   sel.textContent = "";
   for (const s of sites) { const o = el("option", s.name); o.value = s.id; sel.appendChild(o); }
-  // výchozí lokalita: ta s nejvíce zařízeními (ne první podle abecedy)
+  // default site: the one with the most devices (not the first alphabetically)
   const busiest = sites.reduce((a, s) => (!a || (s.devices || 0) > (a.devices || 0) ? s : a), null);
   sel.value = prev && sites.some((s) => s.id === prev) ? prev : (busiest ? busiest.id : "");
   $("ntp-result").textContent = "";
   if (!sites.length) return;
-  // otevřená sekce lokality se načte znovu (data jiné lokality nesmí zůstat vidět)
+  // an open site section is reloaded (another site's data must not stay visible)
   renderOverview(); renderDevices();
   if (SITE_VIEWS.includes(prefs.view)) { const t = subOf(prefs.view); if (t) { activateSub(prefs.view, t[0]); t[3](); } }
 }
 
-// NTP politika lokality (Nastavení → Systém a nasazení)
+// site NTP policy (Settings → System and deployment)
 async function loadNtpPolicy() {
   const prim = $("ntp-primary");
   prim.textContent = "";
@@ -1222,7 +1222,7 @@ $("ntp-plan").addEventListener("click", async () => {
   } catch (e) { msg(e.message, true); }
 });
 
-// plány vytvořené tlačítkem „Nasadit“: správce je rovnou schválí (s automatickým návratem), technik je nechá ke schválení
+// plans created by the "Deploy" button: an admin approves them right away (with automatic revert), a technician leaves them for approval
 async function approveAll(items) {
   if (!items.length) return 0;
   if (!canManage()) { msg(__`${items.length} ${items.length === 1 ? __("změna čeká") : __("změn čeká")} na schválení správcem (Aktivita → Změny)`); loadPlans(); return items.length; }
@@ -1291,7 +1291,7 @@ async function loadTopology() {
   try {
     const t = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/topology`);
     await loadWlMap();
-    // spoj, který sousedé (LLDP/MNDP) neohlásili, se do topologie doplní z naměřených bezdrátových spojů
+    // a link the neighbours (LLDP/MNDP) did not report is added to the topology from the measured wireless links
     const have = new Set(t.edges.map((e) => [e.a, e.b].sort().join("|"))), ids = new Set(t.nodes.map((n) => n.id));
     for (const [k, l] of Object.entries(infraWl)) if (!have.has(k) && ids.has(l.a.device_id) && ids.has(l.b.device_id))
       t.edges.push({ a: l.a.device_id, b: l.b.device_id, ports: { [l.a.device_id]: l.a.iface, [l.b.device_id]: l.b.iface } });
@@ -1299,8 +1299,8 @@ async function loadTopology() {
   } catch (e) { msg(e.message, true); }
 }
 
-// Topologie jako strom zleva doprava: každé zařízení má vlastní řádek, popisek je uvnitř rámečku
-// a porty spoje jsou nad vodorovným úsekem u potomka – nic se nepřekrývá ani při desítkách sousedů.
+// Topology as a tree from left to right: every device has its own row, the label is inside the box
+// and link ports are above the horizontal segment at the child – nothing overlaps even with dozens of neighbours.
 const TOPO = { boxW: 190, boxH: 26, colW: 380, rowH: 36, pad: 16 };
 
 function drawTopology(t) {
@@ -1310,12 +1310,12 @@ function drawTopology(t) {
   const byId = Object.fromEntries(t.nodes.map((n) => [n.id, n]));
   const adj = {};
   for (const n of t.nodes) adj[n.id] = [];
-  // kostra se staví jen z potvrzených spojů; „pending“ (možné nové zapojení) se jen přikreslí
+  // the skeleton is built only from confirmed links; "pending" (a possible new connection) is only drawn in addition
   for (const e of t.edges) { if (e.pending || !adj[e.a] || !adj[e.b]) continue; adj[e.a].push([e.b, e]); adj[e.b].push([e.a, e]); }
   const nat = (a, b) => String(a.label).localeCompare(String(b.label), LOCALE, { numeric: true });
-  // kostra: BFS od řízeného zařízení s nejvíc spoji; nespojené části jako další stromy pod sebou
+  // skeleton: BFS from the managed device with the most links; unconnected parts as further trees below
   const parent = {}, kids = {}, via = {}, seen = new Set(), roots = [];
-  // kořen určuje server (brána / kořen stromu) – „uzel s nejvíc spoji“ se měnil s každou tenčí inventurou
+  // the root is determined by the server (gateway / tree root) – "the node with the most links" changed with every thinner inventory
   const starts = [...t.nodes].sort((x, y) => (y.id === t.root ? 1 : 0) - (x.id === t.root ? 1 : 0) || (y.managed ? 1 : 0) - (x.managed ? 1 : 0) || adj[y.id].length - adj[x.id].length || nat(x, y));
   for (const r of starts) {
     if (seen.has(r.id)) continue;
@@ -1332,7 +1332,7 @@ function drawTopology(t) {
       }
     }
   }
-  // rozmístění: list = další volný řádek, rodič uprostřed svých potomků
+  // layout: leaf = the next free row, parent in the middle of its children
   const pos = {};
   let row = 0, depthMax = 0;
   const place = (id, depth) => {
@@ -1347,23 +1347,23 @@ function drawTopology(t) {
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("width", W); svg.setAttribute("height", H);
   const short = (v, n) => (String(v).length > n ? String(v).slice(0, n - 1) + "…" : String(v));
-  // spoje kostry: z pravé hrany rodiče po společné svislici k levé hraně potomka
+  // skeleton links: from the parent's right edge along a shared vertical to the child's left edge
   for (const id of Object.keys(parent)) {
     const p = parent[id], e = via[id];
     const x1 = X(p) + TOPO.boxW, y1 = Y(p), x2 = X(id), y2 = Y(id), bus = x1 + 22;
     svg.appendChild(svgEl("path", { d: `M${x1} ${y1}H${bus}V${y2}H${x2}`, class: "link" }));
-    // výpadek jen na úseku k potomkovi – společná svislice patří i ostatním
+    // an outage only on the segment to the child – the shared vertical belongs to the others too
     if (byId[id].state === "offline" || byId[p].state === "offline") svg.appendChild(svgEl("path", { d: `M${bus} ${y2}H${x2}`, class: "link down" }));
     const xl = byId[p].xt && byId[p].xt.type === "link" ? byId[p].xt : null;
     if (xl) {
-      // za uzlem cizího spoje vede vzduch: tečkovaně v barvě stavu
+      // behind a foreign link node there is air: dotted in the state colour
       const st = xl.bad ? "degraded" : "ok";
       svg.appendChild(svgEl("path", { d: `M${bus} ${y2}H${x2}`, class: "link wless s-" + st }));
       svg.appendChild(svgEl("text", { x: bus + 12, y: y2 + 15, class: "wl-mark s-" + st }, "≋"));
     }
     const wlk = wlOf(p, id);
     if (wlk) {
-      // bezdrátový spoj: úsek k potomkovi tečkovaně v barvě stavu, značka ≋, klik otevře kartu spoje
+      // wireless link: the segment to the child dotted in the state colour, the ≋ mark, a click opens the link card
       svg.appendChild(svgEl("path", { d: `M${bus} ${y2}H${x2}`, class: "link wless s-" + wlk.state }));
       svg.appendChild(svgEl("text", { x: bus + 12, y: y2 + 15, class: "wl-mark s-" + wlk.state }, wlForeign(wlk) ? "⇄" : "≋"));
       const hit = svgEl("path", { d: `M${bus} ${y2}H${x2}`, class: "link hit" });
@@ -1379,7 +1379,7 @@ function drawTopology(t) {
       svg.appendChild(tx);
     }
   }
-  // ostatní spoje (smyčky, záložní linky): čárkovaně obloukem
+  // other links (loops, backup lines): dashed as an arc
   for (const e of t.edges) {
     if (via[e.a] === e || via[e.b] === e || !pos[e.a] || !pos[e.b]) continue;
     const xa = X(e.a) + TOPO.boxW, ya = Y(e.a), xb = X(e.b) + TOPO.boxW, yb = Y(e.b), out = Math.max(xa, xb) + 40;
@@ -1408,7 +1408,7 @@ function drawTopology(t) {
 
 const SEV_LABEL = { critical: __("kritické"), warning: __("varování"), info: "info" };
 
-// druhy upozornění lidsky (hlavička skupiny, nabídka ztlumení)
+// alert kinds in human words (group header, mute menu)
 const ALERT_KIND = {
   offline: __("Zařízení offline"), tunnel_down: __("Tunel nespojen"), rest_unreachable: __("REST nedostupné"), rest_pin_mismatch: __("Nesouhlasí certifikát REST"),
   wifi_package: __("Wi-Fi ovladač"), package_version: __("Verze balíčků"), cpu_high: __("Vytížení CPU"), memory_high: __("Obsazená paměť"),
@@ -1425,18 +1425,18 @@ const MUTE_LEN = [[1, __("1 hodinu")], [24, __("1 den")], [168, __("1 týden")],
 const alertsUi = { open: new Set(), muted: false };
 const alertMuted = (a) => !!a.muted_until && new Date(a.muted_until).getTime() > Date.now();
 
-// --- incidenty: výpadky sloučené podle topologie (příčina + následky) -------------------------
+// --- incidents: outages merged by topology (cause + consequences) -------------------------
 let incidentsCache = [];
 const incUi = { single: false, done: false };
 const INC_CAUSE = { link_down: __("spoj je dole"), no_response: __("zařízení neodpovídá"), gateway: __("brána nebo internet"), unknown: __("příčina se upřesňuje") };
 const incOpen = () => incidentsCache.filter((i) => !i.resolved_at);
-// upozornění, která jsou vidět v otevřeném incidentu, se v tabulce pod ním neopakují
+// alerts visible in an open incident are not repeated in the table below it
 const incHides = (a) => !incUi.single && !!a.incident_id && incOpen().some((i) => i.id === a.incident_id);
 function incDur(i) {
   const m = Math.max(1, Math.round((new Date(i.resolved_at || Date.now()) - new Date(i.opened_at)) / 60000));
   return m < 120 ? __`${m} min` : __`${Math.floor(m / 60)} h ${m % 60} min`;
 }
-// strom zasažených zařízení: nad příčinou její rodič s portem, pod ní následky odsazené podle zapojení
+// tree of affected devices: above the cause its parent with the port, below it the consequences indented by connection
 function incTree(i) {
   const box = el("div", null, "inc-tree"), d = i.detail || {}, mem = d.members || [], ids = new Set(mem.map((m) => m.id));
   const back = new Set(i.members.filter((m) => m.resolved_at).map((m) => m.device_id));
@@ -1446,7 +1446,7 @@ function incTree(i) {
     r.append(el("span", null, "inc-dot"), el("b", label)); if (tag) r.appendChild(el("span", tag, "inc-tag")); box.appendChild(r);
   };
   if (d.parent) line(d.parent.label || "?", d.parent.port ? __`dostupné · port ${d.parent.port}` : __("dostupné"), "ok", 0);
-  // pořadí podle stromu: každé zařízení hned pod svým rodičem
+  // order by tree: every device right below its parent
   const walk = (parent, level) => { for (const m of mem.filter((x) => x.parent === parent && x.role !== "root")) { line(m.label || "?", back.has(m.id) ? __("už běží") : __("následek"), back.has(m.id) ? "ok" : "effect", level); walk(m.id, level + 1); } };
   const root = mem.find((m) => m.role === "root");
   if (root) { line(root.label || "?", back.has(root.id) ? __("už běží") : __("příčina"), back.has(root.id) ? "ok" : "root", d.parent ? 1 : 0); walk(root.id, d.parent ? 2 : 1); }
@@ -1468,7 +1468,7 @@ function incCard(i) {
   card.append(head, el("p", done ? i.resolution : i.message, "inc-msg"));
   if (!done && !i.notified_open) card.appendChild(el("p", __("Notifikace se pošle po čekání na souvislosti."), "muted small"));
   const body = el("div", null, "inc-body"), tl = el("div", null, "inc-tl");
-  // jak to šlo za sebou: kdy se které zařízení přestalo hlásit a kdy se vrátilo
+  // how it went in sequence: when each device stopped reporting and when it came back
   const ev = [];
   for (const m of i.members) { ev.push([m.opened_at, m.role === "root" ? "root" : "effect", __`${m.label} se přestal hlásit` + (m.role === "root" ? __` (příčina)` : "")]); if (m.resolved_at) ev.push([m.resolved_at, "ok", __`${m.label} se vrátil`]); }
   ev.sort((a, b) => new Date(a[0]) - new Date(b[0]));
@@ -1496,7 +1496,7 @@ function renderIncidents() {
     if (incUi.done) for (const i of done) box.appendChild(incCard(i));
   }
 }
-// nastavení slučování pro vybranou lokalitu
+// merge settings for the selected site
 async function loadIncidentConf() {
   const box = $("inc-conf"), site = siteId();
   $("incset-card").hidden = !site; $("maintset-card").hidden = !site || !canOperate(); box.textContent = "";
@@ -1573,7 +1573,7 @@ function renderAlerts() {
   const tb = $("alerts"); tb.textContent = "";
   const shown = alertsCache.filter((a) => !incHides(a)), inc = incUi.single ? [] : incOpen();
   const live = shown.filter((a) => !alertMuted(a)), muted = shown.filter(alertMuted);
-  // zvonek počítá jen to, co čeká na člověka: neztlumené a nepotvrzené; incident se počítá jako jedna věc
+  // the bell counts only what waits for a human: unmuted and unacknowledged; an incident counts as one thing
   const incTodo = inc.filter((i) => !i.acknowledged_at);
   const todo = [...live.filter((a) => !a.acknowledged_at), ...incTodo], crit = todo.filter((a) => a.severity === "critical").length;
   $("alerts-count").textContent = [todo.length ? __`${todo.length} k řešení` + (crit ? __` (${crit} kritických)` : "") : __("nic k řešení"),
@@ -1589,7 +1589,7 @@ function renderAlerts() {
     tr.append(td, ac); tb.appendChild(tr);
     return open;
   };
-  // tři a víc upozornění stejného druhu a závažnosti = jedna skupina (rozbalí se klikem)
+  // three or more alerts of the same kind and severity = one group (expands on click)
   const groups = new Map();
   for (const a of live) { const k = a.kind + "|" + a.severity; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
   for (const [key, arr] of groups) {
@@ -1608,9 +1608,9 @@ function renderAlerts() {
 }
 $("alerts-refresh").addEventListener("click", () => loadAlerts());
 
-// --- servisní okno lokality (upozornění se během něj neposílají) -----------------------------
+// --- site maintenance window (alerts are not sent during it) -----------------------------
 let maintData = null;
-// konec okna je v budoucnu → vždy konkrétní čas, ne „před X min“
+// the end of the window is in the future → always a concrete time, not "X min ago"
 const maintTime = (iso) => new Date(iso).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 
 async function loadMaint() {
@@ -1657,7 +1657,7 @@ $("maint-start").addEventListener("click", async () => {
 });
 
 let clientsCache = [];
-// stav pohledu Klienti: typ připojení, období osy, vybraný okamžik (null = teď)
+// state of the Clients view: connection type, timeline period, selected moment (null = now)
 const clView = { kind: "all", hours: 24, at: null, timeline: null };
 const clIsWifi = (c) => !!(c.wifi || c.ssid || c.signal || c.was_wifi);
 const clClock = (t) => new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -1687,7 +1687,7 @@ async function loadClientTimeline() {
   clTimeLabel();
 }
 
-// sloupcový graf počtu klientů: Wi-Fi tmavší část, kabel světlejší; klik = skok na okamžik
+// bar chart of the client count: Wi-Fi darker part, cable lighter; click = jump to the moment
 function drawClientChart() {
   const box = $("cl-chart"); box.textContent = "";
   const tl = clView.timeline;
@@ -1725,7 +1725,7 @@ let clSeekTimer = null;
 function clSeek() {
   const tl = clView.timeline, i = Number($("cl-slider").value);
   if (!tl || !tl.points.length) return;
-  clView.at = i >= tl.points.length - 1 ? null : tl.points[i].t;   // úplně vpravo = teď
+  clView.at = i >= tl.points.length - 1 ? null : tl.points[i].t;   // far right = now
   clTimeLabel(); drawClientChart();
   clearTimeout(clSeekTimer);
   clSeekTimer = setTimeout(() => loadClients(), 250);
@@ -1747,8 +1747,8 @@ for (const k of ["all", "wifi", "wired"]) {
   });
 }
 
-// filtry klientů v levém panelu: kam je klient připojený, Wi-Fi síť, VLAN, výrobce (s počty)
-// skupiny (štítky): stav a pomocné funkce; zbytek v bloku „skupiny“ níž
+// client filters in the left panel: where the client is connected, Wi-Fi network, VLAN, vendor (with counts)
+// groups (tags): state and helper functions; the rest in the "groups" block below
 let groupsCache = [];
 async function loadGroups() {
   try { groupsCache = await api("GET", `/tenants/${tenantId}/groups`); } catch (_e) { groupsCache = []; }
@@ -1796,7 +1796,7 @@ $("csearch").addEventListener("input", () => {
 });
 $("clients-filter").addEventListener("input", () => renderClients());
 
-// --- klienti: popisek, ikona, logo (výrobce nebo vlastní) -------------------------------------------
+// --- clients: label, icon, logo (vendor or custom) -------------------------------------------
 const CLIENT_ICONS = { phone: "📱", tablet: "📲", laptop: "💻", desktop: "🖥️", printer: "🖨️", camera: "📷", tv: "📺",
   nas: "🗄️", server: "🧮", iot: "🔌", voip: "☎️", speaker: "🔊", game: "🎮", watch: "⌚", car: "🚗", ap: "📡",
   router: "🛜", switch: "🔀", light: "💡", sensor: "🌡️", lock: "🔒", other: "❔" };
@@ -1810,7 +1810,7 @@ function vendorInitials(v) {
   return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || "?").slice(0, 2)).toUpperCase();
 }
 function vendorHue(v) { let h = 0; for (const ch of String(v || "")) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; }
-// avatar klienta: logo klienta → logo výrobce → ikona → iniciály výrobce
+// client avatar: client logo → vendor logo → icon → vendor initials
 function clientAvatar(c, size) {
   const a = el("span", null, "cav" + (size ? " " + size : ""));
   if (c.logo) {
@@ -1839,7 +1839,7 @@ function clientMenu(c) {
   ];
 }
 
-// síla signálu: čtyři dílky jako na telefonu
+// signal strength: four bars like on a phone
 function signalBars(dbm) {
   const v = Number(dbm), lvl = !isFinite(v) ? 0 : v >= -60 ? 4 : v >= -67 ? 3 : v >= -75 ? 2 : 1;
   const w = el("span", null, "sig sig-" + lvl);
@@ -1874,7 +1874,7 @@ function renderClients() {
     if (c.label && c.hostname && c.label !== c.hostname) name.appendChild(el("div", c.hostname, "muted small"));
     if (c.note) name.appendChild(el("div", c.note, "muted small"));
     const gch = grpChips("client", c.mac); if (gch) name.appendChild(gch);
-    // připojení: Wi-Fi = AP a síť, kabel = switch a port
+    // connection: Wi-Fi = AP and network, cable = switch and port
     const conn = el("td");
     const wifi = clIsWifi(c);
     conn.appendChild(el("span", wifi ? __("Wi-Fi") : __("Kabel"), "cl-kind " + (wifi ? "wifi" : "wired")));
@@ -1928,7 +1928,7 @@ function openClient(c) {
   clIcons();
   $("cl-flow").disabled = !c.ip;
   $("cl-dlg").hidden = false;
-  try { $("cl-label").focus(); } catch (_e) { /* fokus není podstatný */ }
+  try { $("cl-label").focus(); } catch (_e) { /* focus is not essential */ }
 }
 function clIcons() {
   const g = $("cl-icons"); g.textContent = "";
@@ -1943,8 +1943,8 @@ function clIcons() {
   }
 }
 function clClose() { $("cl-dlg").hidden = true; clEdit = null; }
-// --- z karty klienta do sekcí: Rozbor připojení (signál, roaming, cesta, záznam) a Provoz (kolik a kam) -------
-// Panel klienta drží jen informace a nastavení klienta; grafy a časové osy mají jedno místo.
+// --- from the client card into sections: Connection analysis (signal, roaming, path, record) and Traffic (how much and where) -------
+// The client panel holds only client information and settings; charts and timelines have one place.
 async function openInsight(mac) {
   if (!mac) return;
   $("cl-dlg").hidden = true; clEdit = null; closeDetail();
@@ -1959,7 +1959,7 @@ function openClientFlow(c) {
 }
 $("cl-insight").addEventListener("click", () => { if (clEdit) openInsight(clEdit.c.mac); });
 $("cl-flow").addEventListener("click", () => { if (clEdit) openClientFlow(clEdit.c); });
-// pevná IP (fix) a address-listy pro firewall: obojí je vlastnost leasu na DHCP serveru, který klienta obsluhuje
+// fixed IP (fix) and address lists for the firewall: both are a property of the lease on the DHCP server serving the client
 async function clLeaseLoad(c) {
   const res = $("cl-fix-res"); res.textContent = __("Hledám DHCP server…");
   let r;
@@ -2044,7 +2044,7 @@ $("cl-file").addEventListener("change", async () => {
     clClose(); reloadClientViews();
   } catch (e) { msg(e.message, true); }
 });
-// obrázek zmenšit na max. 128 px (PNG, nebo WebP když by byl PNG velký) – na server jde base64 bez hlavičky
+// shrink the image to max. 128 px (PNG, or WebP when the PNG would be big) – base64 without the header goes to the server
 function shrinkImage(file) {
   return new Promise((resolve, reject) => {
     if (file.size > 5 * 1024 * 1024) return reject(new Error(__("obrázek je moc velký (max. 5 MB)")));
@@ -2069,7 +2069,7 @@ function reloadClientViews() {
   if (!$("view-dash").hidden && !$("infra-wrap").hidden) loadInfra();
 }
 
-// statická IP a DHCP options klienta: najít jeho DHCP server a otevřít editor leasu na záložce Sítě
+// client static IP and DHCP options: find its DHCP server and open the lease editor on the Networks tab
 async function clientDhcp(c) {
   let r;
   try { r = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/clients/${encodeURIComponent(c.mac)}/dhcp`); }
@@ -2082,10 +2082,10 @@ async function clientDhcp(c) {
   leaseCtx.filter = "all";
   leaseCtx.edit = leaseCtx.v.leases.some((x) => x.mac === c.mac) ? { mac: c.mac } : { mac: "", ip: leaseCtx.v.suggest, presetMac: c.mac };
   renderLeases();
-  try { $("lease-wrap").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_e) { /* jen posun */ }
+  try { $("lease-wrap").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_e) { /* scroll only */ }
 }
 
-// --- Klienti → Adresy (IPAM, maketa 40): podsítě lokality i zákazníka, mapa adres, konflikty, vyhrazení -----------
+// --- Clients → Addresses (IPAM, mockup 40): site and customer subnets, address map, conflicts, reservations -----------
 const ipm = { scope: "site", cidr: null, data: null, sel: null, tenant: null, f: null, want: null, form: null };
 const IP_KIND = {
   infra: __("brána / infrastruktura"), static: __("rezervace (statický lease)"), dynamic: __("DHCP dynamicky"),
@@ -2124,7 +2124,7 @@ async function loadIpam() {
 }
 function renderIpam() {
   const d = ipm.data; if (!d) return;
-  // vlevo podsítě
+  // subnets on the left
   const box = $("ip-subnets"); box.textContent = "";
   if (!d.subnets.length) box.appendChild(el("p", __("Žádná podsíť – zařízení lokality zatím nemají v inventuře adresy rozhraní."), "muted small"));
   for (const n of d.subnets) {
@@ -2145,7 +2145,7 @@ function renderIpam() {
   $("ip-map-card").hidden = $("ip-list-card").hidden = !s;
   if (!s) { for (const id of ["ip-detail", "ip-free"]) $(id).textContent = ""; renderIpFind(); return; }
   const net = d.subnets.find((x) => x.cidr === s.cidr) || { name: s.cidr };
-  // hlavička a mapa
+  // header and map
   const head = $("ip-head"); head.textContent = "";
   head.append(el("b", (net.name || s.cidr) + (net.vlan_id ? " · VLAN " + net.vlan_id : "")), el("span", s.cidr, "mono"),
     el("span", [s.gateway ? __`brána ${s.gateway}` + (net.router ? ` (${net.router})` : "") : null, s.pool.length ? __`DHCP pool ${s.pool.join(", ")}` : null,
@@ -2208,7 +2208,7 @@ function renderIpam() {
   if (!rows.length) tw.appendChild(el("p", __("Nic neodpovídá filtru."), "muted small"));
   renderIpDetail(); renderIpFree(); renderIpFind();
 }
-// detail vybrané adresy: kdo ji má, konflikt s návrhem řešení, akce
+// detail of the selected address: who has it, a conflict with a proposed solution, actions
 function renderIpDetail() {
   const box = $("ip-detail"), s = ipm.data.selected; box.textContent = "";
   box.appendChild(el("div", __("Adresa"), "dz-head"));
@@ -2260,7 +2260,7 @@ function renderIpDetail() {
   if (op) box.appendChild(el("p", __("Rezervace v DHCP jde přes náhled změny s pojistkou (jen řízená brána). Ručně nastavenou IP na zařízení klienta controller nezmění."), "muted small"));
   if (ipm.form) box.appendChild(ipm.form);
 }
-// rezervace v DHCP: editor leasu v Nastavení → Sítě s předvyplněnou adresou
+// DHCP reservation: the lease editor in Settings → Networks with the address prefilled
 async function ipDhcpReserve(ip, mac) {
   const s = ipm.data.selected, srv = s.servers[0]; if (!srv) return;
   showView("settings"); activateSub("settings", "net");
@@ -2295,7 +2295,7 @@ function renderIpFree() {
   for (const ip of s.free) { const b = el("button", ip, "chip small mono"); b.type = "button"; b.addEventListener("click", () => { ipm.sel = ip; renderIpam(); }); r.appendChild(b); }
   box.appendChild(r);
 }
-// zjištění: konflikty, ruční IP v poolu, staré rezervace, plný pool, překryv s jinou lokalitou
+// findings: conflicts, manual IPs in the pool, old reservations, a full pool, overlap with another site
 function renderIpFind() {
   const box = $("ip-find"), d = ipm.data; box.textContent = "";
   box.appendChild(el("div", __("Zjištění"), "dz-head"));
@@ -2314,7 +2314,7 @@ function renderIpFind() {
     r.append(el("i", "", "dz-dot " + c), tx); box.appendChild(r);
   }
 }
-// celý zákazník: plán (supernety), překryvy a podsítě všech lokalit
+// the whole customer: plan (supernets), overlaps and subnets of all sites
 async function loadIpTenant() {
   let d;
   try { d = await api("GET", `/tenants/${tenantId}/ipam`); } catch (e) { return msg(e.message, true); }
@@ -2366,7 +2366,7 @@ async function loadIpTenant() {
   }
   t.appendChild(tb); all.appendChild(t); box.appendChild(all);
 }
-// přechod na lokalitu a podsíť (z hledání nebo z pohledu zákazníka)
+// going to a site and subnet (from search or from the customer view)
 function ipGoSite(site, cidr, ip) {
   ipm.scope = "site"; ipm.cidr = cidr; ipm.sel = null; ipm.want = ip; ipm.f = null;
   const sel = $("site-sel");
@@ -2422,7 +2422,7 @@ async function loadWifi() {
   loadRoaming();
 }
 
-// CAPsMAN lokality: kde běží a jak ho nastavit (výběr z řízených zařízení lokality)
+// site CAPsMAN: where it runs and how to set it up (selection from the site's managed devices)
 async function renderCapsmanCard() {
   const box = $("capsman-card"); box.textContent = "";
   let v;
@@ -2466,8 +2466,8 @@ async function setCapsmanHost(deviceId, siteOverride) {
   } catch (e) { msg(e.message, true); }
 }
 
-// cizí a podvržená AP ze skenu rádií (Air Marshal)
-// --- optimalizace kanálů a výkonu podle měření okolí ----------------------------------------
+// foreign and spoofed APs from the radio scan (Air Marshal)
+// --- channel and power optimization by measuring the surroundings ----------------------------------------
 let rfoptData = null;
 
 async function loadRfopt() {
@@ -2689,11 +2689,11 @@ function renderChannelPlan(p) {
   for (const n of p.notes) ul.appendChild(el("li", n));
 }
 
-// --- stav systému (superadmin) -------------------------------------------------------------
+// --- system state (superadmin) -------------------------------------------------------------
 
-// --- cíle notifikací (Systém → Notifikace) ----------------------------------------------------
+// --- notification targets (System → Notifications) ----------------------------------------------------
 let ntData = { targets: [], tenants: [], language: "cs" }, ntEdit = null, ntTenantBoxes = [];
-// která pole formuláře patří ke kterému druhu cíle
+// which form fields belong to which target kind
 const NT_FIELDS = { "nt-f-chat": ["telegram"], "nt-f-thread": ["telegram"], "nt-f-url": ["nextcloud_talk", "json", "email"], "nt-f-from": ["email"], "nt-f-to": ["email"] };
 const NT_KIND = { telegram: "Telegram", slack: "Slack", nextcloud_talk: "Nextcloud Talk", email: __("E-mail"), json: __("Webhook") };
 const NT_SECRET = { telegram: __("Token bota"), slack: __("Adresa webhooku"), nextcloud_talk: __("Tajemství bota"), email: __("Heslo k SMTP (nepovinné)"), json: __("Tajemství podpisu") };
@@ -2815,7 +2815,7 @@ async function loadSystem() {
 
 $("system-refresh").addEventListener("click", () => loadSystem());
 
-// kontrola příkazů proti slovníku konzole (cmdcheck.py) – režim nastavuje provozovatel
+// command check against the console dictionary (cmdcheck.py) – the mode is set by the operator
 const CMDCHECK_MODE = { block: __("zastavit plán s chybou"), warn: __("jen upozornit"), off: __("vypnuto") };
 async function loadCmdcheck() {
   let c;
@@ -2830,7 +2830,7 @@ async function loadCmdcheck() {
     seg.appendChild(b);
   }
 }
-// výsledek kontroly u plánu
+// check result at the plan
 function cmdcheckBox(r) {
   const box = el("div", null, "plan-check");
   if (!r) return box;
@@ -2850,7 +2850,7 @@ function cmdcheckBox(r) {
   return box;
 }
 
-// --- zálohy controlleru (superadmin) ------------------------------------------------------
+// --- controller backups (superadmin) ------------------------------------------------------
 
 const BK_DAYS = [__("Po"), __("Út"), __("St"), __("Čt"), __("Pá"), __("So"), __("Ne")];
 const BT_HELP = {
@@ -2862,7 +2862,7 @@ const BT_HELP = {
   onedrive: __("Microsoft Entra → Registrace aplikací: účty v libovolné organizaci i osobní, „Povolit toky veřejného klienta“ = Ano, ")
     + __("oprávnění Files.ReadWrite.AppFolder. Zálohy budou ve složce Aplikace/<název aplikace>."),
 };
-// retence slovy: „14 posledních + 12 měsíčních“
+// retention in words: "14 latest + 12 monthly"
 function retText(keep, weekly, monthly) {
   return [__`${keep} posledních`, weekly ? __`${weekly} týdenních` : "", monthly ? __`${monthly} měsíčních` : ""].filter(Boolean).join(" + ");
 }
@@ -2907,11 +2907,11 @@ async function loadBackups() {
   if (old) p.append(" ", el("span", __("· poslední záloha je starší, než plán dovoluje"), "sev-warning"));
   const al = $("backup-alerts"); al.textContent = "";
   for (const a of Object.values(b.alerts || {})) al.appendChild(el("li", a.message, a.severity === "critical" ? "sev-error" : "sev-warning"));
-  // plán
+  // plan
   $("bk-en").checked = !!plan.enabled; $("bk-time").value = plan.time || "02:30"; $("bk-keep").value = plan.keep || 14;
   $("bk-weekly").value = plan.weekly || 0; $("bk-monthly").value = plan.monthly || 0; bkRetSum();
   for (let d = 1; d <= 7; d++) $("bk-day-" + d).checked = (plan.days || []).includes(d);
-  // cíle
+  // targets
   bkTargets = b.targets || [];
   renderTargets();
   const tb = $("backup-list"); tb.textContent = "";
@@ -2950,7 +2950,7 @@ function renderTargets() {
     const [label, cls] = targetState(t);
     const stTd = el("td", label, cls);
     if (t.auth && t.auth.paste) {
-      // Dropbox: otevřít odkaz, schválit a kód, který Dropbox ukáže, vložit sem
+      // Dropbox: open the link, approve and paste here the code Dropbox shows
       const a = el("a", __("1. Otevři Dropbox a povol přístup")); a.href = t.auth.url; a.target = "_blank"; a.rel = "noopener";
       const inp = el("input"); inp.placeholder = __("2. sem vlož kód z Dropboxu"); inp.className = "bt-paste"; inp.setAttribute("aria-label", __("Kód z Dropboxu"));
       const ok = el("button", __("Dokončit"), "small"); ok.type = "button";
@@ -3111,9 +3111,9 @@ $("backup-now").addEventListener("click", async () => {
   loadBackups();
 });
 
-// --- certifikát HTTPS (superadmin) ---------------------------------------------------------
+// --- HTTPS certificate (superadmin) ---------------------------------------------------------
 
-// --- čas a DNS pro řízená zařízení (NTP vždy z controlleru) ----------------------------------
+// --- time and DNS for managed devices (NTP always from the controller) ----------------------------------
 async function loadNetsvc() {
   let r;
   try { r = await api("GET", "/system/netsvc"); } catch (_e) { return; }
@@ -3137,12 +3137,12 @@ $("ns-form").addEventListener("submit", async (ev) => {
   } catch (e) { msg(e.message, true); }
 });
 
-// --- Logy a diagnostika: celá lokalita (logy s filtry a časovou osou, nálezy, rozhraní a VLAN, nástroje) ------
+// --- Logs and diagnostics: the whole site (logs with filters and a timeline, findings, interfaces and VLANs, tools) ------
 const LG_LEVEL = { err: __("chyba"), warn: __("varování"), info: __("info") };
 const LG_GRP = { login: __("Přihlášení"), iface: __("Rozhraní a linky"), dhcp: "DHCP", wifi: "Wi-Fi", firewall: __("Firewall"), system: __("Systém a skripty") };
 const lg = { dev: new Set(), lvl: new Set(["err", "warn"]), grp: new Set(), q: "", until: null, rows: [], data: null, sel: null, ax: null,
              axSite: null, timer: null, seq: 0, more: false, merge: true, live: true };
-// přeskok z panelu zařízení: sekce Logy s předvybraným zařízením
+// jump from the device panel: the Logs section with the device preselected
 function jumpLogs(devId) {
   closeDetail();
   lg.dev = new Set(devId ? [devId] : []); lg.lvl = new Set(["err", "warn", "info"]);
@@ -3176,7 +3176,7 @@ async function loadSiteLogs(quiet) {
   lg.data = d; lg.rows = d.logs || []; lg.more = lg.rows.length >= 300;
   renderLgFacets(); lgRender();
   clearTimeout(lg.timer);
-  // živě: nové záznamy každých 15 s, jen když je sekce vidět a osa je na „teď“
+  // live: new records every 15 s, only when the section is visible and the axis is at "now"
   lg.timer = setTimeout(() => {
     if (prefs.view === "logs" && !$("lgl-wrap").hidden && lg.live && !lg.until) loadSiteLogs(true);
   }, 15000);
@@ -3201,7 +3201,7 @@ function renderLgFacets() {
   group(__("Téma"), Object.entries(LG_GRP).map(([k, v]) => [k, v, f.grp[k] || 0]), lg.grp);
   box.appendChild(el("p", __("Počty za 24 h"), "muted small"));
 }
-// sloučení opakovaných: stejné zařízení a stejný text za sebou → jeden řádek „×N za …“
+// merging repeats: the same device and the same text in a row → one row "×N over …"
 function lgMerged() {
   const out = [];
   for (const r of lg.rows) {
@@ -3303,7 +3303,7 @@ $("lg-csv").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 });
 
-// Rozhraní a VLAN: porty, které potřebují pozornost, a nálezy VLAN/bridge ze všech zařízení
+// Interfaces and VLANs: ports that need attention, and VLAN/bridge findings from all devices
 async function loadLgIfc() {
   if (!tenantId || !siteId()) return;
   const site = siteId(), box = $("lgi-body");
@@ -3348,7 +3348,7 @@ async function loadLgIfc() {
   t2.appendChild(b2); s2.appendChild(t2); box.appendChild(s2);
 }
 
-// Nástroje: ping a traceroute z libovolného zařízení lokality
+// Tools: ping and traceroute from any device of the site
 async function loadLgTools() {
   if (!tenantId || !siteId()) return;
   let d;
@@ -3374,7 +3374,7 @@ $("lgt-form").addEventListener("submit", async (ev) => {
 });
 $("lgt-more").addEventListener("click", () => { const id = $("lgt-dev").value; if (id) { openDetail(id).then(() => openDetailTab("tools")); } });
 
-// --- panel zařízení: Přehled → co chce pozornost; Statistiky a historie → provoz uplinku a poslední z logu ----------
+// --- device panel: Overview → what wants attention; Statistics and history → uplink traffic and the latest from the log ----------
 const devLog = { id: null, data: null, at: 0 };
 async function devLogs(id) {
   if (devLog.id === id && Date.now() - devLog.at < 30000) return devLog.data;
@@ -3432,7 +3432,7 @@ function setDevMode(managed) {
     : __("Sledované – controller jen čte. Převzetím do řízení začne controller nastavovat porty, VLAN, NTP a Wi-Fi.");
   $("d-ctl-open").textContent = managed ? __("Řízení zařízení…") : __("Převzít do řízení…");
 }
-// Nastavení → Akce: stejné akce jako v ⋯ (bez „Otevřít detail“), nebezpečné dole červeně
+// Settings → Actions: the same actions as in ⋯ (without "Open detail"), dangerous ones at the bottom in red
 function renderDevActs() {
   const box = $("d-acts-list"); box.textContent = "";
   const d = detailData; if (!d) return;
@@ -3449,7 +3449,7 @@ function renderDevActs() {
     b.addEventListener("click", () => it.act()); box.appendChild(b);
   }
 }
-// okno Řízení zařízení: převzetí do řízení a výjimky (průvodce mimo panel)
+// the Device management window: takeover into management and exceptions (wizard outside the panel)
 $("d-ctl-open").addEventListener("click", () => {
   $("ctl-dlg-body").appendChild($("d-ctl-fold"));
   $("ctl-title").textContent = __`Řízení zařízení – ${detailData ? detailData.device.identity || detailData.device.serial : ""}`;
@@ -3458,10 +3458,10 @@ $("d-ctl-open").addEventListener("click", () => {
 });
 $("ctl-x").addEventListener("click", () => { $("ctl-dlg").hidden = true; });
 
-// --- WinBox přes controller -------------------------------------------------------------------------
+// --- WinBox through the controller -------------------------------------------------------------------------
 function emptyRow(n, text) { const tr = el("tr"), td = el("td", text, "muted"); td.colSpan = n; tr.appendChild(td); return tr; }
 const wb = { dev: null, ses: null, timer: null, pwShown: false };
-// absolutní čas (konec relace je v budoucnu – fmtTime počítá „před“)
+// absolute time (the end of the session is in the future – fmtTime computes "ago")
 const wbAt = (t) => (t ? new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }) : "–");
 const WB_END = { manual: __("ukončeno"), expired: __("vypršelo"), idle: __("nečinnost"), disabled: __("vypnuto") };
 function closeWinbox() { $("wb-dlg").hidden = true; clearInterval(wb.timer); wb.timer = null; wb.ses = null; }
@@ -3530,7 +3530,7 @@ $("wb-end").addEventListener("click", async () => {
   catch (e) { msg(e.message, true); }
 });
 
-// nastavení a přehled relací všech zákazníků (provozovatel)
+// settings and overview of sessions of all customers (operator)
 async function loadWinboxSettings() {
   let r;
   try { r = await api("GET", "/system/winbox"); } catch (_e) { return; }
@@ -3638,14 +3638,14 @@ $("tls-form").addEventListener("submit", async (e) => {
   loadTls();
 });
 
-// --- uživatelé tenanta a vlastní heslo -----------------------------------------------------
+// --- tenant users and own password -----------------------------------------------------
 
 const ROLE_LABEL = { tenant_admin: __("správce"), technician: __("technik"), readonly: __("jen čtení") };
 
 function canManage() {
   return me && (me.superadmin || (me.tenants || {})[tenantId] === "tenant_admin");
 }
-// technik smí měnit provozní věci (skupina AP, výjimky portů), ne záměr a hesla
+// a technician may change operational things (AP group, port exceptions), not the intent and passwords
 function canOperate() {
   return canManage() || (me && (me.tenants || {})[tenantId] === "technician");
 }
@@ -3721,25 +3721,25 @@ $("pw-form").addEventListener("submit", async (ev) => {
   } catch (e) { msg(e.message, true); }
 });
 
-// --- předvolby zobrazení (jen v tomto prohlížeči) --------------------------------------------
+// --- display preferences (only in this browser) --------------------------------------------
 
 const prefs = (() => { try { return JSON.parse(localStorage.getItem("mtc-view") || "{}"); } catch (e) { return {}; } })();
-function savePrefs() { try { localStorage.setItem("mtc-view", JSON.stringify(prefs)); } catch (e) { /* bez úložiště */ } }
+function savePrefs() { try { localStorage.setItem("mtc-view", JSON.stringify(prefs)); } catch (e) { /* no storage */ } }
 
-// --- navigace: levý panel se sekcemi, záložky lokality a detailu -----------------------------
+// --- navigation: left panel with sections, site and detail tabs -----------------------------
 
-// lokalita: pět sekcí jako v UniFi; dole celý tenant (lokality, uživatelé, systém)
-// [klíč, popisek v ikonové liště, celý název (tooltip)]
+// site: five sections as in UniFi; at the bottom the whole tenant (sites, users, system)
+// [key, label in the icon bar, full name (tooltip)]
 const VIEWS = [["dash", __("Přehled"), __("Přehled lokality")], ["map", __("Mapa"), __("Mapa lokality")], ["devices", __("Zařízení")], ["ports", __("Porty")], ["links", __("Spoje"), __("Bezdrátové spoje")], ["clients", __("Klienti")],
   ["traffic", __("Provoz"), __("Provoz a dostupnost")], ["logs", __("Logy"), __("Logy a diagnostika")], ["firewall", __("Firewall")],
   ["alerts", __("Upozornění"), __("Upozornění, změny a audit")], ["settings", __("Nastavení")]];
 const SITE_VIEWS = ["dash", "map", "devices", "ports", "links", "clients", "traffic", "logs", "firewall", "alerts", "settings"];
-// Provoz a Upozornění sdílejí jeden blok stránky (dřívější Aktivita), každá sekce z něj ukazuje své záložky
+// Traffic and Alerts share one page block (the former Activity), each section shows its own tabs from it
 const VIEW_DOM = { traffic: "activity", alerts: "activity" };
 const VIEW_TITLE = { traffic: __("Provoz"), alerts: __("Upozornění") };
-// dřívější sekce (uložené volby, odkazy v kódu): kam dnes vedou – [sekce, záložka]
+// former sections (stored choices, links in the code): where they lead today – [section, tab]
 const VIEW_OLD = { tenant: ["settings", "sites"], users: ["settings", "users"], backups: ["settings", "cbk"], system: ["settings", "sysst"] };
-const ACT_OLD = { flow: "traffic", avail: "traffic" };       // záložky bývalé Aktivity, ostatní patří do Upozornění
+const ACT_OLD = { flow: "traffic", avail: "traffic" };       // tabs of the former Activity, the others belong to Alerts
 const navBadges = {};
 
 // ikony navigace (16 px, obrys)
@@ -3773,17 +3773,17 @@ function buildNav() {
     b.appendChild(lab);
     const badge = el("span", "", "nbadge"); badge.hidden = true;
     b.appendChild(badge); navBadges[key] = badge;
-    // přepnutí sekce v levém menu zavře panel zařízení (patří k sekci, ze které se otevřel)
+    // switching the section in the left menu closes the device panel (it belongs to the section it was opened from)
     b.addEventListener("click", () => { hmenuClose(); if (detailId) closeDetail(); if ($("app").hidden) { show("app"); loadDevices(); } showView(key, true); });
     nav.appendChild(b);
   }
   setMenuRoles();
 }
-// položky nastavení jen pro provozovatele (zálohy controlleru, certifikát, čas, šablony, stav systému)
+// settings items only for the operator (controller backups, certificate, time, templates, system state)
 const SET_SUPER = ["setcbk-btn", "settls-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"];
 function setMenuRoles() { for (const id of SET_SUPER) $(id).hidden = !(me && me.superadmin); }
 
-// rozbalovací nabídky v záhlaví (správa zákazníka, uživatel): jedna otevřená, zavře klik mimo nebo Esc
+// dropdown menus in the header (customer management, user): one open, a click outside or Esc closes it
 const HMENUS = [["umenu-btn", "umenu-list"]];
 function hmenuClose() { for (const [b, l] of HMENUS) { $(l).hidden = true; $(b).setAttribute("aria-expanded", "false"); } }
 for (const [b, l] of HMENUS) $(b).addEventListener("click", (e) => {
@@ -3797,7 +3797,7 @@ if (typeof document.addEventListener === "function") {
 }
 $("hdr-bell").addEventListener("click", () => openSub("activity", alertsOpen[0] ? "alerts" : plansOpen ? "plans" : "tl"));
 
-// podzáložky sekcí: [klíč, tlačítko, panel, loader]; loadery jsou definované níž (vyhodnotí se při volání)
+// section subtabs: [key, button, panel, loader]; loaders are defined below (evaluated when called)
 const SUBTABS = {
   dash: [["dash", null, null, () => loadDash()]],
   map: [["infra", "infra-btn", "infra-wrap", () => loadInfra()], ["topo", "topo-btn", "topo-wrap", () => loadTopology()],
@@ -3822,7 +3822,7 @@ const SUBTABS = {
   activity: [["tl", "tl-btn", "tl-wrap", () => loadTimeline()], ["avail", "avail-btn", "avail-wrap", () => loadAvail()], ["flow", "flow-btn", "flow-wrap", () => loadFlow()], ["vpnlog", "vpnlog-btn", "vpnlog-wrap", () => loadVpnLog()], ["alerts", "alerts-btn", "alerts-wrap", () => loadAlerts()], ["plans", "plans-btn", "plans-wrap", () => loadPlans()],
              ["audit", "audit-btn", "audit-wrap", () => loadAudit()]],
 };
-// přeskupení: Aktivita se dělí na Provoz a Upozornění, Firewall je vlastní sekce, správa controlleru je v Nastavení
+// regrouping: Activity splits into Traffic and Alerts, Firewall is its own section, controller management is in Settings
 {
   const act = SUBTABS.activity; delete SUBTABS.activity;
   const pick = (keys) => keys.map((k) => act.find((t) => t[0] === k));
@@ -3841,7 +3841,7 @@ const SUBTABS = {
     ["snmpt", "setsnmp-btn", "snmpt-wrap", () => loadSnmpTpl()],
     ["sysst", "setsys-btn", "view-system", () => { loadSystem(); loadCmdcheck(); }]]);
 }
-// záložky nastavení, které nepotřebují vybranou lokalitu (správa controlleru a zákazníka)
+// settings tabs that do not need a selected site (controller and customer management)
 const SUB_GLOBAL = new Set(["setnt", "users", "sites", "cbk", "tls", "timedns", "remote", "snmpt", "sysst"]);
 const subAllowed = (t) => !SET_SUPER.includes(t[1]) || !!(me && me.superadmin);
 function subOf(view) {
@@ -3851,7 +3851,7 @@ function subOf(view) {
 }
 function activateSub(view, key) {
   prefs.sub = { ...(prefs.sub || {}), [view]: key }; savePrefs();
-  // sekce nad společným blokem: záložky a panely druhé sekce schovat
+  // section above the shared block: hide the tabs and panels of the other section
   for (const [other, tabs] of Object.entries(SUBTABS)) {
     if (other === view || !VIEW_DOM[view] || VIEW_DOM[other] !== VIEW_DOM[view]) continue;
     for (const [, btn, pane] of tabs) { if (pane) $(pane).hidden = true; if (btn) $(btn).hidden = true; }
@@ -3890,7 +3890,7 @@ function showView(key, load) {
   if (t) { activateSub(key, t[0]); if (load) subLoad(key, t); }
   if (key === "dash") renderOverview();
 }
-// hledání v bočním menu nastavení: nechá jen položky, které dotaz obsahují, a nadpisy skupin, které mají co ukázat
+// search in the settings side menu: keeps only items containing the query, and group headings that have something to show
 const SET_GROUPS = [["set-h-site", ["net-btn", "wifi-btn", "inet-btn", "vpn-btn", "devbk-btn", "upd-btn", "logdata-btn", "settime-btn"]], ["set-h-watch", ["setnt-btn"]],
   ["set-h-ctl", ["setusers-btn", "setsites-btn", "setcbk-btn", "settls-btn", "setwb-btn", "setsnmp-btn", "setsys-btn"]]];
 $("set-search").addEventListener("input", () => {
@@ -3905,7 +3905,7 @@ $("set-search").addEventListener("input", () => {
   }
 });
 
-// --- Přehled lokality: souhrn brány a linky, provoz s odezvou a ztrátovostí, nej AP a klienti, co je pod dohledem ---
+// --- Site overview: gateway and link summary, traffic with latency and loss, top APs and clients, what is being watched ---
 const dash = { hours: 24, data: null, traffic: null, wan: null, layers: { traffic: true, rtt: true, loss: true } };
 const DASH_RANGES = [[1, __("1 h")], [24, __("24 h")], [168, __("7 dní")], [720, __("30 dní")]];
 async function loadDash() {
@@ -3922,9 +3922,9 @@ async function loadDash() {
   try {
     const t = await api("GET", `/tenants/${tenantId}/devices/${g.id}/traffic?hours=${dash.hours}&interface=${encodeURIComponent(w.interface)}`);
     if (dash.data === d) { dash.traffic = t.points || []; renderDash(); }
-  } catch (_e) { /* graf zůstane bez provozu */ }
+  } catch (_e) { /* the chart stays without traffic */ }
 }
-// zdraví lokality v pěti dílcích: Internet · Brána · Switche · Wi-Fi · Klienti (barva + jedna věta proč)
+// site health in five parts: Internet · Gateway · Switches · Wi-Fi · Clients (colour + one sentence why)
 function dashHealth(d) {
   const sel = $("site-sel"), opt = sel.options && sel.options[sel.selectedIndex];
   $("dash-site").textContent = opt ? opt.textContent : "";
@@ -3949,7 +3949,7 @@ function dashHealth(d) {
     const val = w ? [w.comment || w.interface, av != null ? pct(av) : null, rtt != null ? wlN(rtt, "ms") : null].filter(Boolean).join(" · ") : __("žádná aktivní linka");
     const other = g.wans.filter((x) => x !== w);
     tile(__("Internet"), st, val, other.length ? __`záloha: ${other.map((x) => x.interface).join(", ")}` : __("jedna linka"), () => openSub("settings", "inet"));
-    // Brána
+    // Gateway
     const gst = g.state === "offline" ? "bad" : g.cpu != null && g.cpu >= 90 ? "warn" : "ok";
     tile(__("Brána"), gst, g.state === "offline" ? __`${g.name} · offline` : g.name + (g.cpu != null ? ` · CPU ${g.cpu} %` : ""),
       [(g.version || "").split(" ")[0], g.uptime ? __`běží ${g.uptime}` : ""].filter(Boolean).join(" · "), () => openDetail(g.id));
@@ -3969,7 +3969,7 @@ function dashHealth(d) {
   const weak = ((d.signal_hist || []).find((b) => b.from == null) || {}).clients || 0;
   tile(__("Klienti"), authPct != null && authPct < 90 ? "warn" : "ok", String(c.clients || 0) + (weak ? " · " + __`${weak} slabý signál` : ""),
     __`drátoví ${c.wired || 0} · Wi-Fi ${c.wifi || 0}`, () => openSub("clients", "clients"));
-  // VPN: kolik je připojeno teď, po serverech; podezření a končící platnost oranžově
+  // VPN: how many are connected now, per server; suspicion and expiring validity in orange
   const v = d.vpn;
   if (v) {
     const parts = v.servers.map((s) => `${s.name} ${s.connected}`).join(" · ");
@@ -3977,7 +3977,7 @@ function dashHealth(d) {
     tile("VPN", v.suspect ? "warn" : "ok", __`${v.connected} připojení`, warn ? `${parts} · ${warn}` : parts, () => openSub("settings", "vpn"));
   }
 }
-// Zařízení: řízená / jen sledovaná / offline / cizí – klik otevře seznam s filtrem
+// Devices: managed / monitored only / offline / foreign – a click opens the list with a filter
 function dashDevs(d) {
   const box = $("dash-devs"), c = d.counts || {}; box.textContent = "";
   box.appendChild(el("b", String((c.managed || 0) + (c.watched || 0)), "dz-big"));
@@ -3992,7 +3992,7 @@ function dashDevs(d) {
   if (c.offline) row("dz-dot bad", __("offline"), c.offline, go({}, "offline"));
   if (c.foreign) row("dz-dot warn", __("cizí (airOS, SNMP)"), c.foreign, () => openSub("devices", "ext"));
 }
-// linky k internetu pod grafem; klik vybere linku pro graf
+// internet links below the chart; a click selects the link for the chart
 function dashLinks(d) {
   const box = $("dash-wans"); box.textContent = "";
   const g = d.gateway; if (!g) return;
@@ -4015,7 +4015,7 @@ function dashLinks(d) {
     box.appendChild(p);
   } else box.appendChild(el("p", __("Odezva internetu se začne měřit do 5 minut (brána pinguje 1.1.1.1 a 8.8.8.8)."), "muted wl-note"));
 }
-// Klienti a Wi-Fi zážitek: rozložení signálu místo průměru podle AP (průměr schová pár slabých klientů)
+// Clients and Wi-Fi experience: signal distribution instead of an average per AP (an average hides a few weak clients)
 function dashClients(d) {
   const c = d.counts || {}, box = $("dash-cl"); box.textContent = "";
   box.appendChild(el("b", String(c.clients || 0), "dz-big"));
@@ -4048,7 +4048,7 @@ function dashClients(d) {
   }
 }
 const dashRangeLabel = () => (DASH_RANGES.find(([h]) => h === dash.hours) || [0, ""])[1];
-// graf: provoz linky (Mb/s vpravo), odezva (ms vlevo), ztrátovost (sloupce, 100 % = celá výška), dole pruh dostupnosti
+// chart: link traffic (Mb/s on the right), latency (ms on the left), loss (bars, 100 % = full height), an availability strip at the bottom
 function dashChart(d) {
   const box = $("dash-chart"); box.textContent = "";
   const W = Math.max(520, Math.floor(box.clientWidth || 900)), H = 230, L = 40, R = 56, T = 14, B = 34;
@@ -4141,7 +4141,7 @@ if (typeof window !== "undefined" && window.addEventListener) {
   window.addEventListener("resize", () => { clearTimeout(dashResize); dashResize = setTimeout(() => { if (dash.data && prefs.view === "dash") dashChart(dash.data); }, 150); });
 }
 
-// --- Nastavení: levé menu, Přehled nastavení a Internet (maketa 9 a 10) ------------------------------------
+// --- Settings: left menu, Settings overview and Internet (mockups 9 and 10) ------------------------------------
 const SET_ICON = {
   "setov-btn": "M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z",
   "wifi-btn": NAV_ICON.links, "net-btn": "M6 2h4v3H6zM8 5v3M3 13v-3h10v3M8 8v2", "prof-btn": NAV_ICON.ports,
@@ -4187,7 +4187,7 @@ function setBlock(box, title, icon, cols, rows, links, empty) {
 }
 const soName = (ok, text) => { const s = el("span"); s.append(el("i", "", "dz-dot " + (ok ? "ok" : "bad")), document.createTextNode(" " + text)); return s; };
 const soBand = (f) => (!f ? null : f < 3000 ? "2,4 GHz" : f < 5925 ? "5 GHz" : "6 GHz");
-// řádky linek k internetu z Přehledu lokality (brána, výchozí routy) – dostupnost a odezvu známe jen pro aktivní linku
+// internet link rows from the Site overview (gateway, default routes) – availability and latency are known only for the active link
 function soWanRows(d, full) {
   const g = d && d.gateway; if (!g) return [];
   const pr = d.probe || { targets: [] }, rtt = pr.targets.filter((t) => t.loss < 100 && t.rtt_avg != null).map((t) => t.rtt_avg);
@@ -4207,7 +4207,7 @@ async function loadSetOverview() {
   await setovFetch();
   if (site !== siteId()) return;
   const box = $("setov-body"); box.textContent = "";
-  // Wi-Fi: sítě (SSID) poskládané z rádií v režimu AP
+  // Wi-Fi: networks (SSIDs) composed from radios in AP mode
   const by = new Map();
   for (const r of ((setov.wifi || {}).radios || [])) {
     if (!r.ssid || r.disabled || (r.mode && !String(r.mode).startsWith("ap"))) continue;
@@ -4232,7 +4232,7 @@ async function loadSetInternet() {
   await setovFetch();
   let ports = null;
   const g = setov.dash && setov.dash.gateway;
-  if (g) try { ports = (await api("GET", `/tenants/${tenantId}/sites/${site}/ports`)).devices.find((d) => d.device_id === g.id) || null; } catch (_e) { /* bez portů */ }
+  if (g) try { ports = (await api("GET", `/tenants/${tenantId}/sites/${site}/ports`)).devices.find((d) => d.device_id === g.id) || null; } catch (_e) { /* no ports */ }
   if (site !== siteId()) return;
   const box = $("inet-body"); box.textContent = "";
   setBlock(box, __("Linky k internetu"), "globe", [__("Linka"), __("Adresa"), __("Brána poskytovatele"), __("Stav"), __("Dostupnost 24 h"), __("Odezva"), __("Data za měsíc")], soWanRows(setov.dash, true),
@@ -4253,7 +4253,7 @@ async function loadSetInternet() {
   loadWanScen(wsBox, site);
 }
 
-// Nastavení → Internet: více linek podle scénáře (wanscen.py, makety 41/42) – A, B, C; stav linek a zkouška přepnutí
+// Settings → Internet: multiple links by scenario (wanscen.py, mockups 41/42) – A, B, C; link state and failover test
 let ws = { box: null, site: null, st: null, cfg: null };
 const WS_SC = { A: [__("Hlavní + záloha"), __("Vše hlavní linkou, při výpadku další podle pořadí."), __("2–3 linky")],
   B: [__("Rozložení zátěže"), __("Klienti rozdělení mezi linky podle vah, k tomu jedna záloha."), __("2–4 linky + 1 záloha")],
@@ -4289,7 +4289,7 @@ function wsTable(cols, rows) {
   const b = el("tbody");
   for (const r of rows) { const tr = el("tr"); for (const c of r) { const td = el("td"); if (c && typeof c === "object") td.appendChild(c); else td.textContent = c == null ? "" : String(c); tr.appendChild(td); } b.appendChild(tr); }
   t.appendChild(b);
-  const w = el("div", null, "ws-tw"); w.appendChild(t); return w;   // široká tabulka na mobilu jen posouvá
+  const w = el("div", null, "ws-tw"); w.appendChild(t); return w;   // a wide table only scrolls on mobile
 }
 function wsLinkState(l) {
   const up = l.probes.filter((p) => p.status === "up").length;
@@ -4308,7 +4308,7 @@ function renderWanScen() {
     const act = st.config.links.filter((l) => l.role === "lb").concat(st.config.links.filter((l) => l.role === "backup"));
     act.forEach((l, i) => { tagIface["wan" + (i + 1)] = l; });
   }
-  // stav linek scénáře na bráně (maketa 42)
+  // state of the scenario's links on the gateway (mockup 42)
   if (st.deployed) {
     const cards = el("div", null, "ws-cards");
     for (const l of st.links) {
@@ -4325,7 +4325,7 @@ function renderWanScen() {
   }
   if (st.plan) blk.appendChild(el("p", __`Změna linek čeká ve Změnách (#${st.plan.id}, ${st.plan.status}).`, "ws-note"));
   for (const b of st.detect.blockers) blk.appendChild(el("p", "⚠ " + b, "ws-bad"));
-  // výběr scénáře (jen A, B, C – další přijdou později)
+  // scenario selection (only A, B, C – more will come later)
   const pick = el("div", null, "ws-pick");
   for (const k of ["A", "B", "C"]) {
     const b = el("button", null, "ws-sc" + (sc === k ? " on" : "")); b.type = "button";
@@ -4357,7 +4357,7 @@ function renderWanScen() {
   blk.appendChild(wsTable(["", __("Rozhraní"), __("Připojení"), __("Název (poskytovatel)"), __("↓ Mb/s"), __("↑ Mb/s"), __("Váha"), __("Role"), __("Cíle sondy")], lrows));
   blk.appendChild(el("p", sc === "B" ? __("Váha = podíl klientů na lince (např. 500 : 250 Mb/s → 2 : 1). Jedno stahování jde vždy jen jednou linkou.") :
     __("Pořadí = pořadí linek (šipkou nahoru). Cíle sondy: veřejné adresy, každá linka vlastní; brána k nim jde jen svou linkou."), "muted small"));
-  // B: rozdělení
+  // B: split
   if (sc === "B") {
     blk.appendChild(el("h4", __("Rozdělení provozu"), "wc-h"));
     const seg = el("div", null, "seg");
@@ -4370,7 +4370,7 @@ function renderWanScen() {
     blk.append(seg, el("p", __("Sítě v rozložení (nic nevybráno = všechny vnitřní sítě):"), "muted small"), chips,
       el("p", c.split === "src" ? __("Každý klient jde stále stejnou linkou – přihlášení a bankovnictví se neodhlašují kvůli měnící se IP.") : __("Každé spojení zvlášť – víc vyrovnané, ale weby vidí klienta z různých IP."), "muted small"));
   }
-  // C: sítě podle linek
+  // C: networks by link
   if (sc === "C") {
     blk.appendChild(el("h4", __("Sítě podle linek"), "wc-h"));
     const act = c.links.filter((l) => l.role !== "off");
@@ -4386,7 +4386,7 @@ function renderWanScen() {
     blk.appendChild(wsTable([__("Síť"), __("Linka"), __("Když linka spadne")], nrows));
   }
   wsAddons(blk, st, c);
-  // hlídání
+  // monitoring
   blk.appendChild(el("h4", __("Hlídání internetu"), "wc-h"));
   const pr = el("div", null, "ws-row");
   const fld = (lab, inp) => { const f = el("label", null, "ws-fld"); f.append(el("span", lab, "muted"), inp); return f; };
@@ -4422,7 +4422,7 @@ function wsOut() {
   return c;
 }
 
-// Nastavení → Čas a DNS: statické záznamy DNS na bráně (dnsrec.py) a kontrola, jestli je sítě a VPN vidí (maketa 47)
+// Settings → Time and DNS: static DNS records on the gateway (dnsrec.py) and a check whether networks and VPN see them (mockup 47)
 let dnsSt = null, dnsEdit = null;
 async function loadDnsSite() {
   const site = siteId(), box = $("dnsst-body");
@@ -4464,7 +4464,7 @@ function renderDnsSite() {
   blk.appendChild(el("p", __("Brána odpovídá na tato jména klientům ve všech sítích i ve VPN. Záznamy controller označí komentářem mtc-dns; ruční záznamy na bráně ukáže a nechá být (Převzít = spravovat controllerem). Změna jde přes náhled s pojistkou."), "muted small"));
   if (v.manual === null) blk.appendChild(el("p", __("Brána zatím nenahlásila své záznamy DNS (načtou se s pomalou částí inventury) – nasazení počká."), "ws-note"));
   box.appendChild(blk);
-  // kontrola DNS v sítích
+  // DNS check in the networks
   const c = v.check, cb = el("section", null, "so-block ws-block"), ch = el("div", null, "so-h");
   ch.append(navIcon("rules"), el("b", __("Kontrola DNS v sítích")));
   cb.appendChild(ch);
@@ -4501,7 +4501,7 @@ async function dnsPatch(body) {
   try { await api("PATCH", `/tenants/${tenantId}/sites/${siteId()}/dns`, body); loadDnsSite(); } catch (e) { msg(e.message, true); }
 }
 
-// Provoz → VPN: kdo měl kdy přístup – historie připojení s filtrem, export CSV (historie / audit / obojí; export jde do auditu)
+// Traffic → VPN: who had access when – connection history with a filter, CSV export (history / audit / both; the export goes into the audit)
 const vpnLog = { from: "", to: "", server: "", client: "", kind: "both", data: null };
 async function loadVpnLog() {
   if (!tenantId || !siteId()) return;
@@ -4565,11 +4565,11 @@ async function vpnLogCsv() {
   msg(__`Staženo: ${(r.sessions || []).length + (r.audit || []).length} řádků (zapsáno do auditu)`);
 }
 
-// Nastavení → VPN: WireGuard pro klienty (vpn.py, maketa 44) – servery, klienti, klíč a QR v prohlížeči
+// Settings → VPN: WireGuard for clients (vpn.py, mockup 44) – servers, clients, key and QR in the browser
 let vpnSt = null, vpnEdit = null;
 const VPN_MODE = { split: __("jen sítě firmy"), full: __("veškerý provoz") };
 const VPN_EP = { ddns: __("DDNS (MikroTik IP Cloud)"), name: __("vlastní jméno DNS"), ip: __("IP adresa") };
-// IP Cloud brány (DDNS jméno, veřejná adresa podle cloudu proti adresám linek – rozdíl = CGNAT / NAT poskytovatele)
+// gateway IP Cloud (DDNS name, the public address by the cloud against the link addresses – a difference = CGNAT / provider NAT)
 function vpnCloudBox(blk) {
   const c = vpnSt.cloud, uses = vpnSt.servers.some((s) => s.endpoint_mode === "ddns");
   if (!c || (!uses && !c.enabled)) return;
@@ -4637,7 +4637,7 @@ async function loadSetVpn() {
   if (site !== siteId()) return;
   vpnSt = v; s2sSt = l; renderVpn();
 }
-// --- WireGuard mezi lokalitami (s2s.py, maketa 48) ---
+// --- WireGuard between sites (s2s.py, mockup 48) ---
 let vpnTab = "clients", s2sSt = null, s2sEdit = null;
 const S2S_MODE = { ddns: __("DDNS (IP Cloud)"), name: __("jméno DNS"), ip: __("IP adresa"), none: __("žádná (za CGNAT)") };
 const S2S_STATUS = { up: [__("běží"), "ok"], backup: [__("po záložní cestě"), "warn"], down: [__("neběží"), "bad"], off: [__("vypnutý"), "muted"] };
@@ -4775,7 +4775,7 @@ async function s2sDelete(l) {
   catch (e) { msg(e.message, true); }
 }
 function vpnSecs(t) {
-  // RouterOS doba „1d2h3m4s“ → sekundy (null = nikdy)
+  // RouterOS duration "1d2h3m4s" → seconds (null = never)
   if (!t) return null;
   let s = 0;
   for (const [, n, u] of String(t).matchAll(/(\d+)([wdhms])/g)) s += Number(n) * { w: 604800, d: 86400, h: 3600, m: 60, s: 1 }[u];
@@ -4881,7 +4881,7 @@ function renderVpn() {
     })));
   }
   box.appendChild(cb);
-  // historie připojení (90 dní, pak se maže – údaje o poloze)
+  // connection history (90 days, then deleted – location data)
   const hb = el("section", null, "so-block ws-block"), hh = el("div", null, "so-h");
   hh.append(navIcon("rules"), el("b", __("Historie připojení")), el("span", __("posledních 100 · drží se 90 dní"), "muted"));
   hb.appendChild(hh);
@@ -4953,7 +4953,7 @@ function vpnServerForm(s) {
   row.append(fld(__("Název"), wsInput(s.name, (x) => { s.name = x; })),
     fld(__("Port (UDP)"), wsInput(s.port, (x) => { s.port = x; }, "ws-in ws-num", "number")),
     fld(__("Adresy klientů (pool)"), wsInput(s.pool, (x) => { s.pool = x; })));
-  // adresa pro připojení: DDNS přes IP Cloud brány / vlastní jméno / IP
+  // connect address: DDNS via the gateway IP Cloud / own name / IP
   s.endpoint_mode = s.endpoint_mode || "name";
   const erow = el("div", null, "ws-row"), seg = el("div", null, "seg");
   for (const k of ["ddns", "name", "ip"]) {
@@ -5014,10 +5014,10 @@ async function vpnRevoke(ids, label) {
     loadPlans(); loadSetVpn();
   } catch (e) { msg(e.message, true); }
 }
-// dialog přidání klienta: klíče vzniknou tady v prohlížeči, controller dostane jen veřejný klíč a PSK
+// add-client dialog: the keys are created here in the browser, the controller gets only the public key and the PSK
 let vpnc = null;
 function vpncClose() { vpnc = null; $("vpnc-body").textContent = ""; $("vpnc-dlg").hidden = true; }
-// o = {edit: klient} úprava | {replaces: klient, link} nová konfigurace | nic = nový klient
+// o = {edit: client} edit | {replaces: client, link} new configuration | nothing = new client
 function vpncOpen(o = {}) {
   const srv = vpnSt.servers.filter((s) => s.public_key);
   const base = o.edit || o.replaces || {};
@@ -5052,7 +5052,7 @@ function vpncForm() {
       fld(__("Server"), wsSelect(srv.map((s) => [s.id, s.name]), vpnc.server_id, (x) => { vpnc.server_id = x; })));
   }
   b.appendChild(row);
-  // e-mail klienta (nepovinný): kam poslat odkaz; ověřovací kód jde vždy jinou cestou
+  // client e-mail (optional): where to send the link; the verification code always goes another way
   const mrow = el("div", null, "ws-row"), em = wsInput(vpnc.email, (x) => { vpnc.email = x; }, "ws-in ws-wide");
   em.type = "email"; em.placeholder = "jana@firma.cz";
   mrow.appendChild(fld(vpnc.mode === "mail" ? __("E-mail (kam poslat odkaz)") : __("E-mail (nepovinný)"), em));
@@ -5069,7 +5069,7 @@ function vpncForm() {
     const exp = el("input", null, "ws-in"); exp.type = "date"; exp.value = vpnc.expires; exp.addEventListener("change", () => { vpnc.expires = exp.value; });
     r2.append(fld(__("Platnost do (prázdné = bez omezení)"), exp), fld(__("Limit rychlosti (Mb/s, prázdné = bez)"), wsInput(vpnc.limit, (x) => { vpnc.limit = x; }, "ws-in ws-num", "number")));
     b.appendChild(r2);
-    // obvyklá doba připojení
+    // usual connection time
     const hrow = el("div", null, "ws-row"), on = el("input"); on.type = "checkbox"; on.checked = !!vpnc.hours;
     on.addEventListener("change", () => { vpnc.hours = on.checked ? { days: ["mon", "tue", "wed", "thu", "fri"], from: "07:00", to: "18:00", enforce: false } : null; vpncForm(); });
     const hl = el("label", null, "ws-chk"); hl.append(on, el("span", __("Obvyklá doba připojení")));
@@ -5155,7 +5155,7 @@ async function vpncCreate() {
   loadPlans(); loadSetVpn();
 }
 
-// doplňky D–G ke scénáři A/B/C (maketa 43)
+// extras D–G to scenario A/B/C (mockup 43)
 const WS_ADD = {
   D: [__("Úsporná záloha"), __("Na záložní linku jen vybrané sítě, volitelně omezená rychlost.")],
   E: [__("Příchozí jinou linkou"), __("Server zvenku přes adresu vybrané linky, odpovědi stejnou linkou.")],
@@ -5284,7 +5284,7 @@ async function wsRemove() {
   wsPlanAction({ action: "remove" }, __("Odebírám scénář linek"));
 }
 
-// Nastavení → Internet: jak brána vybírá linku (wanconf.py) – jen čtení z inventury
+// Settings → Internet: how the gateway selects a link (wanconf.py) – read-only from the inventory
 const WC_KIND = { dhcp: __("DHCP"), pppoe: "PPPoE", static: __("pevná adresa"), lte: "LTE", tunnel: __("tunel") };
 const WC_SECTION = { routing_rules: __("pravidlo směrování"), fw_mangle: "mangle", fw_filter: __("filtr"), fw_nat: "NAT" };
 function wcWatch(w) {
@@ -5360,19 +5360,19 @@ function renderWanConf(box, w) {
   box.appendChild(s);
 }
 
-// Nastavení → Firewall: zóny, matice a pravidla brány lokality (maketa 11). Jen čtení – úpravy zatím nejsou.
+// Settings → Firewall: zones, matrix and rules of the site gateway (mockup 11). Read-only – no editing yet.
 const setfw = { fw: null, gw: null, zp: null, sel: null, state: "all", mark: null };
 const FW_STATES = [["all", __("Vše")], ["on", __("Zapnutá")], ["off", __("Vypnutá")]];
 const fwStateOk = (r) => setfw.state === "all" || (setfw.state === "off") === !!r.disabled;
 const fwZones = (z) => (z == null ? __("kdekoli") : z.length ? z.join(", ") : "–");
-// řádek pravidla: vypnuté je podbarvené a má štítek
+// rule row: a disabled one is shaded and has a tag
 function fwRow(r, cols) {
   const row = cols(r);
   if (r.disabled) { row.cls = "fw-off"; const s = el("span"); s.append(document.createTextNode(String(r.index) + " "), el("i", __("vypnuté"), "fw-offtag")); row[0] = s; }
-  if (setfw.mark === r.index && r.kind !== undefined) row.cls = (row.cls ? row.cls + " " : "") + "fw-mark";   // pravidlo, na které odkázala kontrola
+  if (setfw.mark === r.index && r.kind !== undefined) row.cls = (row.cls ? row.cls + " " : "") + "fw-mark";   // the rule the check pointed to
   return row;
 }
-// --- Zařízení → Příprava (prep.py): průvodce konfigurací kusu, který ještě není ve správě ---------------
+// --- Devices → Preparation (prep.py): configuration wizard for a unit not yet under management ---------------
 const pw = { site: null, ctx: null, plans: [], cur: null, step: 0, sel: new Set(), last: null, drag: false, review: null };
 const PW_STEPS = [[__("Zařízení"), __("jméno, model, sériové číslo")], [__("Porty"), __("VLAN, trunk, STP, PoE")], [__("Správa"), __("VLAN správy, IP, DNS")], [__("Kontrola a skript"), __("stáhnout nebo vložit do terminálu")]];
 const PW_COLORS = ["#2f7bf6", "#7a52d6", "#d98a00", "#2fa866", "#d6457a", "#0f9db5", "#8a6d3b", "#5b6577"];
@@ -5394,7 +5394,7 @@ const PW_STAGE = { draft: __("rozpracováno – něco brání vygenerování"), 
   checked_in: __("zařízení se ohlásilo – čeká na schválení"), adopted: __("ve správě") };
 const PW_STAGES = ["ready", "fetched", "checked_in", "adopted"];
 function pwRange(ports) {
-  // „ether1–ether10, ether23“ → „1–10, 23“; SFP porty jako S1–S4
+  // "ether1–ether10, ether23" → "1–10, 23"; SFP ports as S1–S4
   const short = (p) => (/^ether\d+$/.test(p) ? p.slice(5) : /^sfp-sfpplus\d+$/.test(p) ? "S" + p.slice(11) : p);
   const idx = ports.map((p) => pw.cur.port_names.indexOf(p)).sort((a, b) => a - b), out = [];
   for (let i = 0; i < idx.length; i++) {
@@ -5444,7 +5444,7 @@ function pwList() {
   const box = $("prep-body"), side = $("prep-side"); box.textContent = ""; side.textContent = ""; box.className = "ux-main pw";
   addPending(box); addWays(box);
   box.appendChild(el("h3", __("Připravená zařízení"), "add-h"));
-  // vlevo: jak přidání probíhá (stejné pro všechny tři cesty)
+  // left: how adding proceeds (the same for all three ways)
   side.appendChild(el("div", __("Jak to probíhá"), "pw-name"));
   const ol = el("ol", null, "add-steps");
   for (const [t, d] of [[__("Kam a jako co"), __("lokalita, role, skupina; porty a VLAN u nového kusu")], [__("Jak ho nahraješ"), __("Netinstall, příkaz do terminálu nebo soubor")],
@@ -5452,8 +5452,8 @@ function pwList() {
     const li = el("li"); li.append(el("b", t), el("span", d, "muted small")); ol.appendChild(li);
   }
   side.appendChild(ol);
-  // pod seznamem: přidání běžícího zařízení (adopce), příprava před montáží a hesla ze štítků – jedno místo pro „přidat“
-  // nalezené v síti před dlouhým (sbaleným) návodem k výchozí konfiguraci; karta se doplní, až přijde topologie
+  // below the list: adding a running device (adoption), preparation before mounting and passwords from labels – one place for "add"
+  // found in the network before the long (collapsed) guide to the default configuration; the card fills in when the topology arrives
   const extra = () => { const f = el("div"); box.append(f, $("deploy-wrap")); addFoundCard(f); };
   if (!pw.plans.length) { box.appendChild(el("p", __("Zatím nic připraveného."), "muted wl-note")); extra(); return; }
   const t = el("table", null, "so-t pw-table"), hr = el("tr");
@@ -5461,8 +5461,8 @@ function pwList() {
   t.appendChild(hr);
   for (const p of pw.plans) {
     const tr = el("tr"), acts = el("td", null, "pw-acts"), cmp = el("tr", null, "pw-cmp"), cmpTd = el("td");
-    cmpTd.colSpan = 5; cmp.appendChild(cmpTd); cmp.hidden = true;   // sem se vypíše porovnání s návrhem
-    // fáze nasazení: čtyři tečky (připraveno → staženo → ohlásilo se → ve správě) + slovy, kde to právě je
+    cmpTd.colSpan = 5; cmp.appendChild(cmpTd); cmp.hidden = true;   // the comparison with the design is printed here
+    // deployment phases: four dots (prepared → downloaded → reported → under management) + in words where it is now
     const stage = p.stage || (p.status === "deployed" ? "adopted" : p.status), std = el("td", null, "pw-stage"), dots = el("span", null, "pw-dots"), at = PW_STAGES.indexOf(stage);
     for (let i = 0; i < PW_STAGES.length; i++) dots.appendChild(el("i", "", i <= at ? "on" : ""));
     std.append(dots, el("span", PW_STAGE[stage] || PW_STATUS[p.status] || p.status, stage === "draft" ? "pw-st draft" : ""));
@@ -5481,7 +5481,7 @@ function pwList() {
   }
   box.appendChild(t); extra();
 }
-// návrh × skutečnost: řádek pod návrhem s rozdíly (nebo s potvrzením, že sedí)
+// design × reality: a row below the design with differences (or with a confirmation that it matches)
 async function pwCompare(p, row) {
   let r;
   try { r = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/prep/${p.id}/compare`); } catch (e) { msg(e.message, true); return; }
@@ -5504,7 +5504,7 @@ async function pwCompare(p, row) {
   }
   pw.cur = keep;
 }
-// štítek k tisku: co je na kterém portu – pro montáž a do racku
+// label to print: what is on which port – for mounting and for the rack
 function pwPrint(p) {
   const keep = pw.cur, c = pwFrom(p), box = $("print-area"); pw.cur = c; box.textContent = "";
   box.append(el("h1", c.name), el("p", [c.model, c.serial, new Date().toLocaleDateString(LOCALE)].filter(Boolean).join(" · ")));
@@ -5622,7 +5622,7 @@ function pwStepDevice(body) {
   card.appendChild(el("p", pw.ctx.managed ? __("Role switch. Sítě a VLAN se berou z nastavení lokality.") : __("Role switch. Lokalita ještě není v řízení – sítě a VLAN jsou ty, které controller zjistil na zařízeních."), "muted small"));
   body.appendChild(card);
 }
-// LACP bond v návrhu: členové se vybírají a nastavují vždy společně
+// LACP bond in the design: members are always selected and configured together
 const pwBondOf = (p) => pw.cur.bonds.find((b) => b.ports.includes(p));
 const pwBondName = (b) => "bond" + (pw.cur.bonds.indexOf(b) + 1);
 const pwGroup = (p) => { const b = pwBondOf(p); return b ? b.ports : [p]; };
@@ -5640,11 +5640,11 @@ function pwPortEl(p) {
     ev.preventDefault();
     if (ev.shiftKey && pw.last) { const a = c.port_names.indexOf(pw.last), z = c.port_names.indexOf(p); for (let i = Math.min(a, z); i <= Math.max(a, z); i++) pw.sel.add(c.port_names[i]); pwSelWhole(); }
     else if (ev.ctrlKey || ev.metaKey) toggle();
-    else { pw.sel = new Set(pwGroup(p)); pw.drag = true; }   // klik na člena bondu vybere celý bond
+    else { pw.sel = new Set(pwGroup(p)); pw.drag = true; }   // a click on a bond member selects the whole bond
     pw.last = p; pwRender();
   });
   b.addEventListener("mouseenter", (ev) => { if (ev.buttons !== 1) pw.drag = false; if (pw.drag && !pw.sel.has(p)) { pw.sel.add(p); pwSelWhole(); pw.last = p; pwRender(); } });
-  // klávesnice a dotyk: Enter / mezerník / klepnutí přidá nebo odebere port (bond celý) z výběru
+  // keyboard and touch: Enter / space / tap adds or removes a port (the whole bond) from the selection
   b.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); pw.last = p; pwRender(); } });
   return b;
 }
@@ -5659,7 +5659,7 @@ function pwStepPorts(body) {
   const quick = el("span", null, "pw-quick");
   for (const [lab, fn] of [[__("Vybrat vše"), () => new Set(c.port_names)], [__("Jen nenastavené"), () => new Set(c.port_names.filter((p) => !c.ports[p]))], [__("Zrušit výběr"), () => new Set()]]) quick.appendChild(actBtn(lab, () => { pw.sel = fn(); pwRender(); }, "small secondary"));
   h.appendChild(quick); card.appendChild(h);
-  // čelní panel MikroTiku: sudé porty nahoře, liché dole (port 1 vlevo dole)
+  // MikroTik front panel: even ports on top, odd ones at the bottom (port 1 bottom left)
   const dia = el("div", null, "pw-diagram"), eth = c.port_names.filter((p) => /^(ether|combo)/.test(p)), rest = c.port_names.filter((p) => !/^(ether|combo)/.test(p));
   const grp = (title, ports, two) => {
     const g = el("div", null, "pw-grp"); g.appendChild(el("small", title));
@@ -5674,7 +5674,7 @@ function pwStepPorts(body) {
   for (const n of pwNets()) { const s = el("span"), i = el("i"); i.style.background = pwColor(n.vid); s.append(i, document.createTextNode(`${n.name} (${n.vid})`)); lg.appendChild(s); }
   lg.appendChild(el("span", __("barva = VLAN bez tagu · proužky = tagované VLAN · E = STP edge · L1 = LACP bond"), "muted"));
   card.appendChild(lg); body.appendChild(card);
-  // co je nastavené: skupiny portů se stejným nastavením
+  // what is set: groups of ports with the same settings
   const groups = new Map();
   for (const p of c.port_names) { const x = c.ports[p], bd = pwBondOf(p); const k = x ? JSON.stringify([x.mode, x.vlan, x.tagged, !!x.edge, bd ? "" : x.poe || "", x.comment || "", bd ? c.bonds.indexOf(bd) : -1]) : "unset"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
   const t = el("section", null, "pw-card"); t.appendChild(el("h3", __("Co je nastavené")));
@@ -5703,9 +5703,9 @@ function pwPortPanel() {
   const c = pw.cur, side = el("aside", null, "pw-panel"), sel = [...pw.sel].filter((p) => c.port_names.includes(p));
   side.append(el("div", __("Vybráno"), "pw-eyebrow"), el("div", sel.length ? __`${sel.length} portů` + " · " + pwRange(sel) : __("žádný port"), "pw-name"));
   if (!sel.length) { side.appendChild(el("p", __("Vyber porty ve schématu – tažením, s Ctrl nebo Shift."), "muted")); pwAddVlan(side); return side; }
-  // rozpracované nastavení výběru: vychází z prvního vybraného portu
+  // pending selection settings: based on the first selected port
   const f = pw.form && pw.formKey === sel.join() ? pw.form : (pw.form = { mode: "access", vlan: (pwNets().find((n) => n.vid !== Number(c.mgmt.vid)) || pwNets()[0] || {}).vid, tagged: [], edge: true, poe: "", comment: "", ...(c.ports[sel[0]] ? JSON.parse(JSON.stringify(c.ports[sel[0]])) : {}) });
-  // výběr, který je právě jeden celý bond, se upravuje jako bond; jinak se LACP nabízí zaškrtnutím
+  // a selection that is exactly one whole bond is edited as a bond; otherwise LACP is offered by a checkbox
   const selBond = c.bonds.find((b) => b.ports.length === sel.length && b.ports.every((x) => sel.includes(x)));
   if (pw.formKey !== sel.join()) f.bond = !!selBond;
   pw.formKey = sel.join(); if (f.mode === "hybrid") f.mode = "access"; f.tagged = f.tagged || [];
@@ -5746,7 +5746,7 @@ function pwPortPanel() {
       if (f.mode !== "off") { if (f.poe && c.poe_ports.includes(p)) x.poe = f.poe; if ((f.comment || "").trim()) x.comment = f.comment.trim(); }
       c.ports[p] = x;
     }
-    // výběr vždy obsahuje celé bondy → staré, kterých se dotýká, nahradí (nebo zruší) nové nastavení
+    // the selection always contains whole bonds → the new settings replace (or remove) the old ones it touches
     c.bonds = c.bonds.filter((b) => !b.ports.some((x) => sel.includes(x)));
     if (f.bond && f.mode !== "off" && sel.length >= 2 && sel.length <= 8) c.bonds.push({ ports: c.port_names.filter((x) => sel.includes(x)), lacp_rate: "30secs" });
     pw.form = null; pw.formKey = null; pwRender();
@@ -5788,7 +5788,7 @@ function pwStepMgmt(body) {
   } else card.appendChild(el("p", __("Ve VLAN správy musí běžet DHCP server. Doporučuji na něm adresu pro tohle zařízení rezervovat."), "muted small"));
   card.appendChild(el("p", __("NTP, časové pásmo a vypnutí zbytečných služeb (Telnet, FTP, www, api) se nastaví samy podle controlleru."), "muted small"));
   body.appendChild(card);
-  // IPv6 na switchi: vypnuto (výchozí) / automaticky ze sítě / ručně na rozhraní správy
+  // IPv6 on the switch: off (default) / automatically from the network / manually on the management interface
   const v6c = el("section", null, "pw-card"), v6 = c.ipv6, v6seg = el("div", null, "seg");
   v6c.appendChild(el("h3", "IPv6"));
   for (const [k, lab] of [["off", __("Vypnuto")], ["auto", __("Automaticky")], ["static", __("Ručně")]]) { const b = el("button", lab, v6.mode === k ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { v6.mode = k; pwRender(); }); v6seg.appendChild(b); }
@@ -5802,7 +5802,7 @@ function pwStepMgmt(body) {
     v6c.append(row, el("p", __("Adresa se nastaví na rozhraní správy. Ohlášení routeru se ignorují."), "muted small"));
   }
   body.appendChild(v6c);
-  // spanning tree: musí sedět se zbytkem sítě (výchozí hodnota je to, co controller vidí na zařízeních lokality)
+  // spanning tree: must match the rest of the network (the default is what the controller sees on the site's devices)
   const sc = el("section", null, "pw-card"), st = c.stp, sseg = el("div", null, "seg");
   sc.appendChild(el("h3", __("Spanning tree")));
   for (const k of ["rstp", "mstp"]) { const b = el("button", k.toUpperCase(), st.mode === k ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { st.mode = k; pwRender(); }); sseg.appendChild(b); }
@@ -5831,7 +5831,7 @@ function pwStepReview(body) {
   if (!r.script) return;
   const out = el("section", null, "pw-card"); out.appendChild(el("h3", __("Jak konfiguraci dostat do zařízení")));
   const ol = el("ol", null, "pw-how");
-  // dvě cesty: kus na stole bez spojení s controllerem (soubor) × kus v síti, odkud na controller vidí (příkaz)
+  // two ways: a unit on the desk without a connection to the controller (file) × a unit in the network from where it sees the controller (command)
   const file = `mtc-${c.name}.rsc`;
   const reset = `{ :local p ""; :if ([:len [/file find name="flash" type="directory"]] > 0) do={ :set p "flash/" }; /system reset-configuration no-defaults=yes keep-users=yes skip-backup=no run-after-reset=($p . "${file}") }`;
   const li2 = el("li"); li2.append(el("b", __("Zařízení leží na stole a na controller nevidí")), el("span", __("Stáhni soubor a nahraj ho do zařízení (Winbox → Files; pokud tam je složka flash, tak do ní). Pak vlož do terminálu příkaz – zařízení se resetuje a nastaví podle souboru. Controller k tomu není potřeba; ohlásí se mu až po zapojení na lokalitě.")));
@@ -5842,7 +5842,7 @@ function pwStepReview(body) {
   out.appendChild(el("p", __("Obojí smaže stávající konfiguraci zařízení."), "muted small"));
   ol.append(li2, li1); out.appendChild(ol);
   out.appendChild(el("p", __("Po zapojení na lokalitě se zařízení samo ohlásí a objeví se v Zařízení mezi čekajícími na schválení, spárované s tímhle návrhem."), "muted small"));
-  // kudy se na switch dostat hned po nastavení: MAC Winbox dosáhne jen do VLAN správy, a to z portu, kde je bez tagu
+  // how to reach the switch right after setup: MAC Winbox reaches only into the management VLAN, and from the port where it is untagged
   const mg = Number(c.mgmt.vid), direct = c.port_names.filter((p) => { const x = c.ports[p]; return x && (((x.mode === "access" || x.mode === "hybrid") && x.vlan === mg) || (x.mode === "trunk" && c.mgmt.native)); });
   out.appendChild(el("p", (direct.length ? __`Bez adresy se na switch dostaneš Winboxem přes MAC (Neighbors) jen z portu, kde je VLAN správy (${mg}) bez tagu: ${pwRange(direct)}.`
     : __`VLAN správy (${mg}) není na žádném portu bez tagu – Winboxem přes MAC se na switch dostaneš jen s tagovanou VLAN ${mg} na počítači.`)
@@ -5851,7 +5851,7 @@ function pwStepReview(body) {
   body.appendChild(out);
 }
 
-// --- Klienti → Rozbor připojení (clientview.py): filtry, seznam, časová osa, cesta, klient / AP / lokalita ---
+// --- Clients → Connection analysis (clientview.py): filters, list, timeline, path, client / AP / site ---
 const cv = { site: null, clients: [], sel: null, hours: 24, q: "", data: null, tab: "log", seq: 0, at: null, cursors: [], logRows: [], ax: null,
   f: { state: new Set(["online"]), conn: new Set(["wifi"]), ap: new Set(), ssid: new Set(), vlan: new Set(), vendor: new Set() } };
 const CV_GROUPS = [["state", __("Stav")], ["conn", __("Připojení")], ["ap", __("Přístupové body")], ["ssid", __("Wi-Fi sítě")], ["vlan", __("Sítě (VLAN)")], ["vendor", __("Výrobce")]];
@@ -5877,7 +5877,7 @@ async function loadClientView() {
 function cvRenderList() {
   const fb = $("cv-facets"); fb.textContent = "";
   for (const [g, title] of CV_GROUPS) {
-    // počty u možností: klienti, kteří projdou ostatními skupinami filtrů
+    // counts at the options: clients that pass the other filter groups
     const counts = new Map();
     for (const c of cv.clients) if (cvMatch(c, g)) { const k = cvKeys(c)[g]; if (k) counts.set(k, (counts.get(k) || 0) + 1); }
     for (const k of cv.f[g]) if (!counts.has(k)) counts.set(k, 0);
@@ -5891,7 +5891,7 @@ function cvRenderList() {
     }
     fb.appendChild(box);
   }
-  // klient z odkazu (karta, Přehled, roaming), kterého filtry skrývají: filtry se zruší, ať je vidět
+  // a client from a link (card, Overview, roaming) hidden by the filters: the filters are cleared so it is visible
   if (cv.want && cv.clients.some((c) => c.mac === cv.want) && !cv.clients.some((c) => c.mac === cv.want && cvMatch(c))) {
     cv.q = ""; for (const g of Object.keys(cv.f)) cv.f[g].clear();
     return cvRenderList();
@@ -5917,14 +5917,14 @@ async function cvSelect(mac) {
   try { d = await api("GET", `/tenants/${tenantId}/sites/${site}/client-insight?mac=${encodeURIComponent(mac)}&hours=${cv.hours}`); } catch (e) { msg(e.message, true); }
   if (seq !== cv.seq || site !== siteId() || !d) return;
   cv.data = d; cv.extra = {}; cvRender();
-  // doplňky z jiných koncových bodů: provoz rádia AP / portu klienta a NetFlow klienta
+  // extras from other endpoints: AP radio / client port traffic and client NetFlow
   const c = d.client, jobs = [];
   if (d.ap && d.ap.radio) jobs.push(api("GET", `/tenants/${tenantId}/devices/${d.ap.id}/traffic?interface=${encodeURIComponent(d.ap.radio)}&hours=${cv.hours}`).then((r) => { cv.extra.radio = r; }).catch(() => {}));
   if (!c.ssid && c.device_id && c.port && c.port !== "?") jobs.push(api("GET", `/tenants/${tenantId}/devices/${c.device_id}/traffic?interface=${encodeURIComponent(c.port)}&hours=${cv.hours}`).then((r) => { cv.extra.port = r; }).catch(() => {}));
   if (c.ip) jobs.push(api("GET", `/tenants/${tenantId}/sites/${site}/traffic?hours=${cv.hours}&client=${encodeURIComponent(c.ip)}`).then((r) => { cv.extra.flow = r; }).catch(() => {}));
   if (jobs.length) { await Promise.all(jobs); if (seq === cv.seq) cvRender(); }
 }
-// graf na společné časové ose: series = [{pts: [[ms, hodnota]], lo, hi, cls, fill, step}], marks = [{t, n}], gaps = [[ms, ms]]
+// chart on the shared timeline: series = [{pts: [[ms, value]], lo, hi, cls, fill, step}], marks = [{t, n}], gaps = [[ms, ms]]
 function cvChart(o) {
   const W = o.width || 760, H = 108, X0 = 6, X1 = W - 40, Y0 = 8, Y1 = H - 16, t0 = o.from, t1 = o.until;
   const g = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "cv-chart", role: "img", "aria-label": o.label, preserveAspectRatio: "none" });
@@ -5938,7 +5938,7 @@ function cvChart(o) {
   for (const s of o.series) {
     if (!s.pts.length) continue;
     const y = (v) => Y0 + (Y1 - Y0) * (1 - (Math.min(s.hi, Math.max(s.lo, v)) - s.lo) / (s.hi - s.lo || 1));
-    // čára se přeruší, kde chybí data déle než 3 kroky (klient nebyl připojený, měření neběželo)
+    // the line breaks where data is missing for more than 3 steps (the client was not connected, measurement did not run)
     const dts = s.pts.slice(1).map((q, i) => q[0] - s.pts[i][0]).sort((u, v) => u - v);
     const gap = Math.max(s.gap || 20 * 60000, 3 * (dts[Math.floor(dts.length / 2)] || 0)), runs = [[]];
     for (let i = 0; i < s.pts.length; i++) { if (i && s.pts[i][0] - s.pts[i - 1][0] > gap) runs.push([]); runs[runs.length - 1].push(s.pts[i]); }
@@ -5961,7 +5961,7 @@ function cvChart(o) {
     g.appendChild(svgEl("text", { x: x(t), y: H - 3, class: "lab " + (k === 6 ? "end" : k ? "mid" : "") },
       k === 6 && Date.now() - t1 < 600000 ? __("teď") : new Date(t).toLocaleString(LOCALE, day ? { day: "numeric", month: "numeric", hour: "2-digit" } : { hour: "2-digit", minute: "2-digit" })));
   }
-  // kurzor času z časové osy (tažení po ose): svislá čára a čas, u řad s fmt i hodnota v tu chvíli
+  // time cursor from the timeline (dragging along the axis): a vertical line and the time, for series with fmt also the value at that moment
   if (o.cursors) {
     const ln = svgEl("line", { x1: 0, y1: Y0, x2: 0, y2: Y1, class: "cur" }), tx = svgEl("text", { x: 0, y: Y0 + 8, class: "curt" }, "");
     ln.setAttribute("display", "none"); tx.setAttribute("display", "none"); g.append(ln, tx);
@@ -5987,7 +5987,7 @@ function cvPanel(title, stats, chart, foot) {
   for (const x of stats) if (x) h.appendChild(x);
   s.appendChild(h); if (chart) s.appendChild(chart); if (foot) s.appendChild(foot); return s;
 }
-// události pro záznam i značky v grafech: přechody mezi AP, připojení, odpojení, neúspěšná přihlášení
+// events for the record and marks in charts: transitions between APs, connects, disconnects, failed logins
 function cvEvents(d) {
   const j = d.journey, lanes = {}; for (const l of j.lanes) lanes[l.key] = l;
   const ap = (k) => (lanes[k] ? `${lanes[k].ap} ${lanes[k].radio}${lanes[k].band ? " (" + lanes[k].band.replace(".", ",") + " GHz)" : ""}` : "?");
@@ -6005,7 +6005,7 @@ function cvEvents(d) {
   return out.sort((a, b) => new Date(b.at) - new Date(a.at));
 }
 function cvMarks(evs, from, until) {
-  // značky blízko sebe (do 2 % šířky grafu) se sloučí do jedné s počtem
+  // marks close to each other (within 2 % of the chart width) are merged into one with a count
   const tol = (until - from) * 0.02, out = [];
   for (const e of evs.filter((x) => x.kind !== "up").map((x) => new Date(x.at).getTime()).sort((a, b) => a - b)) {
     const last = out[out.length - 1];
@@ -6020,7 +6020,7 @@ function cvRender() {
   const c = d.client, j = d.journey, from = new Date(j.from).getTime(), until = new Date(j.until).getTime();
   const evs = cvEvents(d), marks = cvMarks(evs, from, until), ms = (t) => new Date(t).getTime();
   cvTimeline(evs);
-  // cesta k internetu
+  // path to the internet
   const path = el("section", null, "cv-panel cv-path");
   d.path.forEach((h, i) => {
     const n = el(h.kind === "device" && h.id ? "button" : "div", null, "cv-hop " + h.kind + (h.state === "offline" ? " off" : ""));
@@ -6078,7 +6078,7 @@ function cvRender() {
     sp.length ? cvChart({ cursors: cv.cursors, label: __("Odezva a ztrátovost internetu"), from, until, right: [`${Math.round(rmx)} ms`, String(Math.round(rmx / 2)), "0"],
       series: [{ pts: rtt, lo: 0, hi: rmx, cls: "rtt", gap: cv.hours > 48 ? 3 * 3600000 : 20 * 60000, fmt: (v) => `${Math.round(v)} ms` }, { pts: loss, lo: 0, hi: 100, cls: "loss", gap: cv.hours > 48 ? 3 * 3600000 : 20 * 60000, fmt: (v) => `${Math.round(v)} %` }] }) : null,
     sp.length ? null : el("p", __("Měření internetu zatím nemá data (potřebuje bránu s rolí Brána)."), "muted small")));
-  // záznam připojení / provoz
+  // connection record / traffic
   const log = el("section", null, "cv-panel cv-log"), seg = el("div", null, "seg");
   for (const [k, lab] of [["log", __("Záznam připojení")], ["flow", __("Provoz (NetFlow)")]]) { const b = el("button", lab, cv.tab === k ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { cv.tab = k; cvRender(); }); seg.appendChild(b); }
   const edit = actBtn(__("Karta klienta"), () => { const full = cv.clients.find((x) => x.mac === c.mac); if (full) openClient(full); }, "small secondary");
@@ -6103,8 +6103,8 @@ function cvRender() {
   main.appendChild(log);
   cvCursor(cv.at);
 }
-// časová osa klienta: společná komponenta; posun v čase ukáže kurzor v grafech a nejbližší událost v záznamu.
-// Grafy pokrývají 24 h; když se osa dostane dál do minulosti, rozšíří se samy na 48 h a pak na 7 dní.
+// client timeline: a shared component; moving in time shows the cursor in the charts and the nearest event in the record.
+// Charts cover 24 h; when the axis goes further into the past, they extend themselves to 48 h and then to 7 days.
 function cvTimeline(evs) {
   if (!cv.ax) cv.ax = timeAxis($("cv-tl"), {
     prefix: "cv-ax", maxHours: 168, title: __("Tažením, kolečkem nebo klikem se posuneš v čase; klik na čas nahoře = zpět na teď"),
@@ -6117,7 +6117,7 @@ function cvTimeline(evs) {
   });
   cv.ax.setEvents(evs);
 }
-// kurzor času: časová osa, všechny grafy rozboru a nejbližší událost v záznamu
+// time cursor: the timeline, all analysis charts and the nearest event in the record
 function cvCursor(t) {
   cv.at = t;
   for (const f of cv.cursors || []) f(t);
@@ -6126,7 +6126,7 @@ function cvCursor(t) {
   const tol = cv.hours * 3600000 * 0.02;
   for (const r of cv.logRows || []) r.tr.className = r === best && Math.abs(r.t - t) <= tol ? "cur" : "";
 }
-// skrývání sloupců rozboru (filtry, seznam klientů): ouško na pravé hraně sloupce, volba se pamatuje
+// hiding analysis columns (filters, client list): a tab on the column's right edge, the choice is remembered
 for (const [k, show, hide] of [["side", __("Zobrazit filtry"), __("Skrýt filtry")], ["list", __("Zobrazit seznam klientů"), __("Skrýt seznam klientů")]]) {
   const b = $("cv-tog-" + k), box = $("clv-wrap"), key = "mtc.cv." + k;
   const set = (on) => {
@@ -6135,17 +6135,17 @@ for (const [k, show, hide] of [["side", __("Zobrazit filtry"), __("Skrýt filtry
   };
   b.addEventListener("click", () => {
     const on = box.className.split(" ").includes("no" + k); set(on);
-    try { localStorage.setItem(key, on ? "1" : "0"); } catch (_e) { /* jen pohodlí */ }
+    try { localStorage.setItem(key, on ? "1" : "0"); } catch (_e) { /* convenience only */ }
   });
-  try { if (localStorage.getItem(key) === "0") set(false); } catch (_e) { /* jen pohodlí */ }
+  try { if (localStorage.getItem(key) === "0") set(false); } catch (_e) { /* convenience only */ }
 }
 $("cv-q").addEventListener("input", () => { cv.q = $("cv-q").value.trim(); cvRenderList(); });
 $("cv-clear").addEventListener("click", () => { for (const [g] of CV_GROUPS) cv.f[g].clear(); cv.q = ""; $("cv-q").value = ""; cvRenderList(); });
 
-// --- Provoz: vybraná zařízení, provoz na portech a kdo s kým (čítače portů + NetFlow z brány) ---------------
-// Vlevo co sledovat (zařízení, typ portu, síť, stav, směr), vedle jednotná časová osa, uprostřed graf hran,
-// tabulka portů a karty z toků, vpravo vybraný port. Úsek je 24 h končících časem osy (živě = teď); tažením
-// v grafu se vybere užší úsek.
+// --- Traffic: selected devices, traffic on ports and who with whom (port counters + NetFlow from the gateway) ---------------
+// On the left what to watch (devices, port type, network, state, direction), next to it a uniform timeline, in the middle the edge chart,
+// the port table and cards from flows, on the right the selected port. The range is 24 h ending at the axis time (live = now); dragging
+// in the chart selects a narrower range.
 const flowv = { data: null, pt: null, client: null, group: null, from: null, to: null, at: null, seq: 0,
   dev: new Set(), role: new Set(), vlan: new Set(), state: new Set(), dir: "both", q: "", sort: "util", split: false,
   port: null, portData: null, more: false };
@@ -6171,7 +6171,7 @@ async function loadFlow() {
   if (!tenantId || !siteId()) return;
   const site = siteId(), box = $("flow-body"), seq = ++flowv.seq;
   if (!flowv.data && !flowv.pt) { box.textContent = ""; box.appendChild(el("p", __("Načítám provoz…"), "muted wl-note")); }
-  if (flowv.group && !grpVisible().some((g) => g.id === flowv.group)) flowv.group = null;   // skupina jiné lokality
+  if (flowv.group && !grpVisible().some((g) => g.id === flowv.group)) flowv.group = null;   // a group of another site
   if (flowv.site !== site) { flowv.site = site; flowv.dev.clear(); flowv.port = null; flowv.portData = null; flowv.at = null; flowv.from = flowv.to = null; }
   ptAxis(site);
   const [a, b] = ptWindow(), iso = (t) => encodeURIComponent(new Date(t).toISOString());
@@ -6193,7 +6193,7 @@ async function loadFlow() {
   renderPtFacets(); renderFlow();
   if (flowv.port) loadPtPort(); else $("pt-port").hidden = true;
 }
-// časová osa sekce: stejná jako v mapě, portech a logu; posun v čase přepočítá úsek
+// section timeline: the same as in the map, ports and log; moving in time recomputes the range
 function ptAxis(site) {
   if (flowv.ax && flowv.axFor === site) return;
   flowv.axFor = site;
@@ -6215,7 +6215,7 @@ async function flowToggle(g, on) {
     loadFlow();
   } catch (e) { msg(e.message, true); }
 }
-// levý panel: zařízení (výběr jde na server), typ portu, síť, stav a směr (filtrují tabulku)
+// left panel: devices (the selection goes to the server), port type, network, state and direction (they filter the table)
 function renderPtFacets() {
   const box = $("pt-facets"), pt = flowv.pt; box.textContent = "";
   const ports = (pt && pt.ports) || [];
@@ -6275,7 +6275,7 @@ function ptUtil(u) {
   const bar = el("span", null, "pt-ubar"), fill = el("i"); fill.style.width = Math.min(100, u || 0) + "%"; bar.appendChild(fill);
   s.append(bar, el("b", u == null ? "–" : u + " %")); return s;
 }
-// graf hran (WAN brány, jinak uplinky vybraných zařízení); tažením se vybere užší úsek
+// edge chart (gateway WAN, otherwise uplinks of the selected devices); dragging selects a narrower range
 function ptChart(pt) {
   const [a, b] = [new Date(pt.from).getTime(), new Date(pt.to).getTime()];
   const pick = (pts) => pts.map((p) => [new Date(p.t).getTime(), p]);
@@ -6304,7 +6304,7 @@ function ptChart(pt) {
   svg.addEventListener("pointerup", (ev) => {
     if (drag == null) return;
     const f = frac(ev), f0 = Math.min(drag, f), f1 = Math.max(drag, f); drag = null;
-    if (f1 - f0 < 0.01) { sel.hidden = true; return; }                       // pouhý klik nic nevybírá
+    if (f1 - f0 < 0.01) { sel.hidden = true; return; }                       // a mere click selects nothing
     const step = 300000;
     flowv.from = new Date(Math.floor((a + f0 * (b - a)) / step) * step).toISOString();
     flowv.to = new Date(Math.ceil((a + f1 * (b - a)) / step) * step).toISOString();
@@ -6320,8 +6320,8 @@ function ptChart(pt) {
   wrap.appendChild(lg);
   return wrap;
 }
-// tabulka portů: řazení podle využití (nebo zvoleného sloupce), klik → port vpravo, klik na připojené → klient/zařízení
-// volitelné sloupce tabulky portů (Port, Připojeno a Využití zůstávají vždy); volba se pamatuje v prohlížeči
+// port table: sorted by utilization (or the chosen column), click → port on the right, click on connected → client/device
+// optional port table columns (Port, Connected and Utilization always stay); the choice is remembered in the browser
 const PTT_COLS = [["dev", __("Zařízení")], ["net", __("Síť")], ["down", __("↓ špička")], ["up", __("↑ špička")], ["spark", __("Průběh")], ["err", __("Chyby")]];
 function ptHidden() {
   if (!flowv.hide) { let v = []; try { v = JSON.parse(localStorage.getItem("mtc.pt.hide") || "[]"); } catch (_e) { v = []; } flowv.hide = new Set(Array.isArray(v) ? v : []); }
@@ -6331,7 +6331,7 @@ function ptColsMenu(ev) {
   const hid = ptHidden();
   ctxMenu(ev, __("Sloupce tabulky portů"), PTT_COLS.map(([k, lab]) => ({ label: lab, checked: !hid.has(k), act: () => {
     if (hid.has(k)) hid.delete(k); else hid.add(k);
-    try { localStorage.setItem("mtc.pt.hide", JSON.stringify([...hid])); } catch (_e) { /* jen pro toto okno */ }
+    try { localStorage.setItem("mtc.pt.hide", JSON.stringify([...hid])); } catch (_e) { /* only for this window */ }
     renderFlow();
   } })));
 }
@@ -6345,7 +6345,7 @@ function ptTable(rows) {
   sec.appendChild(h);
   if (!rows.length) { sec.appendChild(el("p", flowv.pt && flowv.pt.ports.length ? __("Filtrům neodpovídá žádný port.") : __("Pro vybraná zařízení zatím nejsou čítače portů – přibudou s další inventurou."), "muted small")); return sec; }
   const wrap = el("div", null, "ptable-wrap"), t = el("table", null, "pt-table"), thead = el("thead"), hr = el("tr");
-  // [klíč sloupce, řazení, popisek]
+  // [column key, sorting, label]
   const cols = [["dev", "", __("Zařízení")], ["port", "port", __("Port")], ["who", "", __("Připojeno")], ["net", "", __("Síť")], ["down", "down", __("↓ špička")],
     ["up", "up", __("↑ špička")], ["util", "util", __("Využití")], ["spark", "", __("Průběh")], ["err", "err", __("Chyby")]].filter(([k]) => show(k));
   for (const [, k, lab] of cols) {
@@ -6413,7 +6413,7 @@ function renderFlow() {
     head.appendChild(st);
   }
   box.appendChild(head);
-  // aktivní filtry jako štítky s křížkem
+  // active filters as tags with a cross
   const chips = el("div", null, "fl-filter");
   const chip = (text, clear) => { const c = el("span", null, "fl-chip"), x = el("button", "×", "grp-x"); x.type = "button"; x.title = __("zrušit filtr"); x.setAttribute("aria-label", x.title); x.addEventListener("click", clear); c.append(el("b", text), x); chips.appendChild(c); };
   const fdt = (t) => new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -6425,7 +6425,7 @@ function renderFlow() {
   for (const k of flowv.state) chip(PT_STATE[k], () => { flowv.state.delete(k); renderPtFacets(); renderFlow(); });
   for (const v of flowv.vlan) chip("VLAN " + v, () => { flowv.vlan.delete(v); renderPtFacets(); renderFlow(); });
   if (chips.children.length) box.appendChild(chips);
-  // zjištění z provozu mají jedno místo: Firewall → Zabezpečení; tady jen počet s odkazem
+  // traffic detections have one place: Firewall → Security; here only a count with a link
   if (d && (d.findings || []).length) {
     const crit = d.findings.some((f) => f.severity === "critical");
     const b = el("button", null, "fl-findlink " + (crit ? "critical" : "warning")); b.type = "button";
@@ -6433,7 +6433,7 @@ function renderFlow() {
     b.addEventListener("click", () => openSub("firewall", "sec"));
     box.appendChild(b);
   }
-  // souhrn: z čítačů hran (vždy), klienti z toků (když se sbírají)
+  // summary: from edge counters (always), clients from flows (when collected)
   const t = pt && pt.totals, kpi = el("div", null, "pt-kpi");
   const tile = (lab, val, cls) => { const k = el("div", null, cls || ""); k.append(el("span", lab, "muted"), el("b", val)); kpi.appendChild(k); };
   if (t) {
@@ -6449,7 +6449,7 @@ function renderFlow() {
     box.appendChild(sec);
     box.appendChild(ptTable(ptFiltered()));
   }
-  // kdo s kým: z toků brány
+  // who with whom: from the gateway flows
   if (d) renderFlowCards(box, d);
 }
 function renderFlowCards(box, d) {
@@ -6472,14 +6472,14 @@ function renderFlowCards(box, d) {
   if (!flowv.client)
     card(__("Nejaktivnější klienti"), null, d.clients.map((c) => ({ name: c.hostname || c.mac || c.ip, value: tot(c), text: fmtBytes(tot(c)),
       title: `${c.ip} · ↓ ${fmtBytes(c.down)} · ↑ ${fmtBytes(c.up)} · ${c.flows.toLocaleString(LOCALE)} ${__("spojení")}`, act: () => { flowv.client = c.ip; loadFlow(); } })));
-  // protistrana: jméno, na které se klienti ptali (DNS brány), klient téže lokality, jinak adresa
+  // peer: the name the clients asked for (gateway DNS), a client of the same site, otherwise the address
   const peerName = (p) => (p.cc ? p.cc + " · " : "") + (p.domain || p.local || p.ip);
   const peerNet = (p) => [p.cc, p.asn].filter(Boolean).join(" · ");
   card(__("Kam provoz směřuje"), null, d.peers.map((p) => ({ name: peerName(p), value: tot(p), text: fmtBytes(tot(p)), title: `${p.name ? p.name + " · " : ""}${p.ip}${peerNet(p) ? " · " + peerNet(p) : ""} · ${p.service} · ↓ ${fmtBytes(p.down)} · ↑ ${fmtBytes(p.up)} · ${__`${p.clients} klientů`}` })), "tx");
   card(__("Služby"), null, d.services.map((s2) => ({ name: s2.name === "ostatní" ? __("ostatní") : s2.name, value: tot(s2), text: fmtBytes(tot(s2)), title: `↓ ${fmtBytes(s2.down)} · ↑ ${fmtBytes(s2.up)} · ${__`${s2.clients} klientů`}` })), "ok");
   box.appendChild(row);
   if (flowv.client) {
-    // jeden klient: srovnání s obvyklým dnem a s kým mluvil
+    // one client: comparison with a usual day and with whom it talked
     const b = d.baseline;
     if (b && b.days) {
       const odd = b.last24_up > 3 * b.day_up && b.last24_up - b.day_up > 100e6;
@@ -6499,7 +6499,7 @@ function renderFlowCards(box, d) {
   box.appendChild(el("p", __`Toky (kdo, kam, služba) se ukládají po 5 minutách ${d.five_keep_hours || 48} hodin, starší po hodinách; uchovávají se ${d.retention_days} dní. Klienti jsou přesně za úsek, cíle a služby za hodiny, do kterých zasahuje. Služba se odhaduje z portu.` + " " + (d.names ? __("Jména cílů jsou z DNS paměti brány – jen pro adresy, na které se klienti ptali přes bránu.") : __("Jména cílů vidí jen správce."))
     + " " + (d.geo ? __`Země a sítě: ${d.geo}.` : __("Země a sítě cílů se ukážou po nahrání databáze DB-IP (příkaz mtc-admin geoip-import).")), "muted small wl-note"));
 }
-// panel vybraného portu: provoz v úseku, kdo port vytěžuje, odkazy do Portů a Rozboru
+// selected port panel: traffic in the range, who loads the port, links to Ports and Analysis
 async function loadPtPort() {
   const box = $("pt-port"), key = flowv.port; if (!key) { box.hidden = true; return; }
   const [dev, port] = key.split("|"), site = siteId(), [a, b] = ptWindow(), iso = (t) => encodeURIComponent(new Date(t).toISOString());
@@ -6561,7 +6561,7 @@ $("pt-clear").addEventListener("click", () => {
   if (reload) loadFlow(); else { renderPtFacets(); renderFlow(); }
 });
 
-// --- Nastavení → Zabezpečení: skóre a nálezy lokality (seccheck.py) ------------------------------------
+// --- Settings → Security: site score and findings (seccheck.py) ------------------------------------
 const setsec = { data: null, sev: "all" };
 const SEC_CATS = { exposure: __("Vystavení do internetu"), access: __("Přístup ke správě"), updates: __("Aktualizace"),
   backup: __("Zálohy"), time: __("Čas a logy"), controller: __("Účty controlleru") };
@@ -6587,7 +6587,7 @@ function secLine(f, d) {
   const hint = f.users ? f.users.join(", ") : f.fix ? __("Oprava: ") + f.fix : "";
   return drillLine(f.severity, f.text.charAt(0).toUpperCase() + f.text.slice(1), hint, acts);
 }
-// Hlídání provozu (NetFlow): vypínače a prahy zjištění pro lokalitu
+// Traffic watch (NetFlow): switches and detection thresholds for the site
 async function loadFlowWatch(box) {
   const site = siteId();
   let d;
@@ -6693,7 +6693,7 @@ function renderSetSecurity() {
   const fw = el("section", null, "so-block"); fw.id = "fw-watch"; box.appendChild(fw);
   loadFlowWatch(fw);
 }
-// Zjištění z provozu (dřív nahoře v Provozu): skenování, hádání hesel, pravidla skupin, objem, vytížené porty
+// Traffic detections (formerly at the top of Traffic): scanning, password guessing, group rules, volume, busy ports
 async function loadFlowFindings(box) {
   const site = siteId();
   let d;
@@ -6705,7 +6705,7 @@ async function loadFlowFindings(box) {
   for (const f of d.findings) {
     const r = el("button", null, "fl-finding " + f.severity); r.type = "button";
     r.append(el("i", "", "dz-dot " + (f.severity === "critical" ? "bad" : "warn")), el("span", f.text[0].toUpperCase() + f.text.slice(1)));
-    // flowv.site nastavit předem, jinak by první načtení Provozu výběr portu/klienta vynulovalo
+    // set flowv.site in advance, otherwise the first Traffic load would reset the port/client selection
     if (f.port) { r.title = __("Port v Provozu"); r.addEventListener("click", () => { flowv.site = site; flowv.port = f.device_id + "|" + f.port; flowv.portData = null; openSub("traffic", "flow"); }); }
     else { r.title = __("Zobrazit provoz klienta"); r.addEventListener("click", () => { flowv.site = site; flowv.client = f.client; openSub("traffic", "flow"); }); }
     box.appendChild(r);
@@ -6718,15 +6718,15 @@ async function loadSetFirewall() {
   await setovFetch();
   const g = setov.dash && setov.dash.gateway;
   let fw = null;
-  if (g) try { fw = (await api("GET", `/tenants/${tenantId}/devices/${g.id}`)).firewall || null; } catch (_e) { /* bez firewallu */ }
+  if (g) try { fw = (await api("GET", `/tenants/${tenantId}/devices/${g.id}`)).firewall || null; } catch (_e) { /* no firewall */ }
   let zp = null;
-  try { zp = await api("GET", `/tenants/${tenantId}/sites/${site}/zone-policy`); } catch (_e) { /* bez řízené brány */ }
+  try { zp = await api("GET", `/tenants/${tenantId}/sites/${site}/zone-policy`); } catch (_e) { /* no managed gateway */ }
   if (site !== siteId()) return;
   setfw.gw = g || null; setfw.fw = fw; setfw.zp = zp; setfw.sel = null;
   renderSetFirewall();
 }
 
-// --- Firewall: úprava buňky matice řízené brány (výjimky = řetězec mtc-ZDROJ-CÍL na bráně) ----------------------
+// --- Firewall: editing a matrix cell of the managed gateway (exceptions = chain mtc-SRC-DST on the gateway) ----------------------
 const ZC_SVC = { any: __("cokoli"), web: __("web (80, 443)"), print: __("tisk (9100, 631, 515)"), dns: "DNS (53)", ntp: __("čas NTP (123)"),
   ssh: "SSH (22)", rdp: __("vzdálená plocha RDP (3389)"), smb: __("sdílení souborů SMB (445)"), mail: __("pošta (25, 465, 587, 993, 995)"), icmp: "ping (ICMP)" };
 const zc = { src: null, dst: null, mode: "drop", exc: [], cell: null };
@@ -6780,7 +6780,7 @@ function zcRender() {
     }
   }
 }
-// zdroj VPN zóny: nabídka seznamů adres serveru a jeho klientů (list:wg-…)
+// VPN zone source: offer the address lists of the server and its clients (list:wg-…)
 async function zcVpnLists(src) {
   const dl = $("zc-src-list"); dl.textContent = "";
   if (!src.startsWith("VPN-")) return;
@@ -6877,7 +6877,7 @@ function renderZoneEdit(box) {
   box.appendChild(s);
 }
 const FW_HITS = (n) => (n == null ? "–" : n.toLocaleString(LOCALE));
-// --- Firewall → Přehled a kontrola: souhrn, nálezy, co je vidět z internetu, zkouška „prošlo by to?“ -----------
+// --- Firewall → Overview and check: summary, findings, what is visible from the internet, a "would it pass?" test -----------
 const fwc = { gw: null, data: null };
 async function loadFwCheck() {
   if (!tenantId || !siteId()) return;
@@ -6891,7 +6891,7 @@ async function loadFwCheck() {
   renderFwCheck();
 }
 function fwcJump(index) {
-  // ukáže pravidlo v seznamu na záložce Pravidla mezi zónami
+  // shows the rule in the list on the Rules between zones tab
   setfw.mark = index; setfw.state = "all"; setfw.sel = null;
   openSub("firewall", "fw");
   if (setfw.fw) renderSetFirewall();
@@ -7018,7 +7018,7 @@ function renderSetFirewall() {
   const bar = el("div", null, "fw-bar"), seg = el("div");
   segmented(seg, FW_STATES.map(([v, l]) => [v, v === "all" ? l : `${l} (${[...fw.rules, ...(fw.nat || [])].filter((r) => (v === "off") === !!r.disabled).length})`]), setfw.state, (v) => { setfw.state = v; renderSetFirewall(); });
   bar.append(el("span", __("Pravidla a NAT:"), "muted"), seg); box.appendChild(bar);
-  // pravidla: vybraná buňka = její výjimky a rozhodující pravidlo, jinak všechna
+  // rules: a selected cell = its exceptions and the deciding rule, otherwise all
   let list = fw.rules, title = __`Všechna pravidla (${fw.rules.length})`;
   if (setfw.sel === "*") {
     const idx = new Set([...((fw.general || {}).forward || []), ...((fw.general || {}).input || [])]);
@@ -7039,8 +7039,8 @@ function renderSetFirewall() {
     fw.nat.filter(fwStateOk).map((r) => fwRow(r, (x) => [x.index, x.chain, x.action, x.summary, x.comment || "–", FW_HITS(x.packets)])), [], __("Žádné pravidlo neodpovídá filtru."));
 }
 
-// --- rychlé hledání v záhlaví (Ctrl+K): kde co je + zařízení ----------------------------------------------
-// [popisek, kde to je, klíčová slova, pohled, podzáložka]
+// --- quick search in the header (Ctrl+K): where things are + devices ----------------------------------------------
+// [label, where it is, keywords, view, subtab]
 const GS_PLACES = [
   [__("Mapa lokality"), __("Mapa"), "mapa infrastruktura wan map overview", "map", "infra"],
   [__("Topologie"), __("Mapa"), "topologie strom spoje topology links", "map", "topo"],
@@ -7090,7 +7090,7 @@ function gsSearch(qs) {
     if (hit(gsNorm([d.identity, d.serial, d.model, d.note, d.tunnel_ip, d.role].join(" "))))
       out.push({ label: d.identity || d.serial, where: __("zařízení") + (d.model ? " · " + d.model : ""), go: () => openDetail(d.id) });
   }
-  // brána, WAN, firewall: nastavení je v detailu brány (záložka Řízení)
+  // gateway, WAN, firewall: the settings are in the gateway detail (Management tab)
   const gw = devicesCache.find((d) => d.role === "gateway");
   if (gw && hit("brana gateway wan internet pppoe firewall zony zones dhcp server nat"))
     out.push({ label: __("Brána: internet (WAN), DHCP, firewall"), where: (gw.identity || gw.serial) + " → " + __("Řízení"),
@@ -7137,7 +7137,7 @@ if (typeof document.addEventListener === "function") document.addEventListener("
   if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === "k" && !$("gs").hidden) { e.preventDefault(); $("gs-in").focus(); $("gs-in").select(); }
 });
 
-// --- časová osa lokality: všechny události na jedné ose (hledání příčiny problému) ------------------------
+// --- site timeline: all events on one axis (finding the cause of a problem) ------------------------
 
 const TL_CATS = [["alert", __("Alerty")], ["port", __("Porty")], ["client", __("Klienti")], ["wifi", "Wi-Fi"],
                  ["change", __("Změny konfigurace")], ["audit", __("Zásahy správce")]];
@@ -7175,7 +7175,7 @@ function tlZoom(untilIso, minutes) { tl.until = untilIso; tl.minutes = minutes; 
 function renderTimeline() {
   const d = tl.data; if (!d) return;
   segmented($("tl-range"), TL_RANGES, tl.minutes ? null : tl.hours, (h) => { tl.hours = h; tl.minutes = null; tl.until = null; loadTimeline(); });
-  // zařízení
+  // devices
   const ds = $("tl-device"); ds.textContent = "";
   const all = el("option", __("všechna zařízení")); all.value = ""; ds.appendChild(all);
   for (const x of d.devices) { const o = el("option", x.name); o.value = x.id; ds.appendChild(o); }
@@ -7188,12 +7188,12 @@ function renderTimeline() {
     b.addEventListener("click", () => { if (tl.cats.has(k)) tl.cats.delete(k); else tl.cats.add(k); loadTimeline(); });
     cb.appendChild(b);
   }
-  // štítky aktivních omezení (klient, výběr času)
+  // tags of active restrictions (client, time selection)
   const chips = $("tl-chips"); chips.textContent = "";
   const chip = (text, off) => { const b = el("button", text + " ×", "tl-chip"); b.type = "button"; b.addEventListener("click", off); chips.appendChild(b); };
   if (tl.mac) chip(__`klient ${tl.macName || tl.mac}`, () => { tl.mac = ""; tl.macName = ""; loadTimeline(); });
   if (tl.minutes) chip(__("vybraný úsek"), () => { tl.minutes = null; tl.until = null; loadTimeline(); });
-  // graf: sloupec = úsek času, výška = počet událostí, barva = nejhorší závažnost; klik přiblíží
+  // chart: column = time slot, height = number of events, colour = worst severity; click zooms in
   const ch = $("tl-chart"); ch.textContent = "";
   const max = Math.max(1, ...d.buckets.map((b) => b.n));
   const stepMin = Math.max(1, Math.round(d.step_seconds / 60));
@@ -7253,14 +7253,14 @@ function renderTimeline() {
 $("tl-device").addEventListener("change", () => { tl.device = $("tl-device").value; loadTimeline(); });
 $("tl-q").addEventListener("input", () => { tl.q = $("tl-q").value; renderTimeline(); });
 $("tl-refresh").addEventListener("click", () => { if (!tl.minutes) tl.until = null; loadTimeline(); });
-// z detailu zařízení: časová osa jen pro toto zařízení
+// from the device detail: the timeline only for this device
 function openTimelineFor(deviceId) {
   tl.device = deviceId || ""; tl.mac = ""; tl.macName = ""; tl.minutes = null; tl.until = null;
   if (!$("detail").hidden) closeDetail();
   if ($("app").hidden) show("app");
   openSub("activity", "tl");
 }
-// ⋯ vedle jména zařízení: méně častá akce (časová osa, záloha, přeskoky do sekcí, diagnostika)
+// ⋯ next to the device name: less frequent actions (timeline, backup, jumps to sections, diagnostics)
 $("d-more").addEventListener("click", (ev) => {
   const d = detailData;
   if (!d) return;
@@ -7280,13 +7280,13 @@ $("d-more").addEventListener("click", (ev) => {
     ...base,
   ]);
 });
-// přeskok z panelu do levé sekce: panel se zavře, sekce se otevře rovnou s tímto zařízením (a portem)
+// jump from the panel to the left section: the panel closes, the section opens right away with this device (and port)
 function jumpPorts(devId, port) {
   closeDetail();
   pm.dev = devId || ""; pm.sel = devId && port ? devId + "|" + port : null; pm.chartFor = null;
   showView("ports", true);
 }
-// klik na MAC/IP klienta (tabulka portů apod.): sekce Klienti vyfiltrovaná na klienta a rovnou jeho karta
+// click on a client MAC/IP (port table etc.): the Clients section filtered to the client and its card right away
 async function jumpClient(mac, fallback) {
   closeDetail();
   if (prefs.view !== "clients") showView("clients");
@@ -7295,7 +7295,7 @@ async function jumpClient(mac, fallback) {
   await loadClients();
   const c = clientsCache.find((x) => x.mac === mac);
   if (c) { $("clients-filter").value = mac; renderClients(); }
-  // klient z portu, který v seznamu lokality (zatím) není: karta aspoň z údajů portu
+  // a client from a port that is not (yet) in the site list: a card at least from the port data
   if (c || fallback) openClient(c || fallback); else msg(__("Klient už v seznamu není."), true);
 }
 function jumpWifi() {
@@ -7305,7 +7305,7 @@ function jumpWifi() {
 $("d-goports").addEventListener("click", () => jumpPorts(detailId));
 $("d-gowifi").addEventListener("click", jumpWifi);
 
-// --- dostupnost zařízení (Aktivita → Dostupnost): proužek dnů, procenta, výpadky ---------------------------
+// --- device availability (Activity → Availability): a strip of days, percentages, outages ---------------------------
 
 let availDays = 30;
 function fmtSpan(sec) {
@@ -7358,9 +7358,9 @@ function setBadge(key, n, cls) {
   b.textContent = n ? String(n) : ""; b.hidden = !n; b.className = "nbadge" + (cls ? " nb-" + cls : "");
 }
 
-// panel zařízení: Přehled · Porty · Wi-Fi · Diagnostika a logy (ta má vlastní podzáložky)
-// záložky panelu: Přehled, Řízení, Změny. Porty a Wi-Fi mají své sekce vlevo; diagnostika a logy jsou zatím
-// v menu ⋯ (přesunou se do vlastní sekce vlevo)
+// device panel: Overview · Ports · Wi-Fi · Diagnostics and logs (that one has its own subtabs)
+// panel tabs: Overview, Management, Changes. Ports and Wi-Fi have their sections on the left; diagnostics and logs are for now
+// in the ⋯ menu (they will move into their own section on the left)
 const DETAIL_TABS = ["over", "ports", "manage", "wifi", "chg", "diag"];
 const DIAG_TABS = ["sec", "vlan", "tools", "logs"];
 const DETAIL_LOADERS = { over: (id) => { loadControl(id); loadDevAttn(id); if (detailData && hasWifi(detailData)) loadDevWifi(id); },
@@ -7381,7 +7381,7 @@ function openDetailTab(key) {
   if (DETAIL_LOADERS[shown] && detailId) DETAIL_LOADERS[shown](detailId);
 }
 for (const k of [...DETAIL_TABS, ...DIAG_TABS]) $("dt-" + k).addEventListener("click", () => openDetailTab(k));
-// panel detailu: úzký vedle seznamu, tlačítkem jde rozšířit (volba se pamatuje)
+// detail panel: narrow next to the list, a button widens it (the choice is remembered)
 function detailWide(on) {
   $("detail").className = "dev-drawer" + (on ? " wide" : "");
   $("d-wide").setAttribute("aria-pressed", String(!!on)); $("d-wide").title = on ? __("Zúžit panel") : __("Rozšířit panel");
@@ -7389,7 +7389,7 @@ function detailWide(on) {
 $("d-wide").addEventListener("click", () => { prefs.detailWide = !prefs.detailWide; savePrefs(); detailWide(prefs.detailWide); });
 detailWide(!!prefs.detailWide);
 
-// přepínač ve stylu segmented control: options = [[hodnota, popisek], …]
+// segmented-control style switch: options = [[value, label], …]
 function segmented(box, options, value, onChange) {
   box.textContent = "";
   box.className = "seg";
@@ -7402,7 +7402,7 @@ function segmented(box, options, value, onChange) {
   }
 }
 
-// --- panel portů s pohledy (linka, native VLAN, VLAN, PoE, chyby) ----------------------------
+// --- port panel with views (link, native VLAN, VLAN, PoE, errors) ----------------------------
 
 const PORT_RE = /^(ether|sfp|combo|qsfp)/;
 const PORT_VIEWS = [["link", __("Přehled")], ["pvid", __("Native VLAN")], ["vlan", __("VLAN tagování")], ["poe", "PoE"],
@@ -7476,7 +7476,7 @@ function drawPorts() {
   drawBonds(box);
 }
 
-// --- VLAN lokality: po adopci na switchi chybí – jedním plánem je přidat (uplink tagovaně) ---------
+// --- site VLANs: missing on a switch after adoption – add them with one plan (uplink tagged) ---------
 function drawSiteVlans(box) {
   const sv = portCtx.siteVlans;
   if (!sv || (!sv.missing.length && sv.vlan_filtering)) return;
@@ -7499,7 +7499,7 @@ function drawSiteVlans(box) {
   box.appendChild(b);
 }
 
-// --- LACP bondy: řádek pod porty, klik = nastavení VLAN na bondu, pravé tlačítko = akce --------
+// --- LACP bonds: a row below the ports, click = VLAN settings on the bond, right button = actions --------
 function drawBonds(box) {
   const c = portCtx;
   if (!c.bonds.length) return;
@@ -7587,8 +7587,8 @@ function vlanMember(i, vid) {
 }
 
 function portGroup(ports, tileFn, withLabels, twoRowPanel = false) {
-  // víc než 8 portů: jako na čelním panelu MikroTiku – sudé nahoře, liché dole (port 1 je vlevo dole);
-  // jinak jedna řada. SFP vedle dvouřadého panelu jdou taky do dvou řad (26 nahoře, 25 dole).
+  // more than 8 ports: as on the MikroTik front panel – even on top, odd at the bottom (port 1 is bottom left);
+  // otherwise one row. SFPs next to a two-row panel also go into two rows (26 on top, 25 at the bottom).
   const twoRows = ports.length > 8 || (twoRowPanel && ports.length > 1);
   const top = twoRows ? ports.filter((_, k) => k % 2 === 1) : ports;
   const bottom = twoRows ? ports.filter((_, k) => k % 2 === 0) : [];
@@ -7617,7 +7617,7 @@ function tileWrap(i, tileFn) {
   return t;
 }
 
-// --- ikony připojených zařízení (jednoduché SVG, barva z CSS) ---
+// --- icons of connected devices (simple SVG, colour from CSS) ---
 const DEV_ICONS = {
   router: [["rect", { x: 3, y: 9, width: 18, height: 8, rx: 2 }], ["circle", { cx: 7, cy: 13, r: 1 }], ["circle", { cx: 11, cy: 13, r: 1 }],
     ["path", { d: "M8 9 6 4M16 9l2-5" }]],
@@ -7674,7 +7674,7 @@ function portTile(i, view) {
   const lc = linkClass(i);
   const t = el("button", null, "port");
   if (view === "link") {
-    // přehled: barva = linka, odznaky v rozích = PoE, uplink, STP, chyby/anomálie
+    // overview: colour = link, badges in the corners = PoE, uplink, STP, errors/anomalies
     t.className += " " + lc;
     for (const b of portBadges(i)) {
       const s = el("span", b.text, "pb " + b.pos + " " + b.cls);
@@ -7696,7 +7696,7 @@ function portTile(i, view) {
     const ld = Number(i.link_downs) || 0;
     t.className += e > 100 ? " err2" : e > 0 ? " err1" : lc === "down" || lc === "off" ? " down" : " plain";
     if (e) t.appendChild(el("span", e > 999 ? Math.round(e / 1000) + "k" : String(e), "big small"));
-    // 1–2 výpadky od startu jsou běžné (zapojení), víc už stojí za pozornost
+    // 1–2 link drops since boot are normal (plugging in), more is worth attention
     if (ld >= 3) t.appendChild(el("span", `↯${ld}`, "ico br"));
   } else if (view === "anom") {
     const a = i.anomaly ? i.anomaly.score : 0;
@@ -7706,7 +7706,7 @@ function portTile(i, view) {
   return t;
 }
 
-// stav portu pro přehled: problémy (STP, smyčka, chyby, anomálie, half-duplex) a informace (PoE, uplink)
+// port state for the overview: problems (STP, loop, errors, anomalies, half-duplex) and information (PoE, uplink)
 function portIssues(i) {
   const p = i.port || {}, a = i.anomaly, out = [];
   const e = (Number(i.rx_error) || 0) + (Number(i.tx_error) || 0);
@@ -7797,7 +7797,7 @@ function portLegend(view) {
   lg.appendChild(el("span", __("klik = nastavení a graf · pravé tlačítko = akce"), "muted"));
 }
 
-// --- tabulka portů (jako UniFi) ---
+// --- port table (like UniFi) ---
 const PT_COLS = [
   ["port", __("Port"), (i) => portNum(i.name) + (/^(sfp|qsfp)/.test(i.name) ? 1000 : 0)],
   ["name", __("Název"), (i) => i.comment || ""],
@@ -7881,7 +7881,7 @@ function drawPortTable() {
 
 $("d-vlan-filter").addEventListener("input", () => { if (portCtx) drawPorts(); });
 
-// --- graf provozu (celé zařízení / port; provoz, chyby, zahozené) ------------------------------
+// --- traffic chart (whole device / port; traffic, errors, drops) ------------------------------
 
 const TR_METRICS = [["bps", __("Provoz")], ["err", __("Chyby")], ["drop", __("Zahozené")]];
 const TR_DIRS = [["all", __("Vše")], ["rx", __("↓ Přijato")], ["tx", __("↑ Odesláno")]];
@@ -7905,15 +7905,15 @@ function fmtVal(v) {
 }
 
 function selectPortTraffic(name, member) {
-  // klik na člena LACP bondu vybere bond: zvýrazní se všechny jeho porty a VLAN se nastavují společně.
-  // Samotný port (popis, PoE) se otevře z pravého tlačítka → Upravit port.
+  // a click on a LACP bond member selects the bond: all its ports are highlighted and VLANs are set together.
+  // The port itself (description, PoE) is opened from the right button → Edit port.
   if (!member && portCtx && portCtx.bondOf && portCtx.bondOf[name]) name = portCtx.bondOf[name];
   trafficState.lastPort = name;
   showTraffic(detailId, name);
   loadPortEditor(name);
 }
 
-// --- výběr více portů: hromadná úprava, profil, LACP ------------------------------------------
+// --- selecting multiple ports: bulk edit, profile, LACP ------------------------------------------
 
 const portPick = new Set();
 let portMulti = false;
@@ -7925,7 +7925,7 @@ function togglePortPick(name) {
   drawPortPick();
 }
 
-// české skloňování podle počtu; překlad má pro každý tvar vlastní text
+// Czech declension by count; the translation has its own text for each form
 const nPorts = (n) => (n === 1 ? __`${n} port` : n >= 2 && n <= 4 ? __`${n} porty` : __`${n} portů`);
 const nSw = (n) => (n === 1 ? __`${n} switch` : __`${n} switche`);
 const nSwitches = (n) => (n === 1 ? __`${n} switchi` : __`${n} switchích`);
@@ -7967,7 +7967,7 @@ async function drawPortPick() {
   box.appendChild(bar);
 }
 
-// --- kontextové menu portu: vše k portu na jednom místě, bez hledání v záložkách -------------
+// --- port context menu: everything about the port in one place, without searching the tabs -------------
 
 function portMenuTitle(i) {
   const n = i.connected;
@@ -8039,7 +8039,7 @@ function portMenu(i) {
   ];
 }
 
-// --- dialog LACP: porty libovolně (nemusí být vedle sebe), jen 802.3ad, VLAN rovnou na bondu ----
+// --- LACP dialog: any ports (need not be adjacent), only 802.3ad, VLANs right on the bond ----
 let lacpNames = [];
 async function openLacp(names) {
   lacpNames = names;
@@ -8121,10 +8121,10 @@ $("d-tools-form").addEventListener("submit", (ev) => {
   runTool(tool, tool === "wol" ? { mac: arg } : { address: arg, count: 4 }, $("d-tool-out"));
 });
 
-// --- editor portu (změny s automatickým návratem) ---------------------------------------------
+// --- port editor (changes with automatic revert) ---------------------------------------------
 
-// opts = { dev, box, embedded, after }: bez nich editor patří k otevřenému detailu zařízení; sekce Porty ho kreslí
-// do svého pravého panelu (embedded – panel má vlastní hlavičku a zavírání)
+// opts = { dev, box, embedded, after }: without them the editor belongs to the open device detail; the Ports section draws it
+// into its right panel (embedded – the panel has its own header and closing)
 async function loadPortEditor(port, opts = {}) {
   const devId = opts.dev || detailId, box = opts.box || $("port-edit");
   let st;
@@ -8217,7 +8217,7 @@ async function loadPortEditor(port, opts = {}) {
     field(__("Zámek portu na MAC"), lockIn);
   }
   box.appendChild(f);
-  // profily portů: výběr vyplní formulář, použití jde stejnou cestou (plán s návratem)
+  // port profiles: the selection fills in the form, applying goes the same way (a plan with revert)
   if (st.bridge || poe) {
     const pr = el("div", null, "pe-prof");
     pr.appendChild(el("span", __("Profil portu"), "muted"));
@@ -8235,7 +8235,7 @@ async function loadPortEditor(port, opts = {}) {
       if (edge && pf.edge) edge.value = pf.edge;
       if (poe && pf.poe) poe.value = pf.poe;
       if (tagBox && pf.tagged) {
-        // „všechny VLAN“: sítě lokality kromě native VLAN
+        // "all VLANs": site networks except the native VLAN
         const want = pf.all_vlans ? (st.site_vlans || []).filter((v) => String(v) !== String(pvid ? pvid.value : pf.pvid)) : pf.tagged;
         for (const c of tagChecks) c.checked = want.includes(c.value);
         addVlan.value = pf.all_vlans ? "" : pf.tagged.filter((v) => !tagChecks.some((c) => c.value === v)).join(",");
@@ -8295,7 +8295,7 @@ async function loadPortEditor(port, opts = {}) {
       loadPlans();
       if (opts.after) opts.after();
     } catch (e) {
-      // předpověď odříznutí: změna by přerušila cestu ke správě – jde vynutit
+      // cut-off prediction: the change would break the path to management – it can be forced
       if (!force && /odpojilo od controlleru/.test(e.message) && canManage()) {
         if (await ask(__`${e.message}\n\nPřesto provést?`, __("Přesto provést"))) return send(apply, true);
         return;
@@ -8304,7 +8304,7 @@ async function loadPortEditor(port, opts = {}) {
     }
   };
   const acts = el("div", null, "pe-acts");
-  // řízené zařízení: Uložit = nasadit (VLAN podle sítí lokality), sledované: použít nebo jen plán
+  // managed device: Save = deploy (VLANs by site networks), monitored: apply or plan only
   const go = el("button", st.managed ? __("Uložit") : __("Použít (s automatickým návratem)"), "small primary"); go.type = "button";
   go.title = __("Když se zařízení po změně do 5 minut neozve, vrátí ji samo");
   go.onclick = async () => { if (st.managed || (await ask(__("Použít změnu portu? Když se zařízení po změně do 5 minut neozve, vrátí ji samo.")))) send(true); };
@@ -8407,7 +8407,7 @@ function niceMax(v) {
 
 function drawTraffic() {
   const svg = $("d-traffic-svg"); svg.textContent = "";
-  // viewBox = skutečná šířka v pixelech, ať se text os neroztahuje
+  // viewBox = the real width in pixels, so the axis text does not stretch
   const W = Math.max(400, Math.round(svg.clientWidth || (svg.parentNode && svg.parentNode.clientWidth) || 800)), H = 240;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const r = trafficData, s = trafficState;
@@ -8429,7 +8429,7 @@ function drawTraffic() {
   const t0 = new Date(pts[0].t).getTime(), t1 = new Date(last.t).getTime();
   let peak = 0;
   for (const q of pts) for (const se of series) peak = Math.max(peak, Number(q[se.key]) || 0, se.max ? Number(q[se.max]) || 0 : 0);
-  // počty (chyby, zahozené) jen v celých číslech
+  // counts (errors, drops) only as whole numbers
   const max = s.metric === "bps" ? niceMax(peak) : Math.max(4, Math.ceil(peak / 4) * 4);
   const x = (t) => L + (W - L - R) * (t1 > t0 ? (new Date(t).getTime() - t0) / (t1 - t0) : 0);
   const y = (v) => T + (H - T - B) * (1 - (Number(v) || 0) / max);
@@ -8481,7 +8481,7 @@ function drawTraffic() {
   };
 }
 
-// úprava zařízení v detailu (lokalita, role, poznámka) – bez handleru by formulář odeslal stránku a vše zahodil
+// device edit in the detail (site, role, note) – without a handler the form would submit the page and discard everything
 $("d-edit").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   if (!detailId) return;
@@ -8527,13 +8527,13 @@ async function loadReleaseNotes(id) {
       (n.complete ? "" : __(" Changelog cílové verze zatím chybí."));
 }
 
-// --- postupná aktualizace lokality -----------------------------------------------------------
+// --- staged site update -----------------------------------------------------------
 
 const UPG_STEP = { pending: __("čeká"), backup: __("záloha konfigurace"), running: __("probíhá"), soak: __("sleduje se"), done: __("hotovo"), skipped: __("přeskočeno"), failed: __("chyba"),
   fw_failed: __("RouterBOOT neprošel") };
 const UPG_JOB = { running: __("běží"), done: __("dokončeno"), stopped: __("zastaveno"), cancelled: __("zrušeno") };
 
-let upgList = [];      // [{c, on}] v aktuálním pořadí
+let upgList = [];      // [{c, on}] in the current order
 let upgAuto = [];
 
 async function loadUpgrade() {
@@ -8570,7 +8570,7 @@ async function loadUpgrade() {
   }
 }
 
-// --- automatické a naplánované aktualizace --------------------------------------------------
+// --- automatic and scheduled updates --------------------------------------------------
 let auPol = null;
 const AU_DAYS = [__("Po"), __("Út"), __("St"), __("Čt"), __("Pá"), __("So"), __("Ne")];
 
@@ -8646,7 +8646,7 @@ function renderUpgStats(u) {
   const a = u.auto || {};
   $("upg-pol").textContent = a.enabled ? __`Automaticky v servisním okně ${a.from}–${a.to}, nová verze po ${a.delay_days} dnech.` : __("Automatické aktualizace jsou vypnuté.");
 }
-// verze s kanálem: long-term zvýrazněný (pomalejší, ale stabilnější řada), jiné kanály jen šedě
+// version with channel: long-term highlighted (slower but more stable series), other channels just grey
 function upgVer(c) {
   const td = el("td", c.kind === "firmware" ? __`jen RouterBOOT ${c.fw}` : `${c.from} → ${c.version}`);
   if (c.channel) td.appendChild(el("span", c.channel, c.channel === "long-term" ? "pill warn upg-ch" : "muted upg-ch"));
@@ -8688,7 +8688,7 @@ function renderUpgCands() {
   $("upg-mode").textContent = upgList.length ? (upgManual() ? __("ruční pořadí / výběr") : __("automaticky od konce sítě")) : "";
   renderUpgPick();
 }
-// rychlý výběr: vše / nic a po rolích (klik na roli přidá celou roli, když už je vybraná celá, odebere ji)
+// quick selection: all / none and by role (a click on a role adds the whole role; when it is already fully selected, removes it)
 const UPG_ROLE = { gateway: __("Brány"), switch: __("Switche"), ap: "AP", ptp: __("Spoje") };
 function upgSet(pred, on) { for (const x of upgList) if (pred(x)) x.on = on; renderUpgCands(); }
 function renderUpgPick() {
@@ -8739,7 +8739,7 @@ $("upg-start").addEventListener("click", async () => {
 
 let infraData = null;
 
-// --- profily portů (Nastavení → Profily) -----------------------------------------------------------
+// --- port profiles (Settings → Profiles) -----------------------------------------------------------
 
 async function loadProfiles() {
   try { profCache = await api("GET", `/tenants/${tenantId}/port-profiles`); } catch (e) { return msg(e.message, true); }
@@ -8808,7 +8808,7 @@ function profileForm(pf) {
   name.focus();
 }
 
-// --- zálohy zařízení: které zálohovat, společná pravidla zákazníka, verze a porovnání ----------------------
+// --- device backups: which to back up, shared customer rules, versions and comparison ----------------------
 let dbk = null;
 const DBK_REASON = { scheduled: __("plánovaná"), manual: __("ruční"), request: __("vyžádaná"), "pre-change": __("před změnou") };
 function dbkSum() {
@@ -8905,7 +8905,7 @@ $("dbk-ext").addEventListener("click", () => {
   msg(__("Externí úložiště záloh nastavuje provozovatel controlleru (superadmin) ve Správa → Zálohy."), true);
 });
 
-// --- bezdrátové spoje: seznam a karta spoje (provoz, signál, rychlost, ztrátovost, rušení na jedné ose) -------
+// --- wireless links: list and link card (traffic, signal, rate, loss, interference on one axis) -------
 const wl = { links: null, sel: null, hours: 24, data: null, traffic: null, unm: [] };
 const wlForeign = (l) => l && l.kind === "foreign";
 const UNM_STATE = { new: __("Nový"), known: __("Výchozí stav"), approved: __("Schválený") };
@@ -8931,7 +8931,7 @@ function wlWhy(w) {
 }
 const wlBadge = (st, score) => el("span", (WL_STATE[st] || st) + (score != null && st !== "down" ? ` · ${score}` : ""), "wl-badge s-" + st);
 
-// Spoje → Bod–více bodů (ptmp.py, maketa 50): režim rádia, klienti vysílače (z registrace / ručně), AP klienta
+// Links → Point-to-multipoint (ptmp.py, mockup 50): radio mode, transmitter clients (from registration / manual), client AP
 let ptmpSt = null;
 const PTMP_ROLE = { auto: __("automaticky"), ptp: __("bod–bod (PtP)"), ptmp_ap: __("bod–více bodů – vysílač"), ptmp_sta: __("klient PtMP"), wifi: __("Wi-Fi pro lidi") };
 const ptmpBase = () => `/tenants/${tenantId}/sites/${siteId()}/ptmp`;
@@ -8974,7 +8974,7 @@ function renderPtmp(main) {
     }
     main.appendChild(box);
   }
-  // klienti: u rádia klienta jde vybrat jeho AP (upozornění, když se přihlásí jinam)
+  // clients: for a client radio its AP can be chosen (an alert when it logs in elsewhere)
   const aps = v.aps.filter((a) => a.role === "ptmp_ap");
   if (aps.length) {
     const box = el("div", null, "ws-add-box"), pick = { ref: "", ap: aps[0].ref };
@@ -8994,7 +8994,7 @@ function renderPtmp(main) {
 async function loadLinks() {
   if (!tenantId || !siteId()) return;
   try { wl.links = (await api("GET", `/tenants/${tenantId}/sites/${siteId()}/links`)).links || []; } catch (e) { return msg(e.message, true); }
-  try { ext.view = await api("GET", extBase()); } catch (_e) { ext.view = null; }   // cizí spoje jsou navíc – bez nich sekce funguje
+  try { ext.view = await api("GET", extBase()); } catch (_e) { ext.view = null; }   // foreign links are extra – the section works without them
   try { ptmpSt = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/ptmp`); } catch (_e) { ptmpSt = null; }
   if (wl.sel && !wl.links.some((l) => l.id === wl.sel)) wl.sel = null;
   if (ext.sel && !((ext.view && ext.view.links) || []).some((l) => l.key === ext.sel)) { ext.sel = null; ext.data = null; }
@@ -9015,21 +9015,21 @@ async function loadLink() {
     let pts = t.points || [];
     const busy = (x) => x.some((q) => (q.rx || 0) > 0 || (q.tx || 0) > 0);
     if (!busy(pts) && d.b.iface && d.b.iface !== "?") {
-      // strana A provoz nepočítá (60GHz AP ho vede přes podřízená rozhraní stanic, hlavní rádio ukazuje nulu):
-      // vezme se počítadlo protistrany, směry prohozené, aby graf zůstal z pohledu strany A
+      // side A does not count traffic (a 60GHz AP carries it via subordinate station interfaces, the main radio shows zero):
+      // the peer's counter is taken, directions swapped, so the chart stays from side A's point of view
       try {
         const o = (await api("GET", `/tenants/${tenantId}/devices/${d.b.device_id}/traffic?hours=${wl.hours}&interface=${encodeURIComponent(d.b.iface)}`)).points || [];
         if (busy(o)) pts = o.map((q) => ({ ...q, rx: q.tx, tx: q.rx }));
-      } catch (_e) { /* zůstane strana A */ }
+      } catch (_e) { /* side A stays */ }
     }
     if (wl.sel === id) { wl.traffic = pts; renderLinks(); }
-  } catch (_e) { /* graf provozu je navíc – bez něj karta funguje */ }
+  } catch (_e) { /* the traffic chart is extra – the card works without it */ }
 }
 
 function renderLinks() {
   if (ext.sel && ext.data) return renderExtLink();
   const side = $("wl-side"), main = $("wl-main"); side.textContent = ""; main.textContent = "";
-  const links = (wl.links || []).filter((l) => !wlForeign(l));   // hlídané úseky přes cizí zařízení jsou v Zařízení → Nespravované
+  const links = (wl.links || []).filter((l) => !wlForeign(l));   // watched segments over foreign devices are in Devices → Unmanaged
   if (!wl.sel || !wl.data) {
     side.appendChild(el("p", __("Bezdrátové spoje mezi spravovanými zařízeními. Každých 5 minut se měří signál obou stran, rychlost spoje a pingem přes spoj ztrátovost a odezva."), "muted wl-note"));
     const bad = links.filter((l) => l.state !== "ok" && l.state !== "unknown").length;
@@ -9092,7 +9092,7 @@ function renderLinks() {
     renderLinks();
   });
 
-  // hlavní část: období, štítky odchylek, graf, seznam úseků
+  // main part: period, deviation tags, chart, list of periods
   const top = el("div", null, "wl-top"), chips = el("div", null, "wl-chips"), seg = el("div", null, "seg");
   for (const w of d.why || []) chips.appendChild(el("span", "▲ " + wlWhy(w), "wl-chip " + (w.code === "down" || (w.code === "loss" && w.now >= 10) ? "bad" : "warn")));
   if (!(d.why || []).length && d.state === "ok") chips.appendChild(el("span", fg ? __("Úsek je průchozí, bez ztrát.") : __("Spoj je ve svém normálu."), "muted"));
@@ -9123,10 +9123,10 @@ function renderLinks() {
   }
 }
 
-// Cizí zařízení (Ubiquiti airOS): controller se jen ptá na stav, nic v nich nemění. Seznam je v Zařízení → Cizí zařízení,
-// karta spoje ve Spojích. Protistranu spoje známe i bez přihlášení k ní – ukáže se „přes“ zařízení, které ji vidí.
+// Foreign devices (Ubiquiti airOS): the controller only polls for state, changes nothing in them. The list is in Devices → Foreign devices,
+// the link card in Links. We know the link's peer even without logging into it – it shows "via" the device that sees it.
 const ext = { view: null, sel: null, data: null, hours: 24, form: null, tpls: [], tplCan: false, tplEdit: null };
-const EXT_GAP = 6;   // o kolik dB smí být signál pod očekávaným, než se to hlásí (stejně jako extdev.SIGNAL_GAP_DB)
+const EXT_GAP = 6;   // how many dB the signal may be below the expected before it is reported (the same as extdev.SIGNAL_GAP_DB)
 const EXT_ROLE = { ap: "AP", sta: __("stanice") };
 const extDbm = (v) => v == null ? "–" : String(v).replace("-", "−") + " dBm";
 const extMb = (kb) => kb == null ? "–" : String(Math.round(kb / 1000));
@@ -9142,7 +9142,7 @@ function extFinding(f, withLink) {
   if (withLink && f.link) { const b = el("button", __("Otevřít spoj"), "ux-link"); b.type = "button"; b.addEventListener("click", () => openExtLink(f.link)); r.appendChild(b); }
   return r;
 }
-// cizí zařízení v Mapě a Topologii (uzel s `xt`): popisek, bublina, kam vede klik
+// foreign devices in the Map and Topology (a node with `xt`): label, bubble, where a click leads
 const extMapSub = (t) => t.ptmp ? t.sub : t.type === "sta" ? [t.signal != null ? extDbm(t.signal) : null, t.cap != null ? extMb(t.cap) + " Mb/s" : null, t.sub].filter(Boolean).join(" · ")
   : t.type === "link" ? [t.signal != null ? extDbm(t.signal) : null, t.cap != null ? extMb(t.cap) + " Mb/s" : null, t.distance != null ? t.distance + " m" : null].filter(Boolean).join(" · ") || t.sub
   : (t.ports ? __`${t.ports_up} z ${t.ports} portů aktivních` : t.sub);
@@ -9199,8 +9199,8 @@ function renderExt() {
   }
 }
 
-// Panel vpravo: přidání nebo změna přístupu / odebrání. airOS: zkouška → potvrzení otisku certifikátu → přihlášení → přidání.
-// SNMP: community, verze a šablona (co se čte) → zkouška ukáže, co zařízení vrací → přidání.
+// Right panel: adding or changing access / removal. airOS: test → confirming the certificate fingerprint → login → adding.
+// SNMP: community, version and template (what is read) → the test shows what the device returns → adding.
 function extClose() { ext.form = null; ext.tplEdit = null; $("ext-side").hidden = true; }
 async function extTemplates() {
   try { const r = await api("GET", "/snmp-templates"); ext.tpls = r.templates || []; ext.tplCan = !!r.can_edit; } catch (e) { ext.tpls = ext.tpls || []; msg(e.message, true); }
@@ -9244,7 +9244,7 @@ function extFormRender() {
     two.append(vl, field(f.dev ? __("Nová community") : "Community", "password", "password", f.dev ? __("beze změny") : "public"));
     const tl = el("label", __("Šablona")), ts = el("select"), auto = el("option", __("Vybrat podle zařízení")); auto.value = ""; if (!f.dev) ts.appendChild(auto);
     for (const t of ext.tpls || []) { const o = el("option", extTplName(t)); o.value = t.id; ts.appendChild(o); }
-    // jiná šablona po zkoušce: zkusit hned znovu (ukáže hodnoty podle nové šablony), ne vracet formulář na začátek
+    // another template after the test: retry right away (shows values by the new template), do not return the form to the start
     ts.value = f.template; ts.addEventListener("change", () => { f.template = ts.value; const again = f.step === 2; reset(); if (again) extFormGo(); }); tl.appendChild(ts);
     body.append(two, tl, el("p", __("SNMP v1 a v2c posílají community sítí nešifrovaně. Použij community jen pro čtení a nech SNMP dostupné jen ze sítě správy. Uložená je šifrovaně."), "ext-hint"));
     if (f.step === 2 && f.summary) {
@@ -9303,7 +9303,7 @@ async function extFormGo() {
     if (snmp && f.dev) { await api("PUT", `/tenants/${tenantId}/ext/${f.dev.id}`, { password: f.password || null, snmp_version: Number(f.version), template_id: f.template }); extClose(); msg(__("Přístup uložen.")); return loadExt(); }
     else if (snmp && f.step < 2) {
       const r = await api("POST", extBase() + "/probe", cred); f.summary = r.summary; f.generic = !!r.generic && !cred.template_id; if (!f.template && r.template) f.template = r.template;
-      // zařízení odpovědělo jen na druhou verzi (SwOS a airOS umí jen v1): přepnout a říct to
+      // the device answered only to the other version (SwOS and airOS only do v1): switch and say so
       f.switched = r.snmp_version && String(r.snmp_version) !== f.version ? String(r.snmp_version) : null; if (f.switched) f.version = f.switched;
       f.step = 2;
     }
@@ -9317,7 +9317,7 @@ async function extFormGo() {
   if (ext.form === f) { f.busy = false; extFormRender(); }
 }
 
-// Detail zařízení čteného přes SNMP: systémové údaje, hodnoty ze šablony, porty s provozem
+// Detail of a device read via SNMP: system data, template values, ports with traffic
 const extVal = (v) => v.value == null ? "–" : (typeof v.value === "number" ? String(v.value).replace(".", ",").replace("-", "−") : v.value) + (v.unit ? " " + v.unit : "");
 function extDetail(d) {
   ext.form = null; ext.tplEdit = null;
@@ -9361,14 +9361,14 @@ function extDetail(d) {
   }
   const go = el("div", null, "ext-go");
   if (canManage()) { const b = el("button", __("Přístup a šablona"), "secondary"); b.type = "button"; b.addEventListener("click", () => extForm(d)); go.appendChild(b); }
-  // webové rozhraní přes HTTPS (heslo nejde po síti čitelně); jen SwOS umí výhradně HTTP – tam to odkaz řekne
+  // web interface over HTTPS (the password does not go over the network readably); only SwOS does HTTP exclusively – the link says so there
   const swos = /SwOS/i.test(`${d.descr || ""} ${d.model || ""}`);
   const a = el("a", swos ? __("Otevřít zařízení (jen HTTP) ↗") : __("Otevřít zařízení ↗"), "xl-open"); a.href = (swos ? "http://" : "https://") + d.address.replace(/:\d+$/, "") + "/"; a.target = "_blank"; a.rel = "noopener noreferrer";
   if (swos) a.title = __("SwOS nemá HTTPS – heslo půjde po síti nešifrovaně");
   body.append(go, a, el("p", __("Controller zařízení jen čte. Nastavení se dělá v jeho vlastním rozhraní."), "ext-hint"));
 }
 
-// Systém → Šablony SNMP (jen superadmin): výrobce, model, verze; co se čte (porty, hodnoty s jednotkou a mezemi)
+// System → SNMP templates (superadmin only): vendor, model, version; what is read (ports, values with a unit and limits)
 async function loadSnmpTpl() {
   const list = await extTemplates(), tb = $("snmpt-list");
   $("snmpt-card").hidden = !(me && me.superadmin); tb.textContent = "";
@@ -9428,7 +9428,7 @@ function snmpTplRender() {
 }
 $("snmpt-new").addEventListener("click", () => snmpTplForm(null));
 
-// Spoje → seznam spojů cizích zařízení (pod spoji mezi MikroTiky) a karta spoje
+// Links → list of foreign device links (below the links between MikroTiks) and the link card
 function renderExtLinks(main) {
   const links = (ext.view && ext.view.links) || []; if (!links.length) return;
   main.appendChild(el("h3", __("Spoje cizích zařízení (Ubiquiti airOS)"), "wl-h"));
@@ -9551,8 +9551,8 @@ function renderExtLink() {
   extChart(chart, d);
 }
 
-// Zařízení → Nespravované: porty, za kterými něco větví (nové hlásí alert, dokud je správce neschválí),
-// a ručně hlídané úseky – ping přes nespravované zařízení mezi dvěma spravovanými
+// Devices → Unmanaged: ports behind which something branches (new ones raise an alert until the admin approves them),
+// and manually watched segments – ping over an unmanaged device between two managed ones
 async function loadUnm() {
   if (!tenantId || !siteId()) return;
   try {
@@ -9568,7 +9568,7 @@ async function wlWatch(aDevice, aIface, bDevice) {
   if (!$("unm-wrap").hidden) renderUnm();
   loadWlMap().then(() => { if (infraData && prefs.view === "map") renderInfra(); });
 }
-// nabídka „komu přes tenhle port pingat“: zařízení lokality kromě toho, kterému port patří
+// the "whom to ping over this port" menu: site devices except the one the port belongs to
 function wlWatchMenu(ev, aDevice, aIface, only) {
   const devs = devicesCache.filter((d) => d.id !== aDevice && d.site_id === siteId() && d.state !== "pending" && (!only || only.includes(d.id)));
   ctxMenu(ev, __`Hlídat pingem úsek z portu ${aIface} k…`, devs.length ? devs.map((d) => ({ label: d.identity || d.serial, act: () => wlWatch(aDevice, aIface, d.id) }))
@@ -9637,7 +9637,7 @@ function renderUnm() {
   t.appendChild(tb); main.appendChild(t);
 }
 
-// měření propustnosti přes spoj (existující test mezi dvěma zařízeními): poslední výsledek + tlačítko
+// throughput measurement over the link (an existing test between two devices): the last result + a button
 function wlBw(side, d) {
   const box = el("div", null, "wl-bw"); side.appendChild(box);
   const key = d.id, st = (wl.bw = wl.bw && wl.bw.key === key ? wl.bw : { key, last: undefined, running: false });
@@ -9675,10 +9675,10 @@ function wlBw(side, d) {
   }
 }
 
-// graf spoje: pásy se společnou časovou osou; odchylky podbarvené přes všechny pásy.
-// Kreslí se v pixelech skutečné šířky (písmo se nezvětšuje s oknem), křivky jsou vyhlazené.
+// link chart: bands with a shared timeline; deviations shaded across all bands.
+// Drawn in pixels of the real width (the font does not grow with the window), the curves are smoothed.
 function wlSmooth(run) {
-  // Catmull-Rom → Bézier s mírným napětím; u 2 bodů úsečka
+  // Catmull-Rom → Bézier with mild tension; a line segment for 2 points
   if (run.length < 3) return run.map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1)).join("");
   let d = `M${run[0][0].toFixed(1)} ${run[0][1].toFixed(1)}`;
   for (let i = 0; i < run.length - 1; i++) {
@@ -9720,7 +9720,7 @@ function wlChart(box, d, o) {
   let y = 14; for (const b of bands) { b.y = y; y += b.h + 18; }
   const H = y + 8, bottom = y - 18;
   const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "wl-svg", role: "img", "aria-label": __`Průběh spoje ${d.name}` });
-  // svislé vodicí čáry času (jemné), popisky dole
+  // vertical time guide lines (subtle), labels at the bottom
   const step = d.hours <= 1 ? 600e3 : d.hours <= 24 ? 3 * 3600e3 : d.hours <= 168 ? 86400e3 : 5 * 86400e3;
   for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
     const dt = new Date(t), x = X(t).toFixed(1), lab = d.hours <= 24 ? dt.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" }) : dt.toLocaleDateString(LOCALE, { day: "numeric", month: "numeric" });
@@ -9745,7 +9745,7 @@ function wlChart(box, d, o) {
     for (const v of b.usual || []) if (v != null) svg.appendChild(svgEl("line", { x1: X0, x2: X1, y1: Y(v).toFixed(1), y2: Y(v).toFixed(1), class: "wl-usual" }));
     for (const s of b.series) {
       s.Y = (v) => Y(v, s.lo, s.hi);
-      // souvislé úseky: mezera v měření nebo výpadek čáru přeruší
+      // continuous segments: a gap in the measurements or an outage breaks the line
       let run = [], last = 0;
       const flush = () => {
         if (run.length > 1) {
@@ -9775,7 +9775,7 @@ function wlChart(box, d, o) {
     const t = t0 + (x - X0) / (X1 - X0) * (t1 - t0), best = nearest(pts, t);
     if (!best) return;
     const bx = X(best.t); cur.setAttribute("x1", bx); cur.setAttribute("x2", bx); cur.setAttribute("visibility", "visible");
-    // tečky na křivkách v místě kurzoru
+    // dots on the curves at the cursor position
     dots.textContent = ""; dots.setAttribute("visibility", "visible");
     for (const b of bands) for (const s of b.series) {
       const p = s.pts === pts ? best : nearest(s.pts, new Date(best.t).getTime());
@@ -9798,20 +9798,20 @@ function wlChart(box, d, o) {
     if (devs || best.reconnect) tip.appendChild(el("div", (devs ? devs.codes : ["reconnect"]).map((c) => WL_CODE[c] || c).join(", "), "wl-tip-w"));
     tip.hidden = false;
     const left = (bx / W) * r.width + 14;
-    // pozice přes CSSOM – atribut style by zablokovala CSP (style-src 'self') a bublina by spadla pod graf
+    // position via CSSOM – the style attribute would be blocked by the CSP (style-src 'self') and the bubble would fall below the chart
     tip.style.left = (left + 216 > r.width ? left - 244 : left) + "px";
     tip.style.top = Math.max(0, Math.min(r.height - 150, ev.clientY - r.top - 30)) + "px";
   });
   svg.addEventListener("mouseleave", () => { tip.hidden = true; cur.setAttribute("visibility", "hidden"); dots.setAttribute("visibility", "hidden"); });
 }
-// při změně šířky okna se graf překreslí na novou šířku (písmo zůstává stejně velké)
+// when the window width changes the chart is redrawn for the new width (the font stays the same size)
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   let wlResize = 0;
   window.addEventListener("resize", () => { clearTimeout(wlResize); wlResize = setTimeout(() => { if (wl.sel && wl.data && prefs.view === "links") renderLinks(); }, 150); });
 }
 
-// --- sekce Porty: schéma portů s připojenými zařízeními, filtry, přehled VLAN a provoz -------------------------
-// live = poslední stav ze serveru; data = co se kreslí (live, nebo stav v minulosti podle at)
+// --- Ports section: port diagram with connected devices, filters, VLAN overview and traffic -------------------------
+// live = the last state from the server; data = what is drawn (live, or the past state by at)
 const pm = { data: null, live: null, at: null, dev: "", f: {}, sel: null, chartFor: null, ax: null, tlFor: null, tab: "set", setFor: null, logFor: null, log: null };
 const pmOpt = () => { prefs.pm = prefs.pm || { diagram: true, conn: true, vlan: false, stats: false }; if (prefs.pm.tl === undefined) prefs.pm.tl = true; return prefs.pm; };
 function pmSpeed(p) {
@@ -9834,7 +9834,7 @@ const PM_FACETS = [
   ["pvid", __("Nativní VLAN"), (x) => x.p.pvid ? String(x.p.pvid) : null, pmNet],
   ["stp", "STP", (x) => x.p.stp_role || null],
   ["profile", __("Profil"), (x) => x.p.bond ? "bond " + x.p.bond : x.p.profile || null]];
-// zdraví portu: chyby podle druhu (poměr k provozu), výpadky linky, duplex, optika
+// port health: errors by kind (ratio to traffic), link drops, duplex, optics
 const PM_ERR = { fcs: "FCS", align: __("zarovnání"), fragment: __("fragmenty"), jabber: "jabber", size: __("délka rámce"), overflow: __("přetečení"),
   late_collision: __("pozdní kolize"), other: __("nosná"), generic: __("chyby (souhrn)") };
 const PM_ERR_HINT = { fcs: __("kabel, konektor nebo rušení"), align: __("kabel nebo neshoda duplexu"), fragment: __("kabel, rušení nebo kolize"),
@@ -9857,7 +9857,7 @@ function pmWhy(p) {
 const pmErrText = (p) => { const h = pmHealth(p); return h.errors_24h ? `${h.errors_24h}` + (h.top ? " · " + (PM_ERR[h.top] || h.top) : "") : h.link_downs ? __`${h.link_downs}× linka` : "–"; };
 const pmNum = (name) => String(name || "").replace(/^\D+/, "") || String(name || "");
 const pmKey = (d, p) => d.device_id + "|" + p.port;
-// co je na portu: spravované zařízení (s jeho portem), klient(i), jiný soused
+// what is on the port: a managed device (with its port), client(s), another neighbour
 function pmWhat(p) {
   if (p.peer) return p.peer.device + (p.peer.port ? " · " + p.peer.port : "");
   const c = p.clients || [];
@@ -9865,9 +9865,9 @@ function pmWhat(p) {
   return p.neighbor || "";
 }
 
-// popisek u dlaždice portu: ikonka + jméno toho, co na portu visí; klik vede na zařízení / kartu klienta,
-// najetí ukáže celé jméno, IP a MAC (jména se do 46 px nevejdou)
-// klient z přehledu portů → záznam pro kartu klienta včetně místa připojení (bez něj by záložka Provoz neměla z čeho kreslit)
+// label at a port tile: an icon + the name of what hangs on the port; a click leads to the device / client card,
+// hovering shows the full name, IP and MAC (names do not fit into 46 px)
+// a client from the port overview → a record for the client card including the connection place (without it the Traffic tab would have nothing to draw from)
 const pmClient = (d, p, x) => ({ ...x, hostname: x.hostname || x.name || "", device_id: d ? d.device_id : null, device: d ? d.device : null,
   port: p.port, port_clients: (p.clients || []).length, vlan: x.vlan || p.pvid || null });
 function pmLabel(p, pos, d) {
@@ -9904,9 +9904,9 @@ async function loadPortMap() {
   pmCompose();
   renderPortMap();
 }
-// --- cestování v čase: porty tak, jak vypadaly v čase vybraném na ose ------------------------------------
-// Server vrací jen to, co bylo tehdy jinak (linka, rychlost, PoE, VLAN, soused) a kdo byl tehdy na kterém portu;
-// spojení mezi spravovanými zařízeními a počty chyb historii nemají, takže zůstávají dnešní / prázdné.
+// --- time travel: ports as they looked at the time selected on the axis ------------------------------------
+// The server returns only what was different then (link, speed, PoE, VLAN, neighbour) and who was on which port then;
+// connections between managed devices and error counts have no history, so they stay today's / empty.
 function pmCompose() {
   const a = pm.at && pm.at.data;
   if (!a || !pm.live) { pm.data = pm.live; return; }
@@ -9928,17 +9928,17 @@ async function pmAtSet(ms) {
   const mine = pm.at;
   try {
     const d = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/ports/at?t=${encodeURIComponent(new Date(t).toISOString())}`);
-    if (pm.at !== mine) return;          // mezitím jiný čas nebo návrat na teď
+    if (pm.at !== mine) return;          // another time in the meantime or a return to now
     mine.data = d; pmCompose(); renderPortMap();
   } catch (e) { msg(e.message, true); }
 }
 function pmAtClear() {
   pm.at = null;
-  if (pm.ax && pm.ax.time() != null) pm.ax.live();      // osa zpět na teď (nahlásí to, ale pm.at už je pryč)
+  if (pm.ax && pm.ax.time() != null) pm.ax.live();      // axis back to now (it reports it, but pm.at is already gone)
   pmCompose(); renderPortMap();
 }
 
-// upozornění nad schématem: porty s chybami a porty, za kterými je spravované zařízení offline
+// alerts above the diagram: ports with errors and ports behind which a managed device is offline
 function pmBanners() {
   const box = $("pm-banners"); box.textContent = "";
   if (pm.at) {
@@ -9964,8 +9964,8 @@ function pmBanners() {
   }
   if (rows.length > 4) box.appendChild(el("span", __`a dalších ${rows.length - 4}`, "muted"));
 }
-// časová osa vedle portů: události vybraného zařízení (porty, alerty, změny), shluknuté jako u mapy
-// časová osa portů: společná komponenta timeAxis; čas pod čarou = stav portů v tu chvíli (pmAtSet)
+// timeline next to the ports: events of the selected device (ports, alerts, changes), clustered as in the map
+// port timeline: the shared timeAxis component; the time under the line = the port state at that moment (pmAtSet)
 function pmTimeline(o) {
   const box = $("pm-tl"), on = !!o.tl;
   box.hidden = !on; $("pm-tl-show").hidden = on;
@@ -9978,13 +9978,13 @@ function pmTimeline(o) {
       text: (e) => tlText(e), sev: (e) => e.sev,
       onTime: (t) => { if (t) pmAtSet(t); else if (pm.at) pmAtClear(); },
       onEvent: (evs) => {
-        const port = (evs.find((e) => e.port) || {}).port;                 // událost portu ho rovnou vybere ve schématu
+        const port = (evs.find((e) => e.port) || {}).port;                 // a port event selects it in the diagram right away
         if (port) { pm.sel = (evs.find((e) => e.port).device_id || pm.dev) + "|" + port; renderPortMapKeepPop(); }
       },
     });
   } else if (pm.tlFor !== siteId() + "|" + pm.dev) { pm.tlFor = siteId() + "|" + pm.dev; pm.ax.reload(); }
 }
-// překreslí porty, ale nechá otevřený výpis událostí z osy
+// redraws the ports but keeps the event list from the axis open
 function renderPortMapKeepPop() {
   const pop = $("pm-tl-pop"), keep = [...pop.children], top = pop.style.top;
   renderPortMap();
@@ -9997,7 +9997,7 @@ function pmItems() {
   return out;
 }
 
-// mřížka portů jednoho zařízení: sudé nahoře, liché dole (jako na čelním panelu MikroTiku); SFP zvlášť
+// port grid of one device: even on top, odd at the bottom (as on the MikroTik front panel); SFPs separately
 function pmGrid(d, cell, labels) {
   const face = el("div", null, "pm-face");
   const groups = [d.ports.filter((p) => !p.sfp), d.ports.filter((p) => p.sfp)];
@@ -10016,7 +10016,7 @@ function pmGrid(d, cell, labels) {
     }
     face.appendChild(grp);
   }
-  // počet sloupců pro CSS: dlaždice se zvětší, kolik šířka dovolí (container query v style.css)
+  // number of columns for CSS: tiles grow as much as the width allows (container query in style.css)
   const cols = groups.reduce((a, g) => a + (g.length > 8 ? Math.ceil(g.length / 2) : g.length), 0);
   if (face.style && face.style.setProperty) { face.style.setProperty("--pm-cols", String(cols || 1)); face.style.setProperty("--pm-grps", String(groups.filter((g) => g.length).length)); }
   return face;
@@ -10024,7 +10024,7 @@ function pmGrid(d, cell, labels) {
 
 function renderPortMap() {
   const o = pmOpt(), data = pm.data; if (!data) return;
-  // výběr zařízení
+  // device selection
   const sel = $("pm-dev"); sel.textContent = "";
   const all = el("option", __("Všechny porty")); all.value = ""; sel.appendChild(all);
   for (const d of data.devices) if (d.ports.length) { const op = el("option", d.device + (d.online ? "" : __(" (offline)"))); op.value = d.device_id; sel.appendChild(op); }
@@ -10047,7 +10047,7 @@ function renderPortMap() {
   const ok = (x) => facetOk(PM_FACETS, pm.f, x);
   const shown = new Set(items.filter(ok).map((x) => pmKey(x.d, x.p)));
   const devs = data.devices.filter((d) => d.ports.length && (!pm.dev || d.device_id === pm.dev));
-  // schéma
+  // diagram
   const dg = $("pm-diagram"); dg.textContent = ""; dg.hidden = !o.diagram;
   const tile = (d) => (p) => {
     const sp = pmSpeed(p), key = pmKey(d, p);
@@ -10079,7 +10079,7 @@ function renderPortMap() {
   lg.append(el("span", "ϟ " + __("napájí PoE")), el("span", "↑ " + __("uplink")), el("span", "≡ bond"));
   for (const k of ["critical", "warning"]) { const s = el("span"); s.append(el("i", "", "pm-dot h-" + k), document.createTextNode(PM_HEALTH[k])); lg.appendChild(s); }
   pmSide();
-  // VLAN: nativní VLAN portů + síť po síti (tagovaná / nativní / není)
+  // VLAN: native VLAN of the ports + network by network (tagged / native / none)
   const vb = $("pm-vlan"); vb.textContent = ""; vb.hidden = !o.vlan;
   if (o.vlan) {
     for (const d of devs) {
@@ -10135,7 +10135,7 @@ function renderPortMap() {
   $("pm-count").textContent = n === items.length ? __`${n} portů` : __`${n} z ${items.length} portů`;
 }
 
-// MAC / IP klienta v tabulce portů: klik skočí do Klientů na jeho kartu (pevná IP, address-listy, provoz)
+// client MAC / IP in the port table: a click jumps to Clients onto its card (fixed IP, address lists, traffic)
 function pmClientCell(c, text, cls, full) {
   const td = el("td", null, cls || "");
   if (!c || !text) { td.textContent = "–"; return td; }
@@ -10152,8 +10152,8 @@ function pmErrCell(p) {
   return td;
 }
 
-// --- pravý panel vybraného portu: Nastavení (editor portu) a Statistiky s deníkem -------------------------
-// Port se nastavuje tady, bez odskoku do detailu zařízení. V minulosti (kurzor na ose) je panel jen ke čtení.
+// --- right panel of the selected port: Settings (port editor) and Statistics with a journal -------------------------
+// The port is configured here, without jumping to the device detail. In the past (cursor on the axis) the panel is read-only.
 function pmSide() {
   const box = $("pm-side"), data = pm.data;
   let d = null, p = null;
@@ -10166,7 +10166,7 @@ function pmSide() {
   $("pm-side-t-set").disabled = past; $("pm-side-t-set").title = past ? __("V minulosti je port jen ke čtení – vrať se na teď") : "";
   $("pm-side-set").hidden = tab !== "set"; $("pm-side-stat").hidden = tab !== "stat";
   if (tab === "set") {
-    // editor se načítá jen při změně portu – překreslení přehledu nesmí smazat rozepsané hodnoty
+    // the editor is loaded only when the port changes – redrawing the overview must not delete values being typed
     if (pm.setFor !== pm.sel) {
       pm.setFor = pm.sel; $("pm-side-set").textContent = "";
       loadPortEditor(p.port, { dev: d.device_id, box: $("pm-side-set"), embedded: true, after: () => setTimeout(loadPortMap, 1500) });
@@ -10174,7 +10174,7 @@ function pmSide() {
     return;
   }
   pm.setFor = null;
-  // přehled portu
+  // port overview
   const kv = $("pm-side-kv"); kv.textContent = "";
   const cl = p.clients || [], conn = p.peer ? (p.peer.device || "?") + (p.peer.port ? " · " + p.peer.port : "") : cl.length ? (cl[0].name || cl[0].mac) + (cl.length > 1 ? ` +${cl.length - 1}` : "") : p.neighbor || "–";
   const up = (pm.log || []).find((e) => e.field === "link" && e.new === "up");
@@ -10185,14 +10185,14 @@ function pmSide() {
   if (!past && p.running && pm.logFor === pm.sel && up) rows.push([__("Linka drží od"), new Date(up.at).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })]);
   for (const [k, v] of rows) { const r = el("div", null, "pm-kv"); r.append(el("span", k), el("span", v)); kv.appendChild(r); }
   pmPortDetail();
-  // deník portu: změny linky, rychlosti, PoE, VLAN… za 7 dní
+  // port journal: changes of link, speed, PoE, VLAN… over 7 days
   const lg = $("pm-side-log");
   const draw = () => {
     lg.textContent = "";
     if (!pm.log) { lg.appendChild(el("p", __("Načítám…"), "muted")); return; }
     if (!pm.log.length) { lg.appendChild(el("p", __("Za posledních 7 dní žádná změna."), "muted")); return; }
     for (const e of pm.log.slice(0, 30)) { const r = el("div", null, "pm-log-row"); r.append(el("time", new Date(e.at).toLocaleString(LOCALE, { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })), el("span", e.text || e.field));
-      if (e.user) r.appendChild(el("small", e.user, "pm-log-who"));   // změna udělaná člověkem přes controller
+      if (e.user) r.appendChild(el("small", e.user, "pm-log-who"));   // a change made by a human via the controller
       if (e.field === "action") r.className += " act";
       lg.appendChild(r); }
     if (pm.log.length > 30) lg.appendChild(el("p", __`a dalších ${pm.log.length - 30}`, "muted"));
@@ -10206,11 +10206,11 @@ function pmSide() {
 $("pm-side-x").addEventListener("click", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); });
 $("pm-side-t-set").addEventListener("click", () => { pm.tab = "set"; pmSide(); });
 $("pm-side-t-stat").addEventListener("click", () => { pm.tab = "stat"; pmSide(); });
-// schovávací tlačítka časové osy (levý panel má vlastní „‹“)
+// timeline hide buttons (the left panel has its own "‹")
 $("pm-tl-hide").addEventListener("click", () => { pmOpt().tl = false; savePrefs(); renderPortMap(); });
 $("pm-tl-show").addEventListener("click", () => { pmOpt().tl = true; savePrefs(); renderPortMap(); });
 
-// vybraný port: proč je označený, chyby podle druhu a hodinový průběh chyb (48 h)
+// selected port: why it is marked, errors by kind and the hourly error course (48 h)
 async function pmPortDetail() {
   const box = $("pm-port"), data = pm.data;
   let d = null, p = null;
@@ -10223,10 +10223,10 @@ async function pmPortDetail() {
     t.append(el("strong", `${d.device} · ${p.port}` + (p.comment ? ` (${p.comment})` : "")), el("span", PM_HEALTH[h.level] || PM_HEALTH.ok, "pm-badge h-" + (h.level || "ok")));
     box.appendChild(t);
     for (const w of pmWhy(p)) box.appendChild(el("p", "⚠ " + w, "pm-why"));
-    // kdo je na portu: karta klienta a jeho provoz (u klienta, který je na portu sám, je to provoz portu)
+    // who is on the port: the client card and its traffic (for a client alone on the port it is the port traffic)
     const cls = p.clients || [];
     if (cls.length) {
-      // tabulka MAC adres na portu: kdo, v jaké VLAN a jak dlouho je připojený
+      // MAC address table on the port: who, in which VLAN and how long it is connected
       const t = el("table", null, "so-t pm-mac"), hr = el("tr");
       for (const h of [cls.length === 1 ? __("Na portu") : __`Na portu (${cls.length})`, "VLAN", __("Připojeno"), ""]) hr.appendChild(el("th", h));
       t.appendChild(hr);
@@ -10275,7 +10275,7 @@ function pmErrBars(box, pts) {
   box.append(bars, cap);
 }
 
-// provoz: součet fyzických portů zařízení, nebo vybraný port (posledních 24 h)
+// traffic: the sum of the device's physical ports, or the selected port (last 24 h)
 async function pmStats(cur) {
   const box = $("pm-stats");
   if (!cur) { box.textContent = ""; box.appendChild(el("p", __("Provoz se kreslí pro jedno zařízení – vyber ho nahoře v panelu."), "muted")); pm.chartFor = null; return; }
@@ -10312,7 +10312,7 @@ $("pm-dev").addEventListener("change", () => { pm.dev = $("pm-dev").value; pm.se
 for (const k of ["tl", "diagram", "conn", "vlan", "stats"]) $("pm-o-" + k).addEventListener("change", () => { pmOpt()[k] = $("pm-o-" + k).checked; savePrefs(); pm.chartFor = null; renderPortMap(); });
 $("pm-clear").addEventListener("click", () => { pm.f = {}; pm.sel = null; renderPortMap(); });
 
-// --- skrývací levý panel filtrů (rozvržení .ux): úchyt na hraně panelu, volba se pamatuje pro každou sekci ----
+// --- collapsible left filter panel (layout .ux): a handle on the panel edge, the choice is remembered per section ----
 for (const b of document.querySelectorAll ? document.querySelectorAll(".ux-toggle") : []) {
   const box = $(b.dataset.ux), key = "mtc.side." + b.dataset.ux;
   const set = (show) => {
@@ -10323,16 +10323,16 @@ for (const b of document.querySelectorAll ? document.querySelectorAll(".ux-toggl
   b.addEventListener("click", () => {
     const show = box.classList.contains("noside");
     set(show);
-    try { localStorage.setItem(key, show ? "1" : "0"); } catch (_e) { /* jen pohodlí */ }
+    try { localStorage.setItem(key, show ? "1" : "0"); } catch (_e) { /* convenience only */ }
   });
-  try { if (localStorage.getItem(key) === "0") set(false); } catch (_e) { /* jen pohodlí */ }
+  try { if (localStorage.getItem(key) === "0") set(false); } catch (_e) { /* convenience only */ }
 }
 
-// --- mapové ovládání SVG: kolečko = zoom ke kurzoru, tažení = posun, dvojklik = přiblížit, špetka na dotyku ----
-// Obsah si drží své souřadnice (0..W × 0..H); mění se jen viewBox podle {x, y, k}. Pohled přežije
-// překreslení dat; nově se nastaví jen poprvé nebo tlačítkem „Vejít do okna“.
+// --- SVG map controls: wheel = zoom to the cursor, drag = pan, double click = zoom in, pinch on touch ----
+// The content keeps its coordinates (0..W × 0..H); only the viewBox changes by {x, y, k}. The view survives
+// data redraws; it is reset only the first time or by the "Fit to window" button.
 function mapControl(box, svg) {
-  const st = { x: 0, y: 0, k: 1, W: 0, H: 0, set: false, user: false };   // user = člověk už pohledem hýbal
+  const st = { x: 0, y: 0, k: 1, W: 0, H: 0, set: false, user: false };   // user = the person has already moved the view
   if (!box || !svg || typeof box.getBoundingClientRect !== "function") return { content() {}, fit() {} };
   const size = () => { const r = box.getBoundingClientRect(); return [Math.max(50, r.width), Math.max(50, r.height)]; };
   const apply = () => {
@@ -10341,15 +10341,15 @@ function mapControl(box, svg) {
     svg.setAttribute("viewBox", `${st.x} ${st.y} ${w / st.k} ${h / st.k}`);
   };
   const clampK = (k) => Math.min(4, Math.max(0.15, k));
-  const zoomAt = (px, py, k) => {            // px, py = bod v okně, který má zůstat na místě
+  const zoomAt = (px, py, k) => {            // px, py = the point in the window that should stay in place
     k = clampK(k); st.user = true;
     st.x += px / st.k - px / k; st.y += py / st.k - py / k; st.k = k; apply();
   };
   const fit = () => {
     const [w, h] = size();
-    // skutečný rozsah nakresleného obsahu (karty můžou přesahovat vlevo od nuly); bez něj rozměr plátna
+    // the real extent of the drawn content (cards may extend left of zero); without it the canvas size
     let x0 = 0, y0 = 0, cw = st.W, chh = st.H;
-    try { const bb = svg.getBBox(); if (bb && bb.width > 0 && bb.height > 0) { x0 = bb.x; y0 = bb.y; cw = bb.width; chh = bb.height; } } catch (_e) { /* skryté SVG */ }
+    try { const bb = svg.getBBox(); if (bb && bb.width > 0 && bb.height > 0) { x0 = bb.x; y0 = bb.y; cw = bb.width; chh = bb.height; } } catch (_e) { /* hidden SVG */ }
     st.k = clampK(Math.min(w / (cw + 48), h / (chh + 48), 1.25));
     st.x = x0 + (cw - w / st.k) / 2; st.y = y0 - 24 / st.k; apply();
   };
@@ -10379,8 +10379,8 @@ function mapControl(box, svg) {
     }
     if (!drag) return;
     const [px, py] = local(e), dx = px - drag.p[0], dy = py - drag.p[1];
-    if (!moved && Math.hypot(dx, dy) < 5) return;       // drobný pohyb při kliknutí není tažení
-    if (!moved) { moved = true; box.classList.add("grabbing"); try { box.setPointerCapture(e.pointerId); } catch (_e) { /* není nutné */ } }
+    if (!moved && Math.hypot(dx, dy) < 5) return;       // a small movement while clicking is not a drag
+    if (!moved) { moved = true; box.classList.add("grabbing"); try { box.setPointerCapture(e.pointerId); } catch (_e) { /* not necessary */ } }
     st.x = drag.x - dx / st.k; st.y = drag.y - dy / st.k; st.user = true; apply();
   });
   const end = (e) => {
@@ -10389,7 +10389,7 @@ function mapControl(box, svg) {
     if (!pts.size) { drag = null; box.classList.remove("grabbing"); }
   };
   box.addEventListener("pointerup", end); box.addEventListener("pointercancel", end);
-  // po tažení nesmí „kliknutí“ otevřít zařízení, nad kterým se tažení pustilo
+  // after a drag the "click" must not open the device over which the drag was released
   box.addEventListener("click", (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
   box.addEventListener("dblclick", (e) => {
     if (e.target && e.target.closest && e.target.closest(".map-ctl, .map-tab, .node, .ext")) return;
@@ -10400,11 +10400,11 @@ function mapControl(box, svg) {
     if (m === "in") zoomAt(w / 2, h / 2, st.k * 1.3); else if (m === "out") zoomAt(w / 2, h / 2, st.k / 1.3);
     else if (m === "fit") { fit(); st.user = false; } else { one(); st.user = true; }
   });
-  // změna velikosti okna (i první zobrazení skryté záložky): dokud člověk pohledem nehýbal, znovu vejít do okna
+  // window resize (also the first display of a hidden tab): while the person has not moved the view, fit to window again
   if (typeof ResizeObserver === "function") new ResizeObserver(() => { if (st.set) { if (st.user) apply(); else fit(); } }).observe(box);
   return {
-    // po vykreslení obsahu o rozměrech W × H: poprvé vejít do okna, jinak pohled nechat
-    // voláno před dokreslením prvků → vejít do okna až po něm (rozsah obsahu se měří z nakresleného)
+    // after drawing content of size W × H: fit to window the first time, otherwise keep the view
+    // called before the elements are drawn → fit to window only after it (the content extent is measured from what is drawn)
     content(W, H) { st.W = W; st.H = H; st.set = true; if (st.user) apply(); else { fit(); setTimeout(() => { if (!st.user) fit(); }, 0); } },
     fit,
   };
@@ -10415,7 +10415,7 @@ $("infra-fit").addEventListener("click", () => { const b = document.querySelecto
 $("infra-list-btn").addEventListener("click", () => {
   const hide = !$("infra-side").hidden;
   setInfraList(!hide);
-  try { localStorage.setItem("mtc.infraList", hide ? "0" : "1"); } catch (_e) { /* jen pohodlí */ }
+  try { localStorage.setItem("mtc.infraList", hide ? "0" : "1"); } catch (_e) { /* convenience only */ }
 });
 function setInfraList(show) {
   $("infra-side").hidden = !show;
@@ -10424,13 +10424,13 @@ function setInfraList(show) {
   b.textContent = show ? "‹" : "›"; b.title = label; b.setAttribute("aria-label", label);
   $("infra-side").parentNode.classList.toggle("nolist", !show);
 }
-try { if (localStorage.getItem("mtc.infraList") === "0") setInfraList(false); } catch (_e) { /* jen pohodlí */ }
+try { if (localStorage.getItem("mtc.infraList") === "0") setInfraList(false); } catch (_e) { /* convenience only */ }
 
-// --- jednotná časová osa (mapa, porty, rozbor klienta) -------------------------------------------------------
-// Jedno měřítko všude (TAX_PXH px na hodinu), žádné volby období: nahoře je teď, dolů minulost. Osu jde chytit
-// a táhnout, točit kolečkem nebo kliknout do ní – čas pod čarou nahoře je „kde v čase jsem“; klik na čas ji vrátí
-// na teď. Události se dočítají po dnech, jak se osa posouvá dál do minulosti (o.load), nebo je dodá volající
-// (setEvents). Změnu času hlásí o.onTime(ms | null) po krátké pauze v pohybu.
+// --- unified timeline (map, ports, client analysis) -------------------------------------------------------
+// One scale everywhere (TAX_PXH px per hour), no period options: now at the top, the past downwards. The axis can be grabbed
+// and dragged, scrolled with the wheel or clicked – the time under the line at the top is "where in time I am"; a click on the time returns it
+// to now. Events are loaded by days as the axis moves further into the past (o.load), or supplied by the caller
+// (setEvents). A time change is reported by o.onTime(ms | null) after a short pause in movement.
 const TAX_PXH = 24, TAX_TOP = 24, TAX_GROUP = 14;
 function timeAxis(host, o) {
   const id = (k) => (o.prefix ? o.prefix + "-" + k : "");
@@ -10451,7 +10451,7 @@ function timeAxis(host, o) {
   const evs = () => st.stat || [].concat(...st.chunks.values());
   function draw() {
     move.textContent = ""; pop.hidden = true;
-    // dílky po 3 hodinách místního času, o půlnoci den
+    // ticks every 3 hours of local time, a day at midnight
     const d = new Date(st.now); d.setMinutes(0, 0, 0); d.setHours(d.getHours() - d.getHours() % 3);
     const limit = st.now - maxOff / TAX_PXH * 3600000;
     for (let guard = 0; d.getTime() > limit && guard < 400; guard++) {
@@ -10472,7 +10472,7 @@ function timeAxis(host, o) {
       b.title = list.slice(0, 6).map((e) => `${hm(e)} ${o.text(e)}`).join("\n"); b.setAttribute("aria-label", b.title);
       b.addEventListener("click", (ev) => {
         if (ev && ev.stopPropagation) ev.stopPropagation();
-        if (st.dragged) return;                     // konec tažení není klik na událost
+        if (st.dragged) return;                     // the end of a drag is not a click on an event
         pop.textContent = ""; pop.hidden = false;
         pop.style.top = Math.max(30, Math.min(view() - 120, k * TAX_GROUP - st.off + 30)) + "px";
         for (const e of list.slice(0, 8)) { const row = el("div", null, "itl-row tl-s-" + o.sev(e)); row.append(el("time", hm(e)), el("span", o.text(e))); pop.appendChild(row); }
@@ -10504,7 +10504,7 @@ function timeAxis(host, o) {
       o.load(k * 24).then((d) => {
         if (st.chunks !== mine) return;
         st.chunks.set(k, d.events || []); st.totals.set(k, d.total || (d.events || []).length); draw();
-      }).catch(() => { /* osa zůstane bez událostí */ });
+      }).catch(() => { /* the axis stays without events */ });
     }
   }
   function fire() {
@@ -10529,12 +10529,12 @@ function timeAxis(host, o) {
     if (y0 == null) return;
     const dy = e.clientY - y0;
     if (!st.dragged && Math.abs(dy) < 4) return;
-    if (!st.dragged) { st.dragged = true; ax.classList.add("grabbing"); try { ax.setPointerCapture(e.pointerId); } catch (_e) { /* jen pohodlí */ } }
-    scrub(off0 - dy);                               // tah nahoru = do minulosti (obsah osy jede pod čarou nahoru)
+    if (!st.dragged) { st.dragged = true; ax.classList.add("grabbing"); try { ax.setPointerCapture(e.pointerId); } catch (_e) { /* convenience only */ } }
+    scrub(off0 - dy);                               // dragging up = into the past (the axis content moves up under the line)
   });
   const end = (e) => {
     if (y0 == null) return;
-    // klik bez tažení: čas pod kurzorem se posune pod čáru
+    // a click without a drag: the time under the cursor moves under the line
     if (!st.dragged && e && e.type === "pointerup" && typeof ax.getBoundingClientRect === "function") {
       const r = ax.getBoundingClientRect(); scrub(st.off + (e.clientY - r.top - TAX_TOP), true);
     }
@@ -10544,21 +10544,21 @@ function timeAxis(host, o) {
   ax.addEventListener("wheel", (e) => { if (e.preventDefault) e.preventDefault(); scrub(st.off + (e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY) / 2); }, { passive: false });
   place(); draw(); ensure();
   return {
-    // nové události od volajícího (bez o.load)
+    // new events from the caller (without o.load)
     setEvents(list) { st.stat = list || []; draw(); },
-    // znovu načíst (jiné zařízení, nové události); poloha na ose zůstává
+    // reload (another device, new events); the position on the axis stays
     reload() { if (!st.off) st.now = Date.now(); st.chunks = new Map(); st.totals = new Map(); draw(); place(); ensure(); },
     live, time: () => (st.t == null ? null : st.t),
-    // čas pod čarou právě teď (i během pohybu, než se nahlásí)
+    // the time under the line right now (also during movement, before it is reported)
     at: () => (st.off < 1 ? null : Math.round((st.now - st.off / TAX_PXH * 3600000) / 60000) * 60000),
-    // posun na čas (ms) bez čekání – pro proklik „co se dělo tehdy“
+    // move to a time (ms) without waiting – for the "what happened then" click-through
     go(t) { scrub((st.now - t) / 3600000 * TAX_PXH, true); },
   };
 }
 
-// --- časová osa vedle mapy: události lokality na svislé ose (nahoře teď), klik zvýrazní zařízení v mapě ------
-// Osu jde chytit a posunout (nebo kolečkem): modrá čára zůstává, pod ní se posouvá čas. Mapa pak ukazuje tehdejší
-// stav – co bylo offline, jaké alerty byly otevřené, stav měřených spojů. Topologie a klienti zůstávají dnešní.
+// --- timeline next to the map: site events on a vertical axis (now at the top), a click highlights the device in the map ------
+// The axis can be grabbed and moved (or with the wheel): the blue line stays, the time moves under it. The map then shows the state
+// of that time – what was offline, which alerts were open, the state of measured links. Topology and clients stay today's.
 const itl = { at: null, state: null, ax: null };
 function itlShow(on) {
   $("infra-tl").hidden = !on; $("infra-tl-on").checked = on;
@@ -10566,10 +10566,10 @@ function itlShow(on) {
 }
 $("infra-tl-on").addEventListener("change", () => {
   const on = $("infra-tl-on").checked; itlShow(on);
-  try { localStorage.setItem("mtc.infraTl", on ? "1" : "0"); } catch (_e) { /* jen pohodlí */ }
+  try { localStorage.setItem("mtc.infraTl", on ? "1" : "0"); } catch (_e) { /* convenience only */ }
   if (on) loadInfraTimeline();
 });
-try { if (localStorage.getItem("mtc.infraTl") === "0") itlShow(false); } catch (_e) { /* jen pohodlí */ }
+try { if (localStorage.getItem("mtc.infraTl") === "0") itlShow(false); } catch (_e) { /* convenience only */ }
 
 async function loadInfraTimeline() {
   if ($("infra-tl").hidden || !tenantId || !siteId()) return;
@@ -10601,22 +10601,22 @@ function itlHighlight(ids) {
 }
 
 function itlLive() {
-  if (itl.ax && itl.ax.time() != null) return itl.ax.live();     // osa nahlásí návrat a zavolá itlLive znovu
+  if (itl.ax && itl.ax.time() != null) return itl.ax.live();     // the axis reports the return and calls itlLive again
   itl.at = null; itl.state = null;
   if (infraData) renderInfra();
 }
-// mapa v čase t (ms): stav zařízení, alerty a měřené spoje z té doby; bez t = čas pod čarou osy
+// the map at time t (ms): device state, alerts and measured links from that time; without t = the time under the axis line
 async function itlLoadState(t) {
   t = t || (itl.ax && itl.ax.at());
   if (!t) return itlLive();
   itl.at = t;
   let s;
   try { s = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/infra-at?at=${encodeURIComponent(new Date(t).toISOString())}`); } catch (_e) { return; }
-  if (itl.at !== t) return;                        // mezitím se posunulo jinam
+  if (itl.at !== t) return;                        // it moved elsewhere in the meantime
   itl.state = s;
   if (infraData) renderInfra();
 }
-// do dat mapy promítne stav z minulosti (nebo vrátí živý): stav zařízení a měřených spojů
+// projects the past state into the map data (or restores the live one): device state and measured links
 function itlApply() {
   const s = itl.at ? itl.state : null;
   for (const n of infraData.nodes) {
@@ -10628,38 +10628,38 @@ function itlApply() {
     if (!l.live) l.live = { state: l.state, score: l.score, why: l.why };
     if (s) { l.state = s.links[l.id] || "unknown"; l.score = null; l.why = []; } else Object.assign(l, l.live);
   }
-  // snímek topologie má stav zařízení po 5 minutách; otevřený alert „offline“ je přesnější
+  // the topology snapshot has the device state per 5 minutes; an open "offline" alert is more precise
   if (s && s.infra) for (const n of s.infra.nodes) if (s.offline.includes(n.id)) n.state = "offline";
   return s;
 }
 let infraWl = {};
-// bezdrátové spoje lokality podle dvojice zařízení – pro mapu i topologii
+// the site's wireless links by device pair – for the map and the topology
 async function loadWlMap() {
   infraWl = {};
-  try { for (const l of (await api("GET", `/tenants/${tenantId}/sites/${siteId()}/links`)).links || []) infraWl[[l.a.device_id, l.b.device_id].sort().join("|")] = l; } catch (_e) { /* mapa funguje i bez nich */ }
+  try { for (const l of (await api("GET", `/tenants/${tenantId}/sites/${siteId()}/links`)).links || []) infraWl[[l.a.device_id, l.b.device_id].sort().join("|")] = l; } catch (_e) { /* the map works without them too */ }
 }
 const wlOf = (a, b) => infraWl[[a, b].sort().join("|")];
 const wlTitle = (l) => [wlForeign(l) ? __`Cizí úsek ${l.name} (přes nespravované zařízení, měřeno pingem)` : __`Bezdrátový spoj ${l.name}`, (WL_STATE[l.state] || l.state) + (l.score != null ? ` · ${l.score}` : ""), ...(l.why || []).map((w) => wlWhy(w)), __("Kliknutím otevřeš kartu spoje.")].join("\n");
 function openLink(id) { wl.sel = id; wl.data = null; openSub("links", "links"); }
 async function loadInfra() {
   try { infraData = await api("GET", `/tenants/${tenantId}/sites/${siteId()}/infra`); } catch (e) { return msg(e.message, true); }
-  // bezdrátové spoje: čára v mapě dostane barvu podle stavu a otevírá kartu spoje
+  // wireless links: the line in the map gets a colour by state and opens the link card
   await loadWlMap();
   renderInfra();
   loadInfraTimeline();
 }
 $("infra-ext").addEventListener("change", () => { if (infraData) renderInfra(); });
 $("infra-clients").addEventListener("change", () => {
-  try { localStorage.setItem("mtc.infraClients", $("infra-clients").checked ? "1" : ""); } catch (_e) { /* jen pohodlí */ }
+  try { localStorage.setItem("mtc.infraClients", $("infra-clients").checked ? "1" : ""); } catch (_e) { /* convenience only */ }
   if (infraData) renderInfra();
 });
-try { $("infra-clients").checked = localStorage.getItem("mtc.infraClients") === "1"; } catch (_e) { /* jen pohodlí */ }
-const INFRA_CLIENTS_MAX = 10;  // na zařízení; zbytek jako „+N dalších“
+try { $("infra-clients").checked = localStorage.getItem("mtc.infraClients") === "1"; } catch (_e) { /* convenience only */ }
+const INFRA_CLIENTS_MAX = 10;  // per device; the rest as "+N more"
 
-// Mapa má dva pohledy na stejný strom: Infrastruktura (jen zařízení, vlevo karty s porty) a Topologie
-// (i s klienty, vlevo filtry). Filtry klientů: typ zaškrtnutý = zobrazený; u sítí a Wi-Fi nic zaškrtnuto = vše.
+// The map has two views of the same tree: Infrastructure (devices only, cards with ports on the left) and Topology
+// (with clients too, filters on the left). Client filters: a checked type = shown; for networks and Wi-Fi nothing checked = all.
 const mapf = { mode: "infra", wired: true, wifi: true, vlans: new Set(), ssids: new Set(), states: new Set(), labels: { port: true, signal: true } };
-try { if (localStorage.getItem("mtc.mapMode") === "topo") mapf.mode = "topo"; } catch (_e) { /* jen pohodlí */ }
+try { if (localStorage.getItem("mtc.mapMode") === "topo") mapf.mode = "topo"; } catch (_e) { /* convenience only */ }
 const mapTopo = () => mapf.mode === "topo";
 const mapClientsOn = () => mapTopo() || $("infra-clients").checked;
 const mapVlan = (c) => (c.vlan ? String(c.vlan) : "");
@@ -10673,7 +10673,7 @@ function mapClientOk(c) {
 const mapDevDim = (n) => mapTopo() && mapf.states.size === 1 && !mapf.states.has(n.state === "offline" ? "offline" : "online");
 function mapSetMode(mode) {
   mapf.mode = mode;
-  try { localStorage.setItem("mtc.mapMode", mode); } catch (_e) { /* jen pohodlí */ }
+  try { localStorage.setItem("mtc.mapMode", mode); } catch (_e) { /* convenience only */ }
   if (infraData) renderInfra(); else renderMapSide();
 }
 function renderMapSide() {
@@ -10720,14 +10720,14 @@ function miniPorts(ports) {
   return strip;
 }
 
-// co mapa právě kreslí: živá data, nebo při cestování v čase tehdejší snímek (topologie + tehdy připojení klienti)
+// what the map is drawing right now: live data, or when time travelling the snapshot of that time (topology + clients connected then)
 const infraShown = () => (itl.at && itl.state && itl.state.infra ? itl.state.infra : infraData);
 function renderInfra() {
   const warn = $("infra-warn"); warn.textContent = "";
   const past = itlApply();
   const d = infraShown();
   if (past) {
-    // stav z minulosti: místo dnešních upozornění, co platilo tehdy
+    // the past state: instead of today's alerts what applied then
     const b = el("div", null, "banner info hist"), al = past.alerts || [];
     const when = new Date(past.at).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
     b.append(el("b", "◷ " + __`Stav k ${when}`), document.createTextNode(" · " + (al.length ? __`${past.offline.length} zařízení offline, ${al.length} otevřených upozornění` : __("bez otevřených upozornění"))
@@ -10746,7 +10746,7 @@ function renderInfra() {
   // seznam vlevo
   const list = $("infra-list"); list.textContent = "";
   for (const n of d.nodes) {
-    if (n.kind === "hub") continue;  // nespravovaný switch jen ve stromu
+    if (n.kind === "hub") continue;  // an unmanaged switch only in the tree
     const c = el("div", null, "infra-dev" + (n.state === "offline" ? " offline" : ""));
     const head = el("div", null, "row1");
     head.append(el("b", n.label), el("span", n.model || "", "muted"));
@@ -10756,7 +10756,7 @@ function renderInfra() {
     foot.append(el("span", (n.version || "").split(" ")[0]),
                 el("span", [n.poe_w ? `PoE ${n.poe_w} W` : "", `CPU ${n.cpu != null ? n.cpu + " %" : "–"}`, `RAM ${n.mem != null ? n.mem + " %" : "–"}`].filter(Boolean).join(" · ")));
     c.appendChild(foot);
-    // klienti zařízení s MAC (rozbalí se klikem na počet)
+    // device clients with MAC (expanded by a click on the count)
     const cl = n.clients || [];
     if (cl.length) {
       const t = el("button", `👥 ${cl.length} ${cl.length === 1 ? __("klient") : cl.length < 5 ? __("klienti") : __("klientů")}`, "linkbtn infra-ccount");
@@ -10788,7 +10788,7 @@ function drawInfra() {
   for (const n of d.nodes) { byId[n.id] = n; kids[n.id] = []; }
   for (const n of d.nodes) if (n.parent && byId[n.parent]) kids[n.parent].push(n);
   if (showExt) {
-    // nespravovaní sousedé jako listy stromu; sousedy na WAN portu zastupuje karta WAN
+    // unmanaged neighbours as tree leaves; neighbours on the WAN port are represented by the WAN card
     const wanPorts = new Set(d.wans.map((w) => `${w.device_id}|${w.port}`));
     d.externals.filter((e) => byId[e.parent] && !wanPorts.has(`${e.parent}|${e.port}`)).slice(0, 80).forEach((e, k) => {
       kids[e.parent].push({ id: "ext" + k, ext: true, label: e.label, platform: e.platform, parent_port: e.port,
@@ -10797,7 +10797,7 @@ function drawInfra() {
   }
   renderMapSide();
   if (mapClientsOn()) {
-    // klienti jako listy pod svým zařízením (port / SSID na spoji), nejvýš INFRA_CLIENTS_MAX na zařízení
+    // clients as leaves under their device (port / SSID on the link), at most INFRA_CLIENTS_MAX per device
     const cap = mapTopo() ? INFRA_CLIENTS_MAX * 3 : INFRA_CLIENTS_MAX;
     for (const n of d.nodes) {
       const cl = (n.clients || []).filter(mapClientOk);
@@ -10810,7 +10810,7 @@ function drawInfra() {
   const leaf = (x) => x.ext || x.client || x.more;
   const all = [...d.nodes, ...Object.values(kids).flat().filter(leaf)];
   for (const n of all) kids[n.id] = kids[n.id] || [];
-  // rozložení: listy dostanou sloupce, rodič je uprostřed nad dětmi
+  // layout: leaves get columns, the parent is in the middle above the children
   let slot = 0;
   const pos = {};
   const place = (n) => {
@@ -10830,7 +10830,7 @@ function drawInfra() {
   const cx = (n) => 60 + pos[n.id] * (NW + GX) + NW / 2;
   const y = (n) => TOP + wanRoot * (WH + 90) + n.level * LV;
   const g = (cls) => svgEl("g", cls ? { class: cls } : {});
-  const num = (p) => String(p || "").replace(/^\D+/, "") || (p ? String(p).slice(0, 12) : "?");   // přejmenovaný port bez čísla → jméno
+  const num = (p) => String(p || "").replace(/^\D+/, "") || (p ? String(p).slice(0, 12) : "?");   // a renamed port without a number → name
   const badge = (x0, y0, text, kind) => {
     const b = g("pbadge " + kind);
     b.appendChild(svgEl("rect", { x: x0 - 30, y: y0 - 14, width: 60, height: 28, rx: 7 }));
@@ -10842,7 +10842,7 @@ function drawInfra() {
   const curve = (x1, y1, x2, y2, cls) => svgEl("path", { d: `M${x1},${y1} C${x1},${(y1 + y2) / 2} ${x2},${(y1 + y2) / 2} ${x2},${y2}`, class: "link " + cls });
   const links = g(), nodes = g();
   svg.append(links, nodes);
-  // WAN nahoře
+  // WAN on top
   const root = roots[0];
   d.wans.forEach((w, k) => {
     const host = byId[w.device_id] || root;
@@ -10868,15 +10868,15 @@ function drawInfra() {
     const ch = kids[n.id];
     ch.forEach((c, k) => {
       const bx = x + (k - (ch.length - 1) / 2) * 70, by = top + NH + 26;
-      // z uzlu nespravovaného switche vede k potomkovi cizí úsek (měří ho zařízení nad switchem)
+      // from an unmanaged switch node a foreign segment leads to the child (measured by the device above the switch)
       const up = n.kind === "hub" && n.guess ? wlOf(n.parent, c.id) : null;
       const wlk = leaf(c) ? null : wlForeign(up) ? up : n.kind === "hub" ? null : wlOf(n.id, c.id);
       const mark = wlForeign(wlk) ? "⇄" : "≋";
-      const xw = n.xt && n.xt.type === "link" && !leaf(c) ? " wless s-" + (n.xt.bad ? "degraded" : "ok") : "";   // za uzlem cizího spoje vede vzduch
+      const xw = n.xt && n.xt.type === "link" && !leaf(c) ? " wless s-" + (n.xt.bad ? "degraded" : "ok") : "";   // behind a foreign link node there is air
       const cv = curve(bx, by + 14, cx(c), leaf(c) ? y(c) : y(c) - 40, (leaf(c) ? (c.client ? "client" : "ext") : c.state === "offline" ? "down" : "up") + (wlk ? " wless s-" + wlk.state : xw));
       links.appendChild(cv);
       if (wlk) {
-        // širší neviditelná čára = pohodlný cíl pro klik; popisek se stavem spoje
+        // a wider invisible line = a comfortable click target; a label with the link state
         const hit = curve(bx, by + 14, cx(c), y(c) - 40, "hit");
         hit.appendChild(svgEl("title", {}, wlTitle(wlk)));
         hit.addEventListener("click", (e) => { e.stopPropagation(); openLink(wlk.id); });
@@ -10888,14 +10888,14 @@ function drawInfra() {
       if (!leaf(c) && c.kind !== "hub") nodes.appendChild(badge(cx(c), y(c) - 26, wlk && !wlForeign(wlk) ? "≋" : c.uplink_port ? num(c.uplink_port) : "?", "up"));
     });
     if (n.client) {
-      // klient: avatar (logo / ikona / iniciály výrobce), jméno a MAC
+      // client: avatar (logo / icon / vendor initials), name and MAC
       const c = n.client, pill = g("client");
       pill.appendChild(svgEl("title", {}, [clientName(c), c.mac, c.vendor, c.ip, c.ssid ? `${c.ssid} ${c.signal || ""}` : c.port].filter(Boolean).join("\n")));
       pill.appendChild(svgEl("rect", { x: x - EW / 2, y: top, width: EW, height: EH + 6, rx: 8 }));
       if (c.logo) pill.appendChild(svgEl("image", { href: logoUrl(c.logo), x: x - EW / 2 + 6, y: top + 7, width: 32, height: 32, preserveAspectRatio: "xMidYMid meet" }));
       else {
         const cav = svgEl("circle", { cx: x - EW / 2 + 22, cy: top + 23, r: 15, class: "cav-c" });
-        // barva podle výrobce přes CSSOM (atribut style blokuje CSP)
+        // colour by vendor via CSSOM (the style attribute is blocked by the CSP)
         if (cav.style && cav.style.setProperty) cav.style.setProperty("--h", String(vendorHue(c.vendor_key || c.vendor)));
         pill.appendChild(cav);
         pill.appendChild(svgEl("text", { x: x - EW / 2 + 22, y: top + 28, class: c.icon ? "cav-e" : "cav-t" },
@@ -10926,7 +10926,7 @@ function drawInfra() {
       continue;
     }
     if (n.kind === "hub" && n.xt) {
-      // cizí zařízení (jen čtení): bezdrátový spoj airOS nebo zařízení čtené přes SNMP; klik otevře kartu spoje / seznam
+      // a foreign device (read-only): an airOS wireless link or a device read via SNMP; a click opens the link card / the list
       const t = n.xt, link = t.type === "link", box = g("hub xt clickable" + (t.bad ? " bad" : ""));
       box.appendChild(svgEl("title", {}, extMapTitle(t)));
       box.appendChild(svgEl("rect", { x: x - NW / 2, y: top + 8, width: NW, height: NH - 16, rx: 10, class: "card" }));
@@ -10937,10 +10937,10 @@ function drawInfra() {
       continue;
     }
     if (n.kind === "hub") {
-      // nespravovaný switch / síť: zařízení se na něm vidí navzájem (MNDP), přímé spoje nejdou určit
+      // an unmanaged switch / network: devices see each other on it (MNDP), direct links cannot be determined
       const hub = g("hub");
       const ncl = (n.clients || []).length;
-      // proč odhad vznikl: důkaz z MAC tabulek (klienti mezi zařízeními po několik inventur) nebo víc zařízení za portem
+      // why the estimate came about: proof from the MAC tables (clients between devices over several inventories) or more devices behind a port
       const why = n.why || {}, whyTxt = [
         why.shared ? __`Důkaz: ${why.shared} klientů vidí rodič na portu ${why.port} a zároveň spravované zařízení na svém portu nahoru – několik inventur po sobě.` : "",
         why.kids > 1 ? __`Za portem ${why.port} je ${why.kids} spravovaných zařízení vedle sebe.` : ""].filter(Boolean).join("\n");
@@ -10967,7 +10967,7 @@ function drawInfra() {
                                            : n.uncertain === "held" ? __("Zapojení se možná změnilo – mapa ho potvrdí, až vyjde několikrát po sobě stejně") : ""].filter(Boolean).join("\n")));
     card.appendChild(svgEl("rect", { x: x - NW / 2, y: top, width: NW, height: NH, rx: 10, class: "card" }));
     card.appendChild(svgEl("circle", { cx: x - NW / 2 + 16, cy: top + 22, r: 5, class: "dot " + (n.state || "") }));
-    // pod stavem: plný puntík = řízené (controller nastavuje), kroužek = jen sledované
+    // below the state: a full dot = managed (the controller configures it), a ring = monitored only
     if (n.controlled !== undefined && n.role !== "hub") {
       const m = svgEl("circle", { cx: x - NW / 2 + 16, cy: top + 43, r: 4, class: "mg " + (n.controlled ? "full" : "watch") });
       m.appendChild(svgEl("title", {}, n.controlled ? __("Řízené – controller nastavuje porty, VLAN, NTP a Wi-Fi") : __("Sledované – controller jen čte")));
@@ -10993,7 +10993,7 @@ function drawInfra() {
 
 // --- STP lokality ------------------------------------------------------------------------
 
-// --- sítě lokality a ochrana proti cizím DHCP (DHCP snooping) ---------------------------------
+// --- site networks and protection against foreign DHCP (DHCP snooping) ---------------------------------
 
 let netData = null;
 
@@ -11038,7 +11038,7 @@ function renderNetworks(n) {
   renderSnooping(n.snooping);
 }
 
-// --- leases a statické IP jednoho DHCP serveru -------------------------------------------------
+// --- leases and static IPs of one DHCP server -------------------------------------------------
 
 function leaseCell(x, text, pct) {
   const td = el("td", null, pct >= 0.9 ? "bad" : pct >= 0.75 ? "warn" : "");
@@ -11069,7 +11069,7 @@ $("lease-q").addEventListener("input", () => leaseCtx && drawLeaseRows());
 $("lease-new").addEventListener("click", () => { if (leaseCtx) { leaseCtx.edit = { mac: "", ip: leaseCtx.v.suggest }; drawLeaseRows(); } });
 $("lease-csv").addEventListener("click", () => {
   if (!leaseCtx) return;
-  // hostname a popis posílá klient v síti: buňka začínající =, +, -, @ by se v Excelu spustila jako vzorec
+  // hostname and description are sent by the client in the network: a cell starting with =, +, -, @ would run as a formula in Excel
   const esc = (x) => { const v = String(x == null ? "" : x); return `"${(/^[=+\-@\t\r]/.test(v) ? "'" + v : v).replace(/"/g, '""')}"`; };
   const lines = [["IP", "MAC", __("Výrobce"), __("Hostname"), __("Typ"), __("Popis"), __("Poznámka"), "DHCP options", __("Kde")].map(esc).join(";")];
   for (const r of leaseCtx.v.leases) {
@@ -11123,7 +11123,7 @@ function renderLeases() {
   drawLeaseRows();
 }
 
-// nastavení sítě DHCP pro všechny klienty: DNS, NTP, doména, globální DHCP options (/ip dhcp-server network)
+// DHCP network settings for all clients: DNS, NTP, domain, global DHCP options (/ip dhcp-server network)
 function drawLeaseNet() {
   const c = leaseCtx, v = c.v, n = v.network;
   const box = $("lease-net-body"); box.textContent = "";
@@ -11152,7 +11152,7 @@ function drawLeaseNet() {
   }
   if (!v.options.length) optBox.appendChild(el("span", __("na zařízení zatím nejsou žádné – přidej novou níže"), "muted"));
   field(__("DHCP options pro všechny klienty"), optBox, __("konkrétnímu klientovi přidáš options v jeho rezervaci"));
-  // nová option rovnou přiřazená síti
+  // a new option assigned to the network right away
   const nb = el("div", null, "inline newopt");
   const preset = el("select");
   const o0 = el("option", __("+ nová option…")); o0.value = ""; preset.appendChild(o0);
@@ -11292,7 +11292,7 @@ function leaseEditRow(r) {
   }
   if (!v.options.length) optBox.appendChild(el("span", __("na zařízení zatím nejsou žádné"), "muted"));
   field("DHCP options", optBox);
-  // nová option
+  // a new option
   const nb = el("div", null, "inline newopt");
   const preset = el("select");
   const o0 = el("option", __("+ nová option…")); o0.value = ""; preset.appendChild(o0);
@@ -11461,14 +11461,14 @@ function renderStp(s) {
   const ul = $("stp-warn"); ul.textContent = "";
   for (const x of s.warnings) ul.appendChild(el("li", x.text, "sev-" + (x.severity === "info" ? "info" : "warning")));
   const tb = $("stp-bridges"); tb.textContent = "";
-  // co musí být všude stejné: hodnota, kterou má menšina switchů, je zvýrazněná
+  // what must be the same everywhere: a value held by a minority of switches is highlighted
   const act = s.bridges.filter((b) => b.protocol !== "none");
   const usual = (get, rows) => { const n = new Map(); for (const b of rows) { const v = get(b); n.set(v, (n.get(v) || 0) + 1); } return [...n.entries()].sort((x, y) => y[1] - x[1]).map((x) => x[0])[0]; };
   const region = (b) => b.protocol === "mstp" ? `${b.region || __("nenastaveno")} · rev ${b.revision}` : "";
   const uProto = usual((b) => b.protocol, act), uRegion = usual(region, act.filter((b) => b.protocol === "mstp")), uCost = usual((b) => b.cost_mode, act.filter((b) => b.cost_mode));
   for (const b of s.bridges) {
     const tr = el("tr"), on = b.protocol !== "none";
-    // změny topologie: v klidné síti nula; každá změna = zahození naučených MAC na všech switchích stromu
+    // topology changes: zero in a calm network; every change = dropping learned MACs on all switches of the tree
     const tc = b.tc_hour == null ? "–" : __`${b.tc_hour}× za hodinu` + (b.tc_day ? " · " + __`${b.tc_day}× za den` : "")
       + (b.tc_last_s == null ? "" : " · " + (b.tc_last_s < 60 ? __("poslední před chvílí") : __`poslední před ${fmtUptime(b.tc_last_s)}`)) + (b.tc_hour >= 6 && b.tc_port ? " · " + __`nejvíc portem ${b.tc_port.port}` : "");
     tr.append(el("td", b.device || "?"), el("td", b.bridge), el("td", b.protocol, !on ? "muted" : b.protocol !== uProto ? "warn" : ""),
@@ -11482,9 +11482,9 @@ function renderStp(s) {
   if (!s.bridges.length) { const tr = el("tr"); const td = el("td", __("Žádné bridge (inventura běží každých 5 min)"), "muted"); td.colSpan = 10; tr.appendChild(td); tb.appendChild(tr); }
 }
 
-// --- skupiny (štítky) zařízení a klientů -------------------------------------------------
-// Skupina patří celému zákazníkovi (site_id null) nebo jedné lokalitě; v lokalitě se nabízí obě.
-// (stav a pomocné funkce skupin jsou výš u filtrů klientů – filtry je potřebují při načtení skriptu)
+// --- device and client groups (tags) -------------------------------------------------
+// A group belongs to the whole customer (site_id null) or to one site; in a site both are offered.
+// (the state and helper functions of groups are above at the client filters – the filters need them when the script loads)
 function grpPut(g) { const i = groupsCache.findIndex((x) => x.id === g.id); if (i >= 0) groupsCache[i] = g; else groupsCache.push(g); groupsCache.sort((a, b) => a.name.localeCompare(b.name, LOCALE)); }
 function grpChip(g, onRemove) {
   const c = el("span", null, "grp-chip " + g.color); c.appendChild(el("span", g.name));
@@ -11496,13 +11496,13 @@ function grpChip(g, onRemove) {
   }
   return c;
 }
-// štítky do řádku seznamu (jen čtení)
+// tags into a list row (read-only)
 function grpChips(kind, ref) {
   const gs = grpOf(kind, ref); if (!gs.length) return null;
   const box = el("div", null, "grp-chips"); for (const g of gs) box.appendChild(grpChip(g));
   return box;
 }
-// Pole se štítky a našeptávačem: existující skupiny, a když žádná nesedí, založení nové rovnou odsud.
+// A field with tags and suggestions: existing groups, and when none matches, creating a new one right from here.
 function grpPicker(box, kind, ref, onChange) {
   box.textContent = "";
   const edit = canOperate(), mine = grpOf(kind, ref), me = [{ kind, ref }];
@@ -11544,7 +11544,7 @@ function grpPicker(box, kind, ref, onChange) {
     else if (ev.key === "Escape") { inp.value = ""; drop.hidden = true; ev.stopPropagation(); }
   });
 }
-// správa skupin: přejmenování, barva, hlídání, smazání
+// group management: rename, colour, watch, delete
 const GRP_COLORS = ["blue", "orange", "green", "purple", "red", "gray"];
 let grpEdit = null;
 async function openGroups() { grpEdit = null; await loadGroups(); $("grp-dlg").hidden = false; renderGroups(); }
@@ -11589,7 +11589,7 @@ $("grp-close").addEventListener("click", () => { $("grp-dlg").hidden = true; });
 $("dev-groups").addEventListener("click", openGroups);
 $("cl-groups-btn").addEventListener("click", openGroups);
 
-// --- Nastavení → Data a soukromí: uchování a soukromí sběru provozu, čištění dat --------
+// --- Settings → Data and privacy: retention and privacy of traffic collection, data cleanup --------
 const DATA_TYPES = { flow: __("Provoz (NetFlow): součty, zjištění, jména cílů"), port_samples: __("Provoz portů: vzorky a hodinové průměry"),
   device_log: __("Logy zařízení"), port_events: __("Události portů"), config_change: __("Historie změn mimo controller"),
   alerts: __("Vyřešené alerty"), ext_samples: __("Historie cizích zařízení (spoje)") };
@@ -11603,7 +11603,7 @@ async function loadDataCare() {
   if (site !== siteId()) return;
   box.textContent = "";
   const edit = canManage(), v = JSON.parse(JSON.stringify(conf.settings));
-  // sběr provozu: uchování a soukromí
+  // traffic collection: retention and privacy
   const fc = el("section", null, "so-block");
   fc.appendChild(el("div", __("Sběr provozu: uchování a soukromí"), "so-h"));
   const num = (key, label, hint) => {
@@ -11643,7 +11643,7 @@ async function loadDataCare() {
     fc.appendChild(acts);
   }
   box.appendChild(fc);
-  // čištění dat
+  // data cleanup
   const dc = el("section", null, "so-block");
   dc.appendChild(el("div", __("Čištění dat"), "so-h"));
   dc.appendChild(el("p", __("Provozní záznamy téhle lokality, které controller sbírá sám. Smazání nejde vrátit. Konfigurace, zálohy ani audit se tu mazat nedají; každé smazání se do auditu zapíše."), "muted"));
@@ -11671,7 +11671,7 @@ async function loadDataCare() {
   box.appendChild(dc);
 }
 
-// --- Nastavení → Čtení dat: intervaly čtení provozu a inventury, zátěž zařízení ---------
+// --- Settings → Data polling: traffic and inventory polling intervals, device load ---------
 let pollData = null;
 async function loadPolling() {
   if (!tenantId || !siteId()) return;
@@ -11730,10 +11730,10 @@ function renderPolling() {
   box.appendChild(load);
 }
 
-// --- historie změn konfigurace zařízení (panel zařízení → Změny) -----------------------
+// --- device configuration change history (device panel → Changes) -----------------------
 const chgState = { id: null, src: "", q: "", days: 30, open: {}, data: null };
 const CHG_SRC = { controller: __("controller"), outside: __("mimo controller"), auto: __("automatika") };
-// kontrola v konfiguraci po změně: zařízení potvrzení poslalo – projevilo se to opravdu? (planverify)
+// verification in the configuration after a change: the device sent a confirmation – did it really take effect? (planverify)
 const CHG_VERIFY = {
   pending: [__("kontrola…"), "muted", __("Po další plné inventuře se změna porovná s konfigurací zařízení.")],
   ok: ["✓ " + __("ověřeno"), "ok", __("Změna je v konfiguraci zařízení (kontrola po aplikaci).")],
@@ -11823,13 +11823,13 @@ $("chg-q").addEventListener("input", () => {
   chgTimer = setTimeout(() => { chgState.q = $("chg-q").value.trim(); if (detailId) loadChanges(detailId); }, 300);
 });
 
-// --- detail zařízení -----------------------------------------------------------------
+// --- device detail -----------------------------------------------------------------
 
 let detailId = null;
 let detailData = null;
 
-// zařízení s Wi-Fi rádii (nebo s rolí AP) má v panelu záložku Wi-Fi
-// izolace řízeného zařízení: samo jen na controller a do privátních sítí; výjimka s auditem
+// a device with Wi-Fi radios (or with the AP role) has a Wi-Fi tab in the panel
+// isolation of a managed device: itself only to the controller and private networks; an exception with an audit
 function isoCell(d) {
   const box = el("span", d.isolation.internet ? __("povolen (výjimka) ") : __("jen controller a privátní sítě "));
   if (canManage()) {
@@ -11849,7 +11849,7 @@ function hasWifi(d) {
     || (d.device && d.device.role === "ap");
 }
 
-// záložka Wi-Fi panelu zařízení: rádia tohoto AP, SSID, kanály, skupina AP
+// Wi-Fi tab of the device panel: radios of this AP, SSIDs, channels, AP group
 async function loadDevWifi(id) {
   const box = $("d-wifi"); box.textContent = "";
   const dev = detailData && detailData.device;
@@ -11920,7 +11920,7 @@ async function openDetail(id) {
     $("d-title").append(dot, document.createTextNode(dev.identity || dev.serial));
   }
   {
-    // podtitul: model · role · stav; nejdůležitější upozornění rovnou jako pruhy nad záložkami
+    // subtitle: model · role · state; the most important alerts right away as bars above the tabs
     const sub = $("d-sub"); sub.textContent = "";
     const on = dev.state === "adopted" && !(devOf(id) && devOf(id).online === false);
     const stName = dev.state === "adopted" ? (on ? "online" : "offline") : dev.state;
@@ -11975,7 +11975,7 @@ async function openDetail(id) {
   $("d-edit-name").placeholder = dev.serial;
   $("d-edit-name").title = dev.identity_pending && dev.identity_pending !== dev.identity
     ? __`Nové jméno ${dev.identity_pending} čeká na potvrzení zařízením` : __("Jméno v RouterOS (/system identity)");
-  // Nastavení: řízené / sledované slovy, tlačítko na okno řízení
+  // Settings: managed / monitored in words, a button to the management window
   setDevMode(!!d.device.managed_at);
   const sec = $("d-security"); sec.textContent = "";
   if (!d.security) sec.appendChild(el("li", __("Zatím bez inventury"), "muted"));
@@ -11990,7 +11990,7 @@ async function openDetail(id) {
   phState.port = ""; loadPortHistory(id);
   const da = $("d-alerts"); da.textContent = "";
   for (const a of d.alerts || []) da.appendChild(el("li", a.message, "sev-" + (a.severity === "critical" ? "error" : a.severity)));
-  // upozornění sbalená do jednoho řádku – obsah panelu zůstává nahoře
+  // alerts collapsed into one row – the panel content stays at the top
   const nIss = w.children.length + da.children.length;
   const crit = (d.warnings || []).some((x) => x.severity === "critical") || (d.alerts || []).some((a) => a.severity === "critical");
   $("d-issues").hidden = !nIss;
@@ -12040,7 +12040,7 @@ async function openDetail(id) {
     }
     $("d-vlan-plan").hidden = d.vlan.status !== "legacy";
   }
-  // rozhraní a sousedé
+  // interfaces and neighbours
   trafficState.iface = "*"; trafficState.lastPort = null; trafficData = null;
   $("port-edit").hidden = true;
   renderPorts(id, d);
@@ -12074,7 +12074,7 @@ async function openDetail(id) {
     tr.append(el("td", n.interface), el("td", n.identity || ""), el("td", n.board || n.platform || ""), el("td", n.address || ""), el("td", n["mac-address"] || ""));
     nt.appendChild(tr);
   }
-  // zálohy
+  // backups
   const bt = $("d-backups"); bt.textContent = ""; $("d-diff").hidden = true;
   for (const b of d.backups) {
     const tr = el("tr");
@@ -12132,7 +12132,7 @@ setInterval(() => {
   if (!$("app").hidden && tenantId) Promise.all([loadDevices(), loadAlerts()]).then(renderOverview).catch(() => {});
 }, 15000);
 
-// --- detail: logy ze zařízení (syslog přes tunel) ----------------------------------------------
+// --- detail: logs from the device (syslog through the tunnel) ----------------------------------------------
 const LOG_LEVELS = [["off", __("Vypnuto")], ["errors", __("Chyby a varování")], ["info", __("Vše (info)")]];
 const LOG_HINT = {
   off: __("Zařízení logy neposílá."),
@@ -12192,7 +12192,7 @@ function renderLogs() {
   $("lg-more").hidden = v.logs.length < 300;
 }
 
-// objem logů po dnech – sloupce (bajty), řádky v popisku
+// log volume per day – columns (bytes), rows in the tooltip
 function drawLogVolume(days) {
   const box = $("lg-chart"); box.textContent = "";
   if (!days.length) return;
@@ -12221,7 +12221,7 @@ $("lg-live").addEventListener("change", () => {
   }, 5000);
 });
 
-// --- detail: test rychlosti mezi zařízeními ----------------------------------------------------
+// --- detail: speed test between devices ----------------------------------------------------
 const bwState = { id: null, v: null, dur: 10, dir: "both", proto: "tcp", poll: null };
 const BW_DIR = [["both", __("oba směry")], ["transmit", __("odesílání")], ["receive", __("příjem")]];
 
@@ -12247,7 +12247,7 @@ function renderBw() {
   segmented($("bw-dur"), v.durations.map((d) => [d, `${d} s`]), bwState.dur, (d) => { bwState.dur = d; renderBw(); });
   segmented($("bw-dir"), BW_DIR, bwState.dir, (d) => { bwState.dir = d; renderBw(); });
   segmented($("bw-proto"), [["tcp", "TCP"], ["udp", "UDP"]], bwState.proto, (p) => { bwState.proto = p; renderBw(); });
-  // odhad dat: na každých 100 Mb/s rychlosti
+  // data estimate: for every 100 Mb/s of speed
   const mb = bwState.dur * 100e6 / 8 / 1e6 * (bwState.dir === "both" ? 2 : 1);
   $("bw-est").textContent = __`Spotřeba dat ≈ ${Math.round(mb)} MB na každých 100 Mb/s rychlosti linky (pozor na LTE a měřené linky).`;
   $("bw-start").disabled = !canOperate() || !sorted.length;
@@ -12315,7 +12315,7 @@ function bwCard(t) {
   return c;
 }
 
-// průběh testu: odesílání a příjem po sekundách
+// test progress: sending and receiving per second
 function bwChart(samples) {
   const W = 560, H = 120, P = 28;
   const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "bw-chart" });
@@ -12334,7 +12334,7 @@ function bwChart(samples) {
   return svg;
 }
 
-// --- Wi-Fi: roaming a časová osa klienta ----------------------------------------------------------
+// --- Wi-Fi: roaming and the client timeline ----------------------------------------------------------
 const roamState = { hours: 24, data: null };
 const RANGES = [[1, "1 h"], [6, "6 h"], [24, "24 h"], [72, __("3 dny")], [168, __("7 dní")]];
 const FIND_ICON = { warning: "⚠", info: "ⓘ", ok: "✓" };
@@ -12387,7 +12387,7 @@ function renderRoaming() {
     box.appendChild(row);
   }
   if (!box.children.length) box.appendChild(el("p", r.clients.length ? __("Žádný klient s problémem v tomto období ✓") : __("Zatím žádná data o Wi-Fi klientech."), "muted"));
-  // matice přechodů: odkud → kam, počet
+  // transition matrix: from → to, count
   const mx = $("roam-matrix"); mx.textContent = "";
   if (!r.matrix.length) { mx.appendChild(el("p", __("Žádné přechody."), "muted")); return; }
   const max = Math.max(...r.matrix.map((x) => x.n));
@@ -12402,7 +12402,7 @@ function renderRoaming() {
   mx.appendChild(t);
 }
 
-// --- přehled zařízení: volitelné sloupce, třídění, filtr ---------------------------------------------
+// --- device overview: optional columns, sorting, filter ---------------------------------------------
 const pctCell = (v, warn = 80, bad = 90) => {
   const td = el("td", null, "num");
   if (v == null) { td.textContent = "–"; td.className += " muted"; return td; }
@@ -12411,7 +12411,7 @@ const pctCell = (v, warn = 80, bad = 90) => {
   td.append(el("span", `${v} %`), bar);
   return td;
 };
-// klíč, popisek, výchozí viditelnost, hodnota pro třídění/filtr, vykreslení buňky
+// key, label, default visibility, value for sorting/filter, cell rendering
 const DEV_COLS = [
   ["state", __("Stav"), true, (d) => d.state, (d) => el("td", STATE_NAME[d.state] || d.state, "state " + d.state)],
   ["name", __("Zařízení"), true, (d) => (d.identity || d.serial || "").toLowerCase(), devNameCell],
@@ -12438,9 +12438,9 @@ const DEV_COLS = [
 const DEV_STATES = [["all", __("Vše")], ["adopted", __("Online")], ["offline", __("Offline")], ["pending", __("Čekající")], ["problem", __("S problémem")]];
 const devView = Object.assign({ cols: null, sort: "name", dir: 1, state: "all", f: {} }, prefs.devView || {});
 let uplinksCache = {};
-// --- skupiny filtrů v levém panelu (jako UniFi): zaškrtávátka s počty, skupinu jde sbalit ------------------
-// defs: [klíč, popisek, fn(položka) → hodnota | pole hodnot | null, jméno hodnoty?, vždy ukázat?]
-// Počty u skupiny respektují ostatní skupiny (a `pre`), takže ukazují, kolik řádků výběr opravdu nechá.
+// --- filter groups in the left panel (like UniFi): checkboxes with counts, a group can be collapsed ------------------
+// defs: [key, label, fn(item) → value | array of values | null, value name?, always show?]
+// Group counts respect the other groups (and `pre`), so they show how many rows the selection really leaves.
 const facetVals = (fn, item) => { const v = fn(item); return v === null || v === undefined || v === "" ? [] : Array.isArray(v) ? v : [v]; };
 function facetOk(defs, sel, item, skip) {
   for (const [k, , fn] of defs) {
@@ -12486,7 +12486,7 @@ function facetGroups(box, scope, items, defs, sel, onChange, pre, limit) {
 }
 const facetAny = (sel) => Object.values(sel || {}).some((v) => v && v.length);
 
-// filtry seznamu zařízení
+// device list filters
 const ROLE_NAME = { gateway: __("Brána"), switch: "Switch", ap: "Access point", ptp: __("Spoj PtP"), unknown: __("bez role") };
 const STATE_NAME = { adopted: "online", offline: "offline", pending: __("čeká na adopci"), provisioning: __("nastavuje se"), removed: __("odebráno") };
 const TODO_NAME = { alert: __("Upozornění"), update: __("Dostupná aktualizace"), security: __("Bezpečnostní nález") };
@@ -12507,7 +12507,7 @@ function renderDevFacets() {
   $("dev-clear").disabled = !facetAny(devView.f) && devView.state === "all" && !$("dev-q").value;
   $("dev-topo").checked = !!devView.topo;
 }
-// řazení podle topologie: rodič, pod ním jeho potomci (odsazení podle hloubky); mimo strom na konec
+// sorting by topology: the parent, its children below it (indented by depth); outside the tree at the end
 function devTopoOrder(list) {
   const ids = new Set(list.map((d) => d.id)), kids = new Map(), depth = new Map(), out = [];
   const name = (d) => String(d.identity || d.serial || "").toLowerCase();
@@ -12524,7 +12524,7 @@ function devTopoOrder(list) {
     }
   };
   walk("", 0);
-  for (const d of list) if (!depth.has(d.id)) { depth.set(d.id, 0); out.push(d); }    // kruh v datech: nic neztratit
+  for (const d of list) if (!depth.has(d.id)) { depth.set(d.id, 0); out.push(d); }    // a cycle in the data: lose nothing
   return [out, depth];
 }
 function devUplinkCell(d) {
@@ -12605,17 +12605,17 @@ async function loadDevices() {
   setBadge("devices", list.filter((d) => d.state === "pending").length, "warn");
   devTabCounts();
   renderDevices();
-  // uplinky (strom lokalit) dopočítat na pozadí – seznam se ukáže hned
+  // compute uplinks (site tree) in the background – the list shows right away
   api("GET", `/tenants/${tenantId}/uplinks`).then((u) => { uplinksCache = u || {}; renderDevices(); }).catch(() => {});
-  if (ovDrill) renderOverview();  // otevřený proklik z přehledu ukazuje aktuální stav
+  if (ovDrill) renderOverview();  // an open click-through from the overview shows the current state
 }
 
 function renderDevices() {
   const cols = visibleCols();
-  // hlavička s tříděním
+  // header with sorting
   const head = $("devices-head"); head.textContent = "";
   for (const [k, label] of cols) {
-    // řazení podle topologie má přednost před sloupcem – klik na hlavičku ho proto vypne, jinak by se nic nestalo
+    // sorting by topology takes precedence over a column – so a click on the header turns it off, otherwise nothing would happen
     const on = devView.sort === k && !devView.topo;
     const th = el("th", null, "sortable" + (on ? " sorted" : ""));
     th.append(document.createTextNode(label), el("span", on ? (devView.dir > 0 ? " ▲" : " ▼") : "", "sort-ind"));
@@ -12631,7 +12631,7 @@ function renderDevices() {
   head.appendChild(el("th", ""));
   segmented($("dev-state"), DEV_STATES.map(([k, l]) => [k, `${l}${k === "all" ? "" : " " + devCount(k)}`]), devView.state,
             (st) => { devView.state = st; saveDevView(); renderDevices(); });
-  // filtr a třídění
+  // filter and sorting
   const q = ($("dev-q").value || "").trim().toLowerCase();
   const col = DEV_COLS.find((c) => c[0] === devView.sort) || DEV_COLS[1];
   renderDevFacets();
@@ -12648,7 +12648,7 @@ function renderDevices() {
     const tr = el("tr");
     if (d.state !== "pending") {
       tr.className = "clickable";
-      // klik = panel zařízení vpravo (jako UniFi)
+      // click = device panel on the right (like UniFi)
       tr.addEventListener("click", (ev) => { if (!["BUTTON", "SELECT", "INPUT", "A"].includes(ev.target.tagName)) openDetail(d.id); });
       if (detailId === d.id && !$("detail").hidden) tr.className += " selected";
       tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target === tr) openDetail(d.id); });
@@ -12656,7 +12656,7 @@ function renderDevices() {
     if (depth && depth.get(d.id)) tr.setAttribute("data-depth", String(Math.min(12, depth.get(d.id))));
     withCtx(tr, d.identity || d.serial, () => deviceMenu(d));
     for (const c of cols) tr.appendChild(c[4](d));
-    // akce: schválení u čekajících, jinak aktualizace a ⋯ (vše ostatní v menu – pravé tlačítko)
+    // actions: approval for pending ones, otherwise update and ⋯ (everything else in the menu – right button)
     const act = el("td", null, "dev-act");
     if (d.state === "pending") act.append(approveControls(d), " ", forgetButton(d));
     else {
@@ -12665,7 +12665,7 @@ function renderDevices() {
         b.onclick = () => upgradeDevice(d);
         act.append(b, " ");
       }
-      // rychlé akce při najetí na řádek (jako Locate / Restart v UniFi)
+      // quick actions on row hover (like Locate / Restart in UniFi)
       const hov = el("span", null, "row-hover");
       if (d.state === "adopted" && canOperate()) {
         const rb = el("button", __("Restart"), "small secondary"); rb.type = "button"; rb.onclick = () => sendCommand(d, "reboot", __("Restart"));
@@ -12681,16 +12681,16 @@ function renderDevices() {
     tr.appendChild(td); tb.appendChild(tr);
   }
 }
-// --- přehled zařízení (záložka Přehled v panelu zařízení): porty, připojení, stav ------------
-// klik na zařízení kdekoli (topologie, mapa, rodič) otevře panel zařízení
+// --- device overview (the Overview tab in the device panel): ports, connection, state ------------
+// a click on a device anywhere (topology, map, parent) opens the device panel
 function openQuick(d) { openDetail(d.id); }
 
 function renderQuickInfo(body, d, r) {
   body.textContent = "";
-  // porty: stejný přehled jako na záložce Porty, klik otevře port
+  // ports: the same overview as on the Ports tab, a click opens the port
   const phys = (r.interfaces || []).filter((i) => i.type === "ether" && PORT_RE.test(i.name));
   if (phys.length) {
-    // stejné rozložení jako v sekci Porty: sudé nahoře, liché dole, SFP zvlášť
+    // the same layout as in the Ports section: even on top, odd at the bottom, SFPs separately
     const dev = { ports: phys.slice().sort((a, b) => portNum(a.name) - portNum(b.name)).map((i) => {
       const p = i.port || {};
       return { i, port: i.name, sfp: /^(sfp|qsfp)/.test(i.name), disabled: i.disabled, rate: p.rate, poe_w: Number(p.poe_power) || 0, stp_role: p.stp_role,
@@ -12716,9 +12716,9 @@ function renderQuickInfo(body, d, r) {
       bad.length ? __`⚠ ${bad.length} ${bad.length === 1 ? __("port potřebuje") : __("porty potřebují")} pozornost` : ""].filter(Boolean).join(" · "),
       bad.length ? "small sev-warning" : "small muted"));
   }
-  // restart, nástroje a ostatní akce jsou v ⋯ vedle jména zařízení; tady jen hlavní výzva (převzetí)
+  // restart, tools and other actions are in ⋯ next to the device name; here only the main call to action (takeover)
   const acts = el("div", null, "dq-acts");
-  // sledované zařízení: převzetí do řízení stejným řetězcem jako při adopci
+  // a monitored device: takeover into management by the same chain as at adoption
   if (d.state === "adopted" && !(r.device && r.device.managed_at) && !flowActive(d) && canManage()
       && d.role !== "gateway" && suggestMode(d, true) !== "monitor") {
     if (hasWifi(r)) acts.append(actBtn(__("Převzít do řízení (AP + switch)"), () => startManage(d, "ap")));
@@ -12754,9 +12754,9 @@ function renderQuickInfo(body, d, r) {
   }
 }
 
-// --- jednotné zavírání překryvných vrstev ---------------------------------------------------------------
-// Esc zavře vždy jen tu nejvyšší (dialog → editor portu → panel klienta → detail zařízení), × je vpravo nahoře.
-// Klik mimo okno zavírá jen dialogy bez rozepsaných údajů (true ve třetím sloupci) – formulář by tím přišel o data.
+// --- unified closing of overlay layers ---------------------------------------------------------------
+// Esc always closes only the topmost one (dialog → port editor → client panel → device detail), × is at the top right.
+// A click outside the window closes only dialogs without data being typed (true in the third column) – a form would lose its data.
 function layerList() {
   return [
     ["fault", () => { $("fault").hidden = true; }, true],
@@ -12775,7 +12775,7 @@ function layerList() {
   ];
 }
 function closeTopLayer() {
-  if (askDone || !$("ask").hidden) return false;   // potvrzovací dotaz má vlastní obsluhu (Esc = ne)
+  if (askDone || !$("ask").hidden) return false;   // the confirmation prompt has its own handling (Esc = no)
   for (const [id, close] of layerList()) if ($(id) && !$(id).hidden) { close(); return true; }
   return false;
 }
@@ -12831,7 +12831,7 @@ if (typeof document.addEventListener === "function") {
 
 boot();
 
-// --- firewall jako zóny (UniFi zone-based firewall), zatím jen čtení ----------------------------
+// --- firewall as zones (UniFi zone-based firewall), read-only so far ----------------------------
 
 const FW_VIEWS = [["matrix", __("Matice zón")], ["filter", __("Pravidla filtru")], ["nat", "NAT"]];
 let fwData = null;
@@ -12931,7 +12931,7 @@ function fwRules(box, rows, nat) {
   if (!nat) box.appendChild(el("p", __("D = dynamické pravidlo (vytvořené RouterOS), přeškrtnuté = vypnuté."), "muted"));
 }
 
-// --- historie portů (Port Time Machine) -------------------------------------------------------
+// --- port history (Port Time Machine) -------------------------------------------------------
 
 const phState = { days: 7, port: "" };
 const PH_CLS = { link: (e) => (e.new === "up" ? "ph-up" : "ph-down"), flaps: () => "ph-down", disabled: () => "ph-cfg",
@@ -12977,7 +12977,7 @@ async function loadPortHistory(id) {
 
 
 
-// --- řízený režim: záměr lokality ----------------------------------------------------------------
+// --- managed mode: site intent ----------------------------------------------------------------
 
 let intentData = null;
 let intentNets = [];
@@ -12993,7 +12993,7 @@ async function loadIntent() {
   $("intent-suggest").hidden = !intentData.suggested || !intentData.suggested.networks.length;
   $("intent-state").textContent = cur ? __`– ${cur.networks.length} sítí` : __("– zatím nenastaven");
   renderIntent(cur ? cur.access_vlan : null);
-  // souhrn místo štítku za každé zařízení (100+ zařízení by byla stěna); seznam je v Zařízeních s filtrem Správa
+  // a summary instead of a tag per device (100+ devices would be a wall); the list is in Devices with the Management filter
   const ul = $("intent-devs"); ul.textContent = "";
   const nM = intentData.devices.filter((d) => d.managed).length, nW = intentData.devices.length - nM;
   const go = (v, label, cls) => {
@@ -13012,9 +13012,9 @@ async function loadIntent() {
   renderIntentWifi();
 }
 
-// --- Wi-Fi: CAPsMAN, SSID (karty + editor), skupiny AP (tabule s přetahováním) ---
-let wifiGroups = [];          // [{id, name}] – ukládá se se záměrem lokality
-const apSel = new Set();      // vybraná AP na tabuli (Ctrl+klik)
+// --- Wi-Fi: CAPsMAN, SSIDs (cards + editor), AP groups (a board with drag and drop) ---
+let wifiGroups = [];          // [{id, name}] – stored with the site intent
+const apSel = new Set();      // APs selected on the board (Ctrl+click)
 const BAND_LABEL = { "2.4,5": "2,4 + 5 GHz", "5": "5 GHz", "2.4": "2,4 GHz" };
 const CHIP_LABEL = { ax: "ax", ac: "ac", legacy: __("starý") };
 const sitePath = () => `/tenants/${tenantId}/sites/${siteId()}`;
@@ -13051,7 +13051,7 @@ function renderIntentWifi() {
   $("wifi-deploy").title = !w.capsman_device_id ? __("nejdřív vyber a ulož zařízení s CAPsMANem") : "";
 }
 
-// kde se SSID vysílá – text pro kartu
+// where the SSID is broadcast – text for the card
 function ssidWhere(x) {
   return (x.groups || []).length ? x.groups.map(groupName).join(", ") : __("všechna AP");
 }
@@ -13094,7 +13094,7 @@ function renderSsidCards() {
       pp.append(el("span", __`${x.ppsk.length}× heslo`, "badge-ax"), el("span", " → " + [...new Set(x.ppsk.map((e) => netName(e.vlan_id)))].join(", "), "muted"));
       pp.title = __("Více hesel s VLAN – vysílá se jen na cAP ax");
       card.appendChild(pp);
-      // AP s 802.11ac tam, kde by se SSID mělo vysílat: tam ho nebude
+      // APs with 802.11ac where the SSID should be broadcast: it will not be there
       const ac = siteAps().filter((d) => d.chip !== "ax" && (!(x.groups || []).length || x.groups.includes(d.ap_group)));
       if (ac.length) {
         const wn = el("div", __`⚠ na ${ac.length} AP bez ax se nevysílá`, "sc-warn");
@@ -13115,7 +13115,7 @@ function renderSsidCards() {
   box.appendChild(add);
 }
 
-// rychlá změna z menu: celé SSID znovu (heslo a více hesel beze změny)
+// a quick change from the menu: the whole SSID again (password and multiple passwords unchanged)
 async function patchSsid(x, change) {
   const body = { ssid: x.ssid, vlan_id: x.vlan_id, bands: x.bands, isolation: !!x.isolation, ft: x.ft !== false,
                  enabled: x.enabled !== false, groups: x.groups || [], ...change };
@@ -13159,7 +13159,7 @@ function openSsid(x) {
   for (const id of ["sd-save", "sd-delete", "sd-ppsk-add", "sd-ppsk-csv"]) $(id).disabled = !canManage();
   sdBands(); sdGroups(); sdPpsk();
   $("ssid-dlg").hidden = false;
-  try { $("sd-ssid").focus(); } catch (_e) { /* fokus není podstatný */ }
+  try { $("sd-ssid").focus(); } catch (_e) { /* focus is not essential */ }
 }
 function sdClose() { $("ssid-dlg").hidden = true; sd = null; }
 function sdBands() {
@@ -13210,7 +13210,7 @@ $("sd-ppsk-add").addEventListener("click", () => {
 });
 $("sd-ppsk-csv").addEventListener("click", () => { $("sd-csv-box").hidden = !$("sd-csv-box").hidden; });
 $("sd-csv-ok").addEventListener("click", () => {
-  // jméno;vlan;heslo (oddělovač ; , nebo tab); VLAN jako číslo nebo jméno sítě
+  // name;vlan;password (separator ; , or tab); VLAN as a number or a network name
   let n = 0; const bad = [];
   for (const line of $("sd-csv").value.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -13295,7 +13295,7 @@ function renderApBoard() {
     head.append(el("b", g ? g.name : __("Bez skupiny")), el("span", String(members.length), "apg-n"), moreButton(g ? g.name : __("Bez skupiny"), () => groupMenu(g)));
     if (g) head.addEventListener("dblclick", () => renameGroup(g));
     col.appendChild(head);
-    // SSID, která se v této skupině vysílají
+    // SSIDs broadcast in this group
     const ss = el("div", null, "apg-ssids");
     const here = (intentData.ssids || []).filter((x) => x.enabled !== false && (g ? !(x.groups || []).length || x.groups.includes(g.id) : !(x.groups || []).length));
     for (const x of here) {
@@ -13311,7 +13311,7 @@ function renderApBoard() {
     for (const d of members) list.appendChild(apChip(d));
     if (!members.length) list.appendChild(el("div", g ? __("přetáhni sem AP") : "—", "apg-empty"));
     col.appendChild(list);
-    // přetahování
+    // drag and drop
     col.addEventListener("dragover", (ev) => { ev.preventDefault(); col.className = col.className.replace(/ drop$/, "") + " drop"; });
     col.addEventListener("dragleave", () => { col.className = col.className.replace(/ drop$/, ""); });
     col.addEventListener("drop", (ev) => {
@@ -13357,7 +13357,7 @@ async function moveAps(ids, group) {
   } catch (e) { msg(e.message, true); }
 }
 
-// skupiny jsou součást záměru: uloží se celé nastavení Wi-Fi
+// groups are part of the intent: the whole Wi-Fi setting is stored
 async function saveGroups(groups, done) {
   const w = wifiPolicy();
   const body = { ...intentData.intent, wifi: { ...w, groups } };
@@ -13411,8 +13411,8 @@ $("wifi-deploy").addEventListener("click", async () => {
   } catch (e) { msg(e.message, true); }
 });
 
-// Sítě lokality: seznam → klik → úprava vpravo; změny se sbírají a jdou na zařízení najednou lištou „Použít“
-let intentEd = null;          // síť otevřená v editoru (objekt z intentNets)
+// Site networks: list → click → edit on the right; changes are collected and go to the devices at once via the "Apply" bar
+let intentEd = null;          // the network open in the editor (an object from intentNets)
 const NET_KEYS = ["name", "vlan_id", "purpose", "subnet", "gateway", "dns"];
 const netOrig = (n) => (n._id != null && intentData && intentData.intent ? intentData.intent.networks[n._id] : null);
 const netVal = (n, k) => (k === "dns" ? (typeof n.dns === "string" ? n.dns.split(/[,\s]+/).filter(Boolean) : n.dns || []).join(",") : String(n[k] == null ? "" : n[k]).trim());
@@ -13488,7 +13488,7 @@ function renderIntentEd() {
   acts.appendChild(actBtn(__("Hotovo"), () => { intentEd = null; renderIntent($("intent-access").value); }, "small"));
   box.appendChild(acts);
 }
-// při psaní v editoru se překreslí jen tabulka a lišta, ať pole neztratí kurzor
+// while typing in the editor only the table and the bar are redrawn, so the field does not lose the cursor
 function intentRow() { renderIntentRows(); }
 function renderIntentRows() {
   const ed = intentEd;
@@ -13563,7 +13563,7 @@ $("intent-sync").addEventListener("click", async () => {
   if (r.devices.some((d) => d.result === "plan")) loadPlans();
 });
 
-// --- řízený režim: převzetí a výjimky zařízení -------------------------------------------------------
+// --- managed mode: takeover and device exceptions -------------------------------------------------------
 
 let ctlData = null;
 let ctlOver = {};
@@ -13624,7 +13624,7 @@ function renderControl() {
   }
   const role = $("ctl-role");
   role.textContent = "";
-  // role: switch / switch + CAPsMAN (toto zařízení řídí Wi-Fi lokality) / AP (CAP – rádia řídí CAPsMAN)
+  // role: switch / switch + CAPsMAN (this device controls the site Wi-Fi) / AP (CAP – the radios are controlled by CAPsMAN)
   for (const [v, l] of [["switch", "switch"], ["capsman", __("switch + CAPsMAN (řídí Wi-Fi lokality)")],
                         ["ap", __("AP + switch (CAP – Wi-Fi z CAPsMANu)")]]) { const o = el("option", l); o.value = v; role.appendChild(o); }
   const curRole = (c.device_intent && c.device_intent.role) || c.model.role || "switch";
@@ -13681,7 +13681,7 @@ function renderCtlPorts() {
     for (const [v, label] of opts) { const o = el("option", label); o.value = v; sel.appendChild(o); }
     const o = ctlOver[p.name];
     sel.value = !o ? "" : o.mode === "access" ? `access:${o.vlan || ""}` : o.mode;
-    // bond (LACP): VLAN se nastavuje na bondu v Portech, ne výjimkou portu
+    // bond (LACP): the VLAN is set on the bond in Ports, not by a port exception
     sel.disabled = c.model.uplink === p.port || !!p.bond;
     sel.addEventListener("change", () => {
       if (!sel.value) delete ctlOver[p.name];
@@ -13723,7 +13723,7 @@ $("ctl-go").addEventListener("click", async () => {
 });
 
 
-// --- řízená brána: WAN, DHCP po sítích, náhled zón -------------------------------------------------------
+// --- managed gateway: WAN, DHCP per network, zone preview -------------------------------------------------------
 
 let gwData = null;
 const ZONE_LABEL = { WAN: __("internet"), MGMT: __("správa"), LAN: "LAN", GUEST: __("hosté"), IOT: "IoT", CAM: __("kamery"), VOIP: "VoIP", OTHER: __("jiné") };
@@ -13747,7 +13747,7 @@ function gwModeFields() {
 
 function renderGateway() {
   const g = gwData, w = g.wan || {};
-  const lock = g.managed && g.configured;   // WAN řízené brány se za provozu zatím nemění
+  const lock = g.managed && g.configured;   // the WAN of a managed gateway does not change in operation yet
   $("gw-note").textContent = g.other_gateway ? __`Lokalita už má nastavenou bránu ${g.other_gateway}.`
     : lock ? __("WAN řízené brány zatím za provozu změnit nejde (jen při převzetí). DHCP a sítě se mění sladěním.")
     : !g.configured ? __("Zkontroluj, kudy jde internet, a ulož. Bez uložení se použije port dnešní výchozí routy a DHCP.") : "";
@@ -13794,7 +13794,7 @@ function renderGateway() {
     for (const x of [on, from, to, lease]) x.disabled = !canManage();
     tb.appendChild(tr);
   }
-  // matice: řádek = odkud, sloupec = kam
+  // matrix: row = from, column = to
   const box = $("gw-matrix"); box.textContent = "";
   const zones = Object.keys(g.zones || {});
   if (zones.length) {
@@ -13847,7 +13847,7 @@ $("gw-save").addEventListener("click", async () => {
 });
 
 
-// --- průběh změny na zařízení (doručení → provedení → potvrzení → nová inventura) ----------------------
+// --- change progress on the device (delivery → execution → confirmation → new inventory) ----------------------
 
 const PLAN_STATE = { queued: __("čeká na doručení"), confirming: __("provedeno, čeká na potvrzení spojení"), applied: __("hotovo"),
   failed: __("selhalo"), rolled_back: __("vráceno zpět") };
@@ -13856,7 +13856,7 @@ let watch = null;
 
 function stopWatch() { if (watch) { clearInterval(watch.timer); watch = null; } }
 
-// sleduje rozpracované změny zařízení; quiet = jen když něco běží (otevření detailu)
+// follows the device's pending changes; quiet = only when something runs (opening the detail)
 function watchDevice(id, label, quiet) {
   if (!id) return;
   stopWatch();
@@ -13879,7 +13879,7 @@ function watchDevice(id, label, quiet) {
       setBar(`${what} (${Math.round((Date.now() - w.t0) / 1000)} s)`);
     } else if (!w.seenBusy) {
       if (quiet) { stopWatch(); return; }
-      w.seenBusy = true;  // změna proběhla dřív, než se stav poprvé načetl
+      w.seenBusy = true;  // the change happened before the state was first loaded
     } else if (!w.doneAt) {
       w.doneAt = Date.now(); w.invAt = a.inventory_at;
       const last = a.plans[0];
@@ -13902,7 +13902,7 @@ function watchDevice(id, label, quiet) {
 }
 
 
-// --- nasazení: výchozí konfigurace podle role a výchozí hesla ---------------------------------------
+// --- deployment: default configuration by role and default passwords ---------------------------------------
 
 async function loadDeploy() {
   const tb = $("deploy-roles"); tb.textContent = "";

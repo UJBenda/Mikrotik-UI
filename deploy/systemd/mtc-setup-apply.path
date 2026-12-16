@@ -1,5 +1,5 @@
 [Unit]
-Description=MikroTik Controller – čeká na požadavek průvodce prvního spuštění
+Description=MikroTik Controller – waits for a request of the first-run wizard
 
 [Path]
 PathExists=/var/lib/mtcontroller/setup/request.json

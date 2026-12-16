@@ -1,11 +1,11 @@
--- 0002: check-in, fronta příkazů, přihlašovací relace, MFA.
+-- 0002: check-in, command queue, login sessions, MFA.
 
 ALTER TYPE device_state ADD VALUE IF NOT EXISTS 'provisioning' BEFORE 'adopted';
 
 ALTER TABLE device
   ADD COLUMN checkin_key_hash     char(64) UNIQUE,
   ADD COLUMN mac                  varchar(17),
-  -- SHA-256 otisk certifikátu www-ssl zařízení (pinning REST přes tunel)
+  -- SHA-256 fingerprint of the device www-ssl certificate (REST pinning through the tunnel)
   ADD COLUMN api_cert_fingerprint char(64),
   ADD COLUMN last_status          jsonb,
   ADD COLUMN approved_by          uuid REFERENCES app_user(id),
@@ -21,7 +21,7 @@ ALTER TABLE app_user
   ADD COLUMN locked_until     timestamptz;
 ALTER TABLE app_user RENAME COLUMN totp_secret TO totp_ciphertext;
 
--- přihlašovací relace (globální, bez RLS – uživatel může mít víc tenantů)
+-- login sessions (global, without RLS – a user may have several tenants)
 CREATE TABLE app_session (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     token_hash   char(64) NOT NULL UNIQUE,
@@ -35,8 +35,8 @@ CREATE TABLE app_session (
 );
 CREATE INDEX app_session_user ON app_session (user_id);
 
--- fronta příkazů pro zařízení. Neobsahuje skript ani tajemství – skript se
--- vyrenderuje až při doručení z `kind` + `params` a šifrovaných tajemství.
+-- command queue for devices. It contains no script or secrets – the script is
+-- rendered only on delivery from `kind` + `params` and the encrypted secrets.
 CREATE TYPE command_status AS ENUM ('queued', 'sent', 'done', 'failed', 'cancelled');
 
 CREATE TABLE device_command (

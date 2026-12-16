@@ -1,6 +1,6 @@
--- Cíle notifikací spravované v administraci (Systém → Notifikace). Dřív byly jen v config.toml ([[notify]]);
--- ty platí dál a v rozhraní jsou vidět jen ke čtení. Nejsou to data tenanta: spravuje je provozovatel
--- (superadmin). Tajemství (token bota, adresa webhooku, heslo SMTP) jen šifrovaně – SecretBox, kontext
+-- Notification targets managed in the administration (System → Notifications). Formerly they were only in config.toml ([[notify]]);
+-- those still apply and are visible in the UI read-only. This is not tenant data: it is managed by the operator
+-- (superadmin). Secrets (bot token, webhook URL, SMTP password) only encrypted – SecretBox, context
 -- notify_target:<id>. config = url, chat_id, thread_id, mail_from, mail_to, min_severity, language, tenants.
 CREATE TABLE notify_target (
     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),

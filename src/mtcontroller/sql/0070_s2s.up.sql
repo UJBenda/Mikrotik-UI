@@ -1,6 +1,6 @@
--- WireGuard mezi lokalitami (maketa 48): spoj dvou řízených bran, jedna nebo dvě cesty (linky), hlídání a přepnutí.
+-- WireGuard between sites (mockup 48): a link between two managed gateways, one or two paths (links), monitoring and failover.
 -- paths: [{"net": "10.255.20.0/30", "a": {"wan": "ether1"|null, "mode": "ddns|name|ip|none", "host": "…", "port": 51830},
---          "b": {…}}] – strana a = site_a (adresa .1 v síti tunelu), b = site_b (.2)
+--         "b": {…}}] – side a = site_a (address .1 in the tunnel network), b = site_b (.2)
 CREATE TABLE s2s_link (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

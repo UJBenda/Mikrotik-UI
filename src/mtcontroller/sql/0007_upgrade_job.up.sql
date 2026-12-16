@@ -1,4 +1,4 @@
--- 0007: postupná aktualizace lokality (rolling upgrade). Kroky v jsonb:
+-- 0007: staged site update (rolling upgrade). Steps in jsonb:
 -- [{device_id, label, version, status: pending|running|done|skipped|failed, command_id, started_at, message}]
 
 CREATE TYPE upgrade_job_status AS ENUM ('running', 'done', 'stopped', 'cancelled');
@@ -15,7 +15,7 @@ CREATE TABLE upgrade_job (
     message     text,
     FOREIGN KEY (site_id, tenant_id) REFERENCES site(id, tenant_id) ON DELETE CASCADE
 );
--- v lokalitě běží nejvýš jedna postupná aktualizace
+-- at most one staged update runs in a site
 CREATE UNIQUE INDEX upgrade_job_running ON upgrade_job (site_id) WHERE status = 'running';
 
 ALTER TABLE upgrade_job ENABLE ROW LEVEL SECURITY;

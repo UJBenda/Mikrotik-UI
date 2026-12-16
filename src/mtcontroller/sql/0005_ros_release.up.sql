@@ -1,5 +1,5 @@
--- 0005: changelogy verzí RouterOS (globální data, ne data tenanta).
--- Číst smí každý (release notes u aktualizace), zapisovat jen provozovatel (worker).
+-- 0005: RouterOS version changelogs (global data, not tenant data).
+-- Anyone may read (release notes at an update), only the operator (worker) may write.
 
 CREATE TABLE ros_release (
     version     varchar(40) PRIMARY KEY CHECK (version ~ '^[0-9]+\.[0-9]+(\.[0-9]+)?((beta|rc)[0-9]+)?$'),

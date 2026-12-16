@@ -1,5 +1,5 @@
--- 0020: PoE hlídač v profilu portu (úprava profilů) a Wi-Fi sítě viděné skenem AP
--- (detekce podvržených AP – cizí BSSID vysílá naše SSID – a sousedních sítí).
+-- 0020: PoE watchdog in the port profile (profile edits) and Wi-Fi networks seen by the AP scan
+-- (detection of spoofed APs – a foreign BSSID broadcasts our SSID – and neighbouring networks).
 
 ALTER TABLE port_profile ADD COLUMN poe_watchdog boolean;
 ALTER TABLE port_profile ADD COLUMN poe_watchdog_timeout integer CHECK (poe_watchdog_timeout BETWEEN 10 AND 3600);
@@ -14,12 +14,12 @@ CREATE TABLE wifi_bss (
     frequency   integer,
     signal      smallint,
     security    varchar(80) NOT NULL DEFAULT '',
-    -- own = naše AP, rogue = cizí BSSID s naším SSID, neighbor = cizí síť
+    -- own = our AP, rogue = a foreign BSSID with our SSID, neighbor = a foreign network
     kind        varchar(10) NOT NULL CHECK (kind IN ('own', 'rogue', 'neighbor')),
     seen_by     uuid,
     first_seen  timestamptz NOT NULL DEFAULT now(),
     last_seen   timestamptz NOT NULL DEFAULT now(),
-    -- správce může cizí BSSID označit jako známé (soused, vlastní zařízení mimo správu)
+    -- the admin can mark a foreign BSSID as known (a neighbour, an own device outside management)
     acknowledged boolean NOT NULL DEFAULT false,
     UNIQUE (site_id, bssid),
     FOREIGN KEY (site_id, tenant_id) REFERENCES site(id, tenant_id) ON DELETE CASCADE

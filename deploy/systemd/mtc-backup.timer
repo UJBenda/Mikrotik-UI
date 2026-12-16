@@ -1,8 +1,8 @@
 [Unit]
-Description=MikroTik Controller – zálohy podle plánu z administrace
+Description=MikroTik Controller – backups by the plan from the administration
 
 [Timer]
-# co 15 minut; jestli je čas zálohovat, rozhodne plán (Systém → Zálohy), ne timer
+# every 15 minutes; whether it is time to back up is decided by the plan (System → Backups), not the timer
 OnCalendar=*:0/15
 RandomizedDelaySec=60
 Persistent=true

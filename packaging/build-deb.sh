@@ -1,6 +1,6 @@
 #!/bin/sh
-# Sestaví mtcontroller_<verze>_all.deb (jen dpkg-deb, bez debhelperu).
-#   packaging/build-deb.sh [výstupní adresář]
+# Builds mtcontroller_<version>_all.deb (only dpkg-deb, without debhelper).
+#   packaging/build-deb.sh [output directory]
 set -eu
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$SRC/dist}"
@@ -10,8 +10,8 @@ HASH=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || true)
 if [ -n "$HASH" ]; then
   VERSION="$BASE+$REV.g$HASH"
 else
-  # bez gitu (ZIP z GitHubu): čas sestavení, ať je každé další sestavení pro apt novější
-  # (a pořád starší než sestavení z gitu se stejným základem verze)
+  # without git (a ZIP from GitHub): the build time, so every further build is newer for apt
+  # (and still older than a build from git with the same version base)
   VERSION="$BASE+0.local$(date -u +%Y%m%d%H%M)"
 fi
 ROOT=$(mktemp -d)
@@ -42,7 +42,7 @@ install -m 0644 "$SRC/deploy/nginx/mtcontroller.conf" "$SRC/deploy/nginx/mtcontr
 install -m 0644 "$SRC/deploy/systemd/mtc-worker-routes.conf" "$ROOT/usr/share/mtcontroller/"
 install -m 0644 "$SRC/config.toml.example" "$ROOT/usr/share/mtcontroller/config.toml.example"
 install -m 0644 "$SRC/README.md" "$ROOT/usr/share/doc/mtcontroller/README.md"
-# licence: Debian čeká soubor copyright
+# licence: Debian expects a copyright file
 { printf 'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nUpstream-Name: mtcontroller\n'
   printf 'Source: https://github.com/UJBenda/Mikrotik-UI\n\nFiles: *\nCopyright: 2026 UJBenda and contributors\nLicense: AGPL-3.0-only\n\n'
   printf 'License: AGPL-3.0-only\n'; sed 's/^$/./; s/^/ /' "$SRC/LICENSE"; } > "$ROOT/usr/share/doc/mtcontroller/copyright"

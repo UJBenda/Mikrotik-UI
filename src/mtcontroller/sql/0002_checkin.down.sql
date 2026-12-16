@@ -6,4 +6,4 @@ ALTER TABLE app_user DROP COLUMN totp_wrapped_key, DROP COLUMN totp_confirmed, D
 ALTER TABLE device DROP COLUMN checkin_key_hash, DROP COLUMN mac,
   DROP COLUMN api_cert_fingerprint, DROP COLUMN last_status, DROP COLUMN approved_by,
   DROP COLUMN approved_at, DROP COLUMN adopted_at, DROP COLUMN concentrator;
--- hodnotu 'provisioning' z enumu device_state nelze v PostgreSQL odebrat; zůstává.
+-- the value 'provisioning' cannot be removed from the device_state enum in PostgreSQL; it stays.

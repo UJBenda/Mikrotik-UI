@@ -33,7 +33,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0   # build-deb.sh počítá verzi z historie
+          fetch-depth: 0   # build-deb.sh computes the version from the history
 
       - name: Unit and end-to-end tests (incl. database and tenant isolation)
         run: |

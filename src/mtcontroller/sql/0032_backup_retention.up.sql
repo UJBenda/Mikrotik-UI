@@ -1,4 +1,4 @@
--- Stupňovaná retence kopií záloh v cloudu (týdenní a měsíční zálohy navíc k posledním N) a nový cíl Dropbox.
+-- Tiered retention of cloud backup copies (weekly and monthly backups in addition to the last N) and a new Dropbox target.
 ALTER TABLE backup_target
     ADD COLUMN keep_weekly  integer NOT NULL DEFAULT 0 CHECK (keep_weekly BETWEEN 0 AND 104),
     ADD COLUMN keep_monthly integer NOT NULL DEFAULT 0 CHECK (keep_monthly BETWEEN 0 AND 120);

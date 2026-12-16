@@ -1,5 +1,5 @@
--- Sběr provozu po lokalitách: uchování (pětiminutové a hodinové součty), zápis nahlížení do auditu a sítě se
--- zvláštním režimem (neukládat cíle / nesledovat vůbec) – flow.CONF_DEFAULTS, chybějící klíč = výchozí.
+-- Traffic collection per site: retention (five-minute and hourly sums), recording views into the audit and networks with a
+-- special mode (do not store destinations / do not monitor at all) – flow.CONF_DEFAULTS, a missing key = the default.
 ALTER TABLE site ADD COLUMN flow_conf jsonb NOT NULL DEFAULT '{}';
--- čištění dat z rozhraní (datacare): vyřešené alerty jdou smazat
+-- data cleanup from the UI (datacare): resolved alerts can be deleted
 GRANT DELETE ON alert TO {app_role};

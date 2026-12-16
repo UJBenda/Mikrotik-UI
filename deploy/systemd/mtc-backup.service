@@ -1,11 +1,11 @@
 [Unit]
-Description=MikroTik Controller – šifrovaná záloha (DB, konfigurace, klíče)
+Description=MikroTik Controller – encrypted backup (DB, configuration, keys)
 After=postgresql.service
 Requires=postgresql.service
 
 [Service]
 Type=oneshot
-# root: pg_dump jako postgres (RLS je FORCE i pro vlastníka), čte master.key a heslo záloh
+# root: pg_dump as postgres (RLS is FORCE even for the owner), reads master.key and the backup password
 Environment=MTC_CONFIG=/etc/mtcontroller/config.toml
 Environment=PYTHONPATH=/opt/mtcontroller/app
 Environment=PYTHONDONTWRITEBYTECODE=1

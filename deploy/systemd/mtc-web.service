@@ -1,5 +1,5 @@
 [Unit]
-Description=MikroTik Controller – web UI a API
+Description=MikroTik Controller – web UI and API
 After=network-online.target postgresql.service
 Wants=network-online.target postgresql.service
 
@@ -14,7 +14,7 @@ ExecStart=/usr/bin/python3 -m mtcontroller.web
 Restart=on-failure
 RestartSec=5
 
-# sandbox (kontrola: systemd-analyze security mtc-web)
+# sandbox (check: systemd-analyze security mtc-web)
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

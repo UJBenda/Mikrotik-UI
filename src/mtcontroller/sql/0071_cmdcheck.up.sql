@@ -1,6 +1,6 @@
--- Kontrola příkazů plánu proti slovníku konzole zařízení (cmdcheck.py).
--- Slovník = výsledky /console/inspect request=child pro cesty, které plány použily; podle zařízení a verze
--- RouterOS (balíčky se mezi zařízeními liší). Výsledek kontroly se ukládá u plánu.
+-- Checking plan commands against the device console dictionary (cmdcheck.py).
+-- Dictionary = results of /console/inspect request=child for the paths the plans used; per device and RouterOS
+-- version (packages differ between devices). The check result is stored at the plan.
 CREATE TABLE console_dict (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     device_id  uuid NOT NULL,

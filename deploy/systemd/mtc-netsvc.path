@@ -1,5 +1,5 @@
 [Unit]
-Description=MikroTik Controller – změna času (NTP) na žádost z UI
+Description=MikroTik Controller – time (NTP) change on request from the UI
 
 [Path]
 PathExists=/var/lib/mtcontroller/netsvc-request.json

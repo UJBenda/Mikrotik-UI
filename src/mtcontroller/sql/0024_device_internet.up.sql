@@ -1,3 +1,3 @@
--- Izolace řízených zařízení (lokální režim): bez výjimky smí zařízení samo jen na controller
--- a do privátních sítí. Výjimka „Povolit přístup do internetu“ je v záměru zařízení.
+-- Isolation of managed devices (local mode): without an exception the device itself may go only to the controller
+-- and to private networks. The exception "Allow internet access" is in the device intent.
 ALTER TABLE device_intent ADD COLUMN internet boolean NOT NULL DEFAULT false;

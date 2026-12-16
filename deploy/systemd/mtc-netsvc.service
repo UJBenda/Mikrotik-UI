@@ -1,10 +1,10 @@
 [Unit]
-Description=MikroTik Controller – NTP server pro řízená zařízení (chrony)
+Description=MikroTik Controller – NTP server for managed devices (chrony)
 After=postgresql.service
 
 [Service]
 Type=oneshot
-# root: zapisuje /etc/chrony a restartuje chrony; nastavení čte z DB
+# root: writes /etc/chrony and restarts chrony; reads the settings from the DB
 Environment=MTC_CONFIG=/etc/mtcontroller/config.toml
 Environment=PYTHONPATH=/opt/mtcontroller/app
 Environment=PYTHONDONTWRITEBYTECODE=1

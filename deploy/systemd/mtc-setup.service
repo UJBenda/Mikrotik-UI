@@ -1,5 +1,5 @@
 [Unit]
-Description=MikroTik Controller – průvodce prvního spuštění
+Description=MikroTik Controller – first-run wizard
 After=network-online.target postgresql.service
 Wants=network-online.target postgresql.service
 
@@ -12,10 +12,10 @@ Environment=PYTHONPATH=/opt/mtcontroller/app
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/usr/bin/python3 -m mtcontroller.firstrun
 Restart=on-failure
-# po dokončení průvodce ji vypne mtc-setup-apply
+# after the wizard finishes it is disabled by mtc-setup-apply
 RestartSec=5
 
-# sandbox (kontrola: systemd-analyze security mtc-web)
+# sandbox (check: systemd-analyze security mtc-web)
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

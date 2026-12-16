@@ -1,5 +1,5 @@
--- Ztlumení upozornění na čas (alertmute.py): pravidlo, ne příznak na alertu – platí i pro alert, který se
--- mezitím zavře a znovu otevře (kmitající port). device_id NULL = všechna zařízení, subject NULL = všechny předměty.
+-- Muting alerts for a time (alertmute.py): a rule, not a flag on the alert – it applies also to an alert that
+-- closes and reopens in the meantime (a flapping port). device_id NULL = all devices, subject NULL = all subjects.
 CREATE TABLE alert_mute (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

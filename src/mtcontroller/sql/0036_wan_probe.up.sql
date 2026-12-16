@@ -1,5 +1,5 @@
--- Odezva a ztrátovost internetu: brána lokality každých 5 minut pingne veřejné cíle (graf na Přehledu,
--- dostupnost linky). Retence 30 dní.
+-- Internet latency and loss: the site gateway pings public targets every 5 minutes (the chart in the Overview,
+-- link availability). Retention 30 days.
 CREATE TABLE wan_probe (
     tenant_id uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     site_id   uuid NOT NULL,

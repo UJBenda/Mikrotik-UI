@@ -1,7 +1,7 @@
--- Paměť mapy lokality (infra.py): aby zařízení v mapě neskákala mezi spoji, když se žádný kabel nepohnul.
---  seen      – poslední neprázdný pohled zařízení na sousedy ({port: [device_id…]}); když zařízení při inventuře
---              sousedy nevrátí, mapa vezme tenhle místo „nikoho nevidím“
---  parent…   – ustálený rodič a porty spoje; mění se, až jiný rodič vyjde několikrát po sobě (cand, cand_count)
+-- Site map memory (infra.py): so devices in the map do not jump between links when no cable moved.
+-- seen      – the device's last non-empty view of neighbours ({port: [device_id…]}); when the device returns
+-- no neighbours in an inventory, the map takes this instead of "I see nobody"
+-- parent…   – the settled parent and the link ports; changes only after another parent comes out several times in a row (cand, cand_count)
 CREATE TABLE infra_state (
     device_id   uuid PRIMARY KEY,
     tenant_id   uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

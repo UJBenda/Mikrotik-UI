@@ -1,6 +1,6 @@
--- 0017: klienti – popisek, ikona a vlastní loga (výrobce nebo konkrétní klient).
--- Loga jsou obrázky nahrané uživatelem (PNG/JPEG/WebP, max. 64 KiB, kontrola hlavičky v aplikaci);
--- SVG záměrně ne (může obsahovat skript).
+-- 0017: clients – label, icon and custom logos (vendor or a specific client).
+-- Logos are images uploaded by the user (PNG/JPEG/WebP, max. 64 KiB, header check in the application);
+-- deliberately not SVG (it may contain a script).
 
 ALTER TABLE client_note
   ADD COLUMN label varchar(64) NOT NULL DEFAULT '',

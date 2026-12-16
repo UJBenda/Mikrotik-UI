@@ -1,5 +1,5 @@
 [Unit]
-Description=MikroTik Controller – worker (polling, změny, zálohy)
+Description=MikroTik Controller – worker (polling, changes, backups)
 After=network-online.target postgresql.service
 Wants=network-online.target postgresql.service
 
@@ -14,7 +14,7 @@ ExecStart=/usr/bin/python3 -m mtcontroller.worker
 Restart=on-failure
 RestartSec=5
 
-# sandbox (kontrola: systemd-analyze security mtc-worker)
+# sandbox (check: systemd-analyze security mtc-worker)
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

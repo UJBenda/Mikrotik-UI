@@ -1,7 +1,7 @@
--- 0013: řízený režim (F5a). Záměr lokality (sítě, management, výchozí přístupová síť)
--- je v site_policy (module 'intent'); tady jsou výjimky per zařízení a příznak převzetí.
+-- 0013: managed mode (F5a). The site intent (networks, management, default access network)
+-- is in site_policy (module 'intent'); here are per-device exceptions and the takeover flag.
 
--- výjimky zařízení: role portů a adresa managementu (prázdné = výchozí ze záměru lokality)
+-- device exceptions: port roles and management address (empty = default from the site intent)
 CREATE TABLE device_intent (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     device_id  uuid NOT NULL,
@@ -19,8 +19,8 @@ CREATE POLICY tenant_isolation ON device_intent USING (mtc_is_operator() OR tena
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON device_intent TO {app_role};
 
--- heslo zálohy pořízené na zařízení těsně před převzetím (návrat = backup load)
+-- password of the backup taken on the device right before the takeover (revert = backup load)
 ALTER TYPE secret_kind ADD VALUE IF NOT EXISTS 'takeover_backup';
 
--- čas převzetí do řízení (NULL = zařízení je jen sledované)
+-- time of the takeover into management (NULL = the device is only monitored)
 ALTER TABLE device ADD COLUMN managed_at timestamptz;

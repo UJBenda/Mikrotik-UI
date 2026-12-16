@@ -27,7 +27,7 @@ h2 { font-size: 16px; margin: 0 0 10px; }
 main { padding: 0; }
 section { margin: 0; min-width: 0; }
 [hidden] { display: none !important; }
-/* kostra: levá navigace + obsah */
+/* skeleton: left navigation + content */
 main { display: grid; grid-template-columns: 208px 1fr; min-height: calc(100vh - 45px); }
 main:has(> #nav[hidden]) { grid-template-columns: 1fr; }
 .nav { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; border-right: 1px solid var(--line);
@@ -68,7 +68,7 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line
 th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; padding-top: 3px; padding-bottom: 3px; }
 td.wrap { white-space: normal; min-width: 260px; }
 tbody tr:hover td { background: var(--hover); }
-/* klíč–hodnota: těsné řádky bez linek */
+/* key–value: tight rows without lines */
 table.kv th, table.kv td { border-bottom: 0; padding: 2px 10px 2px 0; }
 table.kv th { width: 1%; white-space: nowrap; font-size: 12px; }
 table.kv td { white-space: normal; }
@@ -139,7 +139,7 @@ tr.clickable { cursor: pointer; } tr.clickable:hover td { background: var(--hove
 
 
 
-/* --- panel portů (přední panel switche) --- */
+/* --- port panel (switch front panel) --- */
 .ports { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; padding: 8px 12px;
          background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
 .port-group { display: grid; grid-auto-rows: auto; column-gap: 6px; row-gap: 6px; justify-items: center; }
@@ -171,7 +171,7 @@ details.fold > summary { cursor: pointer; font-size: 12px; color: var(--muted); 
                          letter-spacing: .04em; font-weight: 600; padding: 3px 0; }
 details.fold[open] > summary { margin-bottom: 4px; }
 
-/* --- segmented control (přepínače zobrazení) --- */
+/* --- segmented control (view switches) --- */
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--card); }
 .seg button { background: transparent; color: var(--muted); border: 0; border-radius: 0; padding: 3px 10px;
               font-size: 12px; font-weight: 500; border-right: 1px solid var(--line); }
@@ -180,7 +180,7 @@ details.fold[open] > summary { margin-bottom: 4px; }
 .seg button.active, .seg button.active:hover:not(:disabled) { color: var(--accent); background: var(--accent-weak); font-weight: 600; }
 .seg button:disabled { opacity: .45; }
 
-/* --- pohledy panelu portů --- */
+/* --- port panel views --- */
 .ports-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; margin-bottom: 6px; }
 .ports-head h3 { margin: 0; }
 .ports { flex-direction: column; gap: 6px; }
@@ -288,7 +288,7 @@ label.check { display: inline-flex; gap: 6px; align-items: center; margin: 0; co
 #infra-svg .ext rect { stroke-dasharray: 4 3; }
 
 /* --- editor portu --- */
-/* editor portu jako panel u pravého okraje – port, graf i tabulka zůstanou vidět (žádné skákání po stránce) */
+/* port editor as a panel at the right edge – the port, chart and table stay visible (no jumping around the page) */
 .port-edit { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; width: min(560px, 100vw); overflow-y: auto;
              padding: 16px 18px 24px; background: var(--card); border-left: 1px solid var(--line);
              box-shadow: -12px 0 32px rgba(0, 0, 0, .18); }
@@ -302,7 +302,7 @@ label.check { display: inline-flex; gap: 6px; align-items: center; margin: 0; co
 .pe-tags { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; color: var(--text); font-size: 14px; }
 .pe-acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 
-/* firewall – matice zón */
+/* firewall – zone matrix */
 .fw table { width: auto; }
 .fw-matrix th, .fw-matrix td { text-align: center; padding: 6px 10px; }
 .fw-cell { cursor: pointer; border-radius: 6px; }
@@ -320,7 +320,7 @@ tr.fw-disabled td { opacity: .5; text-decoration: line-through; }
 .fw .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: .85em; font-weight: 600; }
 .pe-prof { display: flex; gap: 8px; align-items: center; margin: 6px 0 10px; }
 
-/* historie portů */
+/* port history */
 .ph-list { list-style: none; padding: 0; margin: 4px 0 10px; }
 .ph-list li { padding: 3px 0 3px 12px; border-left: 3px solid var(--line); margin-left: 4px; }
 .ph-list li.ph-up { border-left-color: #1a8f4c; }
@@ -329,7 +329,7 @@ tr.fw-disabled td { opacity: .5; text-decoration: line-through; }
 .ph-time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 10px; }
 .ph-day { margin: 10px 0 2px; color: var(--muted); font-size: .85em; text-transform: uppercase; }
 #d-ph-port { margin-left: 8px; }
-/* připojená zařízení nad/pod porty, přepínače, tabulka portů */
+/* connected devices above/below the ports, switches, port table */
 .opts { display: inline-flex; gap: 6px; margin-left: auto; }
 .toggle { background: transparent; color: var(--muted); border: 0; padding: 3px 6px 3px 36px; font-size: 12px;
           position: relative; }
@@ -376,7 +376,7 @@ td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size
 .port.loop { border-color: var(--bad); box-shadow: 0 0 0 2px var(--bad-weak); }
 .ports-legend .sw.loop { background: transparent; border: 2px solid var(--bad); }
 td.plan-new { color: var(--accent); font-weight: 600; }
-/* sítě a DHCP snooping */
+/* networks and DHCP snooping */
 .net-name { display: flex; align-items: center; gap: 8px; }
 .net-name .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--port-down); display: inline-block; }
 .net-name .dot.on { background: var(--port-gbe); }
@@ -387,7 +387,7 @@ td.dg-warn { color: var(--warn); font-weight: 600; } td.dg-ok { color: var(--ok)
 td.dg-muted { color: var(--muted); }
 #dg-manual { margin: 6px 0 10px; }
 #dg-generate { margin-top: 10px; }
-/* leases a statické IP */
+/* leases and static IPs */
 button.linkbtn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline dotted; }
 button.linkbtn:hover { filter: none; text-decoration: underline; }
 .lease-wrap { margin: 12px 0 18px; border: 1px solid var(--accent); border-radius: 10px; padding: 12px 14px; background: var(--card); }
@@ -419,7 +419,7 @@ tr.lease-edit-row > td { background: var(--bg); padding: 12px; }
 div.small, .muted.small { font-size: 12px; }
 .ipbox { display: flex; gap: 6px; } .ipbox input { min-width: 0; flex: 1; } .ipbox button { white-space: nowrap; }
 
-/* mobil: navigace jako vodorovný pruh */
+/* mobile: navigation as a horizontal strip */
 @media (max-width: 820px) {
   main { grid-template-columns: 1fr; align-content: start; }
   header { flex-wrap: wrap; row-gap: 4px; }
@@ -433,13 +433,13 @@ td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 #audit td:nth-child(4) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 #devices td button, #users td button { margin-top: -1px; margin-bottom: -1px; }
 
-/* potvrzovací dialog (náhrada confirm) */
+/* confirmation dialog (replacement for confirm) */
 .modal{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px}
 .modal-box{background:var(--card,#fff);color:inherit;border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.3);max-width:480px;width:100%;padding:16px 18px}
 .modal-box p{margin:0 0 14px;white-space:pre-line;line-height:1.45}
 .modal-acts{display:flex;justify-content:flex-end;gap:8px}
 
-/* řízený režim: záměr lokality a převzetí */
+/* managed mode: site intent and takeover */
 .intent{margin-bottom:12px}
 .intent-nets input{width:100%;min-width:60px;box-sizing:border-box}
 .intent-nets input.vid{width:64px;min-width:64px}
@@ -452,7 +452,7 @@ td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 td.mode-trunk{font-weight:600}
 td.mode-off{color:var(--muted)}
 
-/* průběh změny na zařízení */
+/* change progress on the device */
 .live{display:flex;align-items:center;gap:8px;padding:6px 10px;margin:6px 0;border:1px solid var(--accent);
   border-radius:6px;background:var(--accent-weak);font-size:13px}
 .live::before{content:"";width:10px;height:10px;border-radius:50%;border:2px solid var(--accent);border-top-color:transparent;
@@ -463,12 +463,12 @@ td.mode-off{color:var(--muted)}
 .live.fail::before{animation:none;border-color:var(--bad);background:var(--bad)}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-/* nasazení: výchozí konfigurace */
+/* deployment: default configuration */
 table.deploy td{vertical-align:top}
 table.deploy pre{margin:0;max-width:640px;white-space:pre-wrap;word-break:break-all;font-size:11px}
 .pw-shown{font-family:ui-monospace,monospace;background:var(--accent-weak);padding:1px 6px;border-radius:4px}
 
-/* --- kontextové menu (pravé tlačítko) --- */
+/* --- context menu (right button) --- */
 .ctx { position: fixed; z-index: 60; min-width: 200px; max-width: 300px; padding: 4px; background: var(--card);
        border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 28px rgba(16, 24, 40, .18), 0 2px 6px rgba(16, 24, 40, .08);
        animation: ctx-in .09s ease-out; }
@@ -574,7 +574,7 @@ table.deploy pre{margin:0;max-width:640px;white-space:pre-wrap;word-break:break-
 .id-pending { color: var(--warn); font-weight: 600; font-size: 12px; }
 .dev-who { cursor: default; }
 
-/* --- přehled: proklik z dlaždice --- */
+/* --- overview: click-through from a tile --- */
 .ov-drill { animation: ctx-in .12s ease-out; }
 .dr-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .dr-title h2 { margin: 0; }
@@ -593,7 +593,7 @@ table.deploy pre{margin:0;max-width:640px;white-space:pre-wrap;word-break:break-
 .dr-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
 @media (max-width: 640px) { .dr-line { grid-template-columns: 1fr; gap: 4px; } .dr-acts { justify-content: flex-start; } }
 
-/* --- klienti: avatar (logo / ikona / iniciály výrobce) --- */
+/* --- clients: avatar (logo / icon / vendor initials) --- */
 .cav { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%;
        flex: none; overflow: hidden; font-size: 12px; font-weight: 700; letter-spacing: .02em; vertical-align: middle;
        background: var(--hover); border: 1px solid var(--line); }
@@ -669,7 +669,7 @@ table.deploy pre{margin:0;max-width:640px;white-space:pre-wrap;word-break:break-
 .bw-chart .ln { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .bw-chart .ln.tx { stroke: var(--tx); } .bw-chart .ln.rx { stroke: var(--rx); }
 
-/* --- Wi-Fi: roaming a časová osa klienta --- */
+/* --- Wi-Fi: roaming and the client timeline --- */
 .roam-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; background: var(--card); }
 .roam-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .roam-head h3 { margin: 0; }
@@ -705,7 +705,7 @@ table.deploy pre{margin:0;max-width:640px;white-space:pre-wrap;word-break:break-
                 border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; background: var(--card); }
 .capsman-card .cm-text { flex: 1; min-width: 260px; }
 
-/* --- přehled zařízení: sloupce, třídění, filtr --- */
+/* --- device overview: columns, sorting, filter --- */
 .dev-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .dev-bar .grow { flex: 1; }
 .dev-cols-wrap { position: relative; }
@@ -728,7 +728,7 @@ table.deploy pre{margin:0;max-width:640px;white-space:pre-wrap;word-break:break-
 .pbar i { display: block; height: 100%; } .pbar.ok i { background: var(--ok); } .pbar.warn i { background: var(--warn); } .pbar.bad i { background: var(--bad); }
 #infra-svg .hub .card { fill: var(--bg); stroke: var(--muted); stroke-dasharray: 6 4; }
 #infra-svg .hub .c { text-anchor: middle; } #infra-svg .hub .title { fill: var(--muted); }
-/* výběr více portů, nástroje */
+/* selecting multiple ports, tools */
 .port.picked { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--warn); }
 .port.picked::after { content: "✓"; position: absolute; top: -7px; right: -7px; width: 16px; height: 16px; border-radius: 50%;
                       background: var(--warn); color: #fff; font-size: 12px; line-height: 16px; text-align: center; }
@@ -760,7 +760,7 @@ ul.plain li { padding: 3px 0; }
 tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .pe-field:has(.pe-wd) { grid-column: span 2; }
 
-/* certifikát HTTPS (Systém) */
+/* HTTPS certificate (System) */
 .tls-form { margin-top: 12px; }
 .tls-pem { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 10px; }
 .tls-pem label { color: var(--muted); font-size: 14px; }
@@ -768,7 +768,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .tls-pem textarea { width: 100%; box-sizing: border-box; font-family: var(--mono, monospace); font-size: 12px; }
 #tls-le input { max-width: 100%; }
 
-/* zálohy: plán a cíle */
+/* backups: plan and targets */
 .bk-plan { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 8px; }
 .bk-plan input[type=time] { width: 8.5em; }
 .bk-plan input[type=number] { width: 5em; }
@@ -781,7 +781,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .bt-code { font-family: var(--mono, monospace); font-size: 16px; font-weight: 600; letter-spacing: 1px; }
 .bt-acts { display: flex; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; white-space: nowrap; }
 
-/* přehled portů: odznaky v rozích dlaždice */
+/* port overview: badges in the tile corners */
 .port .pb { position: absolute; font-size: 11px; line-height: 1; font-weight: 800; pointer-events: none; }
 .port .pb.tl { left: 4px; top: 3px; } .port .pb.tr { right: 4px; top: 3px; }
 .port .pb.br { right: 4px; bottom: 3px; } .port .pb.mid { left: 50%; top: 50%; transform: translate(-50%, -55%); font-size: 9px; }
@@ -795,7 +795,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .ports-legend .sw.lv-warn { background: transparent; border: 2px solid var(--warn); }
 .ports-legend .sw.lv-bad { background: transparent; border: 2px solid var(--bad); }
 
-/* seznam zařízení: filtry vlevo, rychlé akce při najetí (jako UniFi) */
+/* device list: filters on the left, quick actions on hover (like UniFi) */
 .dev-layout { display: flex; gap: 16px; align-items: flex-start; }
 .dev-facets { width: 200px; flex: none; font-size: 14px; position: sticky; top: 8px; }
 .dev-main { flex: 1; min-width: 0; overflow-x: auto; }
@@ -814,7 +814,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
   .row-hover { display: none; }
 }
 
-/* rychlý náhled zařízení – panel vpravo */
+/* quick device preview – panel on the right */
 .side-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 39; width: min(420px, 100vw); overflow-y: auto;
                background: var(--card); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(0, 0, 0, .16);
                padding: 14px 18px 24px; }
@@ -838,7 +838,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .dq-conn td { padding: 4px 2px; border-bottom: 1px solid var(--line); }
 .dq-conn .managed { font-weight: 600; }
 
-/* LACP bondy pod panelem portů */
+/* LACP bonds below the port panel */
 .bond-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; padding-top: 8px; border-top: 1px dashed var(--line); }
 .bond-h { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: .04em; }
 .bond-chip { display: inline-flex; gap: 2px; align-items: center; padding: 5px 10px; border-radius: 8px; font-size: 12px;
@@ -849,7 +849,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .lacp-manual { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0 0 24px; }
 #lacp-dlg .sd-sec label.check { display: flex; margin: 4px 0; gap: 6px; color: var(--text); }
 
-/* --- rozvržení jako v UniFi: levý panel lokality, panely vpravo místo podstránek --- */
+/* --- layout as in UniFi: the site's left panel, panels on the right instead of subpages --- */
 .nav-site { display: flex; flex-direction: column; gap: 3px; margin: 0 0 10px; padding: 0 2px; font-size: 12px;
             text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .nav-site select { width: 100%; font-weight: 600; font-size: 14px; text-transform: none; letter-spacing: 0; color: var(--text); }
@@ -859,7 +859,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .site-head h2 { margin: 0; }
 #sites li.clickable { cursor: pointer; padding: 3px 0; } #sites li.clickable:hover b { color: var(--accent); }
 
-/* panel zařízení (dřív samostatná stránka detailu) */
+/* device panel (formerly a separate detail page) */
 #detail.dev-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 38; width: min(1040px, 100vw); padding: 0;
                      display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--line);
                      box-shadow: -16px 0 40px rgba(0, 0, 0, .2); }
@@ -878,7 +878,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 @media (max-width: 760px) { .dq-grid { grid-template-columns: 1fr; } }
 .dev-table tr.selected td { background: var(--accent-weak); }
 
-/* panel klienta (dřív dialog) – časová osa je jeho záložka */
+/* client panel (formerly a dialog) – the timeline is its tab */
 .cl-drawer { width: min(760px, 100vw); z-index: 41; }
 .d-quick .dq-acts > button:first-child { flex: 0 0 auto; }
 .cl-drawer .sd-head h3 { text-transform: none; letter-spacing: 0; color: var(--text); }
@@ -890,13 +890,13 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
   #detail.dev-drawer { width: 100vw; }
 }
 
-/* Uložit = nasadit: ukazatel průběhu (neblokuje práci) */
+/* Save = deploy: progress indicator (does not block work) */
 .apply-bar { position: fixed; top: 52px; left: 50%; transform: translateX(-50%); z-index: 45; max-width: min(720px, 92vw);
              padding: 8px 14px; border-radius: 8px; background: var(--card); border: 1px solid var(--line);
              border-left: 4px solid var(--accent); box-shadow: 0 6px 20px rgba(0, 0, 0, .15); font-size: 14px; }
 .apply-bar.done { border-left-color: var(--ok); } .apply-bar.fail { border-left-color: var(--bad); }
 
-/* adopce na jeden krok */
+/* one-step adoption */
 .ad-roles { display: flex; flex-direction: column; gap: 6px; }
 .ad-roles .check { align-items: baseline; gap: 6px; }
 .flow-chip { display: inline-block; margin-top: 3px; padding: 0 7px; border-radius: 9px; font-size: 12px; font-weight: 600;
@@ -904,10 +904,10 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .flow-chip.warn { background: var(--warn-weak); color: var(--warn); } .flow-chip.bad { background: var(--bad-weak); color: var(--bad); }
 #adopt-dlg .pe-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 
-/* úklid: upozornění panelu zařízení v jednom řádku */
+/* cleanup: device panel alerts in one row */
 .d-issues { margin: 0 0 8px; } .d-issues > summary { font-weight: 600; cursor: pointer; }
 
-/* přidání zařízení */
+/* adding a device */
 .add-steps { margin: 10px 0; padding-left: 20px; } .add-steps li { margin-bottom: 8px; }
 .add-steps pre { white-space: pre-wrap; word-break: break-all; max-height: 150px; overflow: auto; margin: 6px 0; }
 .add-wait { padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; margin-bottom: 10px; }
@@ -922,7 +922,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .navbtn .nlabel { display: flex; align-items: center; gap: 9px; }
 .navbtn svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6;
               stroke-linecap: round; stroke-linejoin: round; opacity: .8; }
-/* první kroky v prázdné lokalitě */
+/* first steps in an empty site */
 .onboard h2 { margin-bottom: 4px; }
 .onboard ol { margin: 10px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .onboard li { border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -933,7 +933,7 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 .maint-bar { display: flex; align-items: center; gap: 12px; justify-content: space-between; margin: 8px 0;
   padding: 8px 12px; border-radius: 6px; background: var(--warn-weak); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); font-size: 14px; }
 
-/* === Vzhled podle UniFi Network: úzká ikonová lišta, lokalita v horní liště, ploché karty a tabulky === */
+/* === Look after UniFi Network: narrow icon bar, the site in the top bar, flat cards and tables === */
 :root { --accent: #006fff; --accent-weak: #e6f0ff; --ok: #1a9f53; --bg: #f6f6f8; --line: #e6e8ec; --hover: #f3f6fb;
         --rail: 76px; --shadow: none; }
 @media (prefers-color-scheme: dark) {
@@ -941,13 +941,13 @@ tr.rogue-row td { color: var(--bad); font-weight: 600; }
 }
 header { min-height: 48px; padding: 6px 16px 6px 14px; box-shadow: none; }
 .logo { border-radius: 7px; background: var(--accent); box-shadow: inset 0 0 0 5px rgba(255, 255, 255, .28); }
-/* lokalita vedle tenanta v horní liště */
+/* the site next to the tenant in the top bar */
 .hdr-tenant .nav-site { flex-direction: row; align-items: center; gap: 6px; margin: 0; padding: 0; text-transform: none;
                         letter-spacing: 0; }
 .hdr-tenant .nav-site select { width: auto; max-width: 240px; font-size: 14px; }
 .hdr-tenant select { border-color: transparent; background: var(--hover); border-radius: 7px; padding: 5px 8px; }
 .hdr-tenant select:hover { border-color: var(--line); }
-/* ikonová lišta */
+/* icon bar */
 main { grid-template-columns: var(--rail) 1fr; min-height: calc(100vh - 49px); }
 .nav { padding: 8px 6px; gap: 0; top: 49px; height: calc(100vh - 49px); }
 .nav-items { gap: 4px; }
@@ -962,11 +962,11 @@ main { grid-template-columns: var(--rail) 1fr; min-height: calc(100vh - 49px); }
                          background: var(--accent); }
 .navbtn .nbadge { position: absolute; top: 3px; right: 8px; font-size: 10px; line-height: 15px; min-width: 15px; padding: 0 4px; }
 .nav-sep { margin: 6px 10px 8px; }
-/* obsah: víc vzduchu, karty bez stínu */
+/* content: more air, cards without shadow */
 .content { padding: 16px 20px; }
 .card { border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
 h2 { font-size: 16px; font-weight: 600; }
-/* dlaždice přehledu: číslo + stavová tečka místo barevného pruhu */
+/* overview tiles: number + state dot instead of a coloured bar */
 .overview .tile, .overview .tile.bad, .overview .tile.warn { border-left: 1px solid var(--line); background: var(--card);
   border-radius: 10px; padding: 12px 14px; }
 .overview .tile b { font-size: 24px; font-weight: 600; letter-spacing: -.01em; }
@@ -976,12 +976,12 @@ h2 { font-size: 16px; font-weight: 600; }
 .overview .tile.warn span::before { background: var(--warn); } .overview .tile.bad span::before { background: var(--bad); }
 .overview .tile:hover { transform: none; box-shadow: none; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .overview .tile.open { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-weak); }
-/* tabulky: klidná hlavička, vyšší řádky */
+/* tables: calm header, taller rows */
 th { text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 500; padding-top: 7px; padding-bottom: 7px; }
 td { padding-top: 7px; padding-bottom: 7px; }
 table.kv th, table.kv td { padding-top: 2px; padding-bottom: 2px; }
 tbody tr:last-child td { border-bottom: 0; }
-/* tlačítka a pole */
+/* buttons and fields */
 input, select, button { border-radius: 7px; }
 button.primary, form button:not([type="button"]):not(.secondary):not(.danger) { font-weight: 600; }
 @media (max-width: 820px) {
@@ -996,7 +996,7 @@ button.primary, form button:not([type="button"]):not(.secondary):not(.danger) { 
 .overview { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-/* topologie: strom zleva doprava, rámečky s popiskem uvnitř */
+/* topology: a tree from left to right, boxes with the label inside */
 #topo-wrap { overflow: auto; background: var(--bg); border-radius: 10px; }
 #topo { width: auto; max-width: none; height: auto; display: block; background: var(--bg); border-radius: 10px; }
 #topo path.link { fill: none; stroke: color-mix(in srgb, var(--muted) 55%, transparent); stroke-width: 1.5; }
@@ -1014,7 +1014,7 @@ a:hover { text-decoration: underline; }
 #topo g.node.offline circle { fill: var(--bad); }
 #topo g.node.ext text { fill: var(--muted); }
 #topo text.port { font-size: 10.5px; fill: var(--muted); }
-/* klienti: časová osa, filtry, typ připojení, signál */
+/* clients: timeline, filters, connection type, signal */
 .cl-time { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 6px; margin: 8px 0 12px; background: var(--bg); }
 .cl-time-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cl-time-head b { font-size: 16px; }
@@ -1041,7 +1041,7 @@ a:hover { text-decoration: underline; }
 .sig i:nth-child(1) { height: 4px; } .sig i:nth-child(2) { height: 7px; } .sig i:nth-child(3) { height: 10px; } .sig i:nth-child(4) { height: 14px; }
 .sig i.on { background: var(--ok); } .sig-2 i.on { background: var(--warn); } .sig-1 i.on { background: var(--bad); }
 .clients-t td { vertical-align: middle; }
-/* aktualizace: plánování a automatika */
+/* updates: scheduling and automation */
 .upg-sched { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
 .upg-sched label { margin: 0; display: flex; align-items: center; gap: 6px; }
 .upg-autoform { margin: 14px 0 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
@@ -1050,12 +1050,12 @@ a:hover { text-decoration: underline; }
 .au-opts.off { opacity: .5; }
 .au-opts label { margin: 0; display: flex; align-items: center; gap: 6px; }
 .au-days { display: flex; gap: 8px; flex-wrap: wrap; }
-/* výběr jazyka v horní liště */
+/* language selection in the top bar */
 .lang-pick { margin: 0 0 0 auto; order: 5; }
 .lang-pick select { border-color: transparent; background: var(--hover); border-radius: 7px; padding: 5px 8px; font-size: 13px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* řízená brána (detail zařízení → Řízení) */
+/* managed gateway (device detail → Management) */
 .gw h4 { margin: 16px 0 6px; }
 .gw .pe-grid { margin-bottom: 10px; }
 .gw-nets { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -1064,7 +1064,7 @@ a:hover { text-decoration: underline; }
 .gw-nets input:not([type=checkbox]) { padding: 4px 6px; }
 .gw-nets input[type=checkbox] { width: 18px; height: 18px; }
 
-/* rychlé hledání v záhlaví */
+/* quick search in the header */
 .gs { position: relative; flex: 0 1 300px; min-width: 140px; }
 .gs input { width: 100%; border-color: transparent; background: var(--hover); border-radius: 7px; padding: 5px 10px; font-size: 13px; }
 .gs input:focus { border-color: var(--accent); background: var(--card); }
@@ -1076,11 +1076,11 @@ a:hover { text-decoration: underline; }
 .gs-list li.muted { cursor: default; background: none; }
 @media (max-width: 760px) { .gs { order: 9; flex-basis: 100%; } .gs-list { width: 100%; } }
 
-/* detail zařízení: záložka Řízení */
+/* device detail: the Management tab */
 #dp-manage > h3:first-child { margin-top: 2px; }
 #dp-manage #d-edit { margin-bottom: 14px; }
 
-/* časová osa (Aktivita) */
+/* timeline (Activity) */
 .tl-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 10px; }
 .tl-bar input[type=search] { flex: 1 1 200px; max-width: 320px; }
 .tl-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
@@ -1117,10 +1117,10 @@ a:hover { text-decoration: underline; }
 }
 @media (hover: none) { .tl-acts { visibility: visible; } }
 
-/* mapa lokality: okno s posunem a zoomem, skrývací seznam zařízení */
+/* site map: a window with pan and zoom, a collapsible device list */
 .infra.nolist { grid-template-columns: 1fr; }
 .infra-bar .spacer { flex: 1; }
-/* úchyt na hraně mezi seznamem zařízení a mapou: skrýt / zobrazit seznam */
+/* handle on the edge between the device list and the map: hide / show the list */
 .map-tab { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 22px; height: 64px; padding: 0; border: 1px solid var(--line);
   border-left: 0; border-radius: 0 10px 10px 0; background: var(--card); color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer;
   box-shadow: 2px 0 6px rgba(0, 0, 0, .08); }
@@ -1139,7 +1139,7 @@ a:hover { text-decoration: underline; }
 .map-hint { position: absolute; left: 10px; bottom: 6px; margin: 0; font-size: 11px; pointer-events: none; opacity: .8; }
 @media (hover: none) { .map-hint { display: none; } }
 
-/* dostupnost zařízení (Aktivita) */
+/* device availability (Activity) */
 .avail { width: 100%; border-collapse: collapse; font-size: 14px; }
 .avail th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .avail td { padding: 9px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -1151,7 +1151,7 @@ a:hover { text-decoration: underline; }
 .av-t-ok { color: var(--ok); font-weight: 600; } .av-t-warn { color: var(--warn); font-weight: 600; } .av-t-bad { color: var(--bad); font-weight: 600; }
 
 
-/* === Vzhled 2: podle UniFi Network – úzký pruh ikon, plochý bílý obsah, skrývací panel filtrů, husté tabulky === */
+/* === Look 2: after UniFi Network – a narrow strip of icons, flat white content, a collapsible filter panel, dense tables === */
 :root { --bg: #ffffff; --rail: 52px; --side: 268px; --hover: #f5f7fa; --line: #e7e9ee; }
 @media (prefers-color-scheme: dark) { :root { --bg: #15181c; --card: #15181c; --hover: #1e2329; --line: #272c33; } }
 body { font-size: 13px; }
@@ -1161,7 +1161,7 @@ h1 { font-size: 0; gap: 0; }
 .hdr-tenant label { font-size: 12px; color: var(--muted); }
 .hdr-tenant select { background: transparent; font-weight: 600; font-size: 13px; padding: 4px 6px; }
 .gs input { background: var(--hover); height: 30px; }
-/* pruh ikon: bez popisků (popisek je v title), úzký */
+/* icon strip: without labels (the label is in title), narrow */
 main { grid-template-columns: var(--rail) 1fr; min-height: calc(100vh - 45px); }
 .nav { top: 45px; height: calc(100vh - 45px); padding: 10px 8px; background: var(--card); }
 .navbtn { width: 36px; height: 36px; padding: 0; margin: 0 auto; border-radius: 8px; }
@@ -1170,13 +1170,13 @@ main { grid-template-columns: var(--rail) 1fr; min-height: calc(100vh - 45px); }
 .navbtn.active::before { display: none; }
 .navbtn .nbadge { top: -3px; right: -5px; }
 .nav-sep { margin: 8px 6px; }
-/* obsah: bez karet – bílá plocha, tenké linky */
+/* content: without cards – a white surface, thin lines */
 .content { padding: 0; }
 .card { border: 0; border-radius: 0; box-shadow: none; margin: 0; padding: 12px 16px; background: var(--card); }
 .view > .card + .card { border-top: 1px solid var(--line); }
 .site-head { border-bottom-color: var(--line); }
 h2 { font-size: 15px; }
-/* tabulky: husté řádky, výrazná hlavička, bez zebry */
+/* tables: dense rows, a prominent header, no zebra */
 th { font-size: 13px; font-weight: 700; color: var(--text); padding: 0 8px; height: 34px; background: transparent; white-space: nowrap; }
 td { padding: 0 8px; height: 34px; font-size: 13px; }
 table.kv th, table.kv td { height: auto; padding: 3px 8px 3px 0; font-weight: 400; }
@@ -1184,16 +1184,16 @@ table.kv th { color: var(--muted); font-size: 13px; }
 tbody tr:hover > td { background: var(--hover); }
 table.kv tr:hover > td, .fw-matrix tr:hover > td { background: transparent; }
 .dev-table a, .sp-t a, td a { text-decoration: none; }
-/* přepínač pohledů (seg): šedá drážka, aktivní bílá dlaždice */
+/* view switch (seg): a grey groove, the active one a white tile */
 .seg { border: 0; background: var(--hover); padding: 3px; border-radius: 8px; gap: 2px; display: inline-flex; }
 .seg button { border: 0; border-radius: 6px; background: transparent; padding: 4px 12px; font-size: 13px; color: var(--muted); }
 .seg button.active { background: var(--card); color: var(--accent); font-weight: 600; box-shadow: 0 1px 2px rgba(20, 25, 40, .14); }
-/* akce jako modré odkazy */
+/* actions as blue links */
 .ux-link { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: var(--accent); padding: 5px 0; font-size: 13px;
   border-radius: 0; cursor: pointer; }
 .ux-link:hover { text-decoration: underline; background: transparent; }
 
-/* rozvržení se skrývacím levým panelem: [panel filtrů | obsah] */
+/* layout with a collapsible left panel: [filter panel | content] */
 .ux { position: relative; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: auto 1fr; padding: 0;
   min-height: calc(100vh - 45px); align-items: start;
   background-image: linear-gradient(to right, transparent calc(var(--side) - 1px), var(--line) calc(var(--side) - 1px), var(--line) var(--side), transparent var(--side)); }
@@ -1212,11 +1212,11 @@ table.kv tr:hover > td, .fw-matrix tr:hover > td { background: transparent; }
 .ux .facet label.check { margin: 0; height: 27px; align-items: center; font-size: 13px; }
 .ux-links { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 2px; position: relative; }
 .ux-count { padding: 10px 8px; font-size: 12px; }
-/* stav jako svislý seznam místo vodorovného přepínače */
+/* state as a vertical list instead of a horizontal switch */
 #dev-state, .seg.ux-vseg { display: flex; flex-direction: column; background: transparent; padding: 0; gap: 0; }
 #dev-state button, .seg.ux-vseg button { text-align: left; padding: 0 8px; height: 27px; border-radius: 6px; color: var(--text); font-weight: 400; box-shadow: none; }
 #dev-state button.active, .seg.ux-vseg button.active { background: var(--accent-weak); color: var(--accent); font-weight: 600; box-shadow: none; }
-/* úchyt pro skrytí panelu: na jeho horní hraně vpravo; po skrytí zůstane u levého okraje obsahu */
+/* handle for hiding the panel: on its top edge on the right; after hiding it stays at the left edge of the content */
 .ux-toggle { position: absolute; z-index: 3; left: calc(var(--side) - 30px); top: 12px; }
 .ux-toggle:hover { color: var(--accent); }
 .ux.noside { grid-template-columns: 0 minmax(0, 1fr); background-image: none; }
@@ -1241,7 +1241,7 @@ table.kv tr:hover > td, .fw-matrix tr:hover > td { background: transparent; }
 .ux .cl-time { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 8px 4px 12px; margin: 0 0 4px; }
 .overview { padding: 12px 16px 0; }
 
-/* skupiny filtrů: hlavička se sbalením, zaškrtávátko s počtem v závorce, přepínače */
+/* filter groups: a header with collapsing, a checkbox with a count in brackets, switches */
 .ux .facet-h { width: 100%; border: 0; background: transparent; padding: 0; justify-content: space-between; font-weight: 700; cursor: default; }
 .ux button.facet-h { cursor: pointer; }
 .facet-chev { width: 7px; height: 7px; border-right: 1.5px solid var(--muted); border-top: 1.5px solid var(--muted); transform: rotate(-45deg); margin: 4px 4px 0 0; }
@@ -1258,12 +1258,12 @@ table.kv tr:hover > td, .fw-matrix tr:hover > td { background: transparent; }
 .ux-switch input:checked + i { background: var(--accent); }
 .ux-switch input:checked + i::after { left: 18px; }
 .ux-switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* řazení podle topologie: odsazení jména podle hloubky ve stromu */
+/* sorting by topology: name indentation by depth in the tree */
 .dev-table tr[data-depth] td:nth-child(2) { padding-left: calc(8px + var(--depth) * 18px); position: relative; }
 .dev-table tr[data-depth] td:nth-child(2)::before { content: ""; position: absolute; left: calc(var(--depth) * 18px - 6px); top: 0; height: 50%; width: 9px;
   border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); border-radius: 0 0 0 4px; }
 
-/* časová osa vedle mapy lokality */
+/* timeline next to the site map */
 .infra { --l: 250px; --t: 150px; grid-template-columns: var(--l) var(--t) minmax(0, 1fr); }
 .infra.nolist { --l: 0px; grid-template-columns: var(--t) minmax(0, 1fr); }
 .infra.notl { grid-template-columns: var(--l) minmax(0, 1fr); }
@@ -1295,7 +1295,7 @@ table.kv tr:hover > td, .fw-matrix tr:hover > td { background: transparent; }
 #infra-svg .node.hl > rect:first-of-type, #infra-svg .node.hl rect { stroke: var(--accent); stroke-width: 2.5; }
 @media (max-width: 900px) { .infra, .infra.nolist, .infra.notl { grid-template-columns: 1fr; } }
 
-/* sekce Porty: schéma, VLAN, provoz */
+/* Ports section: diagram, VLANs, traffic */
 .pm-devsel { width: 100%; height: 32px; font-weight: 600; background: var(--hover); border-color: transparent; }
 .pm-info { padding-bottom: 6px; }
 .pm-kv { display: flex; justify-content: space-between; gap: 8px; height: 24px; align-items: center; font-size: 13px; }
@@ -1303,7 +1303,7 @@ table.kv tr:hover > td, .fw-matrix tr:hover > td { background: transparent; }
 .pm-diagram { display: flex; flex-direction: column; gap: 14px; padding: 12px 4px 6px; }
 .pm-dev-h { margin-bottom: 6px; font-size: 13px; font-weight: 600; }
 .pm-dev h4 { margin: 14px 0 6px; font-size: 13px; }
-/* dlaždice rostou se šířkou (38–58 px); --pm-cols / --pm-grps nastavuje pmGrid */
+/* tiles grow with the width (38–58 px); --pm-cols / --pm-grps is set by pmGrid */
 .pm-dev { container-type: inline-size; }
 .pm-face { --pm-t: clamp(38px, calc((100cqw - 22px * (var(--pm-grps, 1) - 1)) / var(--pm-cols, 12) - 10px), 58px);
   display: flex; gap: 22px; flex-wrap: wrap; align-items: flex-start; }
@@ -1344,7 +1344,7 @@ i.pm-tile { cursor: default; }
 .pm-t tr.off td { color: var(--muted); }
 .pm-sp.s-100 { color: #7d9400; } .pm-sp.s-10 { color: #c2410c; } .pm-sp.s-1g, .pm-sp.s-up { color: var(--ok); } .pm-sp.s-2g5, .pm-sp.s-10g { color: var(--accent); }
 
-/* zdraví portu: značka na dlaždici, sloupec chyb, detail vybraného portu */
+/* port health: a mark on the tile, an error column, the selected port's detail */
 .pm-tile.h-warning::after, .pm-tile.h-critical::after { content: ""; position: absolute; right: -4px; bottom: -4px; width: 11px; height: 11px;
   border-radius: 50%; border: 2px solid var(--card); background: #e8a100; }
 .pm-tile.h-critical::after { background: #dc2626; }
@@ -1364,7 +1364,7 @@ i.pm-tile { cursor: default; }
 .pm-bars i { flex: 1; min-height: 2px; border-radius: 2px 2px 0 0; background: #cfd3da; }
 .pm-bars i.h-warning { background: #e8a100; } .pm-bars i.h-critical { background: #dc2626; }
 
-/* bezdrátové spoje: seznam a karta spoje */
+/* wireless links: list and link card */
 .wl-note { font-size: 12px; line-height: 1.5; margin: 4px 0 8px; }
 .wl-empty { padding: 28px 8px; max-width: 520px; }
 .wl-t { width: 100%; border-collapse: collapse; }
@@ -1416,7 +1416,7 @@ i.pm-tile { cursor: default; }
 #devs-tabs button { padding: 5px 2px; font-size: 11.5px; }
 .wl-top .seg { flex: none; } .wl-top .seg button { white-space: nowrap; }
 
-/* bezdrátový spoj v mapě: čárkovaná čára v barvě stavu, klik otevře kartu spoje */
+/* wireless link in the map: a dashed line in the state colour, a click opens the link card */
 #infra-svg .link.wless { stroke-dasharray: 2 5; stroke-linecap: round; stroke-width: 2.4; }
 #infra-svg .link.wless.s-ok { stroke: #17a55a; } #infra-svg .link.wless.s-degraded { stroke: #e8a100; }
 #infra-svg .link.wless.s-bad, #infra-svg .link.wless.s-down { stroke: #dc2626; } #infra-svg .link.wless.s-unknown { stroke: var(--muted); }
@@ -1426,7 +1426,7 @@ i.pm-tile { cursor: default; }
 .wl-bw { padding: 4px 0 8px; border-top: 1px solid var(--line); margin-top: 4px; }
 .wl-bw button { width: 100%; }
 
-/* --- záhlaví podle makety 1: značka, zákazník a lokalita jako pole s popiskem, správa v nabídce, zvonek, uživatel --- */
+/* --- header after mockup 1: brand, customer and site as fields with a label, management in a menu, bell, user --- */
 header { min-height: 52px; padding: 8px 16px; gap: 12px; }
 h1 { font-size: 15px; gap: 9px; font-weight: 700; }
 .logo { width: 18px; height: 18px; }
@@ -1469,7 +1469,7 @@ main { min-height: calc(100vh - 53px); }
 .hbell-n.nb-bad { background: #dc2626; }
 @media (max-width: 900px) { h1 .brand { display: none; } .hbtn.user { max-width: 120px; } .hdr-tenant { margin-left: 0; } }
 
-/* --- detail zařízení podle makety 2: užší panel vedle seznamu, jméno + stav, akce pod ním, upozornění jako pruhy --- */
+/* --- device detail after mockup 2: a narrower panel next to the list, name + state, actions below it, alerts as bars --- */
 #detail.dev-drawer { top: 53px; width: min(600px, 100vw); background: var(--card); box-shadow: -10px 0 28px rgba(0, 0, 0, .10); }
 #detail.dev-drawer.wide { width: min(1060px, 100vw); }
 .dd-head { display: block; padding: 14px 18px 12px; }
@@ -1498,10 +1498,10 @@ main { min-height: calc(100vh - 53px); }
 #detail.dev-drawer:not(.wide) .dgrid > div + div { margin-top: 14px; }
 #detail.dev-drawer .kv td, #detail.dev-drawer .kv th { padding-top: 5px; padding-bottom: 5px; }
 header { z-index: 45; }
-/* boční panely (klient, rychlý náhled) začínají pod horní lištou – jinak lišta zakryje hlavičku i křížek */
+/* side panels (client, quick preview) start below the top bar – otherwise the bar covers the header and the cross */
 .side-drawer, .port-edit { top: 53px; }
 
-/* bezdrátový spoj v záložce Topologie (stejné značení jako v mapě) */
+/* wireless link in the Topology tab (the same marking as in the map) */
 #topo path.link.wless { stroke-dasharray: 2 5; stroke-linecap: round; stroke-width: 2.6; stroke: #17a55a; }
 #topo path.link.wless.s-degraded { stroke: #e8a100; } #topo path.link.wless.s-bad, #topo path.link.wless.s-down { stroke: #dc2626; }
 #topo path.link.wless.s-unknown { stroke: var(--muted); }
@@ -1509,7 +1509,7 @@ header { z-index: 45; }
 #topo .wl-mark { font-size: 14px; font-weight: 700; text-anchor: middle; fill: #17a55a; pointer-events: none; }
 #topo .wl-mark.s-degraded { fill: #b47700; } #topo .wl-mark.s-bad, #topo .wl-mark.s-down { fill: #dc2626; } #topo .wl-mark.s-unknown { fill: var(--muted); }
 
-/* --- karta spoje: jemnější graf (skutečné pixely, tenké vyhlazené čáry, lehké vodicí linky, menší písmo) --- */
+/* --- link card: a finer chart (real pixels, thin smoothed lines, light guide lines, a smaller font) --- */
 .wl-svg { width: 100%; height: auto; font-variant-numeric: tabular-nums; }
 .wl-bt { font-size: 12px; font-weight: 600; fill: var(--text); }
 .wl-bn { font-size: 12px; font-weight: 500; fill: var(--text); }
@@ -1542,7 +1542,7 @@ header { z-index: 45; }
 .wl-title { font-size: 16px; }
 .wl-dot.b { background: #14b8a6; } .wl-dot { background: #2563eb; }
 
-/* odsazení podle topologie: hloubka je v atributu data-depth (inline style by zablokovala CSP) */
+/* indentation by topology: the depth is in the data-depth attribute (an inline style would be blocked by the CSP) */
 .dev-table tr[data-depth="1"] { --depth: 1; }
 .dev-table tr[data-depth="2"] { --depth: 2; }
 .dev-table tr[data-depth="3"] { --depth: 3; }
@@ -1556,12 +1556,12 @@ header { z-index: 45; }
 .dev-table tr[data-depth="11"] { --depth: 11; }
 .dev-table tr[data-depth="12"] { --depth: 12; }
 #topo path.link.wless.clickable { cursor: pointer; }
-/* karta spoje: bublina nesmí roztahovat stránku a hlavní část nemá vlastní posuvník */
+/* link card: the bubble must not stretch the page and the main part has no scrollbar of its own */
 .wl-chart { overflow: hidden; }
 .wl-tip { left: 0; top: 0; }
 #wl-main { overflow: visible; }
 
-/* --- Zálohy: plán, stupňovaná retence, cíle --- */
+/* --- Backups: plan, tiered retention, targets --- */
 .bk-form h3 { margin: 14px 0 6px; }
 .bk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 4px 0; }
 .bk-ret label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; }
@@ -1572,7 +1572,7 @@ header { z-index: 45; }
 .bt-paste { width: 230px; height: 28px; }
 #view-backups .card { border: 0; }
 
-/* --- zálohy zařízení --- */
+/* --- device backups --- */
 .dbk-t { width: 100%; border-collapse: collapse; } .dbk-t tr.off td { color: var(--muted); }
 .dbk-t th:first-child, .dbk-t td:first-child { width: 34px; }
 .dbv-cols { display: grid; grid-template-columns: minmax(360px, 1fr) minmax(0, 1.3fr); gap: 14px; align-items: start; }
@@ -1587,13 +1587,13 @@ header { z-index: 45; }
 .dbv-list { overflow-x: visible; }
 .dbv-diff { white-space: pre; }
 .bt-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; }
-/* tabulka úložišť: akce se smí zalomit, ať nevyjedou z okna */
+/* storage table: actions may wrap so they do not run out of the window */
 #bt-list .bt-acts { flex-wrap: wrap; justify-content: flex-end; gap: 4px 6px; }
 #bt-list td { vertical-align: top; padding-top: 8px; padding-bottom: 8px; }
 #bt-list td:nth-child(4) small { display: block; }
 #bt-list td:last-child { width: 300px; }
 
-/* mapa lokality podle makety 4: jeden rámec – panel zařízení, časová osa a plátno vedle sebe */
+/* site map after mockup 4: one frame – device panel, timeline and canvas side by side */
 .infra { --l: 290px; gap: 0; align-items: stretch; height: clamp(440px, calc(100vh - 150px), 1400px); margin-top: 8px;
   border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card); }
 .infra-side { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border-right: 1px solid var(--line); overflow-y: auto; min-width: 0; }
@@ -1623,7 +1623,7 @@ header { z-index: 45; }
   .infra .infra-canvas.mapbox { height: 70vh; flex: none; }
 }
 
-/* Přehled lokality (maketa 6): souhrn brány vlevo, graf internetu a karty vpravo */
+/* Site overview (mockup 6): gateway summary on the left, internet chart and cards on the right */
 .dash.ux { background: none; border: 0; box-shadow: none; padding-top: 12px; align-items: start; }
 .dash .overview { grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 8px; }
 .dash .overview .tile { padding: 7px 10px; } .dash .overview .tile b { font-size: 18px; line-height: 1.1; } .dash .overview .tile span { font-size: 11.5px; }
@@ -1675,7 +1675,7 @@ button.dz-bar, .dz-watch { cursor: pointer; } button.dz-bar:hover .dz-name, .dz-
 @media (max-width: 900px) { .dash .dz-main { padding-left: 0; } }
 .dz-todo-h .ux-link { margin-left: auto; width: auto; }
 
-/* mapa: přepínač Topologie / Infrastruktura a filtry klientů (maketa 7) */
+/* map: Topology / Infrastructure switch and client filters (mockup 7) */
 .map-mode { display: flex; margin-bottom: 6px; } .map-mode button { flex: 1; white-space: nowrap; }
 .map-filters { display: flex; flex-direction: column; gap: 2px; }
 .map-filters .facet { padding: 6px 0 4px; border-top: 1px solid var(--line); }
@@ -1685,7 +1685,7 @@ button.dz-bar, .dz-watch { cursor: pointer; } button.dz-bar:hover .dz-name, .dz-
 #infra-svg .node.dim { opacity: .35; }
 #infra-svg .t2.sig-ok { fill: var(--ok); } #infra-svg .t2.sig-warn { fill: var(--warn); } #infra-svg .t2.sig-bad { fill: var(--bad); }
 
-/* porty: časová osa vedle schématu a upozornění nad ním (maketa 8) */
+/* ports: the timeline next to the diagram and alerts above it (mockup 8) */
 .ux .ux-main.pm-cols { display: flex; align-items: flex-start; gap: 0; padding-left: 0; }
 .pm-content { flex: 1; min-width: 0; padding-left: 12px; overflow-x: auto; }
 .pm-tl { flex: none; width: 150px; align-self: stretch; border: 0; border-right: 1px solid var(--line); border-radius: 0; min-height: calc(100vh - 60px); position: relative; }
@@ -1695,7 +1695,7 @@ button.dz-bar, .dz-watch { cursor: pointer; } button.dz-bar:hover .dz-name, .dz-
 .pm-chip.bad { background: #fde8e8; color: var(--bad); } .pm-chip:hover { filter: brightness(.96); }
 @media (max-width: 900px) { .pm-tl { display: none; } .pm-content { padding-left: 12px; } }
 
-/* nastavení lokality: levé menu místo záložek, přehled po blocích (makety 9 a 10) */
+/* site settings: a left menu instead of tabs, an overview by blocks (mockups 9 and 10) */
 .card.set { display: grid; grid-template-columns: 216px minmax(0, 1fr); padding: 0; min-height: calc(100vh - 45px); align-items: start; }
 .set-menu { display: flex; flex-direction: column; gap: 1px; padding: 10px; position: sticky; top: 49px; align-self: stretch; border-right: 1px solid var(--line); }
 .set-menu button { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; white-space: nowrap; }
@@ -1719,7 +1719,7 @@ button.dz-bar, .dz-watch { cursor: pointer; } button.dz-bar:hover .dz-name, .dz-
   .set-menu hr, .set-h { display: none; } .so-t { display: block; overflow-x: auto; }
 }
 
-/* nastavení → firewall: matice zón (maketa 11) */
+/* settings → firewall: zone matrix (mockup 11) */
 .so-h .muted { font-size: 12px; font-weight: 400; }
 .fwz { border-collapse: separate; border-spacing: 2px; width: 100%; table-layout: fixed; }
 .fwz th { height: 26px; padding: 0 8px; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1731,13 +1731,13 @@ button.dz-bar, .dz-watch { cursor: pointer; } button.dz-bar:hover .dz-name, .dz-
 #setfw-body .so-t td { white-space: normal; } #setfw-body .dz-banner { font-weight: 500; }
 #setfw-body > p .ux-link { display: inline; width: auto; padding: 0; } .so-links:empty { display: none; }
 
-/* firewall: vypnutá pravidla jemně podbarvená, filtr stavu */
+/* firewall: disabled rules lightly shaded, a state filter */
 .so-t tr.fw-off td { background: #f4f5f7; color: var(--muted); }
 .fw-offtag { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 8px; background: #e3e6eb; color: #5c6370; font-style: normal; font-size: 10.5px; line-height: 16px; }
 .fw-bar { display: flex; align-items: center; gap: 10px; font-size: 12.5px; } .fw-bar .seg button { white-space: nowrap; }
 .ux-link.fw-inl { display: inline; width: auto; padding: 0; }
 
-/* schéma portů: popisek s ikonkou a proklikem na zařízení / klienta */
+/* port diagram: a label with an icon and a click-through to the device / client */
 .pm-lab.top, .pm-lab.bot { height: 38px; max-width: calc(var(--pm-t, 38px) + 8px); width: calc(var(--pm-t, 38px) + 8px); }
 .pm-who { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; padding: 0; border: 0; background: none; font: inherit; cursor: pointer; overflow: visible; }
 .pm-who.bot { justify-content: flex-start; }
@@ -1749,7 +1749,7 @@ button.dz-bar, .dz-watch { cursor: pointer; } button.dz-bar:hover .dz-name, .dz-
 .pm-ico.off { background: #fde8e8; color: var(--bad); }
 span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center; }
 
-/* Nastavení → Zabezpečení */
+/* Settings → Security */
 .sec-head { display: flex; align-items: center; gap: 18px; padding: 14px 16px; }
 .sec-score { flex: none; width: 76px; height: 76px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
   font-size: 26px; font-weight: 700; border: 5px solid var(--line); color: var(--muted); }
@@ -1785,12 +1785,12 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
 .fl-track { display: inline-block; width: 120px; vertical-align: middle; }
 #flow-body .so-t .ux-link { width: auto; padding: 0; }
 
-/* Klienti → Rozbor připojení */
+/* Clients → Connection analysis */
 .cv-tabs { align-self: flex-start; margin-bottom: 8px; }
 .cv { display: grid; grid-template-columns: 208px 216px 134px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 10px; background: var(--card);
   height: calc(100vh - 118px); min-height: 520px; overflow: hidden; }
 .cv[hidden] { display: none; }
-/* skrývání sloupců rozboru: ouško na pravé hraně sloupce (stejná velikost jako ostatní ouška) */
+/* hiding analysis columns: a tab on the column's right edge (the same size as the other tabs) */
 .cv { position: relative; }
 .cv.noside { grid-template-columns: 216px 134px minmax(0, 1fr); } .cv.nolist { grid-template-columns: 208px 134px minmax(0, 1fr); }
 .cv.noside.nolist { grid-template-columns: 134px minmax(0, 1fr); }
@@ -1801,7 +1801,7 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
 .cv.nolist .cv-tog.list { left: 4px; top: 42px; } .cv.noside.nolist .cv-tog.list { left: 4px; top: 42px; }
 .cv.noside .cv-list, .cv.nolist.noside .cv-tl { padding-left: 0; }
 .cv.noside .cv-list-h { padding-left: 34px; } .cv.nolist:not(.noside) .cv-tl, .cv.noside.nolist .cv-tl { padding-top: 76px; }
-/* ouška pro skrytí panelů: všude stejná velikost */
+/* tabs for hiding panels: the same size everywhere */
 .ux-toggle, .pm-tl-btn, .pm-tl-show, .cv-tog { width: 22px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px;
   background: var(--card); color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; }
 .cv-tog:hover { color: var(--accent); }
@@ -1861,7 +1861,7 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
 @media (max-width: 1100px) { .cv { grid-template-columns: 200px minmax(0, 1fr); height: auto; } .cv-side, .cv-tl { display: none; } .cv-main { grid-column: 1 / -1; border-top: 1px solid var(--line); } .cv-list { max-height: 220px; grid-column: 1 / -1; }
   .cv-tog { display: none; } .cv.noside, .cv.nolist { grid-template-columns: 200px minmax(0, 1fr); } .cv.nolist > .cv-list { display: block; } }
 
-/* Přihlášení a ověření ve dvou krocích – vzhled podle průvodce instalací (setup.css) */
+/* Login and two-step verification – the look after the installation wizard (setup.css) */
 .auth { --a1: #3b6cff; --a2: #7a5cff; --a-weak: #e9eeff; --a-card: rgba(255, 255, 255, .88); --a-shadow: 0 24px 60px -24px rgba(25, 35, 80, .35), 0 2px 6px rgba(25, 35, 80, .06);
   min-height: calc(100vh - 54px); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 32px 16px; position: relative; }
 .auth[hidden] { display: none; }
@@ -1914,7 +1914,7 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
 @media (max-width: 600px) { .auth { justify-content: flex-start; padding: 16px 12px; } .auth-card { padding: 24px 20px 20px; border-radius: 18px; }
   .auth-setup { grid-template-columns: 1fr; justify-items: center; } .auth-secret { grid-column: 1; width: 100%; } .auth-steps { width: 100%; } }
 
-/* Zařízení → Příprava: průvodce konfigurací před nasazením */
+/* Devices → Preparation: configuration wizard before deployment */
 .pw-steps .pw-new { margin-top: 6px; }
 .pw-table td, .pw-table th { height: 36px; } .pw-acts { text-align: right; white-space: nowrap; } .pw-acts button { margin-left: 6px; width: auto; }
 .pw-st.ready { color: var(--ok); } .pw-st.draft { color: var(--warn); } .pw-st.deployed { color: var(--muted); }
@@ -1963,7 +1963,7 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
 .pw-dl { font-weight: 600; } .pw-script summary { cursor: pointer; font-size: 13px; } .pw-script pre { max-height: 360px; overflow: auto; font-size: 11px; padding: 10px; border-radius: 8px; background: var(--bg); }
 @media (max-width: 1100px) { .ux .ux-main.pw.wizard.with-panel { grid-template-columns: 1fr; } .pw-panel { border-left: 0; border-top: 1px solid var(--line); } }
 
-/* chyba controlleru: trvalá hláška + dialog s podrobnostmi */
+/* controller error: a persistent message + a dialog with details */
 #msg { z-index: 60; }
 #msg div.fault { display: flex; align-items: center; gap: 10px; background: var(--bad-weak); border-color: var(--bad); }
 #msg div.fault > span:first-child { flex: 1; }
@@ -1972,7 +1972,7 @@ span.pm-lab.top { display: flex; align-items: flex-end; justify-content: center;
 .fault-h { margin: 0 0 8px; font-size: 16px; }
 .fault-pre { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-size: 12px; white-space: pre-wrap; word-break: break-all; user-select: all; }
 
-/* upozornění: skupiny stejného druhu, ztlumené */
+/* alerts: groups of the same kind, muted */
 .al-acts { white-space: nowrap; text-align: right; } .al-acts button { width: auto; margin-left: 6px; } .al-acts .muted { margin-right: 4px; }
 tr.al-group td { background: var(--bg); } tr.al-in td:first-child { padding-left: 22px; }
 .al-toggle { border: 0; background: transparent; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; padding: 2px 0; text-align: left; width: auto; }
@@ -1994,7 +1994,7 @@ tr.al-group td { background: var(--bg); } tr.al-in td:first-child { padding-left
 .inc-tag { font-size: 11.5px; color: var(--muted); } .inc-node.root .inc-tag { color: var(--bad); font-weight: 600; }
 tr.al-muted td { color: var(--muted); } tr.al-muted-h .al-toggle { color: var(--muted); font-weight: 500; }
 
-/* příprava: fáze nasazení, porovnání s návrhem, štítek k tisku */
+/* preparation: deployment phases, comparison with the design, label to print */
 .pw-table .pw-acts { white-space: normal; } .pw-table .pw-acts button { margin: 2px 0 2px 6px; } .pw-dots { display: inline-flex; gap: 4px; margin-right: 10px; vertical-align: middle; }
 .pw-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--line); } .pw-dots i.on { background: var(--ok); }
 tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; } tr.pw-cmp ul { margin: 4px 0 8px; }
@@ -2009,8 +2009,8 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
   .print-area th, .print-area td { border: 1px solid #000; padding: 4pt 6pt; text-align: left; vertical-align: top; }
 }
 
-/* --- telefon (do 760 px): hlavička ve dvou řádcích, navigace jako spodní lišta, panely přes celou obrazovku --- */
-/* Cizí zařízení (Ubiquiti airOS, jen čtení): seznam, přidání, karta spoje */
+/* --- phone (up to 760 px): the header in two rows, navigation as a bottom bar, panels across the whole screen --- */
+/* Foreign devices (Ubiquiti airOS, read-only): list, adding, link card */
 .ext-ro { display: flex; gap: 10px; align-items: center; padding: 8px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--hover); color: var(--muted); font-size: 12.5px; }
 .ext-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--hover); color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .ext-pill.warn { background: var(--warn-weak); color: var(--warn); } .ext-pill.bad { background: var(--bad-weak); color: var(--bad); } .ext-pill.acc { background: var(--accent-weak); color: var(--accent); }
@@ -2101,21 +2101,21 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
   .content { padding: 8px; }
   .site-head { flex-wrap: wrap; gap: 6px; } .seg { max-width: 100%; overflow-x: auto; }
   .dash .dz-side, .dash .dz-main { grid-row: auto; padding-left: 0; }
-  /* boční panely jsou na telefonu list přes celou obrazovku (zavírá × nebo Esc / zpět) */
+  /* side panels are a full-screen sheet on the phone (closed by × or Esc / back) */
   .side-drawer, .port-edit, #detail.dev-drawer, #detail.dev-drawer.wide { top: 0; width: 100vw; z-index: 46; }
   .modal { padding: 8px; align-items: flex-end; } .modal-box, .modal-box.wide, .modal-box.xwide { max-height: calc(100vh - 16px); overflow-y: auto; }
   #msg { left: 8px; right: 8px; bottom: calc(64px + env(safe-area-inset-bottom)); max-width: none; }
-  /* široké tabulky se posouvají do strany, stránka ne */
+  /* wide tables scroll sideways, the page does not */
   .pw-table, #audit-wrap table, #plans-wrap table, #devlist-wrap table { display: block; overflow-x: auto; max-width: 100%; }
-  /* upozornění: jen závažnost, zpráva (začíná jménem zařízení) a akce */
+  /* alerts: only severity, message (starts with the device name) and actions */
   #alerts-wrap th:nth-child(2), #alerts-wrap th:nth-child(3), #alerts-wrap th:nth-child(5),
   #alerts tr:not(.al-group) td:nth-child(2), #alerts tr:not(.al-group) td:nth-child(3), #alerts tr:not(.al-group) td:nth-child(5) { display: none; }
   .al-acts { white-space: normal; } .al-acts button { margin: 2px 0 2px 6px; } .al-acts .muted { display: block; }
-  /* zařízení: filtry se na telefonu nevejdou vedle seznamu – zůstává hledání a stav */
+  /* devices: the filters do not fit next to the list on a phone – search and state remain */
   .dev-facets { display: none; }
   .nav { padding-right: 12px; }
   .ux { min-height: 0; grid-template-rows: none; grid-auto-rows: auto; align-content: start; }
-  /* každé upozornění jako karta pod sebou: závažnost, zpráva, akce */
+  /* each alert as a card one below another: severity, message, actions */
   #alerts-wrap table, #alerts-wrap tbody { display: block; width: 100%; } #alerts-wrap thead { display: none; }
   #alerts tr { display: block; padding: 8px 2px; border-bottom: 1px solid var(--line); }
   #alerts td { display: block; border: 0; padding: 1px 0; height: auto; background: transparent; }
@@ -2125,13 +2125,13 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
   .pw-diagram { padding: 8px; } .pw-foot { flex-wrap: wrap; }
 }
 
-/* příprava: LACP bond – členové mají přerušovaný rámeček a značku L1, L2… */
+/* preparation: LACP bond – members have a dashed frame and a mark L1, L2… */
 .pw-port.bond { outline: 2px dashed var(--text); outline-offset: 1px; }
 .pw-port u { position: absolute; top: -7px; left: -5px; z-index: 2; padding: 2px 3px; border-radius: 5px; background: var(--text); color: var(--card); font: 700 8px/1 inherit; text-decoration: none; }
 .pw-prow { padding-top: 2px; }
 .pw-bondh { padding: 6px 10px; border-radius: 8px; background: var(--accent-weak); font-size: 12px; font-weight: 600; }
 
-/* správce portů: cestování v čase */
+/* port manager: time travel */
 .pm-tl-axis { cursor: ns-resize; }
 .pm-cursor { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid var(--accent); z-index: 3; pointer-events: none; }
 .pm-cursor span { position: absolute; left: 4px; top: -11px; padding: 2px 8px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; white-space: nowrap; }
@@ -2141,8 +2141,8 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .pm-cl { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; margin: 6px 0; font-size: 13px; }
 .pm-cl-row { display: inline-flex; align-items: center; gap: 8px; } .pm-cl-row button.small { width: auto; }
 
-/* sekce Porty: osa drží při rolování, schovávací tlačítka, pravý panel portu */
-.ux .ux-main.pm-cols, #pm-ux { overflow: visible; }   /* lepivá osa potřebuje, aby stránku roloval dokument, ne karta */
+/* Ports section: the axis holds while scrolling, hide buttons, the port's right panel */
+.ux .ux-main.pm-cols, #pm-ux { overflow: visible; }   /* a sticky axis needs the document to scroll the page, not the card */
 .pm-tl { position: sticky; top: 53px; height: calc(100vh - 53px); min-height: 0; align-self: flex-start; background: var(--card); z-index: 2; }
 .pm-tl .itl-head { position: relative; padding-right: 26px; }
 .pm-tl-btn { position: absolute; right: 4px; top: 0; }
@@ -2160,11 +2160,11 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .pm-mac-a { text-align: right; } .pm-mac-a button { width: auto; }
 .pm-log-row { flex-wrap: wrap; } .pm-log-row.act span { font-weight: 600; } .pm-log-who { flex-basis: 100%; padding-left: 102px; color: var(--muted); font-size: 11px; }
 
-/* mapa: zařízení, jehož zapojení mapa jen drží z paměti (neposlal sousedy / čeká se na potvrzení změny) */
+/* map: a device whose connection the map only holds from memory (it sent no neighbours / a change awaits confirmation) */
 .node.uncertain rect.card { stroke-dasharray: 5 4; }
 #topo .link.extra.pending { stroke: var(--warn); stroke-width: 2; stroke-dasharray: 6 4; }
 
-/* historie změn konfigurace u zařízení */
+/* configuration change history at a device */
 .chg-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 4px 0 10px; }
 .chg-bar input { flex: 1; min-width: 120px; }
 .chg-list { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 8px; }
@@ -2194,7 +2194,7 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .chg-ln.add .chg-op { color: var(--ok); }
 .chg-ln.del .chg-op { color: var(--bad); }
 
-/* Nastavení → Čtení dat */
+/* Settings → Data polling */
 .poll-row { display: flex; align-items: center; gap: 12px; padding: 6px 10px; max-width: 620px; }
 .poll-lab { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 13px; }
 .poll-lab small { font-size: 12px; }
@@ -2202,8 +2202,8 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .poll-acts { display: flex; align-items: center; gap: 12px; padding: 8px 10px 4px; }
 .so-t td.warn { color: var(--warn); } .so-t td.bad { color: var(--bad); }
 
-/* Levý panel a řádek nad ním (záložky, výběr zařízení) zůstávají při rolování na místě. Karta nesmí být rolovací
-   kontejner (.card má overflow-x: auto), jinak se lepení vztahuje k ní a panel odjede se stránkou. */
+/* The left panel and the row above it (tabs, device selection) stay in place while scrolling. The card must not be a scrolling
+   container (.card has overflow-x: auto), otherwise the stickiness relates to it and the panel moves away with the page. */
 .card.ux { overflow: visible; }
 .ux > .site-head { position: sticky; top: 53px; z-index: 3; background: var(--card); margin-right: 1px; }
 .ux .ux-side { top: 101px; max-height: calc(100vh - 112px); }
@@ -2212,7 +2212,7 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
   .ux .ux-side { position: static; max-height: none; }
 }
 
-/* skupiny (štítky) */
+/* groups (tags) */
 .grp-chip { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .grp-chip.blue { background: var(--accent-weak); color: var(--accent); }
 .grp-chip.orange { background: var(--warn-weak); color: var(--warn); }
@@ -2245,7 +2245,7 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .grp-form label.row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
 .grp-form label.row input { flex: none; margin-top: 3px; }
 
-/* Aktivita → Provoz: plošný graf s výběrem úseku, karty kdo / kam / co */
+/* Activity → Traffic: an area chart with range selection, cards who / where / what */
 .fl-svg { display: block; width: 100%; height: auto; padding: 4px 6px 0; cursor: crosshair; touch-action: none; user-select: none; }
 .fl-grid { stroke: var(--line); stroke-dasharray: 2 4; }
 .fl-ax { font-size: 10.5px; fill: var(--muted); }
@@ -2274,7 +2274,7 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .nt-tenants { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; } .nt-tenants legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
 .nt-tenants > div { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 
-/* levý pruh s popisky (maketa 24): ikona + název; na úzké obrazovce zpět jen ikony */
+/* left strip with labels (mockup 24): icon + name; on a narrow screen back to icons only */
 :root { --rail: 184px; }
 .nav { padding: 10px 8px; }
 .navbtn { width: 100%; height: 36px; padding: 0 10px; margin: 0; flex-direction: row; justify-content: flex-start; gap: 8px; }
@@ -2291,7 +2291,7 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
   .navbtn .nlabel svg { width: 20px; height: 20px; }
   .navbtn .nbadge { position: absolute; top: -3px; right: -5px; margin: 0; }
 }
-/* nastavení na jednom místě: hledání a skupiny v bočním menu, panely správy bez vlastního rámu */
+/* settings in one place: search and groups in the side menu, management panels without their own frame */
 .card.set { grid-template-columns: 262px minmax(0, 1fr); }
 .set-menu { box-sizing: border-box; max-height: calc(100vh - 49px); overflow-y: auto; }
 @media (max-width: 900px) { .card.set { grid-template-columns: 1fr; } .set-menu { max-height: none; } .set-menu .set-h { width: 100%; } .set-menu button { width: auto; } }
@@ -2301,7 +2301,7 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 .set-body > .pane > .card { border: 0; padding: 0 0 18px; margin: 0 0 18px; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; }
 .set-body > .pane > .card:last-child { border-bottom: 0; }
 
-/* Firewall → Přehled a kontrola */
+/* Firewall → Overview and check */
 .fwc-sum { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; margin: 12px 0; }
 .fwc-tile { display: flex; flex-direction: column; gap: 2px; min-width: 150px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
 .fwc-tile b { font-size: 18px; } .fwc-note { align-self: center; }
@@ -2319,14 +2319,14 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
 tr.fw-mark td { background: var(--accent-weak); }
 @media (max-width: 1000px) { .fwc-grid { grid-template-columns: 1fr; } }
 
-/* Nastavení → Internet: jak brána vybírá linku */
+/* Settings → Internet: how the gateway selects a link */
 .wc .wc-mode { margin: 4px 0 10px; font-weight: 600; }
 .wc .wc-h { margin: 16px 0 6px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .wc code { font-size: 12.5px; background: var(--bg); padding: 1px 5px; border-radius: 5px; word-break: break-all; }
 .wc .wc-note { margin-top: 12px; }
 .fwc-f.info { border-left-color: var(--accent); }
 
-/* Firewall: úprava buňky matice */
+/* Firewall: editing a matrix cell */
 .fwz-c.zc-custom::after { content: " •"; color: var(--accent); }
 .zc-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 12px; }
 .zc-opt { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
@@ -2338,11 +2338,11 @@ tr.fw-mark td { background: var(--accent-weak); }
 .zc-prev ul { margin: 6px 0; padding-left: 18px; } .zc-prev pre { white-space: pre-wrap; word-break: break-all; font-size: 11.5px; max-height: 220px; overflow: auto; }
 @media (max-width: 640px) { .zc-opts { grid-template-columns: 1fr; } }
 
-/* automatická adopce: doba a sériová čísla */
+/* automatic adoption: duration and serial numbers */
 .add-auto-opts { display: grid; grid-template-columns: 140px 1fr; gap: 8px; margin: 6px 0 0 24px; }
 #add-auto-st { margin: 4px 0 0 24px; }
 
-/* panel zařízení: ⋯ vedle jména, záložky hned pod ním, přehled portů a Wi-Fi s přeskokem do sekcí */
+/* device panel: ⋯ next to the name, tabs right below it, port and Wi-Fi overview with jumps to sections */
 .dd-title-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .dd-title-row h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dd-head .dtabs { margin-top: 10px; }
@@ -2351,13 +2351,13 @@ tr.fw-mark td { background: var(--accent-weak); }
 .d-ov-h h3 { margin: 0; }
 #dp-manage .dd-acts { margin: 4px 0 8px; }
 
-/* karta klienta: pevná IP a address-listy */
+/* client card: fixed IP and address lists */
 .cl-fw { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 8px; }
 .cl-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .cl-chips .chip { padding: 1px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--accent); font-size: 12px; cursor: pointer; }
 .cl-chips .chip:hover { background: var(--accent-weak); }
 
-/* jednotná časová osa (timeAxis): mapa, porty, rozbor klienta – stejné měřítko, bez voleb období */
+/* unified timeline (timeAxis): map, ports, client analysis – the same scale, no period options */
 .tax { display: flex; flex-direction: column; min-width: 0; }
 .tax .itl-axis { height: 620px; overflow: hidden; }
 .pm-tl .tax .itl-axis { height: calc(100vh - 120px); min-height: 360px; }
@@ -2367,13 +2367,13 @@ tr.fw-mark td { background: var(--accent-weak); }
 .cv-tl .itl-axis { height: 560px; }
 .itl-tick.day { color: var(--text); font-weight: 700; }
 
-/* WinBox přes controller: údaje relace */
+/* WinBox through the controller: session data */
 .wb-ses { display: grid; grid-template-columns: 110px 1fr; gap: 8px 12px; align-items: center; margin: 10px 0; font-size: 13px; }
 .wb-ses code { padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--hover); font-size: 13.5px; }
 #wb-hist h4 { margin: 14px 0 6px; font-size: 13px; }
 #wb-hist table { width: 100%; font-size: 12.5px; }
 
-/* Logy a diagnostika: filtry | časová osa | tabulka */
+/* Logs and diagnostics: filters | timeline | table */
 .lg-grid { display: grid; grid-template-columns: 230px 140px minmax(0, 1fr); border-top: 1px solid var(--line); margin: 0 -16px -16px; min-height: 640px; }
 .lg-side { padding: 12px 14px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .lg-side input[type=search] { width: 100%; box-sizing: border-box; }
@@ -2407,7 +2407,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .lgt-out { padding: 10px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); font-size: 12.5px; max-height: 420px; overflow: auto; }
 @media (max-width: 1100px) { .lg-grid { grid-template-columns: 1fr; } .lg-tl { display: none; } .lg-side { border-right: 0; border-bottom: 1px solid var(--line); } }
 
-/* panel zařízení: co chce pozornost, statistiky, akce */
+/* device panel: what wants attention, statistics, actions */
 .d-attn { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .d-attn:empty { display: none; }
 .d-attn-i { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; color: var(--text); }
@@ -2424,7 +2424,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .d-act.danger { color: var(--bad); }
 .d-act:disabled { color: var(--muted); cursor: default; }
 #dp-manage h3 { margin-top: 18px; }
-/* Porty: záložky Porty / Profily portů */
+/* Ports: tabs Ports / Port profiles */
 .view-tabs { margin: 0 0 10px; width: fit-content; }
 #upd-wrap .card, #timedns-wrap .card { margin-bottom: 14px; }
 .d-stats .so-h { height: auto; min-height: 30px; }
@@ -2433,7 +2433,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 #ctl-dlg .modal-box { width: min(1040px, 94vw); max-height: 88vh; overflow: auto; }
 #ctl-dlg #ctl-title { text-transform: none; letter-spacing: 0; font-size: 15px; }
 
-/* Provoz: filtry | časová osa | graf, porty a toky | vybraný port */
+/* Traffic: filters | timeline | chart, ports and flows | selected port */
 .pt-grid { display: grid; grid-template-columns: 230px 140px minmax(0, 1fr); border-top: 1px solid var(--line); margin: 0 -16px -16px; min-height: 640px; }
 .pt-grid:has(.pt-port:not([hidden])) { grid-template-columns: 230px 140px minmax(0, 1fr) 320px; }
 .pt-grid .lg-tl .itl-axis { height: 720px; }
@@ -2479,7 +2479,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .pt-ph b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-ph .icon-btn { margin-left: 0; }
 
-/* Nastavení → Sítě: seznam, úprava vpravo, lišta neuložených změn */
+/* Settings → Networks: list, edit on the right, a bar of unsaved changes */
 .intent-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .intent-grid:has(.intent-ed:not([hidden])) { grid-template-columns: minmax(0, 1fr) 320px; }
 .intent-list { min-width: 0; padding-right: 12px; }
@@ -2501,7 +2501,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .pill.bad { background: var(--bad-weak); color: var(--bad); margin-left: 6px; padding: 1px 7px; border-radius: 9px; font-size: 11.5px; font-weight: 600; }
 .intent-bar button.secondary { background: transparent; color: var(--card); border-color: var(--muted); }
 
-/* řízené / sledované: plný puntík = controller nastavuje, kroužek = jen čte */
+/* managed / monitored: a full dot = the controller configures, a ring = only reads */
 .mg-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; box-sizing: border-box; }
 .mg-dot.full { background: var(--accent); }
 .mg-dot.watch { border: 2px solid var(--muted); background: transparent; }
@@ -2514,7 +2514,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .mg-legend { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0; } .mg-legend span { display: inline-flex; align-items: center; }
 .cl-links { display: flex; gap: 8px; margin: 10px 0 12px; }
 
-/* Zařízení → Přidat: čekající, tři cesty, připravené, nalezené v síti; Aktualizace: souhrn */
+/* Devices → Add: pending, three ways, prepared, found in the network; Updates: summary */
 .tab-n { margin-left: 4px; font-size: 11.5px; color: var(--accent); } .tab-n.warn { color: var(--warn); }
 .add-card { margin-bottom: 14px; } .add-card h3 { margin: 0 0 8px; }
 .add-pending { border-left: 3px solid var(--warn); padding-left: 12px; }
@@ -2536,7 +2536,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .pt-colbtn { margin-left: auto; padding: 0; }
 .pt-ports .so-h b, .pt-ports .so-h span { flex: none; white-space: nowrap; }
 
-/* --- Přehled lokality (maketa 39): zdraví v pěti dílcích, K řešení, zařízení, internet s linkami, Wi-Fi zážitek --- */
+/* --- Site overview (mockup 39): health in five parts, To resolve, devices, internet with links, Wi-Fi experience --- */
 .dash { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; }
 .dash > .dz-card, .dz-left > .dz-card, .dz-main > .dz-card { flex: none; }
 .dz-hh { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12.5px; }
@@ -2644,7 +2644,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .chg-ver { flex: none; font-size: 11.5px; white-space: nowrap; } .chg-ver.ok { color: var(--ok); } .chg-ver.bad { color: var(--bad); font-weight: 600; } .chg-ver.muted { color: var(--muted); }
 .chg-left { margin: 2px 0 6px; padding-left: 18px; }
 
-/* Nastavení → Internet: více linek podle scénáře (makety 41/42) */
+/* Settings → Internet: multiple links by scenario (mockups 41/42) */
 .ws-block { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .ws-block .so-h span.muted { margin-left: 8px; font-size: 12.5px; }
 .ws-pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -2680,7 +2680,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 .ws-in.ws-wide { max-width: none; width: 100%; min-width: 220px; }
 @media (max-width: 1000px) { .ws-add { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .ws-block .pw-chip.on { background: var(--accent); }
-/* Nastavení → VPN (maketa 44) */
+/* Settings → VPN (mockup 44) */
 .ws-cst { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .pill.ws-muted { background: var(--hover); color: var(--muted); }
 .vpnc-body { display: flex; flex-direction: column; gap: 10px; }
@@ -2701,10 +2701,10 @@ tr.fw-mark td { background: var(--accent-weak); }
 .ws-where .pill { align-self: flex-start; }
 #dnsst-body { margin-bottom: 18px; }
 #wl-main .ws-add-box { margin: 10px 0; } #wl-main .ws-row { align-items: center; gap: 8px; }
-/* VPN: záložky Klienti / Mezi lokalitami, strana spoje ve formuláři */
+/* VPN: tabs Clients / Between sites, link side in the form */
 .vpn-tabs { margin-bottom: 10px; align-self: flex-start; }
 .s2s-side { min-width: 120px; align-self: center; }
-/* kontrola příkazů u plánu */
+/* command check at the plan */
 .plan-check { margin: 4px 0 8px; }
 .plan-check ul { margin: 4px 0; padding-left: 18px; }
 .plan-check code { display: block; color: var(--muted); word-break: break-all; }

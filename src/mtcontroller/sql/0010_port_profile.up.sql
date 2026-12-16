@@ -1,6 +1,6 @@
--- 0010: profily portů (jako Port Profiles v UniFi) – pojmenovaná sada native VLAN,
--- tagovaných VLAN, PoE a STP edge, kterou lze použít na port. Hodnota NULL = profil
--- danou vlastnost nemění.
+-- 0010: port profiles (like Port Profiles in UniFi) – a named set of native VLAN,
+-- tagged VLANs, PoE and STP edge that can be applied to a port. A NULL value = the profile
+-- does not change the property.
 
 CREATE TABLE port_profile (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

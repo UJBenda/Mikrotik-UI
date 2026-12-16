@@ -1,6 +1,6 @@
--- Šablona SwOS: zdraví STP z BRIDGE-MIB (dot1dStpTopChanges, dot1dStpTimeSinceTopologyChange v setinách sekundy).
--- Strom, který se přestavuje častěji než jednou za 5 minut, je mimo meze → nález „hodnota mimo meze“.
--- Jen pokud šablonu nikdo neupravil (má prázdný seznam hodnot).
+-- SwOS template: STP health from BRIDGE-MIB (dot1dStpTopChanges, dot1dStpTimeSinceTopologyChange in hundredths of a second).
+-- A tree that rebuilds more often than once per 5 minutes is out of limits → the finding "value out of limits".
+-- Only if nobody edited the template (it has an empty list of values).
 SELECT set_config('app.operator', 'on', true);
 UPDATE snmp_template SET version = version + 1, items = '[
   {"label": "Změny topologie STP", "oid": "1.3.6.1.2.1.17.2.4.0", "unit": "", "scale": 1, "min": null, "max": null},

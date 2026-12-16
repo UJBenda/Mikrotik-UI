@@ -1,6 +1,6 @@
--- Skupiny (štítky) pro zařízení a klienty: označení pro hledání, filtrování a hlídání. Sama nic nenastavuje.
--- site_id NULL = skupina celého zákazníka (všechny lokality), jinak jen pro danou lokalitu.
--- watch = hlídat dostupnost klientů ve skupině (alert, když se klient přestane ozývat).
+-- Groups (tags) for devices and clients: marking for search, filtering and watching. It configures nothing by itself.
+-- site_id NULL = a group of the whole customer (all sites), otherwise only for the given site.
+-- watch = watch the availability of clients in the group (an alert when a client stops responding).
 CREATE TABLE grp (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
@@ -13,10 +13,10 @@ CREATE TABLE grp (
     UNIQUE (id, tenant_id),
     FOREIGN KEY (site_id, tenant_id) REFERENCES site(id, tenant_id) ON DELETE CASCADE
 );
--- jméno je jedinečné v rámci zákazníka, resp. lokality (bez ohledu na velikost písmen)
+-- the name is unique within the customer, or the site (case-insensitive)
 CREATE UNIQUE INDEX grp_name ON grp (tenant_id, coalesce(site_id, '00000000-0000-0000-0000-000000000000'::uuid), lower(name));
 
--- členové: zařízení (ref = id zařízení) nebo klient (ref = MAC)
+-- members: a device (ref = device id) or a client (ref = MAC)
 CREATE TABLE grp_member (
     tenant_id uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     grp_id    uuid NOT NULL,

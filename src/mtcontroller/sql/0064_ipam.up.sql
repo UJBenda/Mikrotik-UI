@@ -1,6 +1,6 @@
--- IPAM (maketa 40): evidence adres v controlleru. Podsítě jen pro evidenci (lokalita) a plán zákazníka
--- (site_id NULL = supernet, ze kterého se přidělují podsítě lokalitám), vyhrazené adresy (rozsah + poznámka).
--- Nic z toho se nezapisuje do zařízení; rezervace v DHCP jde dál přes plán modulu dhcp.
+-- IPAM (mockup 40): address records in the controller. Subnets only for the records (site) and the customer plan
+-- (site_id NULL = a supernet from which subnets are allocated to sites), reserved addresses (range + note).
+-- None of this is written to devices; a DHCP reservation still goes via a plan of the dhcp module.
 CREATE TABLE ipam_subnet (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

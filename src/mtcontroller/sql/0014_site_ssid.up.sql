@@ -1,5 +1,5 @@
--- 0014: řízený režim F5b – Wi-Fi sítě (SSID) lokality a role řízeného zařízení.
--- Heslo SSID je jen šifrované (SecretBox, kontext "ssid:<id>"), nikdy v plaintextu.
+-- 0014: managed mode F5b – the site's Wi-Fi networks (SSIDs) and the role of a managed device.
+-- The SSID password is only encrypted (SecretBox, context "ssid:<id>"), never in plaintext.
 
 CREATE TABLE site_ssid (
     id              uuid PRIMARY KEY,
@@ -26,5 +26,5 @@ CREATE POLICY tenant_isolation ON site_ssid USING (mtc_is_operator() OR tenant_i
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON site_ssid TO {app_role};
 
--- role řízeného zařízení: switch, nebo AP + switch (rádia řídí CAPsMAN lokality)
+-- role of a managed device: switch, or AP + switch (the radios are controlled by the site CAPsMAN)
 ALTER TABLE device_intent ADD COLUMN role varchar(10) CHECK (role IN ('switch', 'ap'));

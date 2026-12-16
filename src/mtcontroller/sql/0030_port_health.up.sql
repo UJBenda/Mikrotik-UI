@@ -1,6 +1,6 @@
--- Hodinové přírůstky chybových čítačů ethernetových portů podle druhu (FCS, zarovnání, fragmenty, kolize…)
--- a počty rámců, aby šla chybovost hodnotit poměrem k provozu. Plní se při uložení inventury rozdílem proti
--- předchozímu stavu čítačů. K tomu poslední optický výkon SFP v dané hodině (podklad pro pokles proti normálu).
+-- Hourly increments of ethernet port error counters by kind (FCS, alignment, fragments, collisions…)
+-- and frame counts, so the error rate can be judged relative to traffic. Filled when the inventory is stored, by the difference against
+-- the previous counter state. Plus the last SFP optical power in the given hour (the basis for a drop against the normal).
 CREATE TABLE port_error_hourly (
     tenant_id      uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     device_id      uuid NOT NULL,
@@ -8,7 +8,7 @@ CREATE TABLE port_error_hourly (
     hour           timestamptz NOT NULL,
     rx_packets     bigint NOT NULL DEFAULT 0,
     tx_packets     bigint NOT NULL DEFAULT 0,
-    generic        bigint NOT NULL DEFAULT 0,   -- rx-error + tx-error z /interface (když čip podrobnosti nedává)
+    generic        bigint NOT NULL DEFAULT 0,   -- rx-error + tx-error from /interface (when the chip gives no details)
     fcs            bigint NOT NULL DEFAULT 0,
     align          bigint NOT NULL DEFAULT 0,
     fragment       bigint NOT NULL DEFAULT 0,
@@ -17,7 +17,7 @@ CREATE TABLE port_error_hourly (
     overflow       bigint NOT NULL DEFAULT 0,
     late_collision bigint NOT NULL DEFAULT 0,
     other          bigint NOT NULL DEFAULT 0,
-    collision      bigint NOT NULL DEFAULT 0,   -- běžné kolize (v half-duplexu nejsou chyba)
+    collision      bigint NOT NULL DEFAULT 0,   -- ordinary collisions (not an error in half-duplex)
     drops          bigint NOT NULL DEFAULT 0,
     pause          bigint NOT NULL DEFAULT 0,
     sfp_rx         real,

@@ -1,12 +1,12 @@
--- Zjištění z provozu, která vznikají přímo v kolektoru z nezkrácených toků (skenování portů, hádání hesel).
--- Řádek = jeden zdroj podezřelého chování; last_at se posouvá, dokud trvá. Alert je aktivní 30 minut od last_at.
+-- Traffic detections created directly in the collector from untrimmed flows (port scanning, password guessing).
+-- Row = one source of suspicious behaviour; last_at moves while it lasts. The alert is active for 30 minutes from last_at.
 CREATE TABLE flow_finding (
     tenant_id uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     site_id   uuid NOT NULL,
     device_id uuid NOT NULL,
     kind      varchar(6) NOT NULL CHECK (kind IN ('scan', 'sweep', 'brute')),
     client    inet NOT NULL,
-    peer      inet NOT NULL DEFAULT '0.0.0.0',      -- jen u hádání hesel: kdo se dobývá
+    peer      inet NOT NULL DEFAULT '0.0.0.0',      -- only for password guessing: who is trying to break in
     port      integer NOT NULL DEFAULT 0,
     detail    jsonb NOT NULL DEFAULT '{}',
     first_at  timestamptz NOT NULL DEFAULT now(),
@@ -21,5 +21,5 @@ ALTER TABLE flow_finding FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON flow_finding USING (mtc_is_operator() OR tenant_id = mtc_current_tenant());
 GRANT SELECT, INSERT, UPDATE, DELETE ON flow_finding TO {app_role};
 
--- Pravidlo provozu skupiny: co je u jejích klientů normální. Nic neblokuje, porušení se jen hlásí.
+-- Group traffic rule: what is normal for its clients. It blocks nothing, violations are only reported.
 ALTER TABLE grp ADD COLUMN rule varchar(12) NOT NULL DEFAULT 'none' CHECK (rule IN ('none', 'no_internet'));

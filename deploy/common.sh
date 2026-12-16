@@ -1,5 +1,5 @@
-# Společné kroky instalace (deploy/install.sh i postinst balíčku .deb). POSIX sh, spouští root.
-# Proměnné: ETC, DATA, MTC_ADMIN (cesta k mtc-admin).
+# Shared installation steps (deploy/install.sh and the .deb package postinst). POSIX sh, run by root.
+# Variables: ETC, DATA, MTC_ADMIN (path to mtc-admin).
 
 mtc_user_dirs() {
   id mtcontroller >/dev/null 2>&1 || adduser --system --group --home "$DATA" --no-create-home mtcontroller
@@ -25,7 +25,7 @@ SELECT 'CREATE ROLE mtc_app LOGIN NOBYPASSRLS' WHERE NOT EXISTS (SELECT 1 FROM p
 SELECT 'CREATE DATABASE mtcontroller OWNER mtc_owner' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'mtcontroller') \gexec
 EOSQL
   runuser -u postgres -- psql -qX -d mtcontroller -c 'REVOKE ALL ON SCHEMA public FROM PUBLIC' -c 'ALTER SCHEMA public OWNER TO mtc_owner'
-  # služba -> mtc_app; root -> mtc_owner (migrace) i mtc_app (ostatní příkazy mtc-admin, s RLS)
+  # service -> mtc_app; root -> mtc_owner (migrations) and mtc_app (other mtc-admin commands, with RLS)
   grep -q 'MikroTik controller' "$PGETC/pg_ident.conf" || \
     echo '# MikroTik controller: sluzba -> mtc_app, root -> mtc_owner (migrace) a mtc_app (mtc-admin)' >> "$PGETC/pg_ident.conf"
   for m in "mtcontroller mtc_app" "root mtc_owner" "root mtc_app"; do
@@ -40,8 +40,8 @@ EOSQL
 }
 
 mtc_sysctl() {
-  # ICMP redirecty: koncentrátor je pošle, když tunel zařízení zrovna neběží – kernel by si pak
-  # cachoval routu na pool přes výchozí bránu a správa do tunelu by přestala chodit
+  # ICMP redirects: the concentrator sends them when a device tunnel is not running – the kernel would then
+  # cache the route to the pool via the default gateway and management into the tunnel would stop working
   cat > /etc/sysctl.d/99-mtcontroller.conf <<'EOSYS'
 net.ipv4.conf.all.accept_redirects = 0
 net.ipv4.conf.default.accept_redirects = 0
@@ -51,9 +51,9 @@ EOSYS
   ip route flush cache 2>/dev/null || true
 }
 
-# Certifikáty HTTPS: nginx musí naběhnout vždy – sloty bez certifikátu dostanou certifikát
-# z CA controlleru (Let's Encrypt / vlastní se nastaví potom: mtc-admin tls … nebo v UI).
-# Obnovy Let's Encrypt přenese do slotů deploy hook certbotu.
+# HTTPS certificates: nginx must always start – slots without a certificate get a certificate
+# from the controller CA (Let's Encrypt / custom is set up afterwards: mtc-admin tls … or in the UI).
+# Let's Encrypt renewals are carried into the slots by the certbot deploy hook.
 mtc_tls_hook() {
   install -d -m 0750 /etc/ssl/mtc
   install -d -m 0755 /etc/ssl/mtc-public /var/www/html /etc/letsencrypt/renewal-hooks/deploy

@@ -1,5 +1,5 @@
--- 0019: Wi-Fi diagnostika klientů – události (připojení, odpojení s důvodem, roaming) z logů zařízení
--- a vzorky z registrační tabulky (AP, rozhraní, signál, rychlost) pro časovou osu klienta.
+-- 0019: Wi-Fi client diagnostics – events (connect, disconnect with a reason, roaming) from device logs
+-- and samples from the registration table (AP, interface, signal, rate) for the client timeline.
 
 ALTER TABLE device ADD COLUMN syslog_wifi boolean NOT NULL DEFAULT false;
 

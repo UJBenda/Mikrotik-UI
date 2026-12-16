@@ -1,8 +1,8 @@
 #!/bin/sh
-# Ověření schématu proti skutečnému Postgresu (16+).
-# Použití (jako superuser, typicky postgres):  tests/db/run.sh [testovaci_db]
-# Vytvoří role mtc_owner / mtc_app (pokud chybí) a testovací DB, aplikuje
-# všechny migrace, spustí kontroly, otestuje downgrade + upgrade a DB smaže.
+# Schema verification against a real Postgres (16+).
+# Usage (as a superuser, typically postgres):  tests/db/run.sh [test_db]
+# Creates the roles mtc_owner / mtc_app (if missing) and a test DB, applies
+# all migrations, runs the checks, tests downgrade + upgrade and drops the DB.
 set -eu
 DB="${1:-mtc_schema_test}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -27,7 +27,7 @@ DOWNS=$(ls "$SQL"/[0-9][0-9][0-9][0-9]_*.down.sql | sort -r)
 for f in $UPS; do apply "$f"; done
 psql -qX -v ON_ERROR_STOP=1 -d "$DB" -f "$HERE/checks.sql"
 for f in $DOWNS; do apply "$f"; done
-for f in $UPS; do apply "$f"; done   # upgrade po downgradu musí projít znovu
+for f in $UPS; do apply "$f"; done   # the upgrade after the downgrade must pass again
 echo "downgrade/upgrade OK"
 
 psql -qX -d postgres -c "DROP DATABASE $DB"

@@ -1,6 +1,6 @@
--- Provoz podle klientů (NetFlow v9 / IPFIX z brány přes tunel; příjem ve službě mtc-syslog, flow.py).
--- Ukládají se jen hodinové součty: místní klient × protistrana × protokol × port služby.
--- Řádek s peer 0.0.0.0, proto 0, port 0 = „ostatní“ (součet toho, co se nevešlo do limitu řádků).
+-- Traffic by client (NetFlow v9 / IPFIX from the gateway through the tunnel; received in the mtc-syslog service, flow.py).
+-- Only hourly sums are stored: local client × peer × protocol × service port.
+-- A row with peer 0.0.0.0, proto 0, port 0 = "other" (the sum of what did not fit into the row limit).
 ALTER TABLE device ADD COLUMN flow_enabled boolean NOT NULL DEFAULT false;
 
 CREATE TABLE flow_hourly (

@@ -1,6 +1,6 @@
--- 0009: bezpečné aplikování změn (commit-confirm, obdoba UniFi SafeOps).
--- Plán s revert_script se na zařízení aplikuje s automatickým návratem: když ho
--- controller do confirm_minutes nepotvrdí (zařízení se neozve), zařízení spustí revert.
+-- 0009: safe application of changes (commit-confirm, the counterpart of UniFi SafeOps).
+-- A plan with revert_script is applied on the device with automatic revert: when the
+-- controller does not confirm it within confirm_minutes (the device does not report), the device runs the revert.
 
 ALTER TYPE plan_status ADD VALUE IF NOT EXISTS 'confirming';
 ALTER TYPE plan_status ADD VALUE IF NOT EXISTS 'rolled_back';

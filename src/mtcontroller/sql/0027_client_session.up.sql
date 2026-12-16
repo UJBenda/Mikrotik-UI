@@ -1,5 +1,5 @@
--- Relace klientů: kdy byl klient připojený (pro „kolik klientů bylo v danou dobu“ a posun v čase).
--- Otevřená relace má ended_at NULL; seen_at = kdy ji worker naposledy potvrdil.
+-- Client sessions: when a client was connected (for "how many clients there were at a given time" and time travel).
+-- An open session has ended_at NULL; seen_at = when the worker last confirmed it.
 CREATE TABLE client_session (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     site_id    uuid NOT NULL,

@@ -1,9 +1,9 @@
--- Kontroly schématu: izolace tenantů (RLS), append-only audit,
--- jednorázové adopční tokeny, integritní pravidla.
--- Spouští tests/db/run.sh proti prázdné testovací DB.
+-- Schema checks: tenant isolation (RLS), append-only audit,
+-- one-time adoption tokens, integrity rules.
+-- Run by tests/db/run.sh against an empty test DB.
 \set ON_ERROR_STOP on
 
--- data připraví provozovatel
+-- the data are prepared by the operator
 SET ROLE mtc_app;
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
@@ -20,7 +20,7 @@ INSERT INTO app_user (id, email, password_hash) VALUES
   ('00000000-0000-0000-0000-0000000000ee', 'admin@example.cz', 'x');
 COMMIT;
 
--- 1) bez kontextu nevidí aplikace nic
+-- 1) without a context the application sees nothing
 DO $$ BEGIN
   IF (SELECT count(*) FROM device) <> 0 THEN
     RAISE EXCEPTION 'FAIL: bez tenant kontextu jsou vidět zařízení';
@@ -28,7 +28,7 @@ DO $$ BEGIN
   RAISE NOTICE 'OK 1 bez kontextu nic';
 END $$;
 
--- 2) tenant A vidí jen svoje
+-- 2) tenant A sees only its own
 BEGIN;
 SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
 DO $$ BEGIN
@@ -41,7 +41,7 @@ DO $$ BEGIN
   RAISE NOTICE 'OK 2 tenant vidí jen svoje';
 END $$;
 
--- 3) tenant A nesmí zapsat zařízení do tenanta B
+-- 3) tenant A must not write a device into tenant B
 DO $$ BEGIN
   BEGIN
     INSERT INTO device (tenant_id, serial) VALUES ('00000000-0000-0000-0000-0000000000b1', 'EVIL');
@@ -51,7 +51,7 @@ DO $$ BEGIN
   END;
 END $$;
 
--- 4) tenant A nesmí cizí zařízení přesunout k sobě ani ho měnit
+-- 4) tenant A must not move a foreign device to itself or change it
 DO $$
 DECLARE n int;
 BEGIN
@@ -61,7 +61,7 @@ BEGIN
   RAISE NOTICE 'OK 4 cizí zařízení nelze měnit';
 END $$;
 
--- 5) zařízení nejde přiřadit k lokalitě jiného tenanta
+-- 5) a device cannot be assigned to a site of another tenant
 DO $$ BEGIN
   BEGIN
     UPDATE device SET site_id = '00000000-0000-0000-0000-00000000b5b1' WHERE serial = 'SER-A1';
@@ -71,7 +71,7 @@ DO $$ BEGIN
   END;
 END $$;
 
--- 6) tenant nesmí zakládat tenanty
+-- 6) a tenant must not create tenants
 DO $$ BEGIN
   BEGIN
     INSERT INTO tenant (name, tunnel_block) VALUES ('X', '10.200.9.0/24');
@@ -81,7 +81,7 @@ DO $$ BEGIN
   END;
 END $$;
 
--- 7) audit: zápis jen pro vlastního tenanta, změna/mazání zakázáno
+-- 7) audit: writing only for its own tenant, update/delete forbidden
 INSERT INTO audit_log (tenant_id, action) VALUES ('00000000-0000-0000-0000-0000000000a1', 'test.ok');
 DO $$ BEGIN
   BEGIN
@@ -105,9 +105,9 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 8) audit je append-only i pro vlastníka schématu:
---    a) RLS nemá politiku pro UPDATE/DELETE → vlastník nezmění žádný řádek,
---    b) i kdyby RLS vypnul, zastaví ho trigger.
+-- 8) the audit is append-only even for the schema owner:
+-- a) RLS has no policy for UPDATE/DELETE → the owner changes no row,
+-- b) even if they disabled RLS, the trigger stops them.
 RESET ROLE;
 SET ROLE mtc_owner;
 BEGIN;
@@ -132,7 +132,7 @@ DO $$ BEGIN
 END $$;
 ROLLBACK;
 
--- 9) adopční token jen jednou
+-- 9) an adoption token only once
 RESET ROLE;
 SET ROLE mtc_app;
 BEGIN;
@@ -153,7 +153,7 @@ DO $$ BEGIN
   END;
 END $$;
 
--- 10) adoptované zařízení musí mít tunelovou IP a lokalitu
+-- 10) an adopted device must have a tunnel IP and a site
 DO $$ BEGIN
   BEGIN
     INSERT INTO device (tenant_id, serial, state) VALUES ('00000000-0000-0000-0000-0000000000a1', 'SER-A2', 'adopted');
@@ -164,7 +164,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 12) fronta příkazů: tenant nevidí ani nevloží příkaz pro cizí zařízení
+-- 12) command queue: a tenant neither sees nor inserts a command for a foreign device
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO device_command (tenant_id, device_id, kind)
@@ -179,7 +179,7 @@ DO $$ BEGIN
   BEGIN
     INSERT INTO device_command (tenant_id, device_id, kind)
     SELECT '00000000-0000-0000-0000-0000000000a1', id, 'reboot' FROM device WHERE serial = 'SER-B1';
-    -- SELECT z device pod RLS nic nevrátí, takže nic nevloží; zkusíme i přímo:
+    -- SELECT from device under RLS returns nothing, so it inserts nothing; we try directly too:
     INSERT INTO device_command (tenant_id, device_id, kind)
     VALUES ('00000000-0000-0000-0000-0000000000b1',
             (SELECT id FROM device LIMIT 1), 'reboot');
@@ -190,7 +190,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 13) inventura, zálohy a plány: izolace tenantů
+-- 13) inventory, backups and plans: tenant isolation
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO device_inventory (tenant_id, device_id, section, data)
@@ -221,7 +221,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 14) alerty: izolace tenantů, jeden otevřený alert na klíč
+-- 14) alerts: tenant isolation, one open alert per key
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO alert (tenant_id, device_id, kind, severity, message)
@@ -244,7 +244,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 11) superadmin role musí být globální
+-- 11) the superadmin role must be global
 BEGIN;
 DO $$ BEGIN
   BEGIN
@@ -257,7 +257,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 15) changelogy RouterOS: číst smí každý, zapisovat jen provozovatel
+-- 15) RouterOS changelogs: anyone may read, only the operator may write
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO ros_release (version, changelog) VALUES ('7.20.5', 'x');
@@ -279,7 +279,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 16) postupné aktualizace izolované mezi tenanty
+-- 16) staged updates isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO upgrade_job (tenant_id, site_id, steps)
@@ -299,7 +299,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 17) historie klientů izolovaná mezi tenanty
+-- 17) client history isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO client (tenant_id, site_id, mac)
@@ -321,7 +321,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 18) profily portů izolované mezi tenanty
+-- 18) port profiles isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO port_profile (tenant_id, name, pvid) VALUES ('00000000-0000-0000-0000-0000000000b1', 'B trunk', 1);
@@ -343,7 +343,7 @@ BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN
   IF (SELECT count(*) FROM port_profile) <> 1 THEN RAISE EXCEPTION 'FAIL: tenant A smazal profil B'; END IF;
-  -- 18b) „*“ = všechny VLAN lokality (vestavěný trunk); jinak jen seznam čísel
+  -- 18b) "*" = all site VLANs (built-in trunk); otherwise only a list of numbers
   INSERT INTO port_profile (tenant_id, name, pvid, tagged, builtin)
     VALUES ('00000000-0000-0000-0000-0000000000b1', 'B vše', 1, '*', true);
   BEGIN
@@ -356,7 +356,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 19) historie portů izolovaná mezi tenanty
+-- 19) port history isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO port_event (tenant_id, device_id, port, field, old, new)
@@ -377,7 +377,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20) poznámky ke klientům izolované mezi tenanty
+-- 20) client notes isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO client_note (tenant_id, mac, note) VALUES ('00000000-0000-0000-0000-0000000000b1', 'AA:BB:CC:00:00:01', 'B');
@@ -402,7 +402,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20b) relace klientů izolované mezi tenanty
+-- 20b) client sessions isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO client_session (tenant_id, site_id, mac)
@@ -433,7 +433,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20c) hodinové průměry zařízení izolované mezi tenanty
+-- 20c) hourly device averages isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO device_hourly (tenant_id, device_id, hour, cpu_sum, cpu_max, mem_sum, samples, last_at)
@@ -463,7 +463,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20d) chybové čítače portů izolované mezi tenanty
+-- 20d) port error counters isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO port_error_hourly (tenant_id, device_id, name, hour, fcs)
@@ -492,7 +492,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20e) bezdrátové spoje a jejich měření izolované mezi tenanty
+-- 20e) wireless links and their measurements isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO wlink (tenant_id, site_id, kind, a_device, a_iface, a_mac, b_device, b_iface, b_mac)
@@ -526,7 +526,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20f) pravidla záloh zařízení izolovaná mezi tenanty
+-- 20f) device backup rules isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO device_backup_policy (tenant_id, mode, keep) VALUES ('00000000-0000-0000-0000-0000000000b1', 'follow', 30);
@@ -553,7 +553,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20g) evidence nespravovaných switchů izolovaná mezi tenanty
+-- 20g) records of unmanaged switches isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO unmanaged_port (tenant_id, site_id, device_id, port, clients)
@@ -577,7 +577,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20h) měření internetu izolované mezi tenanty
+-- 20h) internet measurements isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO wan_probe (tenant_id, site_id, device_id, target, loss, rtt_avg)
@@ -599,7 +599,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20i) snímky topologie a přesuny klientů izolované mezi tenanty
+-- 20i) topology snapshots and client moves isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO infra_snapshot (tenant_id, site_id, sig, data)
@@ -625,7 +625,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20j) provoz podle klientů (NetFlow) izolovaný mezi tenanty
+-- 20j) traffic by client (NetFlow) isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO flow_hourly (tenant_id, site_id, device_id, hour, client, peer, proto, port, bytes_up)
@@ -648,7 +648,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20k) připravená zařízení izolovaná mezi tenanty
+-- 20k) prepared devices isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO device_prep (tenant_id, site_id, name, model, data)
@@ -671,7 +671,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20l) ztlumení upozornění izolovaná mezi tenanty
+-- 20l) alert mutes isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO alert_mute (tenant_id, kind, until) VALUES ('00000000-0000-0000-0000-0000000000b1', 'offline', now() + interval '1 hour');
@@ -692,7 +692,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20m) paměť mapy (infra_state) pod FORCE RLS
+-- 20m) map memory (infra_state) under FORCE RLS
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN
@@ -704,7 +704,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20n) cizí zařízení (ext_device, ext_sample) pod FORCE RLS
+-- 20n) foreign devices (ext_device, ext_sample) under FORCE RLS
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN
@@ -716,7 +716,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20o) šablony SNMP: společné pro všechny, zákazník je jen čte
+-- 20o) SNMP templates: shared by all, a customer only reads them
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN
@@ -731,7 +731,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20p) historie změn konfigurace izolovaná mezi tenanty
+-- 20p) configuration change history isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN
@@ -744,7 +744,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20q) skupiny izolované mezi tenanty
+-- 20q) groups isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN
@@ -757,7 +757,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20r) země a sítě: společná data, zapisuje jen provozovatel
+-- 20r) countries and networks: shared data, only the operator writes
 BEGIN;
 DO $$ BEGIN
   IF (SELECT count(*) FROM pg_class WHERE relname IN ('geo_range', 'geo_meta') AND relrowsecurity AND relforcerowsecurity) <> 2 THEN
@@ -769,7 +769,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 20s) incidenty izolované mezi tenanty
+-- 20s) incidents isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN
@@ -782,7 +782,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 21) výjimky zařízení (řízený režim) izolované mezi tenanty
+-- 21) device exceptions (managed mode) isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO device_intent (tenant_id, device_id, ports)
@@ -812,7 +812,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 22) Wi-Fi sítě (SSID, šifrované heslo) izolované mezi tenanty
+-- 22) Wi-Fi networks (SSID, encrypted password) isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO site_ssid (id, tenant_id, site_id, ssid, vlan_id, psk_wrapped_key, psk_ciphertext)
@@ -842,7 +842,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 23) výchozí hesla ze štítků izolovaná mezi tenanty
+-- 23) default passwords from labels isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO factory_password (tenant_id, serial, wrapped_key, ciphertext)
@@ -870,7 +870,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 24) loga klientů izolovaná mezi tenanty
+-- 24) client logos isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO client_logo (tenant_id, scope, key, mime, data, sha)
@@ -904,7 +904,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 25) logy zařízení a testy rychlosti izolované mezi tenanty
+-- 25) device logs and speed tests isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO device_log (tenant_id, device_id, severity, message)
@@ -937,7 +937,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 26) Wi-Fi události a vzorky klientů izolované mezi tenanty
+-- 26) Wi-Fi events and client samples isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO wifi_event (tenant_id, device_id, mac, kind) SELECT tenant_id, id, 'AA:BB:CC:00:00:09', 'connected' FROM device WHERE serial = 'SER-B1';
@@ -966,7 +966,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 27) Wi-Fi sítě ze skenu (podvržené AP) izolované mezi tenanty
+-- 27) Wi-Fi networks from the scan (spoofed APs) isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO wifi_bss (tenant_id, site_id, bssid, ssid, kind)
@@ -985,7 +985,7 @@ DO $$ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   BEGIN
-    -- lokalita tenanta B s tenant_id A: složený cizí klíč to nepustí
+    -- a site of tenant B with tenant_id A: the composite foreign key does not allow it
     INSERT INTO wifi_bss (tenant_id, site_id, bssid, kind)
       VALUES ('00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-00000000b5b1', 'AA:BB:CC:00:00:12', 'neighbor');
     RAISE EXCEPTION 'FAIL: sken navázaný na cizí lokalitu';
@@ -1002,7 +1002,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 28) nastavení provozovatele a cíle záloh: tenant nevidí ani nezapíše nic
+-- 28) operator settings and backup targets: a tenant neither sees nor writes anything
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO system_setting (key, data) VALUES ('backup', '{"enabled": true}');
@@ -1035,7 +1035,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 29) cíle notifikací: jen provozovatel
+-- 29) notification targets: only the operator
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO notify_target (kind, name) VALUES ('telegram', 'tg');
@@ -1062,7 +1062,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 30) relace WinBoxu přes controller izolované mezi tenanty
+-- 30) WinBox sessions through the controller isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO winbox_session (tenant_id, site_id, device_id, username, grp, port, allow_ip, connect_host, expires_at, max_until)
@@ -1087,7 +1087,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 31) IPAM: evidence podsítí a vyhrazených adres izolovaná mezi tenanty
+-- 31) IPAM: records of subnets and reserved addresses isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO ipam_subnet (tenant_id, site_id, cidr, name)
@@ -1119,7 +1119,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 32) VPN: servery a klienti WireGuard izolovaní mezi tenanty
+-- 32) VPN: WireGuard servers and clients isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO vpn_server (tenant_id, site_id, name, slug, port, pool)
@@ -1152,7 +1152,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 33) VPN: pozvánky a historie připojení izolované mezi tenanty
+-- 33) VPN: invitations and connection history isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO vpn_invite (tenant_id, server_id, person, token_hash, code_hash, valid_until)
@@ -1179,7 +1179,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 34) PtMP: režim rádia a klienti vysílačů izolované mezi tenanty
+-- 34) PtMP: radio mode and transmitter clients isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO wradio (tenant_id, site_id, ref, role)
@@ -1206,7 +1206,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 35) WireGuard mezi lokalitami izolovaný mezi tenanty
+-- 35) WireGuard between sites isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 INSERT INTO site (id, tenant_id, name) VALUES
@@ -1234,7 +1234,7 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
--- 36) slovník konzole zařízení izolovaný mezi tenanty
+-- 36) device console dictionary isolated between tenants
 BEGIN;
 SELECT set_config('app.operator', 'on', true);
 DO $$ BEGIN

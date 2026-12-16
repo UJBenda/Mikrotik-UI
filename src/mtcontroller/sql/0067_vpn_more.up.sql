@@ -1,5 +1,5 @@
--- VPN (maketa 44, druhý krok): služby brány a reakce na zneužití u serveru; limit, doba a náhrada u klienta;
--- jednorázové pozvánky (předání na dálku), historie připojení.
+-- VPN (mockup 44, second step): gateway services and the reaction to abuse at the server; limit, time and replacement at the client;
+-- one-time invitations (remote handover), connection history.
 ALTER TABLE vpn_server ADD COLUMN svc_dns boolean NOT NULL DEFAULT true;
 ALTER TABLE vpn_server ADD COLUMN svc_ping boolean NOT NULL DEFAULT true;
 ALTER TABLE vpn_server ADD COLUMN on_misuse varchar(8) NOT NULL DEFAULT 'alert' CHECK (on_misuse IN ('alert', 'disable'));
@@ -38,7 +38,7 @@ ALTER TABLE vpn_invite FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON vpn_invite USING (mtc_is_operator() OR tenant_id = mtc_current_tenant());
 GRANT SELECT, INSERT, UPDATE, DELETE ON vpn_invite TO {app_role};
 
--- historie připojení (z brány: poslední handshake, odkud, přenos); „odkud“ = údaj o poloze – maže se po 90 dnech
+-- connection history (from the gateway: last handshake, from where, transfer); "from where" = location data – deleted after 90 days
 CREATE TABLE vpn_session (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id   uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

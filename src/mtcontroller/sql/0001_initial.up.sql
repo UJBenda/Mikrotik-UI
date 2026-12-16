@@ -1,11 +1,11 @@
--- 0001: základní schéma F0 (tenanti, lokality, zařízení, uživatelé, audit).
--- {app_role} = role, pod kterou běží aplikace (bez BYPASSRLS).
+-- 0001: the base F0 schema (tenants, sites, devices, users, audit).
+-- {app_role} = the role the application runs as (without BYPASSRLS).
 --
--- RLS: každá tabulka s tenant_id má politiku
+-- RLS: every table with tenant_id has a policy
 --   tenant_id = app.tenant_id  NEBO  app.operator = 'on'.
--- Obojí nastavuje aplikace per transakce (SET LOCAL). Bez kontextu se
--- nevrátí nic. RLS chrání před chybou v aplikační logice (zapomenutý
--- filtr); není náhradou za ochranu proti SQL injection.
+-- Both are set by the application per transaction (SET LOCAL). Without a context
+-- nothing is returned. RLS protects against a bug in the application logic (a forgotten
+-- filter); it is not a replacement for protection against SQL injection.
 
 CREATE OR REPLACE FUNCTION mtc_current_tenant() RETURNS uuid
 LANGUAGE sql STABLE AS $$
@@ -54,7 +54,7 @@ CREATE TABLE device (
     last_checkin_at timestamptz,
     created_at      timestamptz NOT NULL DEFAULT now(),
     UNIQUE (id, tenant_id),
-    -- lokalita musí patřit stejnému tenantovi jako zařízení
+    -- the site must belong to the same tenant as the device
     FOREIGN KEY (site_id, tenant_id) REFERENCES site(id, tenant_id) ON DELETE SET NULL (site_id),
     CHECK (state <> 'adopted' OR (tunnel_ip IS NOT NULL AND site_id IS NOT NULL))
 );
@@ -75,7 +75,7 @@ CREATE TABLE role_binding (
     tenant_id uuid REFERENCES tenant(id) ON DELETE CASCADE,
     site_id   uuid REFERENCES site(id) ON DELETE CASCADE,
     UNIQUE NULLS NOT DISTINCT (user_id, tenant_id, site_id, role),
-    -- superadmin je vždy globální, ostatní role vždy pod tenantem
+    -- a superadmin is always global, other roles always under a tenant
     CHECK ((role = 'superadmin') = (tenant_id IS NULL)),
     CHECK (site_id IS NULL OR tenant_id IS NOT NULL)
 );
@@ -121,7 +121,7 @@ CREATE TABLE audit_log (
 );
 CREATE INDEX audit_log_tenant_at ON audit_log (tenant_id, at DESC);
 
--- audit je append-only i pro vlastníka schématu
+-- the audit is append-only even for the schema owner
 CREATE OR REPLACE FUNCTION mtc_audit_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -133,7 +133,7 @@ CREATE TRIGGER audit_log_no_update BEFORE UPDATE OR DELETE ON audit_log
 CREATE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON audit_log
   FOR EACH STATEMENT EXECUTE FUNCTION mtc_audit_immutable();
 
--- adopční token jde použít jen jednou
+-- an adoption token can be used only once
 CREATE OR REPLACE FUNCTION mtc_token_single_use() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -182,12 +182,12 @@ ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_log FORCE ROW LEVEL SECURITY;
 CREATE POLICY audit_read ON audit_log FOR SELECT
   USING (mtc_is_operator() OR tenant_id = mtc_current_tenant());
--- globální záznamy (tenant_id NULL – přihlášení apod.) smí zapsat kdokoli,
--- číst je smí jen provozovatel
+-- global records (tenant_id NULL – logins etc.) may be written by anyone,
+-- only the operator may read them
 CREATE POLICY audit_write ON audit_log FOR INSERT
   WITH CHECK (mtc_is_operator() OR tenant_id IS NULL OR tenant_id = mtc_current_tenant());
 
--- práva aplikační role -----------------------------------------------------
+-- application role permissions -----------------------------------------------------
 
 GRANT USAGE ON SCHEMA public TO {app_role};
 GRANT SELECT, INSERT, UPDATE, DELETE ON tenant, site, device, device_secret,

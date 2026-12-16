@@ -1,6 +1,6 @@
 ALTER TABLE config_plan DROP COLUMN IF EXISTS revert_script, DROP COLUMN IF EXISTS confirm_minutes,
   DROP COLUMN IF EXISTS confirm_deadline, DROP COLUMN IF EXISTS confirmed_at;
--- hodnoty enumu nejde odebrat přímo: převést stavy a typ vytvořit znovu
+-- enum values cannot be removed directly: convert the states and recreate the type
 UPDATE config_plan SET status = 'applied' WHERE status::text = 'confirming';
 UPDATE config_plan SET status = 'failed' WHERE status::text = 'rolled_back';
 ALTER TABLE config_plan ALTER COLUMN status DROP DEFAULT;

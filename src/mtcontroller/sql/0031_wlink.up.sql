@@ -1,18 +1,18 @@
--- Bezdrátové spoje mezi dvěma spravovanými zařízeními (PtP/PtMP) a jejich měření po ~5 minutách:
--- signál obou stran, rychlost spoje, CCQ, šum a aktivní měření ztrátovosti a odezvy pingem přes spoj.
+-- Wireless links between two managed devices (PtP/PtMP) and their measurements every ~5 minutes:
+-- signal of both sides, link rate, CCQ, noise and active measurement of loss and latency by a ping over the link.
 CREATE TABLE wlink (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     site_id    uuid NOT NULL,
-    kind       varchar(16) NOT NULL,            -- wifi | wireless (ovladač strany A)
+    kind       varchar(16) NOT NULL,            -- wifi | wireless (driver of side A)
     a_device   uuid NOT NULL,                   -- strana A = AP/bridge
     a_iface    varchar(100) NOT NULL,
     a_mac      varchar(17) NOT NULL,
     b_device   uuid NOT NULL,                   -- strana B = klient (station)
     b_iface    varchar(100) NOT NULL,
     b_mac      varchar(17) NOT NULL,
-    ping_ip    inet,                            -- adresa strany B, na kterou A měří ztrátovost
-    muted      boolean NOT NULL DEFAULT false,  -- nehlásit alerty (známý slabý spoj)
+    ping_ip    inet,                            -- address of side B, to which A measures loss
+    muted      boolean NOT NULL DEFAULT false,  -- do not report alerts (a known weak link)
     first_seen timestamptz NOT NULL DEFAULT now(),
     last_seen  timestamptz NOT NULL DEFAULT now(),
     sampled_at timestamptz,
@@ -29,20 +29,20 @@ CREATE TABLE wlink_sample (
     link_id   uuid NOT NULL,
     at        timestamptz NOT NULL DEFAULT now(),
     up        boolean NOT NULL,
-    signal_a  smallint,      -- dBm, jak slyší A stranu B
+    signal_a  smallint,      -- dBm, how A hears side B
     signal_b  smallint,
     snr_a     smallint,
     snr_b     smallint,
-    rate_ab   bigint,        -- bit/s, vyjednaná rychlost A → B
+    rate_ab   bigint,        -- bit/s, negotiated rate A → B
     rate_ba   bigint,
-    ccq_a     smallint,      -- % (jen starý ovladač wireless)
+    ccq_a     smallint,      -- % (only the old wireless driver)
     ccq_b     smallint,
-    noise     smallint,      -- dBm, šum na kanálu strany A (pokud ho ovladač dává)
-    loss      real,          -- % ztracených pingů A → B
+    noise     smallint,      -- dBm, noise on side A's channel (if the driver gives it)
+    loss      real,          -- % of lost pings A → B
     rtt_avg   real,          -- ms
     rtt_min   real,
     rtt_max   real,
-    uptime_s  integer,       -- doba spojení; pokles = přepojení
+    uptime_s  integer,       -- connection time; a drop = reconnect
     reconnect boolean NOT NULL DEFAULT false,
     PRIMARY KEY (link_id, at),
     FOREIGN KEY (link_id, tenant_id) REFERENCES wlink(id, tenant_id) ON DELETE CASCADE

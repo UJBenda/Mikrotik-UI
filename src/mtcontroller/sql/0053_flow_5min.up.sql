@@ -1,10 +1,10 @@
--- Provoz po 5 minutách: jen klient × objem (bez protistrany a služby – ty zůstávají v hodinových součtech).
--- Z toho je graf provozu lokality a klienta v jemném čase a výběr úseku. Drží se 2 dny (flow.FIVE_KEEP_HOURS).
+-- Traffic per 5 minutes: only client × volume (without peer and service – those stay in the hourly sums).
+-- From it come the fine-grained site and client traffic charts and the range selection. Kept for 2 days (flow.FIVE_KEEP_HOURS).
 CREATE TABLE flow_5min (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     site_id    uuid NOT NULL,
     device_id  uuid NOT NULL,
-    at         timestamptz NOT NULL,           -- začátek pětiminutovky
+    at         timestamptz NOT NULL,           -- start of the five-minute slot
     client     inet NOT NULL,
     bytes_up   bigint NOT NULL DEFAULT 0,
     bytes_down bigint NOT NULL DEFAULT 0,

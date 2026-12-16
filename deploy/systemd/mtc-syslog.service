@@ -1,5 +1,5 @@
 [Unit]
-Description=MikroTik Controller – příjem logů ze zařízení (syslog přes tunel)
+Description=MikroTik Controller – receiving logs from devices (syslog through the tunnel)
 After=network-online.target postgresql.service
 Wants=network-online.target postgresql.service
 
@@ -14,7 +14,7 @@ ExecStart=/usr/bin/python3 -m mtcontroller.devlog
 Restart=on-failure
 RestartSec=5
 
-# sandbox (kontrola: systemd-analyze security mtc-syslog)
+# sandbox (check: systemd-analyze security mtc-syslog)
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

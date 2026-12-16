@@ -1,13 +1,13 @@
 "use strict";
-// Zavaděč překladů. Zdrojové texty rozhraní jsou česky; pro jiný jazyk načte slovník
-// (/i18n/<kód>.json), přeloží statické HTML a teprve potom spustí aplikaci, aby její
-// texty vznikaly už přeložené. Jazyk: uložená volba (localStorage mtc-lang), jinak podle prohlížeče.
+// Translation loader. The interface source texts are in Czech; for another language it loads the dictionary
+// (/i18n/<code>.json), translates the static HTML and only then starts the application, so its
+// texts are created already translated. Language: the stored choice (localStorage mtc-lang), otherwise by the browser.
 (function () {
   const me = document.currentScript;
-  const BASE = me.dataset.dict || "/i18n/";          // průvodce instalací má slovníky na /setup/i18n/
+  const BASE = me.dataset.dict || "/i18n/";          // the installation wizard has its dictionaries at /setup/i18n/
   const SOURCE = "cs";
   let lang = null;
-  try { lang = localStorage.getItem("mtc-lang"); } catch (e) { /* soukromý režim */ }
+  try { lang = localStorage.getItem("mtc-lang"); } catch (e) { /* private mode */ }
   if (!lang) lang = /^(cs|sk)\b/i.test(navigator.language || "") ? SOURCE : "en";
   window.MTC_LANG = lang;
 
@@ -21,7 +21,7 @@
   const norm = (s) => s.replace(/\s+/g, " ").trim();
   const ATTRS = ["title", "placeholder", "aria-label", "alt", "data-title"];
 
-  // statické HTML: každý textový uzel a vybrané atributy jsou samostatný klíč
+  // static HTML: every text node and selected attributes are a separate key
   function translateDom(root, dict) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const nodes = [];
@@ -45,7 +45,7 @@
   if (lang === SOURCE) { start(); return; }
   const get = (code) => fetch(`${BASE}${encodeURIComponent(code)}.json`, { credentials: "same-origin" })
     .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); });
-  // jazyk, který tu není (průvodce jich má víc než administrace), padá na angličtinu, ne na češtinu
+  // a language that is not here (the wizard has more of them than the administration) falls back to English, not Czech
   get(lang).catch((e) => { if (lang === "en") throw e; lang = "en"; return get("en"); })
     .then((j) => {
       window.MTC_LANG = j.code || lang;
@@ -57,7 +57,7 @@
       if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go); else go();
     })
     .catch(() => {
-      // slovník chybí nebo je poškozený → čeština
+      // the dictionary is missing or damaged → Czech
       window.MTC_LANG = SOURCE;
       if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
     });

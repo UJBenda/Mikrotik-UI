@@ -1,6 +1,6 @@
 "use strict";
-// Průvodce prvního spuštění: kód → nová instalace / obnova → … → nastavení (root) → záchranné údaje → přepnutí.
-// Texty jsou česky a slouží jako klíče; slovník jazyka načte i18n.js do window.MTC_DICT (viz app.js).
+// First-run wizard: code → new installation / restore → … → setup (root) → recovery data → switchover.
+// Texts are in Czech and serve as keys; i18n.js loads the language dictionary into window.MTC_DICT (see app.js).
 const MTC_DICT = window.MTC_DICT || null;
 const LANG = window.MTC_LANG || "cs";
 function __(strings, ...vals) {
@@ -18,12 +18,12 @@ const FLOWS = {
   install: ["code", "start", "mode", "network", "region", "admin", "summary", "progress", "kit", "done"],
   restore: ["code", "start", "backup", "network", "summary", "progress", "kit", "done"],
 };
-const LOCKED = new Set(["progress", "kit", "done"]);  // odsud zpět nejde
+const LOCKED = new Set(["progress", "kit", "done"]);  // there is no way back from here
 const PROGRESS = {
   install: [__("Certifikáty a konfigurace"), __("Webový server a služby"), __("První záloha"), __("Záchranné údaje")],
   restore: [__("Obnova databáze a konfigurace ze zálohy"), __("Certifikáty"), __("Webový server a služby"), __("Záchranné údaje")],
 };
-// krok ze stavu služby → index v PROGRESS
+// step from the service state → index in PROGRESS
 const STEP_IDX = { install: { 1: 0, 3: 1, 4: 2, 5: 3 }, restore: { 1: 0, 2: 1, 3: 2, 5: 3 } };
 
 function el(tag, text, cls) {
@@ -48,7 +48,7 @@ async function call(method, path, body, raw) {
   else if (body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
   const r = await fetch(path, opts);
   let data = {};
-  try { data = await r.json(); } catch (e) { /* prázdná odpověď */ }
+  try { data = await r.json(); } catch (e) { /* empty response */ }
   if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
   return data;
 }
@@ -119,7 +119,7 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
-// --- kód --------------------------------------------------------------------------------------
+// --- code --------------------------------------------------------------------------------------
 
 $("f-code").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -128,7 +128,7 @@ $("f-code").addEventListener("submit", async (ev) => {
     const i = await call("GET", "/setup/api/info");
     S.info = i;
     if (i.configured) {
-      // nastavení už proběhlo – navázat (např. po obnovení stránky na záchranných údajích)
+      // the setup has already run – continue (e.g. after reloading the page at the recovery data)
       const st = await call("GET", "/setup/api/status");
       if (st.state === "ready") { S.flow = st.kit && st.kit.restored ? "restore" : "install"; return showKit(st); }
       if (st.state === "done") return showDone(st.url);
@@ -153,7 +153,7 @@ function prefill(i) {
     const o = el("option", LANG === "cs" ? `${c.label} (${c.ros})` : c.ros); o.dataset.iso = c.iso; o.value = c.ros; o.dataset.ntp = c.ntp.join(", ");
     sel.appendChild(o);
   }
-  // výchozí země: podle regionu prohlížeče (de-AT → AT), jinak podle jazyka průvodce
+  // default country: by the browser region (de-AT → AT), otherwise by the wizard language
   const region = [...(navigator.languages || []), navigator.language || ""].map((l) => (/-([A-Za-z]{2})\b/.exec(l) || [])[1]).find(Boolean);
   const guess = (region || { cs: "CZ", de: "DE", pl: "PL", es: "ES", sk: "SK", en: "GB" }[LANG] || "CZ").toUpperCase();
   const pick = [...sel.options].find((o) => o.dataset.iso === guess) || [...sel.options].find((o) => o.dataset.iso === "CZ");
@@ -161,9 +161,9 @@ function prefill(i) {
   f("ntp").value = (sel.selectedOptions[0] && sel.selectedOptions[0].dataset.ntp) || "pool.ntp.org";
   const dl = $("tz-list"); dl.textContent = "";
   for (const z of i.timezones || []) { const o = el("option"); o.value = z; dl.appendChild(o); }
-  // server v UTC (čistá instalace) → zóna prohlížeče, ze kterého se nastavuje
+  // server in UTC (clean installation) → the time zone of the browser it is set up from
   const tz = i.timezone || "";
-  let mine = ""; try { mine = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { /* starý prohlížeč */ }
+  let mine = ""; try { mine = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { /* old browser */ }
   f("timezone").value = !tz || tz === "UTC" || tz.startsWith("Etc/") ? ((i.timezones || []).includes(mine) ? mine : "Europe/Prague") : tz;
 }
 
@@ -189,7 +189,7 @@ function syncChoices() {
 }
 document.addEventListener("change", (ev) => { if (["flow", "mode", "certs"].includes(ev.target.name)) syncChoices(); });
 
-// --- záloha (nahrání) ------------------------------------------------------------------------
+// --- backup (upload) ------------------------------------------------------------------------
 
 const drop = $("drop");
 ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (ev) => { ev.preventDefault(); drop.classList.add("over"); }));
@@ -219,7 +219,7 @@ function upload(file) {
   x.send(file);
 }
 
-// --- heslo ------------------------------------------------------------------------------------
+// --- password ------------------------------------------------------------------------------------
 
 document.querySelector('[name="password"]').addEventListener("input", (ev) => {
   const p = ev.target.value;
@@ -312,7 +312,7 @@ function fillSummary() {
   ]);
 }
 
-// --- odeslání a průběh -----------------------------------------------------------------------
+// --- submission and progress -----------------------------------------------------------------------
 
 async function submit() {
   $("next").disabled = true;
@@ -358,7 +358,7 @@ async function poll() {
         $("prog-title").textContent = __("Nastavení se nepovedlo");
         await new Promise((r) => setTimeout(r, 1500));
         $("prog-title").textContent = __("Nastavuji controller…");
-        show("summary");  // oprav a odešli znovu
+        show("summary");  // fix it and submit again
         toast(__`Nastavení se nepovedlo: ${st.detail || __("chyba")}`);
         return;
       }
@@ -369,7 +369,7 @@ async function poll() {
   }
 }
 
-// --- záchranné údaje a konec ---------------------------------------------------------------
+// --- recovery data and finish ---------------------------------------------------------------
 
 function showKit(st) {
   const k = st.kit || {};
@@ -405,7 +405,7 @@ async function finish() {
   try {
     await call("POST", "/setup/api/apply", { action: "finish" });
   } catch (e) { $("next").disabled = false; throw e; }
-  // po přepnutí průvodce zmizí – další dotazy už neprojdou, to je v pořádku
+  // after the switchover the wizard disappears – further requests will not pass, that is fine
   for (let i = 0; i < 8; i++) {
     await new Promise((r) => setTimeout(r, 1000));
     try { const st = await call("GET", "/setup/api/status"); if (st.state === "done") break; } catch (e) { break; }
@@ -426,18 +426,18 @@ function showDone(url) {
 }
 
 // --- jazyk ------------------------------------------------------------------------------------
-// Výběr jazyka je vidět na první obrazovce; volba se uloží (stejný klíč jako administrace) a stránka
-// se načte znovu už přeložená. Rozepsaný formulář by se tím ztratil, proto jde měnit jen na začátku.
+// The language selection is visible on the first screen; the choice is stored (the same key as the administration) and the page
+// reloads already translated. A form being filled in would be lost by that, so it can only be changed at the start.
 (async () => {
   const sel = $("lang");
   let langs = [];
-  try { const r = await fetch("/setup/i18n/index.json"); if (r.ok) langs = (await r.json()).languages || []; } catch (e) { /* jen čeština */ }
+  try { const r = await fetch("/setup/i18n/index.json"); if (r.ok) langs = (await r.json()).languages || []; } catch (e) { /* Czech only */ }
   if (langs.length < 2) return;
   for (const l of langs) { const o = el("option", l.language); o.value = l.code; sel.appendChild(o); }
   sel.value = LANG;
   sel.hidden = S.step !== "code";
   sel.addEventListener("change", () => {
-    try { localStorage.setItem("mtc-lang", sel.value); } catch (e) { /* soukromý režim */ }
+    try { localStorage.setItem("mtc-lang", sel.value); } catch (e) { /* private mode */ }
     location.reload();
   });
 })();

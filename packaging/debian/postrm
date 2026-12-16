@@ -1,5 +1,5 @@
 #!/bin/sh
-# purge: konfigurace a nginx pryč; databáze a data zůstávají (smazat ručně, viz docs/install.md)
+# purge: configuration and nginx gone; the database and data stay (delete manually, see docs/install.md)
 set -e
 case "$1" in
   remove)

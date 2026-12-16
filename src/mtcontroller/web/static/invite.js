@@ -1,8 +1,8 @@
-// Pozvánka VPN: ověřovací kód → klíč a PSK vzniknou tady (wgkit.js), controller dostane jen veřejný klíč a PSK.
+// VPN invitation: verification code → the key and the PSK are created here (wgkit.js), the controller gets only the public key and the PSK.
 "use strict";
 (function () {
   const $ = (id) => document.getElementById(id);
-  // jazyk vybral server podle prohlížeče a vložil jen texty této stránky (mtc-i18n); čeština = zdroj a klíč
+  // the server chose the language by the browser and embedded only the texts of this page (mtc-i18n); Czech = source and key
   let D = {};
   try { D = JSON.parse(($("mtc-i18n") || {}).textContent || "{}"); } catch (_e) { D = {}; }
   const __ = (s) => D[s] || s;

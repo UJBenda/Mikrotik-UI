@@ -1,4 +1,4 @@
--- 0004: alerty (otevření, trvání, automatické uzavření) a stav notifikací.
+-- 0004: alerts (opening, duration, automatic closing) and notification state.
 
 CREATE TYPE alert_severity AS ENUM ('info', 'warning', 'critical');
 
@@ -20,7 +20,7 @@ CREATE TABLE alert (
     notify_attempts integer NOT NULL DEFAULT 0,
     FOREIGN KEY (device_id, tenant_id) REFERENCES device(id, tenant_id) ON DELETE CASCADE
 );
--- pro jeden klíč je otevřený vždy nejvýš jeden alert
+-- for one key at most one alert is open at a time
 CREATE UNIQUE INDEX alert_open_key ON alert (device_id, kind, subject) WHERE resolved_at IS NULL;
 CREATE INDEX alert_tenant_open ON alert (tenant_id, opened_at DESC) WHERE resolved_at IS NULL;
 

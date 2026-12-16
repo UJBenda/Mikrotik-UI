@@ -1,5 +1,5 @@
--- 0008: historie klientů lokality (poprvé/naposledy viděn, poslední poloha).
--- Plní worker z korelace inventur (clients.correlate) každých 5 minut.
+-- 0008: site client history (first/last seen, last location).
+-- Filled by the worker from the inventory correlation (clients.correlate) every 5 minutes.
 
 CREATE TABLE client (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

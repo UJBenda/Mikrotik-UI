@@ -1,6 +1,6 @@
--- 0018: logy ze zařízení (syslog přes tunel) a test rychlosti mezi zařízeními (bandwidth-test).
+-- 0018: logs from devices (syslog through the tunnel) and a speed test between devices (bandwidth-test).
 
--- úroveň logů, kterou má zařízení posílat: off | errors | info
+-- the log level the device should send: off | errors | info
 ALTER TABLE device ADD COLUMN syslog_level varchar(10) NOT NULL DEFAULT 'off'
   CHECK (syslog_level IN ('off', 'errors', 'info'));
 
@@ -17,7 +17,7 @@ CREATE TABLE device_log (
 CREATE INDEX device_log_dev_at ON device_log (device_id, at DESC);
 CREATE INDEX device_log_at ON device_log (at);
 
--- objem logů po dnech (kolik to „sežere“ na datech)
+-- log volume per day (how much data it "eats")
 CREATE TABLE device_log_day (
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
     device_id  uuid NOT NULL,

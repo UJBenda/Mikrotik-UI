@@ -1,5 +1,5 @@
--- Příprava zařízení před nasazením (prep.py): návrh portů, VLAN a správy pro kus, který ještě není ve správě.
--- Z návrhu se generuje skript; až se zařízení na lokalitě ohlásí, spáruje se s návrhem (device_id).
+-- Preparing devices before deployment (prep.py): a design of ports, VLANs and management for a unit not yet under management.
+-- A script is generated from the design; when the device reports at the site, it is paired with the design (device_id).
 CREATE TABLE device_prep (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id  uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

@@ -1,9 +1,9 @@
--- Zálohy konfigurace zařízení: výběr zařízení, společná pravidla zákazníka (jak často, kolik verzí držet)
--- a poslední chyba zálohy u zařízení. Výchozí hodnoty odpovídají dosavadnímu chování (denně, ~rok zpět).
+-- Device configuration backups: device selection, shared customer rules (how often, how many versions to keep)
+-- and the last backup error at the device. The defaults match the previous behaviour (daily, ~a year back).
 ALTER TABLE device
     ADD COLUMN backup_enabled boolean NOT NULL DEFAULT true,
     ADD COLUMN backup_error   varchar(300),
-    ADD COLUMN backup_retry_at timestamptz;      -- po chybě: další pokus nejdřív v tento čas
+    ADD COLUMN backup_retry_at timestamptz;      -- after an error: the next attempt at the earliest at this time
 
 CREATE TABLE device_backup_policy (
     tenant_id    uuid PRIMARY KEY REFERENCES tenant(id) ON DELETE CASCADE,

@@ -1,6 +1,6 @@
--- WinBox přes controller (revize 12/2026): dočasné relace na žádost. Na zařízení vznikne dočasný uživatel,
--- controller otevře port, který přijme spojení jen z adresy žadatele a přeposílá ho na WinBox zařízení.
--- Heslo je zapečetěné (SecretBox, kontext vázaný na relaci) a po konci relace se maže.
+-- WinBox through the controller (revision 12/2026): temporary sessions on request. A temporary user is created on the device,
+-- the controller opens a port that accepts connections only from the requester's address and forwards them to the device's WinBox.
+-- The password is sealed (SecretBox, context bound to the session) and deleted after the session ends.
 CREATE TABLE winbox_session (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id    uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
@@ -25,7 +25,7 @@ CREATE TABLE winbox_session (
     key_version  integer,
     FOREIGN KEY (device_id, tenant_id) REFERENCES device(id, tenant_id) ON DELETE CASCADE
 );
--- jeden port = jedna běžící relace (napříč zákazníky – port je na controlleru jen jeden)
+-- one port = one running session (across customers – the port exists only once on the controller)
 CREATE UNIQUE INDEX winbox_session_port ON winbox_session (port) WHERE status IN ('open', 'closing');
 CREATE INDEX winbox_session_device ON winbox_session (device_id, created_at DESC);
 ALTER TABLE winbox_session ENABLE ROW LEVEL SECURITY;

@@ -1,5 +1,5 @@
--- 0015: výchozí hesla ze štítků zařízení (podle sériového čísla), jen šifrovaně
--- (SecretBox, kontext "factory:<tenant>:<serial>"). Zadávají se i před adopcí.
+-- 0015: default passwords from device labels (by serial number), only encrypted
+-- (SecretBox, context "factory:<tenant>:<serial>"). They are entered even before adoption.
 
 CREATE TABLE factory_password (
     tenant_id   uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,

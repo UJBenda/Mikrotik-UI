@@ -1,6 +1,6 @@
-// WireGuard v prohlížeči: klíče X25519 a QR kód konfigurace. Soukromý klíč ani PSK nikdy neopustí tuto stránku –
-// controller dostane jen veřejný klíč (a PSK pro bránu). Bez závislostí (CSP: jen vlastní skripty).
-// X25519 podle TweetNaCl (public domain), QR podle qr.py (bajtový režim, úroveň M, verze 1–17).
+// WireGuard in the browser: X25519 keys and the configuration QR code. Neither the private key nor the PSK ever leaves this page –
+// the controller gets only the public key (and the PSK for the gateway). No dependencies (CSP: only own scripts).
+// X25519 after TweetNaCl (public domain), QR after qr.py (byte mode, level M, versions 1–17).
 "use strict";
 (function (root) {
   // --- X25519 ---------------------------------------------------------------------------------------------
@@ -82,7 +82,7 @@
   function b64(u8) { let s = ""; for (const x of u8) s += String.fromCharCode(x); return btoa(s); }
   function unb64(s) { const t = atob(s); const u = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; }
   function randomKey() { const k = new Uint8Array(32); crypto.getRandomValues(k); return k; }
-  // klíčový pár WireGuardu (Curve25519) + předsdílený klíč
+  // WireGuard key pair (Curve25519) + preshared key
   function keypair() {
     const priv = randomKey();
     priv[0] &= 248; priv[31] = (priv[31] & 127) | 64;
@@ -90,7 +90,7 @@
   }
   function publicFromPrivate(privB64) { return b64(scalarMult(unb64(privB64), BASE)); }
 
-  // --- QR (bajtový režim, úroveň M) -----------------------------------------------------------------------------
+  // --- QR (byte mode, level M) -----------------------------------------------------------------------------
   const BLOCKS = {
     1: [10, [[1, 16]]], 2: [16, [[1, 28]]], 3: [26, [[1, 44]]], 4: [18, [[2, 32]]], 5: [24, [[2, 43]]],
     6: [16, [[4, 27]]], 7: [18, [[4, 31]]], 8: [22, [[2, 38], [2, 39]]], 9: [22, [[3, 36], [2, 37]]],

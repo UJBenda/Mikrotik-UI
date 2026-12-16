@@ -1,5 +1,5 @@
--- Profil portu „všechny VLAN lokality“: tagged = '*' se při použití rozvine na VLAN sítí
--- lokality zařízení. Vestavěný profil (builtin) založí controller sám a nejde smazat.
+-- Port profile "all site VLANs": tagged = '*' expands on use to the VLANs of the networks
+-- of the device's site. The built-in profile (builtin) is created by the controller itself and cannot be deleted.
 ALTER TABLE port_profile DROP CONSTRAINT port_profile_tagged_check;
 ALTER TABLE port_profile ADD CONSTRAINT port_profile_tagged_check
     CHECK (tagged ~ '^(\*|([0-9]{1,4}(,[0-9]{1,4})*)?)$');

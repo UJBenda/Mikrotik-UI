@@ -1,6 +1,6 @@
--- Historie změn konfigurace provedených mimo plány controlleru: z /system/history zařízení (kdo, kdy, co).
--- source: outside = člověk přímo na zařízení (WinBox, SSH…), api = servisní účet controlleru mimo plán.
--- Změny z plánů se neukládají podruhé – čtou se z config_plan.
+-- History of configuration changes made outside controller plans: from the device's /system/history (who, when, what).
+-- source: outside = a human directly on the device (WinBox, SSH…), api = the controller service account outside a plan.
+-- Changes from plans are not stored twice – they are read from config_plan.
 CREATE TABLE config_change (
     id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tenant_id uuid NOT NULL REFERENCES tenant(id) ON DELETE RESTRICT,
@@ -10,7 +10,7 @@ CREATE TABLE config_change (
     actor     varchar(80) NOT NULL,
     origin    varchar(120) NOT NULL DEFAULT '',
     summary   varchar(500) NOT NULL,
-    commands  jsonb NOT NULL DEFAULT '[]',     -- [{op: "+" | "-" | " ", text}] – hodnoty hesel a klíčů nahrazené ***
+    commands  jsonb NOT NULL DEFAULT '[]',     -- [{op: "+" | "-" | " ", text}] – values of passwords and keys replaced by ***
     n         integer NOT NULL DEFAULT 1,
     FOREIGN KEY (device_id, tenant_id) REFERENCES device(id, tenant_id) ON DELETE CASCADE
 );

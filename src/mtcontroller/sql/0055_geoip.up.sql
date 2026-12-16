@@ -1,10 +1,10 @@
--- Země a sítě (ASN) cílů provozu: rozsahy adres z databáze DB-IP Lite (CC BY 4.0). Společné pro všechny zákazníky,
--- zapisuje jen provozovatel (import z příkazové řádky).
+-- Countries and networks (ASN) of traffic destinations: address ranges from the DB-IP Lite database (CC BY 4.0). Shared by all customers,
+-- written only by the operator (import from the command line).
 CREATE TABLE geo_range (
     kind  varchar(7) NOT NULL CHECK (kind IN ('country', 'asn')),
     start inet NOT NULL,
     stop  inet NOT NULL,
-    value varchar(120) NOT NULL,                 -- kód země | "AS13335 Cloudflare, Inc."
+    value varchar(120) NOT NULL,                 -- country code | "AS13335 Cloudflare, Inc."
     PRIMARY KEY (kind, start)
 );
 CREATE TABLE geo_meta (
