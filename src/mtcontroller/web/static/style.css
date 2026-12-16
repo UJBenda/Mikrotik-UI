@@ -2701,3 +2701,6 @@ tr.fw-mark td { background: var(--accent-weak); }
 .ws-where .pill { align-self: flex-start; }
 #dnsst-body { margin-bottom: 18px; }
 #wl-main .ws-add-box { margin: 10px 0; } #wl-main .ws-row { align-items: center; gap: 8px; }
+/* VPN: záložky Klienti / Mezi lokalitami, strana spoje ve formuláři */
+.vpn-tabs { margin-bottom: 10px; align-self: flex-start; }
+.s2s-side { min-width: 120px; align-self: center; }

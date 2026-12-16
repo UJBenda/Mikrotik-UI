@@ -847,6 +847,24 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         "zastaralá konfigurace", "čeká na bránu", "+ Přidat klienta", "podezření", "klíč vypnula brána", "20 Mb/s", "07:00–18:00",
         "Odeslané odkazy", "Eva Malá · mobil", "Historie připojení", "AS24940 Hetzner", "Poslat novou konfiguraci všem zastaralým (1)"])
         if (!vt.includes(want)) errors.push("nastavení: VPN – chybí " + want);
+      // VPN → Mezi lokalitami: spoj, cesty obou stran, stav a hlídání
+      const fnd = (n, pred) => (pred(n) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? fnd(x, pred) : null), null));
+      const tab = fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Mezi lokalitami");
+      if (!tab) errors.push("nastavení: VPN – záložka Mezi lokalitami");
+      else {
+        await tab.fire("click");
+        const st = byId["vpn-body"].textContent;
+        for (const want of ["WireGuard mezi lokalitami", "Centrála ↔ Brno", "Hala ↔ Pobočka Brno", "po záložní cestě", "S2S-BRNO", "hlavní · s2s-brno-a",
+          "hc7084a1b2c3.sn.mynetname.net", "gw-brno.firma.cz", "jen volá ven", "vypnutá hlídáním", "čeká na klíč", "10.255.20.0/30",
+          "ping každých 1 s", "s2s-local-brno", "+ Nový spoj"])
+          if (!st.includes(want)) errors.push("nastavení: VPN mezi lokalitami – chybí " + want);
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "+ Nový spoj").fire("click");
+        const ft = byId["vpn-body"].textContent;
+        for (const want of ["Nový spoj WireGuard mezi lokalitami", "S lokalitou", "Hlavní cesta", "+ Záložní cesta (druhá linka)", "Uložit a nasadit na obě brány", "výchozí trasa"])
+          if (!ft.includes(want)) errors.push("nastavení: VPN nový spoj – chybí " + want);
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Klienti (WireGuard)").fire("click");
+        if (!byId["vpn-body"].textContent.includes("Servery WireGuard")) errors.push("nastavení: VPN – zpět na klienty");
+      }
     }
     {
       // nastavení → firewall: zóny, matice a pravidla brány; klik na buňku vyfiltruje pravidla

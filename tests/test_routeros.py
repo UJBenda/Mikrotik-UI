@@ -505,3 +505,22 @@ def test_dns_static_scripts():
             assert _balanced(ln), ln
             if ln:
                 assert "mtc-dns" in ln, ln
+
+
+def test_s2s_scripts():
+    """WireGuard mezi lokalitami (s2s): skripty brány a sladění – ASCII, vyvážené, vše s komentářem mtc-s2s / mtc-fw."""
+    from mtcontroller import s2s
+    from test_s2s import _end
+
+    for s in (s2s.watch_script({"s2s-brno-a": "gw-brno.firma.cz"}, {"s2s-brno-a": "mtc-wan1s"}),
+              s2s.fail_script({"s2s-brno-a": "10.255.0.2"}, {"s2s-brno-a": 3}, {"s2s-brno-a": 10})):
+        s.encode("ascii")
+        assert _balanced(s), s
+    inv = {"fw_filter": [], "fw_nat": [], "fw_mangle": [], "wg": [], "wg_peers": [], "routes_static": []}
+    pairs, _ch = s2s.reconcile(inv, [_end()], set())
+    for a, r in pairs:
+        for ln in (a, r):
+            ln.encode("ascii")
+            assert _balanced(ln), ln
+            if ln:
+                assert "mtc-s2s" in ln or "mtc-fw" in ln or "s2s-" in ln, ln

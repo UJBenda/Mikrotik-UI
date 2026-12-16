@@ -503,14 +503,30 @@ def _masq_covered(inv: dict, iface: str) -> bool:
     return False
 
 
+def _active(cfg: dict) -> list[dict]:
+    active = [l for l in cfg["links"] if l["role"] != "off"]
+    if cfg["scenario"] == "B":     # pořadí: linky v rozložení, pak záloha
+        active = [l for l in active if l["role"] == "lb"] + [l for l in active if l["role"] == "backup"]
+    return active
+
+
+def link_tables(tx: Any, site_id: Any) -> dict[str, str]:
+    """Rozhraní linky → tabulka jen přes tu linku (`mtc-wanNs`), když je scénář linek nasazený (s2s.py)."""
+    cfg = (_stored(tx, site_id) or {}).get("config")
+    if not isinstance(cfg, dict) or not cfg.get("links"):
+        return {}
+    try:
+        return {l["iface"]: f"mtc-wan{i + 1}s" for i, l in enumerate(_active(cfg))}
+    except (KeyError, TypeError):
+        return {}
+
+
 def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | None = None) -> dict:
     """{apply, revert, summary, changes, warnings, original}. cfg už prošlo normalize()."""
     det = detect(inv, version)
     dl = {l["iface"]: l for l in det["links"]}
     sc = cfg["scenario"]
-    active = [l for l in cfg["links"] if l["role"] != "off"]
-    if sc == "B":     # pořadí: linky v rozložení, pak záloha
-        active = [l for l in active if l["role"] == "lb"] + [l for l in active if l["role"] == "backup"]
+    active = _active(cfg)
     tags = [(f"wan{i + 1}", l["iface"]) for i, l in enumerate(active)]
     vpn = cfg.get("vpn")
     if vpn:

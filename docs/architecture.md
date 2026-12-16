@@ -2830,6 +2830,33 @@ se dvěma a více spoji se spravovanými klienty (wlink). Zvolený režim má p�
 
 Neověřeno na skutečném PtMP (hlavně jak airOS v ap-ptmp hlásí víc stanic a registrace MikroTiku jako vysílače).
 
+## WireGuard mezi lokalitami (`s2s.py`, maketa 48, migrace 0070)
+
+Spoj dvou řízených bran (tabulka `s2s_link`, RLS, kontrola 35), jedna nebo dvě cesty. Cesta = tunel
+`s2s-<slug>-a|b` na obou branách, síť /30 z 10.255.0.0/16 (strana A .1, B .2). Spoj je v modelu brány pod
+klíčem `s2s` (None = model bez spojů, sladění je nechá být) a ve sladění (`s2s.reconcile`) za VPN servery.
+
+- **Klíče** vznikají na branách při vytvoření rozhraní. Controller čte z inventury jen veřejný klíč protistrany,
+  peer přibude při dalším sladění (spojení naskočí po druhém nasazení). PSK v první verzi není.
+- **Adresa protistrany po cestě**: DDNS (jméno z inventury IP Cloud protistrany; sladění IP Cloud zapne jako u
+  VPN serverů), jméno DNS, IP, nebo žádná – strana za CGNAT jen volá ven (udržování spojení vynucené 25 s).
+  Skript `mtc-s2s-watch` (30 s) jméno přeloží a při změně přepíše `endpoint-address` sám; má-li cesta
+  vybranou linku a brána nasazený scénář linek, drží pravidlo `/routing rule` dst /32 → `mtc-wanNs`.
+- **Peer** má v komentáři otisk (klíč, sítě, adresa, port, udržování) – při změně se celý přenastaví.
+- **Trasy** do sítí protistrany (sítě lokality z IPAM) po každé cestě, vzdálenost 1/2; `blackhole` 254
+  jako pojistka, aby vnitřní provoz při výpadku obou cest neodtekl do internetu.
+- **Hlídání**: rychlé = skript `mtc-s2s` (plánovač po `probe_s`) pinguje protistranu v tunelu, po `loss`
+  ztrátách za sebou trasy cesty vypne, zapne po `back_s` s odpovídání; standardní = `check-gateway=ping`.
+- **Firewall**: zóna `S2S-<SLUG>` (rozhraní tunelů; přístup řídí matice zón), vstup na port tunelu
+  (`mtc-fw: s2s <iface>`), výjimka z NAT `place-before=0` (`s2s-local-<slug>` → `s2s-<slug>`), MSS clamp na
+  zóně. Seznamy adres `s2s-<slug>`, `s2s-local-<slug>`, `s2s-all` se při změně sítí vymění celé.
+- **Upozornění** `s2s_down` (žádná cesta bez handshake do 3 min) a `s2s_backup` (provoz po záložní cestě).
+- Port spoje a VPN serveru se na jedné bráně hlídají navzájem.
+- **Známá omezení**: strana, která jen přijímá (protistrana za CGNAT) a má víc linek, odpovídá výchozí
+  trasou – přijímající linku nejde vybrat. Zrušená zóna S2S-… zůstane na bráně prázdná. Neověřeno na
+  skutečných branách: `:resolve` a přepis endpointu, `/ping` ve skriptu po 1 s, `blackhole=yes`, pořadí
+  NAT `place-before=0` vedle dynamických pravidel.
+
 ## Statické záznamy DNS a kontrola DNS v sítích (`dnsrec.py`, maketa 47)
 
 Nastavení → Čas a DNS (u lokality s řízenou bránou). Záznamy A / CNAME jsou v `site_policy` (modul `dns_static`,

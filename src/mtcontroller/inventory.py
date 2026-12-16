@@ -181,7 +181,7 @@ SECTIONS: list[Section] = [
     Section("wg", "/interface/wireguard", "name,listen-port,mtu,public-key,disabled,running,comment"),
     # klienti VPN (peers): jen veřejné údaje a stav – předsdílený klíč se nečte
     Section("wg_peers", "/interface/wireguard/peers", "interface,public-key,allowed-address,current-endpoint-address,"
-            "current-endpoint-port,last-handshake,rx,tx,disabled,comment"),
+            "current-endpoint-port,last-handshake,rx,tx,disabled,comment,persistent-keepalive"),
     # Netwatch bez .proplist (pole se liší podle typu sondy a verze); zdroj skriptů se neukládá – může v něm
     # být token nebo heslo. Zůstane jen, čeho se skript týká (`_netwatch_scripts`).
     Section("netwatch", "/tool/netwatch"),

@@ -222,6 +222,10 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
     vpn = [dict(v) for v in gw.get("vpn") or []]
     for v in vpn:
         zones[v["zone"]] = [v["iface"]]
+    # spoje mezi lokalitami (s2s.py): zóna S2S-… s tunely spoje; None = model bez nich – sladění je nechá být
+    s2s = [dict(e) for e in gw["s2s"]] if isinstance(gw.get("s2s"), list) else None
+    for e in s2s or []:
+        zones[e["zone"]] = [p["iface"] for p in e["paths"]]
     if not nets:
         blockers.append("brána: žádná síť lokality nemá podsíť – doplň ji v sítích (Nastavení → Sítě)")
     if not any(n["vid"] == mg_vid for n in nets):
@@ -253,7 +257,7 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
     # statické záznamy DNS (dnsrec.py); None = model bez nich – sladění je pak nechá být
     dns_records = [dict(r) for r in gw["dns_records"]] if isinstance(gw.get("dns_records"), list) else None
     return ({"wan": w, "nets": nets, "zones": zones, "policies": policies, "admin": admin, "vpn": vpn,
-             "admin_zone": admin_zone, "dns_records": dns_records,
+             "admin_zone": admin_zone, "dns_records": dns_records, "s2s": s2s,
              "cells": {policy_key(s, d): {"action": c["action"], "exceptions": c["exceptions"],
                                           "default": defaults[(s, d)], "custom": bool(c.get("custom"))}
                        for (s, d), c in cells.items()}}, blockers, warnings)
@@ -565,7 +569,8 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
     # DDNS přes IP Cloud: zapnout, když ho některý server používá jako adresu pro připojení (vypíná jen správce –
     # cloud mohl na bráně běžet už předtím)
     cloud = cloud_of(inv)
-    if any(v.get("ddns") for v in want.values()) and cloud is not None and not cloud_on(cloud):
+    if (any(v.get("ddns") for v in want.values()) or any(e.get("ddns") for e in g.get("s2s") or [])) \
+            and cloud is not None and not cloud_on(cloud):
         was = str(cloud.get("ddns-enabled") or "false")
         pairs.append(("/ip cloud set ddns-enabled=yes",
                       f"/ip cloud set ddns-enabled={'auto' if was == 'auto' else 'no'}"))
@@ -614,6 +619,12 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
     vp, vc = _vpn_reconcile(inv, g, members)
     pairs += vp
     changes += vc
+    if g.get("s2s") is not None:
+        from . import s2s
+
+        sp, sc = s2s.reconcile(inv, g["s2s"], members)
+        pairs += sp
+        changes += sc
     if g.get("dns_records") is not None:
         from . import dnsrec
 

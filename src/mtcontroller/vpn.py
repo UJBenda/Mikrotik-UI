@@ -129,6 +129,11 @@ def validate_server(data: Any, tx: Tx, site_id: Any, server_id: Any = None) -> d
             raise ServiceError(f"port {port} už má server {r['name']}")
         if r["slug"] == slug:
             raise ServiceError(f"zkratku {slug} už má server {r['name']}")
+    for r in tx.fetchall("""SELECT name, site_a, paths FROM s2s_link WHERE site_a = %(s)s OR site_b = %(s)s""",
+                         {"s": str(site_id)}):
+        side = "a" if str(r["site_a"]) == str(site_id) else "b"
+        if any(str((p.get(side) or {}).get("port")) == str(port) for p in r["paths"] or []):
+            raise ServiceError(f"port {port} už má spoj mezi lokalitami {r['name']}")
     mode = data.get("mode") or "split"
     if mode not in ("split", "full"):
         raise ServiceError("co jde přes VPN: split nebo full")

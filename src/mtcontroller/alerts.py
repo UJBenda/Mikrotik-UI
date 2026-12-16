@@ -158,6 +158,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in ptmp.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # WireGuard mezi lokalitami: spoj dole / jede po záložní cestě
+    from . import s2s
+
+    for r in s2s.alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
     # statické záznamy DNS: síť / VPN, která DNS brány nedostává (záznamy tam nefungují)
     from . import dnsrec
 

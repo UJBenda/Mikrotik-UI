@@ -4589,11 +4589,148 @@ function vpnPortBox(s) {
 async function loadSetVpn() {
   if (!tenantId || !siteId()) return;
   const site = siteId(), box = $("vpn-body");
-  let v;
-  try { v = await api("GET", `/tenants/${tenantId}/sites/${site}/vpn`); }
+  let v, l;
+  try { [v, l] = await Promise.all([api("GET", `/tenants/${tenantId}/sites/${site}/vpn`), api("GET", `/tenants/${tenantId}/sites/${site}/s2s`)]); }
   catch (e) { box.textContent = ""; box.appendChild(el("p", e.message, "dz-bad")); return; }
   if (site !== siteId()) return;
-  vpnSt = v; renderVpn();
+  vpnSt = v; s2sSt = l; renderVpn();
+}
+// --- WireGuard mezi lokalitami (s2s.py, maketa 48) ---
+let vpnTab = "clients", s2sSt = null, s2sEdit = null;
+const S2S_MODE = { ddns: __("DDNS (IP Cloud)"), name: __("jméno DNS"), ip: __("IP adresa"), none: __("žádná (za CGNAT)") };
+const S2S_STATUS = { up: [__("běží"), "ok"], backup: [__("po záložní cestě"), "warn"], down: [__("neběží"), "bad"], off: [__("vypnutý"), "muted"] };
+function vpnTabs(box) {
+  const seg = el("div", null, "seg vpn-tabs");
+  for (const [k, lab] of [["clients", __("Klienti (WireGuard)")], ["s2s", __("Mezi lokalitami")]]) {
+    const b = el("button", lab, vpnTab === k ? "active" : ""); b.type = "button";
+    b.addEventListener("click", () => { vpnTab = k; renderVpn(); }); seg.appendChild(b);
+  }
+  box.appendChild(seg);
+}
+function s2sHs(st) {
+  if (!st.peer) return el("span", __("čeká na klíč"), "pill ws-warn");
+  if (st.handshake_s == null) return el("span", __("nespojeno"), "pill ws-bad");
+  const t = st.handshake_s < 120 ? __`${st.handshake_s} s` : __`${Math.round(st.handshake_s / 60)} min`;
+  return el("span", (st.off ? __("vypnutá hlídáním") + " · " : "") + t, "pill ws-" + (st.off ? "warn" : st.up ? "ok" : "bad"));
+}
+function renderS2s(box) {
+  const v = s2sSt;
+  const blk = el("section", null, "so-block ws-block"), h = el("div", null, "so-h");
+  h.append(navIcon("globe"), el("b", __("WireGuard mezi lokalitami")), el("span", __("hlavní i záložní spoj mezi MikroTiky"), "muted"));
+  blk.appendChild(h);
+  if (!v) { blk.appendChild(el("p", __("Načítám…"), "muted")); box.appendChild(blk); return; }
+  if (!v.managed) { blk.appendChild(el("p", __("Spoj jde jen mezi branami, které controller řídí (převzetí v roli Brána)."), "ws-note")); box.appendChild(blk); return; }
+  if (!v.links.length) blk.appendChild(el("p", __("Zatím žádný spoj s jinou lokalitou."), "muted"));
+  for (const l of v.links) {
+    const card = el("div", null, "ws-add-box"), hd = el("div", null, "ws-who");
+    const [lab, cls] = S2S_STATUS[l.status] || [l.status, "muted"];
+    const acts = el("button", "⋯", "icon-btn ws-more"); acts.type = "button"; acts.title = __("Akce");
+    acts.addEventListener("click", (ev) => ctxMenu(ev, l.name, [
+      { label: __("Upravit…"), act: () => { s2sEdit = JSON.parse(JSON.stringify(l)); renderVpn(); } },
+      { sep: true },
+      { label: __("Zrušit spoj"), danger: true, act: () => s2sDelete(l) }]));
+    hd.append(acts, el("b", l.name), el("span", `${l.site_a.name} ↔ ${l.site_b.name}`, "muted"), el("span", lab, "pill ws-" + cls),
+      el("code", l.zone));
+    card.appendChild(hd);
+    const rows = [];
+    l.paths.forEach((p, i) => {
+      for (const s of ["a", "b"]) {
+        const site = s === "a" ? l.site_a.name : l.site_b.name, x = p[s];
+        const addr = x.mode === "ddns" ? (p.ddns[s] || __("čeká na jméno IP Cloud")) : x.mode === "none" ? __("jen volá ven") : x.host;
+        const where = el("span", null, "ws-where");
+        where.append(el("span", addr), el("code", S2S_MODE[x.mode] || x.mode));
+        rows.push([s === "a" ? (i ? __("záložní") : __("hlavní")) + " · " + p.iface : "", site, x.wan || __("výchozí trasa"), where,
+          `${x.port}/udp`, s2sHs(p.state[s]), s === "a" ? p.net : ""]);
+      }
+    });
+    card.appendChild(wsTable([__("Cesta · tunel"), __("Strana"), __("Linka"), __("Adresa pro protistranu"), __("Port"), __("Spojení"), __("Síť tunelu")], rows));
+    const mon = l.monitor === "fast" ? __`rychlé: ping každých ${l.probe_s} s, výpadek po ${l.loss} ztrátách, návrat po ${l.back_s} s` : __("standardní: check-gateway=ping (≈ 20 s)");
+    card.appendChild(el("p", __`Hlídání ${mon} · MTU ${l.mtu} · udržovat spojení ${l.keepalive ? l.keepalive + " s" : __("vypnuto")} · seznamy adres ${l.lists.join(", ")}`, "muted small"));
+    blk.appendChild(card);
+  }
+  if (s2sEdit) blk.appendChild(s2sForm(s2sEdit));
+  else {
+    const can = v.sites.filter((x) => x.managed);
+    const b = actBtn(__("+ Nový spoj"), () => { s2sEdit = { name: "", site_b: (can[0] || {}).id || "", monitor: "fast", probe_s: 1, loss: 3, back_s: 10, mtu: 1420, keepalive: 25, enabled: true,
+      paths: [{ a: { mode: "ddns", wan: "", port: 51830 }, b: { mode: "ddns", wan: "", port: 51830 } }], me: "a" }; renderVpn(); }, "small secondary");
+    if (!can.length) { b.disabled = true; b.title = __("Žádná jiná lokalita nemá řízenou bránu."); }
+    blk.appendChild(b);
+  }
+  blk.appendChild(el("p", __("Dvě linky = dva tunely; provoz jde hlavní cestou a při výpadku záložní. Trasy, seznamy adres (s2s-…), výjimka z NAT před maškarádou, MSS a pravidlo pro port vznikají na obou branách najednou, komentář mtc-s2s. Klíče vznikají na branách a neopouštějí je – controller rozdá jen veřejné klíče, takže spojení naskočí až po druhém sladění. Kam smí provoz z protistrany, nastavíš v matici zón (zóna S2S-…)."), "muted small"));
+  box.appendChild(blk);
+}
+function s2sSideForm(l, p, s, i) {
+  const x = p[s], v = s2sSt, row = el("div", null, "ws-row");
+  const fld = (lab, inp) => { const f = el("label", null, "ws-fld"); f.append(el("span", lab, "muted"), inp); return f; };
+  const siteId_ = s === "a" ? (l.site_a ? l.site_a.id : siteId()) : (l.site_b && l.site_b.id) || l.site_b;
+  const mine = siteId_ === siteId();
+  const wans = mine ? v.wans : ((v.sites.find((z) => z.id === siteId_) || {}).wans || []);
+  const name = mine ? __("tato lokalita") : ((v.sites.find((z) => z.id === siteId_) || {}).name || "");
+  const seg = el("div", null, "seg");
+  for (const k of ["ddns", "name", "ip", "none"]) {
+    const b = el("button", S2S_MODE[k], x.mode === k ? "active" : ""); b.type = "button";
+    b.addEventListener("click", () => { x.mode = k; renderVpn(); }); seg.appendChild(b);
+  }
+  row.append(el("b", name, "s2s-side"), fld(__("Linka"), wsSelect([["", __("výchozí trasa")], ...wans.map((w) => [w, w])], x.wan || "", (y) => { x.wan = y; })),
+    fld(__("Adresa pro protistranu"), seg));
+  if (x.mode === "name" || x.mode === "ip") row.appendChild(fld(x.mode === "ip" ? __("IPv4 linky") : __("Jméno DNS"), wsInput(x.host, (y) => { x.host = y; }, "ws-in ws-wide")));
+  row.appendChild(fld(__("Port (UDP)"), wsInput(x.port || 51830 + i, (y) => { x.port = y; }, "ws-in ws-num", "number")));
+  return row;
+}
+function s2sForm(l) {
+  const v = s2sSt, f = el("div", null, "ws-add-box");
+  const fld = (lab, inp) => { const x = el("label", null, "ws-fld"); x.append(el("span", lab, "muted"), inp); return x; };
+  f.appendChild(el("b", l.id ? __`Upravit spoj ${l.name}` : __("Nový spoj WireGuard mezi lokalitami")));
+  const row = el("div", null, "ws-row");
+  row.appendChild(fld(__("Název"), wsInput(l.name, (x) => { l.name = x; })));
+  if (!l.id) row.appendChild(fld(__("S lokalitou"), wsSelect(v.sites.filter((x) => x.managed).map((x) => [x.id, x.name]), l.site_b, (x) => { l.site_b = x; renderVpn(); })));
+  f.appendChild(row);
+  l.paths.forEach((p, i) => {
+    f.appendChild(el("h4", i ? __("Záložní cesta") : __("Hlavní cesta"), "wc-h"));
+    f.append(s2sSideForm(l, p, "a", i), s2sSideForm(l, p, "b", i));
+  });
+  const pa = el("div", null, "ws-acts");
+  if (l.paths.length < 2) pa.appendChild(actBtn(__("+ Záložní cesta (druhá linka)"), () => { l.paths.push({ a: { mode: "ddns", wan: "", port: 51831 }, b: { mode: "ddns", wan: "", port: 51831 } }); renderVpn(); }, "small secondary"));
+  else pa.appendChild(actBtn(__("Odebrat záložní cestu"), () => { l.paths.pop(); renderVpn(); }, "small secondary"));
+  f.appendChild(pa);
+  const mrow = el("div", null, "ws-row"), seg = el("div", null, "seg");
+  for (const [k, lab] of [["fast", __("rychlé (≈ 3 s)")], ["standard", __("standardní (≈ 20 s)")]]) {
+    const b = el("button", lab, l.monitor === k ? "active" : ""); b.type = "button";
+    b.addEventListener("click", () => { l.monitor = k; renderVpn(); }); seg.appendChild(b);
+  }
+  mrow.appendChild(fld(__("Hlídání"), seg));
+  if (l.monitor === "fast") mrow.append(fld(__("Ping každých (s)"), wsInput(l.probe_s, (x) => { l.probe_s = x; }, "ws-in ws-num", "number")),
+    fld(__("Výpadek po ztrátách"), wsInput(l.loss, (x) => { l.loss = x; }, "ws-in ws-num", "number")),
+    fld(__("Návrat po (s) v pořádku"), wsInput(l.back_s, (x) => { l.back_s = x; }, "ws-in ws-num", "number")));
+  const orow = el("div", null, "ws-row");
+  const en = el("input"); en.type = "checkbox"; en.checked = l.enabled !== false; en.addEventListener("change", () => { l.enabled = en.checked; });
+  const enl = el("label", null, "ws-chk"); enl.append(en, el("span", __("Spoj zapnutý")));
+  orow.append(fld(__("MTU"), wsInput(l.mtu, (x) => { l.mtu = x; }, "ws-in ws-num", "number")),
+    fld(__("Udržovat spojení (s, 0 = vypnuto)"), wsInput(l.keepalive, (x) => { l.keepalive = x; }, "ws-in ws-num", "number")), enl);
+  f.append(mrow, orow);
+  f.appendChild(el("p", __("U jména (DDNS i vlastního) brána každých 30 s ověří, kam jméno ukazuje, a při změně přepíše adresu protistrany sama. Strana za CGNAT jen volá ven; udržování spojení drží díru v NAT. Linka jde vybrat, když má brána nastavený scénář linek (Nastavení → Internet). Rychlé hlídání pinguje protistranu v tunelu a vypne trasy cesty; když nejede žádná cesta, provoz do sítí protistrany se zahodí – neodteče do internetu."), "muted small"));
+  const acts = el("div", null, "ws-acts");
+  acts.append(actBtn(__("Uložit a nasadit na obě brány"), () => s2sSave(l), ""), actBtn(__("Zrušit"), () => { s2sEdit = null; renderVpn(); }, "secondary"));
+  f.appendChild(acts);
+  return f;
+}
+async function s2sSave(l) {
+  const side = (x) => ({ mode: x.mode, host: x.mode === "name" || x.mode === "ip" ? x.host || "" : "", wan: x.wan || null, port: Number(x.port) || null });
+  const body = { name: l.name, site_b: l.id ? undefined : l.site_b, monitor: l.monitor, probe_s: Number(l.probe_s), loss: Number(l.loss), back_s: Number(l.back_s),
+    mtu: Number(l.mtu), keepalive: Number(l.keepalive), enabled: l.enabled !== false, paths: l.paths.map((p) => ({ a: side(p.a), b: side(p.b) })) };
+  try {
+    const r = await api(l.id ? "PUT" : "POST", `/tenants/${tenantId}/sites/${siteId()}/s2s${l.id ? "/" + l.id : ""}`, body);
+    const devs = Object.values(r.apply || {}).flatMap((a) => a.devices || []);
+    const go = devs.filter((d) => d && d.result === "applying");
+    msg(go.length ? __`Spoj uložen – posílám na brány (${go.length})` : __("Spoj uložen"));
+    for (const d of go) watchDevice(d.device_id, d.device || "");
+    s2sEdit = null; loadPlans(); loadSetVpn();
+  } catch (e) { msg(e.message, true); }
+}
+async function s2sDelete(l) {
+  if (!(await ask(__`Zrušit spoj ${l.name}? Z obou bran zmizí tunely, trasy, seznamy adres a pravidla spoje. Klíče zaniknou – nový spoj dostane nové.`, __("Zrušit spoj")))) return;
+  try { await api("DELETE", `/tenants/${tenantId}/sites/${siteId()}/s2s/${l.id}`); msg(__("Spoj zrušen – posílám na brány")); loadPlans(); loadSetVpn(); }
+  catch (e) { msg(e.message, true); }
 }
 function vpnSecs(t) {
   // RouterOS doba „1d2h3m4s“ → sekundy (null = nikdy)
@@ -4614,6 +4751,8 @@ function vpnClientState(c) {
 function renderVpn() {
   const v = vpnSt, box = $("vpn-body");
   box.textContent = "";
+  vpnTabs(box);
+  if (vpnTab === "s2s") { renderS2s(box); return; }
   const blk = el("section", null, "so-block ws-block"), h = el("div", null, "so-h");
   h.append(navIcon("globe"), el("b", __("Servery WireGuard")), el("span", v.gateway ? __`brána ${v.gateway.name}` : "", "muted"));
   blk.appendChild(h);

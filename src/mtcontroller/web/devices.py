@@ -2036,6 +2036,44 @@ async def site_vpn_server(request: Request, p: Principal, tid: str) -> Response:
     return json_response({**res, "apply": apply}, 201 if request.method == "POST" else 200)
 
 
+@endpoint(READ)
+async def site_s2s(request: Request, p: Principal, tid: str) -> Response:
+    """WireGuard mezi lokalitami (s2s.py): spoje lokality se stavem obou stran, lokality pro nový spoj."""
+    from .. import s2s
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            return s2s.view(tx, sid)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_s2s_link(request: Request, p: Principal, tid: str) -> Response:
+    """Nový (POST), upravený (PUT) nebo zrušený (DELETE) spoj; pak sladění obou bran (plány s pojistkou)."""
+    from .. import s2s
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    lid = request.path_params.get("link_id")
+    lid = _uuid(lid) if lid else None
+    ip = client_ip(request)
+    if request.method == "DELETE":
+        res = await run_in_threadpool(s2s.delete, st.db, tid, sid, lid, p.user_id, ip)
+    else:
+        data = await _json(request)
+        res = await run_in_threadpool(s2s.save, st.db, tid, sid, data, lid, p.user_id, ip)
+    apply = {}
+    for site, dev in zip(res["sites"], res["devices"]):
+        apply[site] = await _autoapply(st, p, tid, site, request, only={dev}, wifi=False)
+    return json_response({**res, "apply": apply}, 201 if request.method == "POST" else 200)
+
+
 @endpoint(MANAGE)
 async def site_vpn_client(request: Request, p: Principal, tid: str) -> Response:
     """Nový klient {server_id, person, device, public_key, psk, expires} – klíče vznikly v prohlížeči.
@@ -3278,6 +3316,9 @@ def routes() -> list[Route]:
         Route(s + "/vpn/cloud-off", site_vpn_cloud_off, methods=["POST"]),
         Route(s + "/vpn/history", site_vpn_history, methods=["GET"]),
         Route(s + "/dns", site_dns, methods=["GET"]),
+        Route(s + "/s2s", site_s2s, methods=["GET"]),
+        Route(s + "/s2s", site_s2s_link, methods=["POST"]),
+        Route(s + "/s2s/{link_id}", site_s2s_link, methods=["PUT", "DELETE"]),
         Route(s + "/ptmp", site_ptmp, methods=["GET"]),
         Route(s + "/ptmp/role", site_ptmp_role, methods=["PUT"]),
         Route(s + "/ptmp/stations", site_ptmp_station, methods=["POST", "DELETE"]),

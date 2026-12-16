@@ -1206,5 +1206,33 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 35) WireGuard mezi lokalitami izolovaný mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO site (id, tenant_id, name) VALUES
+  ('00000000-0000-0000-0000-00000000b5b2', '00000000-0000-0000-0000-0000000000b1', 'Brno 2');
+INSERT INTO s2s_link (tenant_id, name, slug, site_a, site_b, paths) VALUES
+  ('00000000-0000-0000-0000-0000000000b1', 'Spoj', 'spoj', '00000000-0000-0000-0000-00000000b5b1',
+   '00000000-0000-0000-0000-00000000b5b2', '[]'::jsonb);
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM s2s_link) <> 0 THEN
+    RAISE EXCEPTION 'FAIL: tenant A vidí spoje mezi lokalitami tenanta B'; END IF;
+  DELETE FROM s2s_link;
+  RAISE NOTICE 'OK 35 spoje mezi lokalitami izolované';
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM s2s_link) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: tenant A smazal spoj tenanta B'; END IF;
+  IF (SELECT count(*) FROM pg_class WHERE relname = 's2s_link' AND relrowsecurity AND relforcerowsecurity) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: s2s_link bez FORCE RLS'; END IF;
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED
