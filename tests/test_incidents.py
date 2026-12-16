@@ -1,4 +1,4 @@
-"""Incidenty: sloučení výpadků podle topologie, příčina podle portu nad ní, jedna notifikace."""
+"""Incidents: merging outages by topology, cause by the port above, one notification."""
 
 import json
 import tempfile
@@ -17,16 +17,16 @@ TREE = [N("gw"), N("sw1", "gw", "ether2"), N("sw2", "gw", "sfp1"), N("ap1", "sw1
 
 
 def test_plan_groups_by_topmost_offline_device():
-    # celá větev pod sw2: příčina sw2, následky seřazené od příčiny dolů
+    # the whole branch under sw2: cause sw2, consequences sorted from the cause down
     assert incidents.plan(TREE, {"sw2", "ap2", "sw3", "ap3"}) == [{"root": "sw2", "effects": ["ap2", "sw3", "ap3"]}]
-    # osamocený výpadek není incident; dvě nesouvisející zařízení také ne
+    # a lone outage is not an incident; two unrelated devices neither
     assert incidents.plan(TREE, {"ap1"}) == [] and incidents.plan(TREE, {"ap1", "ap2"}) == []
-    # mezi nedostupnými je dostupné zařízení → dvě samostatné příčiny, incident jen ta s následkem
+    # a reachable device among the unreachable ones → two separate causes, an incident only for the one with a consequence
     assert incidents.plan(TREE, {"sw2", "ap2", "ap3"}) == [{"root": "sw2", "effects": ["ap2"]}]
-    # spadne brána: příčinou je kořen
+    # the gateway goes down: the cause is the root
     g = incidents.plan(TREE, {n["id"] for n in TREE})
     assert len(g) == 1 and g[0]["root"] == "gw" and len(g[0]["effects"]) == 6
-    # zařízení mimo mapu a cyklus v datech nic nerozbijí
+    # a device outside the map and a cycle in the data break nothing
     assert incidents.plan(TREE, {"sw2", "ap2", "neznamy"}) == [{"root": "sw2", "effects": ["ap2"]}]
     loop = [N("a", "b"), N("b", "a")]
     assert len(incidents.plan(loop, {"a", "b"})) == 1
@@ -59,7 +59,7 @@ def test_settings_validation():
 
 MAC = {"gw": "AA:00:00:00:00:0", "sw": "BB:00:00:00:00:0", "ap1": "C1:00:00:00:00:0", "ap2": "C2:00:00:00:00:0", "ap9": "C9:00:00:00:00:0"}
 PORTS = {"gw": ["sfp1", "ether9"], "sw": ["sfp1", "ether5", "ether6"], "ap1": ["ether1"], "ap2": ["ether1"], "ap9": ["ether1"]}
-# (zařízení, port) → soused za ním a jeho port
+# (device, port) → the neighbour behind it and its port
 LINKS = [("gw", "sfp1", "sw", "sfp1"), ("gw", "ether9", "ap9", "ether1"), ("sw", "ether5", "ap1", "ether1"), ("sw", "ether6", "ap2", "ether1")]
 
 
@@ -75,7 +75,7 @@ def _put(tx, tid, did, section, data):
 
 
 def _site(db, box, tid, sid):
-    """gw ← sw ← ap1, ap2 a samostatné ap9 pod gw; mapa vychází ze sousedů v inventuře."""
+    """gw ← sw ← ap1, ap2 and a separate ap9 under gw; the map comes from neighbours in the inventory."""
     from test_modules import _adopted
     ids = {n: _adopted(db, box, tid, sid, n.upper(), f"10.200.1.{i}", n) for i, n in enumerate(("gw", "sw", "ap1", "ap2", "ap9"), 1)}
     mac = lambda dev, port: MAC[dev] + str(PORTS[dev].index(port) + 1)  # noqa: E731
@@ -116,19 +116,19 @@ def test_incident_lifecycle_and_single_notification():
             roles = {str(r["device_id"]): (r["incident_role"], r["incident_id"]) for r in tx.fetchall("SELECT device_id, incident_role, incident_id FROM alert WHERE kind = 'offline'")}
         assert str(inc["root_device_id"]) == ids["sw"] and inc["cause"] == "unknown" and "sw je nedostupný a s ním 2 zařízení" in inc["title"]
         assert roles[ids["sw"]] == ("root", inc["id"]) and roles[ids["ap1"]][0] == "effect" and roles[ids["ap9"]] == (None, None)
-        # čeká se na souvislosti: hned se nepošle nic (ani osamocené ap9)
+        # waiting for correlation: nothing is sent at once (not even the lone ap9)
         assert notify.deliver(db, settings, post=post) == 0 and sent == []
         with operator_scope(db) as tx:
             tx.execute("UPDATE incident SET opened_at = now() - interval '5 minutes'")
             tx.execute("UPDATE alert SET opened_at = now() - interval '5 minutes'")
-        # po čekání: jedna zpráva za incident + jedna za nesouvisející ap9, nic za následky ani příčinu zvlášť
+        # after waiting: one message per incident + one for the unrelated ap9, nothing separately for consequences or the cause
         assert notify.deliver(db, settings, post=post) == 2
         texts = sorted(m["text"] for m in sent)
         assert len(texts) == 2 and any("sw je nedostupný a s ním 2 zařízení" in t and "ap1, ap2" in t for t in texts)
         assert any("ap9" in t and "offline" in t for t in texts)
         assert [m["alert"]["kind"] for m in sent if "s ním" in m["text"]] == ["incident"]
         assert notify.deliver(db, settings, post=post) == 0
-        # druhý běh nic nezakládá; rozhraní vidí incident se členy a upozornění s vazbou
+        # a second run creates nothing; the interface sees the incident with members and alerts with the link
         assert incidents.reconcile(db) == (0, 0)
         c = _login(app)
         T = f"/api/admin/tenants/{tid}"
@@ -137,13 +137,13 @@ def test_incident_lifecycle_and_single_notification():
         assert {m["role"] for m in lst[0]["detail"]["members"]} == {"root", "effect"}
         al = {a["identity"]: a for a in c.get(T + "/alerts").json() if a["kind"] == "offline"}
         assert al["ap1"]["incident_id"] == lst[0]["id"] and al["ap9"]["incident_id"] is None
-        # potvrzení incidentu potvrdí i jeho upozornění a zapíše audit
+        # acknowledging the incident also acknowledges its alerts and writes the audit
         assert c.post(T + f"/incidents/{lst[0]['id']}/ack").status_code == 200
         assert c.post(T + f"/incidents/{lst[0]['id']}/ack").status_code == 404
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM alert WHERE incident_id IS NOT NULL AND acknowledged_at IS NULL")["n"] == 0
             assert "incident.ack" in [r["action"] for r in tx.fetchall("SELECT action FROM audit_log")]
-        # příčina a jeden následek se vrátí, ap2 zůstane dole → incident končí, ap2 se ohlásí zvlášť
+        # the cause and one consequence come back, ap2 stays down → the incident ends, ap2 is reported separately
         sent.clear()
         _offline(db, ids, ("sw", "ap1"), on=True)
         alerts.reconcile(db)
@@ -173,7 +173,7 @@ def test_port_state_decides_cause_and_settings_api():
         alerts.reconcile(db)
         with operator_scope(db) as tx:
             tx.execute("UPDATE alert SET opened_at = now() - interval '10 minutes'")
-            # brána četla porty až po začátku výpadku: sfp1 nemá linku
+            # the gateway read ports only after the outage began: sfp1 has no link
             _put(tx, tid, ids["gw"], "interfaces", _ifaces("gw", down=("sfp1",)))
             tx.execute("UPDATE device SET inventory_at = now() WHERE id = %(d)s", {"d": str(ids["gw"])})
         incidents.reconcile(db)
@@ -185,7 +185,7 @@ def test_port_state_decides_cause_and_settings_api():
         incidents.reconcile(db)
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT cause FROM incident")["cause"] == "no_response"
-        # nastavení: vypnutí slučování incident uzavře a upozornění uvolní
+        # settings: disabling merging closes the incident and releases the alerts
         c = _login(app)
         U = f"/api/admin/tenants/{tid}/sites/{sid}/incident-conf"
         assert c.get(U).json()["settings"] == incidents.DEFAULTS
@@ -196,7 +196,7 @@ def test_port_state_decides_cause_and_settings_api():
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM alert WHERE incident_id IS NOT NULL AND resolved_at IS NULL")["n"] == 0
             assert "site.incident_conf" in [r["action"] for r in tx.fetchall("SELECT action FROM audit_log")]
-        # jiný tenant incidenty nevidí
+        # another tenant does not see incidents
         with operator_scope(db) as tx:
             other = tx.fetchone("INSERT INTO tenant (name, tunnel_block) VALUES ('Jiny', '10.200.77.0/24') RETURNING id")["id"]
         with tenant_scope(db, other) as tx:

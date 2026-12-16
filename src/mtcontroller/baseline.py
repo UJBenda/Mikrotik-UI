@@ -1,13 +1,14 @@
-"""Dostupnost zařízení a odchylky od jeho vlastního normálu.
+"""Device availability and deviations from its own normal.
 
-**Dostupnost** se počítá z alertů `offline` (vznik = zařízení se přestalo hlásit, pominutí = hlásí se
-znovu) – nic nového se neukládá a historie je k dispozici hned. Okno začíná nejdřív adopcí zařízení.
+**Availability** is computed from `offline` alerts (start = the device stopped reporting, end = it reports again)
+– nothing new is stored and the history is available at once. The window starts at the earliest at the device's
+adoption.
 
-**Normál** = hodinové průměry CPU a paměti (`device_hourly`, plní worker z inventury) a provozu
-nejvytíženějšího rozhraní (`interface_hourly`). Poslední dokončená hodina se porovná se stejnou hodinou
-dne za předchozích 14 dní; hlásí se jen výrazná odchylka (alert `anomaly`, varování), a to až když je
-aspoň 5 dní historie. Práh je vždy relativní (3 směrodatné odchylky) i absolutní, aby tiché zařízení
-nehlásilo skok z 2 na 9 %.
+**Normal** = hourly averages of CPU and memory (`device_hourly`, filled by the worker from the inventory) and the
+traffic of the busiest interface (`interface_hourly`). The last finished hour is compared with the same hour of
+the day over the previous 14 days; only a significant deviation is reported (alert `anomaly`, warning), and only
+once there are at least 5 days of history. The threshold is always both relative (3 standard deviations) and
+absolute, so a quiet device does not report a jump from 2 to 9 %.
 """
 
 from __future__ import annotations
@@ -20,10 +21,10 @@ from .db import Database, Tx, operator_scope
 BASE_DAYS = 14
 MIN_DAYS = 5
 SIGMA = 3.0
-CPU_STEP, CPU_FLOOR = 25, 50           # aspoň o 25 bodů nad normál a aspoň 50 %
+CPU_STEP, CPU_FLOOR = 25, 50           # at least 25 points above normal and at least 50 %
 MEM_STEP, MEM_FLOOR = 15, 70
-TRAFFIC_FACTOR, TRAFFIC_FLOOR = 3.0, 20_000_000      # aspoň 3× normál a aspoň 20 Mb/s
-QUIET_FACTOR, QUIET_BASE = 10.0, 5_000_000           # pod desetinou normálu, když normál je aspoň 5 Mb/s
+TRAFFIC_FACTOR, TRAFFIC_FLOOR = 3.0, 20_000_000      # at least 3× normal and at least 20 Mb/s
+QUIET_FACTOR, QUIET_BASE = 10.0, 5_000_000           # below a tenth of normal when the normal is at least 5 Mb/s
 
 SAMPLE_SQL = """
 INSERT INTO device_hourly (tenant_id, device_id, hour, cpu_sum, cpu_max, mem_sum, samples, last_at)
@@ -43,7 +44,7 @@ WHERE device_hourly.last_at < EXCLUDED.last_at
 
 
 def sample(db: Database) -> int:
-    """Worker: započte čerstvou inventuru (CPU, paměť) do hodinového průměru – každou inventuru jednou."""
+    """Worker: adds a fresh inventory (CPU, memory) into the hourly average – each inventory once."""
     with operator_scope(db) as tx:
         return tx.execute(SAMPLE_SQL)
 
@@ -53,8 +54,8 @@ def _mbit(v: float) -> str:
 
 
 def anomalies(tx: Tx) -> list[dict]:
-    """Odchylky poslední dokončené hodiny od stejné hodiny za posledních 14 dní.
-    Vrací [{tenant_id, device_id, metric, value, usual, message}] (bez jména zařízení)."""
+    """Deviations of the last finished hour from the same hour over the last 14 days.
+    Returns [{tenant_id, device_id, metric, value, usual, message}] (without the device name)."""
     out: list[dict] = []
     p = {"days": BASE_DAYS}
     for r in tx.fetchall(
@@ -103,7 +104,7 @@ def anomalies(tx: Tx) -> list[dict]:
 # --- dostupnost ----------------------------------------------------------------------------------------
 
 def availability(tx: Tx, site_id: Any, days: int = 30, now: dt.datetime | None = None) -> dict:
-    """Dostupnost zařízení lokality za posledních `days` dní z alertů `offline`."""
+    """Availability of the site's devices over the last `days` days from `offline` alerts."""
     days = max(1, min(int(days), 90))
     now = now or dt.datetime.now(dt.timezone.utc)
     since = now - dt.timedelta(days=days)
@@ -135,7 +136,7 @@ def availability(tx: Tx, site_id: Any, days: int = 30, now: dt.datetime | None =
             d0 = day0 + dt.timedelta(days=i)
             a, b = max(d0, start), min(d0 + dt.timedelta(days=1), now)
             if b <= a:
-                daily.append(None)          # před adopcí zařízení (nebo budoucnost)
+                daily.append(None)          # before the device's adoption (or the future)
                 continue
             off = sum(max(0.0, (min(o["_b"], b) - max(o["_a"], a)).total_seconds()) for o in outs)
             daily.append(round(100 * (1 - off / (b - a).total_seconds()), 2))

@@ -1,9 +1,8 @@
-"""Přihlášení, MFA (TOTP), relace a oprávnění.
+"""Login, MFA (TOTP), sessions and permissions.
 
-Postup: heslo → relace s mfa_ok=false → (první přihlášení) nastavení TOTP →
-ověření kódu → mfa_ok=true. Do API se smí jen s mfa_ok. Po 5 chybných
-pokusech (heslo i kód MFA dohromady; nuluje je až dokončené přihlášení) se účet
-na 15 minut zamkne. TOTP kód nejde použít dvakrát.
+Flow: password → session with mfa_ok=false → (first login) TOTP setup → code verification → mfa_ok=true. The API
+is only allowed with mfa_ok. After 5 failed attempts (password and MFA code together; reset only by a completed
+login) the account is locked for 15 minutes. A TOTP code cannot be used twice.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from .services import ServiceError, audit
 
 MAX_FAILED = 5
 LOCK_MINUTES = 15
-# hash pro porovnání při neexistujícím uživateli (aby čas odpovědi neprozradil, zda účet existuje)
+# hash for comparison when the user does not exist (so the response time does not reveal whether the account exists)
 _DUMMY_HASH = hash_password("dummy-password-for-timing")
 
 READ, OPERATE, MANAGE = "read", "operate", "manage"
@@ -68,8 +67,8 @@ def create_user(tx: Tx, email: str, password: str) -> str:
 
 def login(db: Database, email: str, password: str, session_hours: int,
           ip: str | None = None) -> tuple[str, dict]:
-    """Vrátí (token relace, info). Chyby jsou záměrně neurčité.
-    Neúspěšný pokus se zapíše a commitne dřív, než se vyhodí chyba."""
+    """Returns (session token, info). Errors are deliberately vague.
+    A failed attempt is recorded and committed before the error is raised."""
     email = (email or "").strip().lower()
     failed = False
     with db.transaction() as tx:
@@ -97,8 +96,8 @@ def login(db: Database, email: str, password: str, session_hours: int,
             failed = True
         else:
             token = new_token()
-            # počítadlo chybných pokusů se nuluje až po dokončení MFA – jinak by šlo kód hádat donekonečna
-            # (správné heslo → pár pokusů o kód → znovu heslo → …)
+            # the failed attempt counter is reset only after MFA completes – otherwise the code could be guessed forever
+            # (correct password → a few code attempts → password again → …)
             tx.execute(
                 """INSERT INTO app_session (token_hash, user_id, csrf_token, expires_at, source_ip)
                    VALUES (%(h)s, %(u)s, %(c)s, now() + make_interval(hours => %(hr)s), %(ip)s)""",
@@ -160,7 +159,7 @@ def mfa_setup(db: Database, box: SecretBox, p: Principal) -> dict:
     uri = totp.provisioning_uri(secret, p.email)
     try:
         code = qr.rows(uri)
-    except ValueError:  # extrémně dlouhý e-mail – zůstane ruční zadání klíče
+    except ValueError:  # extremely long e-mail – manual key entry stays
         code = None
     return {"secret": secret, "uri": uri, "qr": code}
 
@@ -180,11 +179,11 @@ def mfa_verify(db: Database, box: SecretBox, p: Principal, code: str, ip: str | 
                           _ctx(p.user_id)).decode()
         step = totp.verify(secret, code or "")
         if u["locked"]:
-            # zamčený účet: nezkoušet ani správný kód (jinak by zámek hádání nezastavil)
+            # locked account: do not even try a correct code (otherwise the lock would not stop guessing)
             audit(tx, "auth.login_blocked", user_id=p.user_id, target=f"user:{p.user_id}", ip=ip)
             failed = True
         elif step is None or (u["totp_last_step"] is not None and step <= u["totp_last_step"]):
-            # chybný kód se počítá stejně jako chybné heslo: po MAX_FAILED zámek účtu a konec rozdělaných relací
+            # a wrong code counts the same as a wrong password: after MAX_FAILED the account locks and unfinished sessions end
             n = tx.fetchone(
                 """UPDATE app_user SET failed_logins = failed_logins + 1,
                        locked_until = CASE WHEN failed_logins + 1 >= %(m)s

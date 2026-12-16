@@ -1,5 +1,5 @@
-"""Klient SNMP: kódování proti známému paketu, dekódování typů, odolnost proti rozbitým odpovědím
-a čtení proti napodobenému agentu přes skutečné UDP (v1 i v2c)."""
+"""SNMP client: encoding against a known packet, type decoding, robustness against broken responses
+and reading against an imitated agent over real UDP (v1 and v2c)."""
 
 import random
 import socket
@@ -15,7 +15,7 @@ def _u(tag, n):
     return _tlv(tag, n.to_bytes(max(1, (n.bit_length() + 7) // 8), "big"))
 
 
-WALK = {  # jako NanoStation 5AC loco (airOS 8.7, jen SNMP v1) – hodnoty z jejího výpisu
+WALK = {  # like a NanoStation 5AC loco (airOS 8.7, SNMP v1 only) – values from its walk
     "1.3.6.1.2.1.1.1.0": _tlv(0x04, b"Linux 2.6.32.68 #1 Fri Feb 27 20:06:59 Europe 2026 mips"),
     "1.3.6.1.2.1.1.2.0": _oid("1.3.6.1.4.1.10002.1"),
     "1.3.6.1.2.1.1.3.0": _u(0x43, 332696200),
@@ -38,13 +38,13 @@ WALK = {  # jako NanoStation 5AC loco (airOS 8.7, jen SNMP v1) – hodnoty z jej
 
 
 class Agent:
-    """Napodobenina agenta SNMP: GET, GETNEXT, GETBULK nad pevnou tabulkou. Špatnou community mlčky zahodí."""
+    """Imitation of an SNMP agent: GET, GETNEXT, GETBULK over a fixed table. A wrong community is silently dropped."""
 
     def __init__(self, table=None, community=b"public", versions=(0, 1)):
         self.table = dict(table or WALK)
         self.community, self.versions, self.requests = community, versions, 0
-        # zlobivé zařízení: zahazuje každý N-tý dotaz, před odpovědí pošle smetí, nesnese víc hodnot v dotazu,
-        # na některé větve neodpovídá vůbec
+        # a misbehaving device: drops every Nth query, sends junk before the reply, cannot handle more values in a query,
+        # does not answer some branches at all
         self.drop_every, self.garbage, self.max_binds, self.silent = 0, False, 0, ()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
@@ -126,7 +126,7 @@ class Agent:
 
 
 def test_encoding_matches_reference_packet():
-    # učebnicový GET sysDescr.0, SNMP v1, community public, request-id 1
+    # textbook GET sysDescr.0, SNMP v1, community public, request-id 1
     ref = "302602010004067075626c6963a019020101020100020100300e300c06082b060102010101000500"
     assert snmp.encode_request(1, "public", snmp.GET, 1, ["1.3.6.1.2.1.1.1.0"]).hex() == ref
     bulk = snmp.encode_request(2, "public", snmp.GETBULK, 1, [".1.3.6.1.2.1.2.2.1.2"], 0, 20).hex()
@@ -149,7 +149,7 @@ def test_decode_types_and_broken_input():
     rid, err, idx, got = snmp.decode_response(pkt)
     assert (rid, err, idx) == (77, 0, 0) and got == [(o, want) for o, _, want in binds]
     assert snmp.text(b"eth0\x00") == "eth0" and snmp.mac(bytes.fromhex("68D79ABF0CE0")) == "68:D7:9A:BF:0C:E0" and snmp.mac(bytes(6)) == ""
-    # useknutá, přepsaná a náhodná data: vždy SnmpError, nikdy jiná výjimka ani zacyklení
+    # truncated, overwritten and random data: always SnmpError, never another exception or a loop
     rnd = random.Random(3)
     for n in range(len(pkt)):
         with pytest.raises(snmp.SnmpError):
@@ -175,8 +175,8 @@ def test_client_get_and_walk(version):
         assert got == {"1.3.6.1.2.1.1.5.0": b"Statek-CL", "1.3.6.1.4.1.41112.1.4.5.1.8.1": -96, "1.3.6.1.2.1.1.3.0": 332696200}
         names = c.walk("1.3.6.1.2.1.2.2.1.2")
         assert names == [("1.3.6.1.2.1.2.2.1.2.2", b"eth0"), ("1.3.6.1.2.1.2.2.1.2.7", b"ath0")]
-        assert c.walk("1.3.6.1.2.1.31.1.1.1.6") == []                    # tabulka, kterou zařízení nemá
-        assert len(c.walk("1.3.6.1.2.1.2.2.1", limit=5)) == 5              # strop počtu řádků
+        assert c.walk("1.3.6.1.2.1.31.1.1.1.6") == []                    # a table the device does not have
+        assert len(c.walk("1.3.6.1.2.1.2.2.1", limit=5)) == 5              # row count cap
         assert c.walk("1.3.6.1.4.1.41112.1.4.9") == [("1.3.6.1.4.1.41112.1.4.9.5.0", b"0.00")]   # konec stromu
         c.close()
     finally:
@@ -184,12 +184,12 @@ def test_client_get_and_walk(version):
 
 
 def test_client_timeout_and_version_refusal():
-    a = Agent(versions=(0,))                                               # jako airOS: jen v1
+    a = Agent(versions=(0,))                                               # like airOS: v1 only
     try:
         c = snmp.Snmp("127.0.0.1", a.port, "spatna", 1, timeout=0.3, retries=1)
         with pytest.raises(snmp.Timeout):
             c.get(["1.3.6.1.2.1.1.5.0"])
-        assert c.requests == 2                                             # jeden pokus navíc, ne nekonečno
+        assert c.requests == 2                                             # one extra attempt, not infinitely
         c2 = snmp.Snmp("127.0.0.1", a.port, "public", 2, timeout=0.3, retries=0)
         with pytest.raises(snmp.Timeout):
             c2.get(["1.3.6.1.2.1.1.5.0"])
@@ -202,7 +202,7 @@ def test_client_timeout_and_version_refusal():
 
 @pytest.mark.parametrize("version", [1, 2])
 def test_table_reads_many_columns_per_request(version):
-    """Tabulka po řádcích: několik sloupců jedním dotazem; sloupec, který zařízení nemá, nevadí."""
+    """Table by rows: several columns in one query; a column the device does not have does not matter."""
     a = Agent()
     try:
         c = snmp.Snmp("127.0.0.1", a.port, "public", version, timeout=1)
@@ -211,7 +211,7 @@ def test_table_reads_many_columns_per_request(version):
         t = c.table(cols)
         assert t == {"2": {"descr": b"eth0", "speed": 1000000000, "oper": 1, "in": 3496240886, "out_err": 0},
                      "7": {"descr": b"ath0", "speed": 0, "oper": 2, "in": 2530688458, "out_err": 60}}
-        assert c.requests <= 8, c.requests                 # dřív sloupec po sloupci: přes dvacet dotazů
+        assert c.requests <= 8, c.requests                 # previously column by column: over twenty queries
         assert c.table({"x": "1.3.6.1.2.1.77.1"}) == {} and list(c.table(cols, limit=1)) == ["2"]
         c.close()
     finally:
@@ -219,7 +219,7 @@ def test_table_reads_many_columns_per_request(version):
 
 
 def test_client_survives_lossy_and_limited_agent():
-    """Zahozené dotazy, smetí před odpovědí a zařízení, které nesnese široký dotaz: výsledek je stejný jako v klidu."""
+    """Dropped queries, junk before the reply and a device that cannot handle a wide query: the result is the same as when calm."""
     cols = {"descr": "1.3.6.1.2.1.2.2.1.2", "speed": "1.3.6.1.2.1.2.2.1.5", "oper": "1.3.6.1.2.1.2.2.1.8", "in": "1.3.6.1.2.1.2.2.1.10"}
     for ver, versions in ((1, (0,)), (2, (0, 1))):
         a = Agent(versions=versions)

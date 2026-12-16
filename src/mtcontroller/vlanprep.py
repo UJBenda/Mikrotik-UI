@@ -1,13 +1,12 @@
-"""VLAN lokality na adoptovaném switchi bez převzetí načisto (bez resetu).
+"""Site VLANs on an adopted switch without a clean takeover (without a reset).
 
-Po adopci má zařízení bridge, ale o sítích lokality neví. Tenhle plán (jako změna portů,
-s automatickým návratem) do VLAN tabulky bridge přidá všechny sítě lokality – na uplinku
-tagovaně, aby provoz prošel dál – a zapne vlan-filtering. Pak už se porty jen přiřazují
-(editor portu, profil „Trunk – všechny VLAN“). Nic dalšího nemění: porty zůstávají ve
-VLAN 1 (PVID 1), správa jede dál tam, kde jela.
+After adoption the device has a bridge but knows nothing about the site networks. This plan (like a port change,
+with automatic revert) adds all site networks to the bridge VLAN table – tagged on the uplink so traffic passes
+on – and enables vlan-filtering. Then ports are only assigned (port editor, profile "Trunk – all VLANs"). Nothing
+else changes: ports stay in VLAN 1 (PVID 1), management keeps running where it ran.
 
-Uplink: STP root port, porty ke spravovaným zařízením a port, kde bridge vidí MAC výchozí brány
-(ARP brány → bridge host). Správa přes VLAN rozhraní na bridgi → bridge je v té VLAN tagovaně.
+Uplink: the STP root port, ports to managed devices and the port where the bridge sees the MAC of the default
+gateway (gateway ARP → bridge host). Management via a VLAN interface on the bridge → the bridge is tagged in that VLAN.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from .routeros import q
 
 
 def _bridge(inv: dict) -> str | None:
-    """Bridge s nejvíc porty (typicky jediný `bridge`)."""
+    """The bridge with the most ports (typically the only `bridge`)."""
     counts: dict[str, int] = {}
     for b in _rows(inv, "bridge_ports"):
         if not _true(b.get("dynamic")):
@@ -28,7 +27,7 @@ def _bridge(inv: dict) -> str | None:
 
 
 def gateway_ports(inv: dict, bridge: str) -> set[str]:
-    """Port bridge, za kterým je výchozí brána (ARP → bridge host)."""
+    """The bridge port behind which the default gateway is (ARP → bridge host)."""
     gws = set()
     for r in _rows(inv, "routes_default"):
         if r.get("routing-table") not in (None, "", "main") or not _true(r.get("active", "true")):
@@ -47,7 +46,7 @@ def gateway_ports(inv: dict, bridge: str) -> set[str]:
 
 
 def mgmt_vlans(inv: dict, bridge: str) -> set[int]:
-    """VLAN, ve kterých má zařízení vlastní adresu přes VLAN rozhraní na bridgi."""
+    """VLANs in which the device has its own address via a VLAN interface on the bridge."""
     vl = {str(v.get("name")): v for v in _rows(inv, "vlans") if str(v.get("interface")) == bridge}
     used = {str(a.get("interface")) for a in _rows(inv, "addresses")} | \
         {str(d.get("interface")) for d in _rows(inv, "dhcp_client")}
@@ -61,7 +60,7 @@ def mgmt_vlans(inv: dict, bridge: str) -> set[int]:
 
 
 def status(inv: dict, intent: dict | None) -> dict | None:
-    """Pro UI: které sítě lokality na zařízení chybí a jestli je zapnuté vlan-filtering."""
+    """For the UI: which site networks are missing on the device and whether vlan-filtering is on."""
     if not intent or not inv:
         return None
     bridge = _bridge(inv)
@@ -115,7 +114,7 @@ def plan(inv: dict, intent: dict, uplinks: set[str] | None = None) -> dict:
     for n in intent["networks"]:
         vid = int(n["vlan_id"])
         if vid == 1 and 1 not in mvids:
-            continue  # VLAN 1 = netagovaná (PVID 1) – řádek netřeba
+            continue  # VLAN 1 = untagged (PVID 1) – no row needed
         if vid in multi:
             warn.append(f"VLAN {vid} je na zařízení v řádku s víc ID – nechávám beze změny")
             continue

@@ -1,16 +1,16 @@
-"""Automatické a naplánované aktualizace lokality.
+"""Automatic and scheduled site updates.
 
-Politika je v `site_policy` modul `autoupdate`:
-  {enabled, days: [0–6, 0 = pondělí], from: "HH:MM", to: "HH:MM", delay_days, canary,
-   scheduled: {at, order, by} | None, seen: {verze: kdy poprvé nabídnuta}, last: {at, result}}
+The policy is in `site_policy` module `autoupdate`:
+{enabled, days: [0–6, 0 = Monday], from: "HH:MM", to: "HH:MM", delay_days, canary,
+scheduled: {at, order, by} | None, seen: {version: when first offered}, last: {at, result}}
 
-- **Automaticky**: v servisním okně (dny + čas, místní čas serveru) worker spustí postupnou aktualizaci
-  (`upgrades.start`) zařízení, jejichž nová verze je nabízená aspoň `delay_days` dní – čerstvé vydání
-  se tak nenasazuje hned. Nejvýš jednou za 20 hodin.
-- **Naplánovaně**: jednorázově v zadaný čas, volitelně jen vybraná zařízení v daném pořadí.
+- **Automatic**: in the maintenance window (days + time, server local time) the worker starts a staged update
+  (`upgrades.start`) of devices whose new version has been offered for at least `delay_days` days – so a fresh
+  release is not deployed at once. At most once per 20 hours.
+- **Scheduled**: once at a given time, optionally only selected devices in a given order.
 
-Obojí běží stejnou úlohou jako ruční spuštění: po jednom zařízení, od konce sítě, s kanárkem,
-RouterOS i RouterBOOT; při chybě se zastaví. Během úlohy se neposílají upozornění (maintenance).
+Both run the same job as a manual start: one device at a time, from the edge of the network, with a canary,
+RouterOS and RouterBOOT; it stops on error. No alerts are sent during the job (maintenance).
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from .services import NotFound, ServiceError, audit
 MODULE = "autoupdate"
 DEFAULT = {"enabled": False, "days": [1, 2, 3], "from": "02:00", "to": "05:00", "delay_days": 7, "canary": 10}
 MIN_GAP = dt.timedelta(hours=20)
-SCHEDULE_GRACE = dt.timedelta(hours=6)   # o kolik se naplánovaný start smí opozdit (worker stál)
+SCHEDULE_GRACE = dt.timedelta(hours=6)   # how late the scheduled start may be (the worker stood still)
 _HM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -39,7 +39,7 @@ def _ts(v: Any) -> dt.datetime | None:
 
 
 def validate(data: Any, now: dt.datetime | None = None) -> dict:
-    """Uživatelská část politiky (bez `seen` a `last`)."""
+    """The user part of the policy (without `seen` and `last`)."""
     if not isinstance(data, dict):
         raise ServiceError("neplatné nastavení aktualizací")
     out = dict(DEFAULT)
@@ -110,7 +110,7 @@ def set_policy(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: A
 
 
 def in_window(pol: dict, local: dt.datetime) -> bool:
-    """Je místní čas v okně? Okno přes půlnoc (22:00–04:00) patří ke dni, kdy začalo."""
+    """Is the local time in the window? A window across midnight (22:00–04:00) belongs to the day it started."""
     a, b = pol["from"], pol["to"]
     hm = local.strftime("%H:%M")
     if a < b:
@@ -121,7 +121,7 @@ def in_window(pol: dict, local: dt.datetime) -> bool:
 
 
 def run(db: Database, now: dt.datetime | None = None, local: dt.datetime | None = None) -> int:
-    """Krok workeru. Vrací počet spuštěných úloh."""
+    """Worker step. Returns the number of started jobs."""
     now = now or dt.datetime.now(dt.timezone.utc)
     local = local or now.astimezone()
     with operator_scope(db) as tx:
@@ -141,7 +141,7 @@ def run(db: Database, now: dt.datetime | None = None, local: dt.datetime | None 
             if c["kind"] == "upgrade" and c["latest"] not in seen:
                 seen[c["latest"]] = now.isoformat(timespec="seconds")
                 changed = True
-        # verze, které už žádné zařízení nenabízí, zapomenout
+        # forget versions no device offers any more
         for v in [v for v in seen if v not in {c["latest"] for c in cands}]:
             del seen[v]
             changed = True
@@ -182,7 +182,7 @@ def run(db: Database, now: dt.datetime | None = None, local: dt.datetime | None 
             changed = True
         if changed:
             with tenant_scope(db, tid) as tx:
-                # uživatel mohl mezitím politiku změnit – přepsat jen stavové položky
+                # the user may have changed the policy in the meantime – overwrite only the state items
                 cur = get(tx, sid)
                 cur["seen"], cur["last"] = pol["seen"], pol["last"]
                 if pol["scheduled"] is None and sch and (cur.get("scheduled") or {}).get("at") == sch.get("at"):

@@ -1,14 +1,14 @@
-"""Hlídání balíčků RouterOS: správný Wi-Fi ovladač a shodné verze balíčků.
+"""Watching RouterOS packages: the right Wi-Fi driver and matching package versions.
 
-Wi-Fi ovladače v RouterOS v7:
-- `wifi-qcom`    – 802.11ax (cAP ax, hAP ax², ax³, wAP ax …): CAPsMAN, VLAN v datapath, více hesel s VLAN;
-- `wifi-qcom-ac` – 802.11ac Wave2 na ARM (cAP ac, hAP ac², ac³, Audience, wAP ac …): CAPsMAN ano,
-                   VLAN v datapath ne (jen přes bridge na AP), více hesel s VLAN ne;
-- `wireless`     – starý ovladač (hAP ac lite, RB2011 Wi-Fi, mipsbe …): v řízeném režimu nepodporujeme.
+Wi-Fi drivers in RouterOS v7:
+- `wifi-qcom`    – 802.11ax (cAP ax, hAP ax², ax³, wAP ax …): CAPsMAN, VLAN in the datapath, multiple passphrases with VLAN;
+- `wifi-qcom-ac` – 802.11ac Wave2 on ARM (cAP ac, hAP ac², ac³, Audience, wAP ac …): CAPsMAN yes,
+  VLAN in the datapath no (only via a bridge on the AP), multiple passphrases with VLAN no;
+- `wireless`     – the old driver (hAP ac lite, RB2011 Wi-Fi, mipsbe …): not supported in managed mode.
 
-Rozpoznání: podle nainstalovaných balíčků, architektury a jména desky (board-name obsahuje
-„ax“ / „ac“). Doporučení je jen tam, kde je jisté; jinak „nejde poznat“.
-Extra balíček s jinou verzí než routeros RouterOS vypne – i to hlásíme.
+Detection: by installed packages, architecture and board name (board-name contains "ax" / "ac"). A
+recommendation only where it is certain; otherwise "cannot tell".
+RouterOS disables an extra package with a version different from routeros – we report that too.
 """
 
 from __future__ import annotations
@@ -41,14 +41,14 @@ def _has_radios(inv: dict) -> bool:
 
 
 def chip(inv: dict) -> str | None:
-    """ax / ac / legacy / None (bez rádií nebo nejde poznat) – podle desky a architektury."""
+    """ax / ac / legacy / None (no radios or cannot tell) – by board and architecture."""
     res = inv.get("resource") if isinstance(inv.get("resource"), dict) else {}
     board = str(res.get("board-name") or "")
     arch = str(res.get("architecture-name") or "")
     if re.search(r"ax", board, re.I):
         return "ax"
     if re.search(r"ac", board, re.I):
-        # 802.11ac Wave2 Qualcomm jen na ARM; mips (hAP ac 962, ac lite) umí jen wireless
+        # 802.11ac Wave2 Qualcomm only on ARM; mips (hAP ac 962, ac lite) can only do wireless
         return "ac" if arch.startswith("arm") else "legacy"
     if _has_radios(inv) and arch.startswith("mips"):
         return "legacy"
@@ -56,8 +56,8 @@ def chip(inv: dict) -> str | None:
 
 
 def wifi_status(inv: dict) -> dict:
-    """Stav Wi-Fi ovladače: {chip, installed, required, ok, problem, fix}.
-    fix = balíček k instalaci (a co odinstalovat), když je to jisté."""
+    """Wi-Fi driver state: {chip, installed, required, ok, problem, fix}.
+    fix = package to install (and what to uninstall) when it is certain."""
     pk = installed(inv)
     have = [p for p in WIFI_PKGS if p in pk and not _true(pk[p].get("disabled"))]
     c = chip(inv)
@@ -81,7 +81,7 @@ def wifi_status(inv: dict) -> dict:
 
 
 def version_mismatch(inv: dict) -> list[str]:
-    """Extra balíčky s jinou verzí než routeros (RouterOS je po restartu vypne)."""
+    """Extra packages with a version different from routeros (RouterOS disables them after a restart)."""
     pk = installed(inv)
     base = str((pk.get("routeros") or {}).get("version") or "").split(" ")[0]
     if not base:
@@ -91,8 +91,8 @@ def version_mismatch(inv: dict) -> list[str]:
 
 
 def switch_body(inv: dict, check_certificate: str = "yes-without-crl") -> str:
-    """Příkaz: stáhnout správný Wi-Fi balíček pro aktuální verzi a architekturu,
-    naplánovat odinstalaci špatného; instalace proběhne při restartu (tail)."""
+    """Command: download the right Wi-Fi package for the current version and architecture,
+    schedule uninstalling the wrong one; the install happens at the restart (tail)."""
     st = wifi_status(inv)
     if not st["fix"]:
         raise ValueError("zařízení nepotřebuje výměnu Wi-Fi balíčku (nebo ji nejde určit)")

@@ -1,4 +1,4 @@
-"""Soused hlášený na VLAN rozhraní (`93-bridge`) se dohledá na fyzický port – mapa, topologie, trunky."""
+"""A neighbour reported on a VLAN interface (`93-bridge`) is traced to the physical port – map, topology, trunks."""
 
 import copy
 
@@ -18,11 +18,11 @@ GW = {
     "neighbors": [
         {"interface": "93-bridge", "mac-address": "BB:00:00:00:00:10", "identity": "KR-SW-Poe", "discovered-by": "mndp"},
         {"interface": "93-bridge", "mac-address": "CC:00:00:00:00:10", "identity": "KR-AP-VENKU", "discovered-by": "mndp"},
-        # týž soused i přímo na portu (LLDP) – po dohledání se nesmí zdvojit
+        # the same neighbour also directly on the port (LLDP) – must not be duplicated after tracing
         {"interface": "ether2,bridge", "mac-address": "BB:00:00:00:00:02", "identity": "KR-SW-Poe", "discovered-by": "lldp"},
-        # MAC už z tabulky hostů vypadla → port podle jiného záznamu téhož souseda (identita)
+        # the MAC already fell out of the host table → port by another record of the same neighbour (identity)
         {"interface": "10-bridge", "mac-address": "BB:00:00:00:00:99", "identity": "KR-SW-Poe", "discovered-by": "mndp"},
-        # neznámý soused bez stopy zůstane, jak je
+        # an unknown neighbour without a trace stays as it is
         {"interface": "93-bridge", "mac-address": "DD:00:00:00:00:01", "identity": "cizi"},
     ],
 }
@@ -36,9 +36,9 @@ def test_resolve():
                    ("KR-SW-Poe", "ether2,bridge"), ("KR-SW-Poe", "ether2,10-bridge"), ("cizi", "93-bridge")], got
     assert inv["neighbors"][0]["via"] == "93-bridge"
     again = copy.deepcopy(inv)
-    inventory.resolve_neighbor_ports(again)          # podruhé už nic nemění
+    inventory.resolve_neighbor_ports(again)          # the second time changes nothing
     assert again["neighbors"] == inv["neighbors"]
-    # bez sekce sousedů nebo hostů nic nespadne
+    # without the neighbour or host section nothing crashes
     inventory.resolve_neighbor_ports({})
     bare = {"neighbors": copy.deepcopy(GW["neighbors"])}
     inventory.resolve_neighbor_ports(bare)
@@ -46,7 +46,7 @@ def test_resolve():
 
 
 def _dev(prefix, hosts, neighbors, ports=("ether1",)):
-    """Zařízení s VLAN filtrováním: sousedy hlásí jen na VLAN rozhraní `93-bridge`."""
+    """Device with VLAN filtering: reports neighbours only on the VLAN interface `93-bridge`."""
     return {"interfaces": [{"name": p, "type": "ether", "mac-address": f"{prefix}:00:00:00:00:0{i + 2}"} for i, p in enumerate(ports)]
             + [{"name": "bridge", "type": "bridge", "mac-address": f"{prefix}:00:00:00:00:10"},
                {"name": "93-bridge", "type": "vlan", "mac-address": f"{prefix}:00:00:00:00:10"}],
@@ -65,18 +65,18 @@ def _tree(invs):
 
 
 def test_map_shows_physical_port():
-    """Mapa lokality: MNDP přes VLAN vidí všechna zařízení VLAN jako sousedy na `93-bridge`. Bez dohledání
-    portu z toho vyjde jeden „nespravovaný switch“ a popisky VLAN; s ním skutečný strom s fyzickými porty."""
+    """Site map: MNDP over VLAN sees all devices of the VLAN as neighbours on `93-bridge`. Without tracing the port this
+    yields one "unmanaged switch" and VLAN labels; with it the real tree with physical ports."""
     def chain():
         # GW ether2 — ether1 switch ether5 — ether1 AP
         return {"g": _dev("AA", {"BB": "ether2", "CC": "ether2"}, {"BB": "KR-SW-Poe", "CC": "KR-AP-VENKU"}, ("ether1", "ether2")),
                 "s": _dev("BB", {"AA": "ether1", "CC": "ether5"}, {"AA": "GW", "CC": "KR-AP-VENKU"}, ("ether1", "ether5")),
                 "a": _dev("CC", {"AA": "ether1", "BB": "ether1"}, {"AA": "GW", "BB": "KR-SW-Poe"})}
     want = {"g": (None, None), "s": ("g", "ether2"), "a": ("s", "ether5")}
-    # i bez dohledání portu u sousedů: strom se složí z tabulek MAC adres (FDB)
+    # even without tracing the port for neighbours: the tree is built from the MAC address tables (FDB)
     assert _tree(chain()) == want
-    # bez FDB a bez dohledání není z čeho strom složit: zařízení zůstanou pod bránou, ale port je
-    # „neznámý“ – jméno VLAN rozhraní se jako port neukáže
+    # without FDB and without tracing there is nothing to build the tree from: devices stay under the gateway, but the port is
+    # "unknown" – the VLAN interface name is not shown as a port
     bare = chain()
     for inv in bare.values():
         inv["bridge_hosts"] = []
@@ -85,7 +85,7 @@ def test_map_shows_physical_port():
     for inv in invs.values():
         inventory.resolve_neighbor_ports(inv)
     assert _tree(invs) == {"g": (None, None), "s": ("g", "ether2"), "a": ("s", "ether5")}
-    # hvězda: obě zařízení přímo na bráně, každé na svém portu (i přejmenovaném)
+    # star: both devices directly on the gateway, each on its own port (even a renamed one)
     gw = copy.deepcopy(GW)
     star = {"g": gw, "s": _dev("BB", {"AA": "ether1", "CC": "ether1"}, {"AA": "GW", "CC": "KR-AP-VENKU"}),
             "a": _dev("CC", {"AA": "ether1", "BB": "ether1"}, {"AA": "GW", "BB": "KR-SW-Poe"})}
@@ -105,7 +105,7 @@ def test_load_resolves(tmp_path=None):
         d = _adopted(db, box, tid, sid, "GW1", "10.200.1.1", "GW")
         inventory.store(db, tid, d, copy.deepcopy(GW), [])
         with tenant_scope(db, tid) as tx:
-            inv = inventory.load(tx, d, ["neighbors"])          # pomocné sekce si načte samo a nevrací je
+            inv = inventory.load(tx, d, ["neighbors"])          # it loads the helper sections by itself and does not return them
             assert set(inv) == {"neighbors"} and inv["neighbors"][1]["interface"] == "uplink-sklad,93-bridge"
             assert inventory.load(tx, d)["neighbors"][0]["interface"] == "ether2,93-bridge"
     finally:
@@ -113,11 +113,11 @@ def test_load_resolves(tmp_path=None):
 
 
 def test_cascade_from_fdb():
-    """Kaskáda brána → switch → spoj (rádio) → spoj → switch → AP jen z tabulek MAC adres; discovery hlásí
-    všechny na VLAN rozhraní, nebo vůbec nic. Porty jsou známé na obou koncích každého spoje."""
+    """Cascade gateway → switch → link (radio) → link → switch → AP only from MAC address tables; discovery reports
+    everything on the VLAN interface, or nothing at all. Ports are known at both ends of every link."""
     chainv = ["gw", "sw1", "ptpa", "ptpb", "sw2", "ap"]
-    up = {"sw1": "ether1", "ptpa": "ether1", "ptpb": "wlan1", "sw2": "sfp1", "ap": "ether1"}      # port k bráně
-    down = {"gw": "ether3", "sw1": "ether10", "ptpa": "wlan1", "ptpb": "ether1", "sw2": "ether7"}  # port od brány
+    up = {"sw1": "ether1", "ptpa": "ether1", "ptpb": "wlan1", "sw2": "sfp1", "ap": "ether1"}      # port to the gateway
+    down = {"gw": "ether3", "sw1": "ether10", "ptpa": "wlan1", "ptpb": "ether1", "sw2": "ether7"}  # port from the gateway
     mac = lambda d, n: f"{chainv.index(d) + 10:02X}:00:00:00:00:{n:02X}"  # noqa: E731
 
     def build(discovery):
@@ -149,7 +149,7 @@ def test_cascade_from_fdb():
         got = {n["id"]: (n["parent"], n["parent_port"], n["uplink_port"]) for n in out["nodes"]}
         assert got == want, (discovery, got)
         assert [n["level"] for n in out["nodes"]] == [0, 1, 2, 3, 4, 5]
-    # neúplné tabulky: koncové AP nezná nikoho kromě brány a horní switch nezná AP – strom drží
+    # incomplete tables: the end AP knows nobody except the gateway and the upper switch does not know the AP – the tree holds
     invs = build(False)
     invs["ap"]["bridge_hosts"] = [h for h in invs["ap"]["bridge_hosts"] if h["mac-address"] in (mac("gw", 1), mac("ap", 1))]
     invs["sw1"]["bridge_hosts"] = [h for h in invs["sw1"]["bridge_hosts"] if h["mac-address"] != mac("ap", 1)]

@@ -1,16 +1,18 @@
-"""VPN klienti – historie připojení, hlídání zneužití klíče a náhrada konfigurace (worker, každý tick).
+"""VPN clients – connection history, key misuse detection and configuration replacement (worker, every tick).
 
-Zdroj: inventura brány `wg_peers` (poslední handshake, odkud, přenos) a log brány (`mtc-vpn: dve mista …` ze skriptu
-`mtc-vpn-watch`, pokud brána posílá syslog). Na bránu se odtud nic nepíše kromě reakce na podezření (plán
-„vypnout klíč“ u serverů s reakcí vypnout) a zrušení nahrazené konfigurace.
+Source: the gateway inventory `wg_peers` (last handshake, from where, transfer) and the gateway log
+(`mtc-vpn: dve mista …` from the `mtc-vpn-watch` script, if the gateway sends syslog). Nothing is written to the
+gateway from here except the reaction to a suspicion (plan "disable key" for servers with the disable reaction) and
+removing a replaced configuration.
 
-Podezření (`vpn_client.flag_*`):
-- two_places – klíč se přetahuje mezi dvěma adresami (originál a kopie konfigurace),
-- new_country – země, odkud se klient nikdy nepřipojil (samo o sobě nic neznamená – dovolená),
-- dormant – klíč 60+ dní nepoužitý a najednou odjinud,
-- hours – připojení mimo obvyklou dobu klienta,
-- traffic – zjištění z provozu (skenování, hádání hesel) z adresy klienta.
-WireGuard kopii od originálu nerozliší; když originál nejede, kopie vypadá jako on – tohle jsou jen znaky.
+Suspicions (`vpn_client.flag_*`):
+- two_places – the key bounces between two addresses (original and a copy of the configuration),
+- new_country – a country the client never connected from (means nothing by itself – a holiday),
+- dormant – a key unused for 60+ days and suddenly from elsewhere,
+- hours – connection outside the client's usual time,
+- traffic – a finding from traffic (scanning, password guessing) from the client's address.
+WireGuard cannot tell a copy from the original; when the original is not running, the copy looks like it – these
+are only signs.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from .services import ServiceError, audit
 
 log = logging.getLogger("mtc.vpnwatch")
 
-ACTIVE_S = 180            # handshake mladší než 3 min = klient je teď připojený
+ACTIVE_S = 180            # a handshake younger than 3 min = the client is connected now
 SESSION_GAP = dt.timedelta(minutes=10)
 DORMANT = dt.timedelta(days=60)
 REPLACE_MAX = dt.timedelta(days=7)
@@ -60,7 +62,7 @@ def outside_hours(hours: dict | None, at: dt.datetime) -> bool:
         return False
     try:
         loc = at.astimezone(ZoneInfo(regional.timezone()))
-    except Exception:  # noqa: BLE001 – neznámé pásmo: raději UTC než pád
+    except Exception:  # noqa: BLE001 – unknown time zone: rather UTC than a crash
         loc = at
     day = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[loc.weekday()]
     hm = f"{loc:%H:%M}"
@@ -68,7 +70,7 @@ def outside_hours(hours: dict | None, at: dt.datetime) -> bool:
 
 
 def _flag(tx: Tx, c: dict, kind: str, detail: str, now: dt.datetime) -> bool:
-    """Zapíše podezření; vrací True, když je nové (ne stejné v poslední hodině)."""
+    """Records a suspicion; returns True when it is new (not the same within the last hour)."""
     if c.get("flag_kind") == kind and c.get("flag_at") and c["flag_at"] > now - dt.timedelta(hours=1):
         return False
     text = (FLAG_TEXT[kind] + (f" ({detail})" if detail else ""))[:300]
@@ -81,7 +83,7 @@ def _flag(tx: Tx, c: dict, kind: str, detail: str, now: dt.datetime) -> bool:
 
 
 def _new_session(tx: Tx, c: dict, ep: str | None, at: dt.datetime, rx: int, txb: int, now: dt.datetime) -> str | None:
-    """Nové připojení: zápis do historie a vyhodnocení znaků zneužití. Vrací druh podezření, nebo None."""
+    """New connection: write to the history and evaluate misuse signs. Returns the suspicion kind, or None."""
     geo = geoip.lookup(tx, [ep]).get(ep, {}) if ep else {}
     cc, asn = geo.get("cc"), geo.get("asn")
     prev = tx.fetchall("""SELECT host(endpoint) AS ep, cc, asn, started_at, last_seen FROM vpn_session
@@ -115,11 +117,11 @@ def _gateways(tx: Tx) -> list[dict]:
 
 
 def tick(db: Database, settings: Any, box: Any, now: dt.datetime | None = None) -> int:
-    """Projde brány s VPN. Vrací počet nových podezření."""
+    """Walks gateways with VPN. Returns the number of new suspicions."""
     from . import vpn
 
     now = now or dt.datetime.now(dt.timezone.utc)
-    reactions: list[tuple[Any, Any, Any, str]] = []      # (tenant, site, client, důvod) – vypnout klíč
+    reactions: list[tuple[Any, Any, Any, str]] = []      # (tenant, site, client, reason) – disable the key
     replaced: list[tuple[Any, Any, Any]] = []
     flagged = 0
     with operator_scope(db) as tx:
@@ -164,7 +166,7 @@ def tick(db: Database, settings: Any, box: Any, now: dt.datetime | None = None) 
                     flagged += 1
                     if c["on_misuse"] == "disable" and not c["disabled_at"]:
                         reactions.append((c["tenant_id"], c["site_id"], c["id"], FLAG_TEXT[kind]))
-                # nahrazená konfigurace: starý klient pryč, až se nový připojí (nejdéle 7 dní)
+                # replaced configuration: the old client goes once the new one connects (at most 7 days)
                 if c["replaces"]:
                     used = tx.fetchone("SELECT 1 FROM vpn_session WHERE client_id = %(c)s LIMIT 1", {"c": str(c["id"])})
                     if used or c["created_at"] < now - REPLACE_MAX:
@@ -179,16 +181,16 @@ def tick(db: Database, settings: Any, box: Any, now: dt.datetime | None = None) 
                 return None
             return vpn._revoke(tx, tenant_id, site_id, d, [old], None, None, "nahrazen novou konfigurací")
         _apply(db, settings, box, tenant_id, site_id, rv)
-    # pravidelná výměna klíče (volba u klienta): odkaz e-mailem
+    # regular key rotation (a client option): a link by e-mail
     try:
         vpn.rotate_due(db, settings, box)
-    except Exception as e:  # noqa: BLE001 – výměna klíče nesmí zastavit hlídání
+    except Exception as e:  # noqa: BLE001 – key rotation must not stop the watching
         log.warning("vpn: výměna klíčů selhala: %s", e)
     return flagged
 
 
 def _apply(db: Database, settings: Any, box: Any, tenant_id: Any, site_id: Any, make) -> None:
-    """Plán od controlleru (bez uživatele) a hned schválit a poslat."""
+    """A plan from the controller (without a user), approved and sent right away."""
     from . import vpn
     from .plans import approve_plan
     from .services import kick_for_command
@@ -205,8 +207,8 @@ def _apply(db: Database, settings: Any, box: Any, tenant_id: Any, site_id: Any, 
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Upozornění VPN u brány lokality: podezření, končící platnost, dlouho nepřipojený klient, plný pool,
-    server bez jediného spojení."""
+    """VPN alerts on the site gateway: suspicion, expiring validity, a client not connected for long, full pool,
+    a server without a single connection."""
     out = []
     gws = {str(g["site_id"]): g for g in _gateways(tx)}
     for r in tx.fetchall(
@@ -229,7 +231,7 @@ def alerts(tx: Tx) -> list[dict]:
         if idle_since < dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=90):
             out.append({**base, "kind": "vpn_idle", "subject": str(r["id"]), "severity": "info",
                         "message": f"VPN {who}: 90 dní nepřipojen – zvaž zrušení klíče"})
-    # pozvánky: čekající výměna klíče (kód je u správce), neodeslaný e-mail
+    # invitations: pending key rotation (the code is with the admin), unsent e-mail
     for r in tx.fetchall(
             """SELECT i.id, i.person, i.device, i.auto, i.mail_error, i.email, s.site_id
                FROM vpn_invite i JOIN vpn_server s ON s.id = i.server_id

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Překlady rozhraní: výpis zdrojových textů a kontrola slovníků.
+"""Interface translations: listing source texts and checking dictionaries.
 
-Zdrojový jazyk je čeština – český text je zároveň klíč. Texty jsou:
-  - v JS: __("text") a __`text ${hodnota}` (klíč má místo hodnot {0}, {1}, …),
-  - ve statickém HTML: každý textový uzel a atributy title / placeholder / aria-label / alt / data-title,
-  - v Pythonu: texty, které skládá server (chyby, alerty, nálezy) – vytahuje je tools/i18n_py.py; server zůstává
-    česky a prohlížeč je překládá podle šablony (trServer v app.js).
+The source language is Czech – the Czech text is also the key. Texts are:
+- in JS: __("text") and __`text ${value}` (the key has {0}, {1}, … in place of values),
+- in static HTML: every text node and the attributes title / placeholder / aria-label / alt / data-title,
+- in Python: texts composed by the server (errors, alerts, findings) – extracted by tools/i18n_py.py; the server
+  stays Czech and the browser translates them by template (trServer in app.js).
 
-  tools/i18n.py template          přepíše src/mtcontroller/i18n/template.json (prázdná šablona pro nový jazyk)
-  tools/i18n.py check en          vypíše chybějící a přebytečné klíče slovníku
-  tools/i18n.py sync en           doplní do slovníku chybějící klíče (prázdné) a přebytečné odstraní
-  tools/i18n.py setup de          vypíše texty průvodce instalací, které jazyku chybí (nejmenší užitečný překlad;
-                                  co jazyk nemá, zobrazí se anglicky)
+tools/i18n.py template          rewrites src/mtcontroller/i18n/template.json (empty template for a new language)
+tools/i18n.py check en          lists missing and extra keys of the dictionary
+tools/i18n.py sync en           adds missing keys (empty) to the dictionary and removes extra ones
+tools/i18n.py setup de          lists the installation wizard texts the language lacks (the smallest useful
+                                translation; what the language lacks is shown in English)
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ def source_keys() -> list[str]:
         keys += html_keys((STATIC / f).read_text(encoding="utf-8"))
     for f in JS_FILES:
         keys += js_keys((STATIC / f).read_text(encoding="utf-8"))
-    keys += py_keys(ROOT / "src/mtcontroller")          # texty, které skládá server a rozhraní je zobrazuje
+    keys += py_keys(ROOT / "src/mtcontroller")          # texts composed by the server and shown by the interface
     seen, out = set(), []
     for k in keys:
         if k and k not in seen:
@@ -122,8 +122,8 @@ def source_keys() -> list[str]:
 
 
 def setup_keys() -> list[str]:
-    """Texty průvodce instalací (stránka, skript, odpovědi jeho serveru, záchranné údaje) – nejmenší sada,
-    se kterou jde controller v novém jazyce nainstalovat; zbytek rozhraní je do doplnění anglicky."""
+    """Installation wizard texts (page, script, its server's responses, recovery details) – the smallest set with which
+    the controller can be installed in a new language; the rest of the interface is English until filled in."""
     keys = html_keys((STATIC / "setup.html").read_text(encoding="utf-8"))
     keys += js_keys((STATIC / "setup.js").read_text(encoding="utf-8"))
     keys += py_keys(ROOT / "src/mtcontroller", {"firstrun.py"})
@@ -140,7 +140,7 @@ def load(code: str) -> dict:
 
 
 def problems(code: str) -> dict:
-    """{missing, extra, placeholders} – placeholders = překlad nemá stejné {n} jako klíč."""
+    """{missing, extra, placeholders} – placeholders = the translation does not have the same {n} as the key."""
     keys = source_keys()
     strings = load(code)["strings"]
     ph = lambda s: sorted(set(re.findall(r"\{\d+\}", s)))  # noqa: E731
@@ -172,7 +172,7 @@ if __name__ == "__main__":
                 print("  ", json.dumps(k, ensure_ascii=False))
         sys.exit(1 if cmd == "check" and (pr["missing"] or pr["placeholders"]) else 0)
     elif cmd == "setup" and len(sys.argv) > 2:
-        # texty průvodce instalací, které jazyku chybí (JSON pole – podklad pro překlad)
+        # installation wizard texts the language lacks (JSON array – basis for translation)
         have = load(sys.argv[2])["strings"] if (I18N / f"{sys.argv[2]}.json").exists() else {}
         print(json.dumps([k for k in setup_keys() if not have.get(k)], ensure_ascii=False, indent=0))
     else:

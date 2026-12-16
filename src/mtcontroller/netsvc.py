@@ -1,14 +1,14 @@
-"""Čas a DNS pro řízená zařízení: NTP vždy z controlleru, DNS z administrace.
+"""Time and DNS for managed devices: NTP always from the controller, DNS from the administration.
 
-Controller běží jako NTP server (chrony z Debianu); v administraci (Systém → Čas a DNS) se jen
-nastavuje, odkud si čas bere controller sám (`ntp_upstream`). Řízené switche a AP mají jako
-NTP server vždy controller (`tunnel.controller_ip` – v lokálním režimu jeho adresa v LAN, ve
-vzdáleném adresa, ze které chodí správa do tunelů) a DNS servery z administrace (`dns`;
-prázdné = ponechat, co zařízení dostane z DHCP). Sledovaná zařízení se nemění.
+The controller runs as an NTP server (chrony from Debian); the administration (System → Time and DNS) only sets
+where the controller itself takes time from (`ntp_upstream`). Managed switches and APs always have the controller
+as the NTP server (`tunnel.controller_ip` – in local mode its LAN address, in remote mode the address management
+comes into the tunnels from) and DNS servers from the administration (`dns`; empty = keep what the device gets from
+DHCP). Monitored devices are not changed.
 
-Uložené v `system_setting` (klíč `netsvc`, jen provozovatel). Zápis do /etc/chrony dělá root:
-web zapíše žádost `netsvc-request.json`, `mtc-netsvc.path` spustí `mtc-admin netsvc-apply`, ten
-načte nastavení z DB, přepíše konfiguraci chrony a přenačte ji (stav do `netsvc-status.json`).
+Stored in `system_setting` (key `netsvc`, operator only). Writing /etc/chrony is done by root: the web writes a
+request `netsvc-request.json`, `mtc-netsvc.path` starts `mtc-admin netsvc-apply`, which loads the settings from
+the DB, rewrites the chrony configuration and reloads it (state into `netsvc-status.json`).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ _HOST = re.compile(r"^(?=.{1,100}$)[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Z
 CHRONY_SOURCES = Path("/etc/chrony/sources.d/mtcontroller.sources")
 CHRONY_CONF = Path("/etc/chrony/conf.d/mtcontroller.conf")
 CHRONY_MAIN = Path("/etc/chrony/chrony.conf")
-# lokální režim: zařízení jsou v LAN – čas jen privátním sítím
+# local mode: devices are in the LAN – time only for private networks
 PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]
 MARK = "# vypnuto MikroTik Controllerem (zdroje času: sources.d/mtcontroller.sources): "
 
@@ -94,12 +94,12 @@ def save(db: Database, data: dict, user_id: Any = None, ip: str | None = None) -
 
 
 def device_view(db: Database, settings) -> dict:
-    """Co dostanou řízená zařízení: {"ntp": [adresa controlleru], "dns": [...], "isolate": …}.
-    Izolace (bez internetu) jen v lokálním režimu – ve vzdáleném zařízení potřebují internet k SSTP."""
+    """What managed devices get: {"ntp": [controller address], "dns": [...], "isolate": …}.
+    Isolation (no internet) only in local mode – in remote mode devices need the internet for SSTP."""
     return {"ntp": [settings.tunnel.controller_ip], "dns": load(db)["dns"], "isolate": bool(settings.tunnel.local)}
 
 
-# --- chrony na controlleru (root) ---------------------------------------------------------------------
+# --- chrony on the controller (root) ---------------------------------------------------------------------
 
 def allow_nets(settings) -> list[str]:
     return PRIVATE if settings.tunnel.local else [settings.tunnel.pool]
@@ -118,7 +118,7 @@ def render_conf(settings) -> str:
 
 
 def disable_default_pool(text: str) -> str:
-    """Výchozí `pool 2.debian.pool.ntp.org` vypnout – čas jen z nastavených serverů."""
+    """Disable the default `pool 2.debian.pool.ntp.org` – time only from the configured servers."""
     out = []
     for ln in text.splitlines(keepends=True):
         if re.match(r"\s*(pool|server)\s", ln):
@@ -137,7 +137,7 @@ def request_path(data_dir: Path) -> Path:
 
 
 def write_request(data_dir: Path, who: str | None) -> None:
-    """Web (bez práv k /etc): žádost pro root – jen spouštěč, data jsou v DB."""
+    """Web (without rights to /etc): a request for root – just a trigger, the data are in the DB."""
     p = request_path(data_dir)
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(json.dumps({"user": who, "at": dt.datetime.now(dt.timezone.utc).isoformat()}))
@@ -157,7 +157,7 @@ def _run(*cmd: str) -> subprocess.CompletedProcess:
 
 def apply(db: Database, settings, *, sources: Path = CHRONY_SOURCES, conf: Path = CHRONY_CONF,
           main: Path = CHRONY_MAIN, run: Callable = _run) -> dict:
-    """`mtc-admin netsvc-apply` (root): konfigurace chrony podle DB a přenačtení."""
+    """`mtc-admin netsvc-apply` (root): chrony configuration by the DB and reload."""
     data = load(db)
     for path, text in ((sources, render_sources(data)), (conf, render_conf(settings))):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -187,7 +187,7 @@ def apply_request(db: Database, settings, **kw) -> int:
         req.unlink()
     try:
         res = apply(db, settings, **kw)
-    except Exception as e:  # noqa: BLE001 – stav musí dostat web
+    except Exception as e:  # noqa: BLE001 – the web must get the state
         log.exception("chrony se nepodařilo nastavit")
         res = {"ok": False, "error": str(e)[:300]}
     res["at"] = dt.datetime.now(dt.timezone.utc).isoformat()

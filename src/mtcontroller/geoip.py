@@ -1,12 +1,12 @@
-"""Země a sítě (ASN) cílů provozu z databáze DB-IP Lite.
+"""Countries and networks (ASN) of traffic destinations from the DB-IP Lite database.
 
-Data: https://db-ip.com/db/lite.php – „IP to Country Lite“ a „IP to ASN Lite“ ve formátu CSV, licence CC BY 4.0
-(v rozhraní je proto u zemí uveden zdroj „IP Geolocation by DB-IP“). Controller si nic nestahuje sám: soubor
-nahraje provozovatel příkazem `mtc-admin geoip-import`, případně si stažení pustí sám (`geoip-download`) –
-controller u zákazníka se tak bez jeho vědomí nikam ven nepřipojuje.
+Data: https://db-ip.com/db/lite.php – "IP to Country Lite" and "IP to ASN Lite" in CSV format, licence CC BY 4.0
+(that is why the interface shows the source "IP Geolocation by DB-IP" with countries). The controller downloads
+nothing by itself: the operator uploads the file with `mtc-admin geoip-import`, or starts the download explicitly
+(`geoip-download`) – so a controller at a customer never connects anywhere outside without them knowing.
 
-Formát řádků: země `první_adresa,poslední_adresa,CC`; sítě `první_adresa,poslední_adresa,číslo_AS,název`.
-Import celou sadu daného druhu nahradí v jedné transakci.
+Row format: countries `first_address,last_address,CC`; networks `first_address,last_address,AS_number,name`.
+An import replaces the whole set of the given kind in one transaction.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ ATTRIBUTION = "IP Geolocation by DB-IP"
 
 
 def parse(kind: str, lines: Iterable[str]) -> Iterator[tuple[str, str, str]]:
-    """Řádky CSV → (první, poslední, hodnota). Vadné řádky se přeskakují; soukromé a nesmyslné rozsahy také."""
+    """CSV rows → (first, last, value). Bad rows are skipped; private and nonsensical ranges too."""
     if kind not in KINDS:
         raise ServiceError("druh databáze je country nebo asn")
     for row in csv.reader(lines):
@@ -54,14 +54,14 @@ def parse(kind: str, lines: Iterable[str]) -> Iterator[tuple[str, str, str]]:
 
 
 def open_text(path: str) -> io.TextIOBase:
-    """Soubor CSV nebo CSV.gz jako text."""
+    """A CSV or CSV.gz file as text."""
     if str(path).endswith(".gz"):
         return io.TextIOWrapper(gzip.open(path, "rb"), encoding="utf-8", errors="replace", newline="")
     return open(path, encoding="utf-8", errors="replace", newline="")
 
 
 def load(db: Database, kind: str, lines: Iterable[str], source: str) -> int:
-    """Nahradí celou sadu druhu `kind`. Vrací počet rozsahů; prázdný nebo nečitelný soubor nic nesmaže."""
+    """Replaces the whole set of kind `kind`. Returns the number of ranges; an empty or unreadable file deletes nothing."""
     n = 0
     with operator_scope(db) as tx:
         tx.execute("DELETE FROM geo_range WHERE kind = %(k)s", {"k": kind})
@@ -84,7 +84,7 @@ def load(db: Database, kind: str, lines: Iterable[str], source: str) -> int:
                 flush()
         flush()
         if not n:
-            raise ServiceError("v souboru není žádný platný rozsah – čekám CSV z DB-IP Lite")   # rollback: stará data zůstanou
+            raise ServiceError("v souboru není žádný platný rozsah – čekám CSV z DB-IP Lite")   # rollback: the old data stay
         tx.execute(
             """INSERT INTO geo_meta (kind, rows, source) VALUES (%(k)s, %(n)s, %(s)s)
                ON CONFLICT (kind) DO UPDATE SET rows = EXCLUDED.rows, source = EXCLUDED.source, loaded_at = now()""",
@@ -101,7 +101,7 @@ def status(tx: Tx) -> dict:
 
 
 def lookup(tx: Tx, ips: Iterable[str]) -> dict[str, dict]:
-    """{adresa: {"cc": kód země | None, "asn": "AS… název" | None}} pro veřejné adresy; soukromé se nehledají."""
+    """{address: {"cc": country code | None, "asn": "AS… name" | None}} for public addresses; private ones are not looked up."""
     want = []
     for ip in ips:
         try:
@@ -127,12 +127,12 @@ def lookup(tx: Tx, ips: Iterable[str]) -> dict[str, dict]:
 
 
 def download(kind: str, dest: str, ym: str, timeout: float = 60.0) -> str:
-    """Stáhne soubor DB-IP Lite za měsíc `ym` (RRRR-MM) do `dest`. Jen na výslovný příkaz provozovatele."""
+    """Downloads the DB-IP Lite file for month `ym` (YYYY-MM) to `dest`. Only on an explicit operator command."""
     import urllib.request
 
     url = URLS[kind].format(ym=ym)
     req = urllib.request.Request(url, headers={"User-Agent": "mtcontroller geoip"})
-    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:   # noqa: S310 – pevná https adresa
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:   # noqa: S310 – fixed https address
         total = 0
         while True:
             chunk = r.read(1 << 16)

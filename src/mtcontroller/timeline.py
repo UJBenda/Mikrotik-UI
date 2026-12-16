@@ -1,17 +1,17 @@
-"""Časová osa lokality: všechno, co se stalo, na jedné ose – pro hledání příčiny problému.
+"""Site timeline: everything that happened on one axis – for finding the cause of a problem.
 
-Skládá události, které controller už sbírá (nic nového se neukládá):
+Composes events the controller already collects (nothing new is stored):
 
-- `alert`   – alert vznikl / pominul (závažnost podle alertu),
-- `port`    – změna na portu (linka, rychlost, PoE, soused, smyčka…) z `port_event`,
-- `client`  – klient se připojil / odpojil (`client_session`),
-- `wifi`    – roaming a neúspěšné přihlášení k Wi-Fi (`wifi_event`, ze syslogu zařízení),
-- `change`  – změna konfigurace controllerem (`config_plan`: provedeno, selhalo, vráceno),
-- `audit`   – zásah člověka (audit: restart, aktualizace, adopce, nastavení lokality…).
+- `alert`   – an alert started / ended (severity by the alert),
+- `port`    – a port change (link, speed, PoE, neighbour, loop…) from `port_event`,
+- `client`  – a client connected / disconnected (`client_session`),
+- `wifi`    – roaming and failed Wi-Fi association (`wifi_event`, from device syslog),
+- `change`  – a configuration change by the controller (`config_plan`: done, failed, reverted),
+- `audit`   – a human action (audit: restart, update, adoption, site settings…).
 
-Každá událost: {at, cat, kind, sev, device_id, device, port, mac, client, text, a, b, user}.
-`buckets` = počty po úsecích času (pro graf nad seznamem), počítané ze všech událostí okna,
-i když se seznam ořízne limitem.
+Every event: {at, cat, kind, sev, device_id, device, port, mac, client, text, a, b, user}.
+`buckets` = counts per time slice (for the chart above the list), computed from all events of the window,
+even when the list is cut by the limit.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ MAX_HOURS = 24 * 30
 
 
 def state_at(tx: Any, site_id: Any, at: Any) -> dict:
-    """Stav lokality v čase `at` pro přehrávání na mapě: která zařízení byla offline, jaké alerty byly otevřené
-    a v jakém stavu byly měřené spoje. Topologii v čase neukládáme – přehrává se jen stav nad dnešní mapou."""
+    """Site state at time `at` for playback on the map: which devices were offline, which alerts were open and in what
+    state the measured links were. We do not store the topology over time – only the state is played over today's map."""
     from . import wlink
 
     p = {"s": str(site_id), "t": at}
@@ -55,7 +55,7 @@ def state_at(tx: Any, site_id: Any, at: Any) -> dict:
 LIMIT = 500
 BUCKETS = 48
 SEV_RANK = {"critical": 3, "warning": 2, "ok": 1, "info": 0}
-# audit: jen zásahy do lokality a zařízení (ne přihlášení, čtení tajemství apod.)
+# audit: only actions on the site and devices (not logins, reading secrets etc.)
 AUDIT_SKIP = ("plan.", "auth.", "session.", "user.", "secret.")
 
 
@@ -65,7 +65,7 @@ def _iso(v: Any) -> str:
 
 def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None, until: dt.datetime | None = None, cats: set[str] | None = None,
            device_id: str | None = None, mac: str | None = None, limit: int = LIMIT) -> dict:
-    # okno: hodiny, nebo minuty (úzké okno kolem jedné události – „co se dělo kolem“)
+    # window: hours, or minutes (a narrow window around one event – "what happened around")
     span = max(2, min(int(minutes), MAX_HOURS * 60)) if minutes else max(1, min(int(hours), MAX_HOURS)) * 60
     until = until or dt.datetime.now(dt.timezone.utc)
     since = until - dt.timedelta(minutes=span)
@@ -154,7 +154,7 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
                 did = r["target"].split(":", 1)[1] if r["target"].startswith("device:") else None
                 add(r["at"], "audit", r["action"], device_id=did, user=r["email"])
     out.sort(key=lambda e: e["at"], reverse=True)
-    # graf: počty po úsecích, nejhorší závažnost v úseku
+    # chart: counts per slice, the worst severity in the slice
     step = (until - since) / BUCKETS
     buckets = [{"at": _iso(since + step * i), "n": 0, "sev": "info"} for i in range(BUCKETS)]
     for e in out:

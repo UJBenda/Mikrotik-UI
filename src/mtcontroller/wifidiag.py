@@ -1,12 +1,12 @@
-"""Wi-Fi diagnostika klientů: časová osa (u kterého AP, signál, roaming, odpojení s důvodem)
-a automatické nálezy, proč si klient stěžuje.
+"""Wi-Fi client diagnostics: timeline (which AP, signal, roaming, disconnects with reason)
+and automatic findings why a client complains.
 
-Zdroje:
-- události z logů zařízení (téma `wireless`, služba mtc-syslog): připojení, odpojení s důvodem,
-  roaming (FT / plná re-autentizace), selhání přihlášení – přesný čas,
-- vzorky z registrační tabulky při každé inventuře: AP/rozhraní, SSID, signál, rychlost – i bez logů;
-  změna AP mezi vzorky = roaming „odvozený“ (čas jen s přesností inventury).
-Rozhraní CAP na CAPsMANu (cap-wifiN) se přeloží na AP a rádio podle MAC.
+Sources:
+- events from device logs (topic `wireless`, service mtc-syslog): connect, disconnect with reason, roaming (FT /
+  full re-authentication), failed association – exact time,
+- samples from the registration table at every inventory: AP/interface, SSID, signal, rate – even without logs;
+  an AP change between samples = a "derived" roaming (time only with inventory precision).
+CAP interfaces on CAPsMAN (cap-wifiN) are translated to the AP and radio by MAC.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any
 
 from .db import Tx
 
-GAP = timedelta(minutes=11)        # mezi vzorky (inventura 5 min) – delší mezera = klient pryč
+GAP = timedelta(minutes=11)        # between samples (inventory 5 min) – a longer gap = the client is gone
 PINGPONG_WINDOW = timedelta(minutes=10)
 WEAK = -75
 _MAC = r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})"
@@ -28,7 +28,7 @@ _SIG = re.compile(r"signal(?:[- ]strength)?[:= ]\s*(-\d{2,3})", re.I)
 
 
 def parse_event(msg: str) -> dict | None:
-    """Událost klienta z logu RouterOS (wifi i starý wireless), jinak None."""
+    """A client event from a RouterOS log (wifi and the old wireless), otherwise None."""
     m = _EV.search(msg or "")
     if not m:
         return None
@@ -52,7 +52,7 @@ def _rows(inv: dict, key: str) -> list[dict]:
 
 
 def iface_map(devices: list[dict], invs: dict[str, dict]) -> dict[tuple[str, str], dict]:
-    """(device_id, rozhraní) → {ap, ap_id, radio, band}. Rozhraní CAP na CAPsMANu podle MAC na AP."""
+    """(device_id, interface) → {ap, ap_id, radio, band}. CAP interfaces on CAPsMAN by the MAC on the AP."""
     names = {str(d["id"]): d.get("identity") or d.get("serial") for d in devices}
     by_mac: dict[str, dict] = {}
     out: dict[tuple[str, str], dict] = {}
@@ -61,7 +61,7 @@ def iface_map(devices: list[dict], invs: dict[str, dict]) -> dict[tuple[str, str
         for r in _rows(inv, "wifi_radios"):
             b = str(r.get("bands") or "")
             bands[str(r.get("interface"))] = "5" if "5ghz" in b else "2.4" if "2ghz" in b else ""
-        # rádia vzdálených CAP na správci (mají vyplněné „cap“) nejsou jeho vlastní – i když je někdo přejmenuje
+        # radios of remote CAPs on the manager (they have "cap" filled in) are not its own – even if someone renames them
         remote = {str(r.get("interface")) for r in _rows(inv, "wifi_radios") if r.get("cap")}
         rows = _rows(inv, "wifi")
         masters = {str(w.get("name")): str(w.get("master-interface") or "") for w in rows}
@@ -73,8 +73,8 @@ def iface_map(devices: list[dict], invs: dict[str, dict]) -> dict[tuple[str, str
             mac = str(w.get("mac-address") or "").upper()
             if mac and not str(name).startswith("cap") and root not in remote:
                 by_mac[mac] = info
-    # CAPsMAN: rozhraní cap-wifiN na hostiteli → AP. Postupně podle MAC rozhraní, podle MAC rádia
-    # (/interface/wifi/radio na CAPsMANu: interface, radio-mac, cap) a podle jména CAP = identita AP.
+    # CAPsMAN: interface cap-wifiN on the host → AP. In turn by the interface MAC, by the radio MAC
+    # (/interface/wifi/radio on CAPsMAN: interface, radio-mac, cap) and by the CAP name = AP identity.
     by_name: dict[str, list[str]] = {}
     for d in devices:
         if d.get("identity"):
@@ -91,7 +91,7 @@ def iface_map(devices: list[dict], invs: dict[str, dict]) -> dict[tuple[str, str
                 continue
             hit = by_mac.get(str(r.get("radio-mac") or "").upper())
             if not hit:
-                # „AP-Velin“ i „AP-Velin@10.0.0.5“; jen když identitu má právě jedno zařízení
+                # "AP-Velin" and "AP-Velin@10.0.0.5"; only when exactly one device has the identity
                 ids = by_name.get(cap.split("@")[0].strip().lower()) or []
                 if len(ids) == 1 and ids[0] != did:
                     b = str(r.get("bands") or "")
@@ -99,7 +99,7 @@ def iface_map(devices: list[dict], invs: dict[str, dict]) -> dict[tuple[str, str
                            "band": "5" if "5ghz" in b else "2.4" if "2ghz" in b else ""}
             if hit and hit["ap_id"] != did:
                 found[iface] = hit
-        # další SSID na stejném rádiu (rozhraní s master-interface) patří témuž AP
+        # further SSIDs on the same radio (interfaces with master-interface) belong to the same AP
         masters = {str(w.get("name")): str(w.get("master-interface") or "") for w in _rows(inv, "wifi")}
         for name, master in masters.items():
             if name not in found and master in found:
@@ -124,7 +124,7 @@ def _rate(v: Any) -> float | None:
 
 
 def journey(events: list[dict], samples: list[dict], m: dict, names: dict, until: datetime) -> dict:
-    """Časová osa jednoho klienta: dráhy (AP/rádio), úseky připojení, body signálu a události."""
+    """Timeline of one client: tracks (AP/radio), connection segments, signal points and events."""
     pts = [dict(e, src="event") for e in events] + [dict(s, src="sample", kind="sample") for s in samples]
     pts.sort(key=lambda p: (p["at"], p["src"] == "sample"))
     lanes: dict[str, dict] = {}
@@ -145,7 +145,7 @@ def journey(events: list[dict], samples: list[dict], m: dict, names: dict, until
         prev = cur
         close(t)
         if prev is None and segs and t - segs[-1]["end"] <= timedelta(seconds=30):
-            prev, how = segs[-1], ("ft" if how == "ft" else "reconnect")   # odpojení a hned připojení jinde
+            prev, how = segs[-1], ("ft" if how == "ft" else "reconnect")   # disconnect and connect elsewhere right away
         if prev and prev["lane"] != lane["key"]:
             roams.append({"at": t, "from": prev["lane"], "to": lane["key"], "how": how})
         cur = {"lane": lane["key"], "start": t, "end": None, "signals": []}
@@ -181,7 +181,7 @@ def journey(events: list[dict], samples: list[dict], m: dict, names: dict, until
 
 
 def diagnose(j: dict) -> list[dict]:
-    """Nálezy z časové osy: co klientovi vadí a co s tím."""
+    """Findings from the timeline: what bothers the client and what to do about it."""
     out: list[dict] = []
     lanes = {l["key"]: l for l in j["lanes"]}
     lab = lambda k: f"{lanes[k]['ap']} {lanes[k]['radio']}" if k in lanes else k  # noqa: E731
@@ -201,7 +201,7 @@ def diagnose(j: dict) -> list[dict]:
         out.append({"severity": "warning", "code": "auth_fail", "text": f"{len(fails)}× neúspěšné přihlášení ({fails[-1]['reason']})",
                     "fix": "Klient má nejspíš staré heslo uložené v profilu – smazat síť v klientovi a připojit znovu."})
     roams = j["roams"]
-    # ping-pong: rychlé přeskakování mezi dvěma AP
+    # ping-pong: fast hopping between two APs
     for i in range(len(roams) - 3):
         w = roams[i:i + 4]
         if w[-1]["at"] - w[0]["at"] <= PINGPONG_WINDOW and len({r["from"] for r in w} | {r["to"] for r in w}) == 2:
@@ -216,7 +216,7 @@ def diagnose(j: dict) -> list[dict]:
         out.append({"severity": "info", "code": "no_ft",
                     "text": f"{len(slow)}× přechod mezi AP s plným přihlášením (bez FT) – krátký výpadek spojení",
                     "fix": "Zkontrolovat, že SSID má zapnutý roaming (FT) a že klient FT podporuje (starší Android/IoT ne)."})
-    # „lepkavý“ klient: dlouho slabý signál na jednom AP, přitom existuje jiné AP
+    # "sticky" client: a long weak signal on one AP while another AP exists
     for s in j["segments"]:
         weak = [x for x in s["signals"] if x["signal"] is not None and x["signal"] <= WEAK]
         if len(weak) >= 3 and len(lanes) > 1 and (weak[-1]["at"] - weak[0]["at"]) >= timedelta(minutes=10):
@@ -252,7 +252,7 @@ def _site_inputs(tx: Tx, site_id: Any):
 
 
 def client_journey(tx: Tx, site_id: Any, mac: str, hours: int, until: datetime | None = None) -> dict:
-    """Úsek `hours` hodin končící `until` (posuvná časová osa; bez něj teď)."""
+    """A slice of `hours` hours ending at `until` (sliding timeline; without it now)."""
     m, names = _site_inputs(tx, site_id)
     now = tx.fetchone("SELECT now() AS n")["n"]
     end = min(until, now) if until else now
@@ -273,7 +273,7 @@ def client_journey(tx: Tx, site_id: Any, mac: str, hours: int, until: datetime |
 
 
 def site_roaming(tx: Tx, site_id: Any, hours: int) -> dict:
-    """Přehled lokality: klienti seřazení podle problémů, matice přechodů mezi AP."""
+    """Site overview: clients sorted by problems, matrix of transitions between APs."""
     m, names = _site_inputs(tx, site_id)
     p = {"s": str(site_id), "h": int(hours)}
     events = tx.fetchall("""SELECT mac, at, device_id, iface, kind, signal, ft, reason FROM wifi_event
@@ -307,7 +307,7 @@ def site_roaming(tx: Tx, site_id: Any, hours: int) -> dict:
 
 
 def record_samples(tx: Tx, tenant_id: Any, site_id: Any, device_id: Any, data: dict) -> int:
-    """Vzorky klientů z registrační tabulky (volá inventory.store)."""
+    """Client samples from the registration table (called by inventory.store)."""
     n = 0
     for key in ("wifi_clients", "wireless_clients"):
         for r in _rows(data, key):
@@ -315,7 +315,7 @@ def record_samples(tx: Tx, tenant_id: Any, site_id: Any, device_id: Any, data: d
             if not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", mac):
                 continue
             sig = re.match(r"\s*(-\d{2,3})", str(r.get("signal") or r.get("signal-strength") or ""))
-            # „bytes“ = "odesláno,přijato" z pohledu AP od připojení klienta
+            # "bytes" = "sent,received" from the AP's point of view since the client connected
             by = re.fullmatch(r"\s*(\d+)\s*,\s*(\d+)\s*", str(r.get("bytes") or ""))
             tx.execute("""INSERT INTO wifi_sample (tenant_id, site_id, device_id, mac, iface, ssid, signal, tx_rate, rx_rate,
                                                    uptime, tx_bytes, rx_bytes)

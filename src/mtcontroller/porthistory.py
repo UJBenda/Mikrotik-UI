@@ -1,9 +1,8 @@
-"""Historie portů (UniFi Port Time Machine): co se na portu změnilo a kdy.
+"""Port history (UniFi Port Time Machine): what changed on a port and when.
 
-Při každé inventuře se stav fyzických portů porovná s předchozí inventurou
-a změny se uloží do `port_event`. Vlastnost se porovnává jen tehdy, když
-obě inventury obsahují sekci, ze které pochází – výpadek jedné sekce REST
-tak nevyrobí falešné změny.
+At every inventory the state of the physical ports is compared with the previous inventory and the changes are
+stored in `port_event`. A property is compared only when both inventories contain the section it comes from – an
+outage of one REST section thus does not produce false changes.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from .translate import _T
 
 PHYS_RE = re.compile(r"^(ether|sfp|combo|qsfp)")
 
-# vlastnost → sekce inventury, ze které pochází
+# property → inventory section it comes from
 SOURCES = {
     "link": ("interfaces",), "disabled": ("interfaces",), "comment": ("interfaces",),
     "flaps": ("interfaces",),
@@ -29,7 +28,7 @@ LABELS = {
     "rate": "rychlost", "duplex": "duplex", "poe": "PoE režim", "poe_status": "PoE stav", "loop": "smyčka",
     "pvid": "native VLAN", "tagged": "tagované VLAN", "stp_role": "STP role", "neighbor": "soused", "bond": "bond",
 }
-# víc sousedů na portu = uplink/trunk: vidí celou L2 doménu (MNDP/LLDP), změny seznamu jsou šum, ne přepojení
+# more neighbours on a port = uplink/trunk: it sees the whole L2 domain (MNDP/LLDP), list changes are noise, not a reconnection
 TRUNK_NEIGHBORS = 4
 KEEP_SECTIONS = sorted({s for v in SOURCES.values() for s in v})
 
@@ -48,7 +47,7 @@ def _members(v: Any) -> list[str]:
 
 
 def snapshot(inv: dict) -> dict[str, dict[str, Any]]:
-    """{port: {vlastnost: hodnota}} pro fyzické porty."""
+    """{port: {property: value}} for physical ports."""
     out: dict[str, dict[str, Any]] = {}
     for i in _rows(inv, "interfaces"):
         name = str(i.get("name") or "")
@@ -99,8 +98,8 @@ def snapshot(inv: dict) -> dict[str, dict[str, Any]]:
             if p is not None:
                 p["stp_role"] = str(s.get("role") or "")
     if "bonds" in inv:
-        # člen bondu: v bridge je bond, ne port – VLAN a STP role patří bondu; port je přebírá, ať změna členství
-        # nevypadá jako „native VLAN 1 → –, tagované → –, STP role → –“
+        # bond member: the bond is in the bridge, not the port – VLAN and STP role belong to the bond; the port takes them over so a membership change
+        # does not look like "native VLAN 1 → –, tagged → –, STP role → –"
         for p in out.values():
             p["bond"] = ""
         bridge_of = {str(bp.get("interface")): bp for bp in _rows(inv, "bridge_ports")}
@@ -132,7 +131,7 @@ def snapshot(inv: dict) -> dict[str, dict[str, Any]]:
 
 
 def diff(old_inv: dict, new_inv: dict) -> list[dict]:
-    """Změny mezi dvěma inventurami: [{port, field, old, new}]."""
+    """Changes between two inventories: [{port, field, old, new}]."""
     if not old_inv or not new_inv:
         return []
     a, b = snapshot(old_inv), snapshot(new_inv)
@@ -143,7 +142,7 @@ def diff(old_inv: dict, new_inv: dict) -> list[dict]:
             if not all(s in old_inv and s in new_inv for s in secs):
                 continue
             if field == "flaps":
-                # výpadky mezi inventurami, kdy linka skončila ve stejném stavu (jinak je to změna „link“)
+                # drops between inventories where the link ended in the same state (otherwise it is a "link" change)
                 da, db = pa.get("_link_downs"), pb.get("_link_downs")
                 if da is not None and db is not None and db > da and pa.get("link") == pb.get("link"):
                     out.append({"port": port, "field": "flaps", "old": None, "new": str(db - da)})
@@ -222,7 +221,7 @@ _CMD = {"poe_cycle": "restart PoE (power-cycle)", "port_bounce": "restart portu"
 
 
 def actions(tx, device_id: Any, port: str, days: int = 7, limit: int = 100) -> list[dict]:
-    """Co s portem dělali lidé přes controller: změny nastavení (plány) a příkazy – kdo, kdy a jak to dopadlo."""
+    """What people did with the port via the controller: setting changes (plans) and commands – who, when and how it ended."""
     p = {"d": str(device_id), "p": port, "days": days, "l": limit}
     out = []
     for r in tx.fetchall(
@@ -245,16 +244,16 @@ def actions(tx, device_id: Any, port: str, days: int = 7, limit: int = 100) -> l
     return out
 
 
-# pole historie → pole řádku v přehledu portů (porttools.site_ports)
+# history field → row field in the port overview (porttools.site_ports)
 _AT_FIELDS = ("link", "disabled", "rate", "poe_status", "pvid", "tagged", "stp_role", "comment", "neighbor")
 
 
 def at(tx, site_id: Any, when: Any) -> dict:
-    """Stav portů lokality v čase `when` jako rozdíl proti současnosti.
+    """Site port state at time `when` as a difference against the present.
 
-    Historie ukládá změny (old → new), ne snímky: hodnota v čase T je `old` první změny, která přišla po T; pole bez
-    pozdější změny má dnešní hodnotu. Vrací jen pole, která byla tehdy jinak, plus klienty připojené tehdy na portech
-    (z `client_session` a `client_move`)."""
+    The history stores changes (old → new), not snapshots: the value at time T is the `old` of the first change that
+    came after T; a field without a later change has today's value. Returns only fields that were different then, plus
+    clients connected to ports then (from `client_session` and `client_move`)."""
     from . import timemachine
 
     p = {"s": str(site_id), "t": when, "f": ",".join(_AT_FIELDS)}

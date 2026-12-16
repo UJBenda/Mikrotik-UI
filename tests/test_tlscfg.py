@@ -1,4 +1,4 @@
-"""Certifikáty HTTPS: vždy něco pro start nginx, Let's Encrypt / vlastní potom, návrat při chybě."""
+"""HTTPS certificates: always something for nginx to start, Let's Encrypt / own later, revert on error."""
 
 import datetime as dt
 import json
@@ -29,7 +29,7 @@ def _runner(fail: set[str] = frozenset()):
 
 
 def _pair(hosts, days=90, ca=None):
-    """(cert PEM s řetězcem, klíč PEM) od cizí CA."""
+    """(cert PEM with chain, key PEM) from a foreign CA."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -75,20 +75,20 @@ def test_bootstrap_always_gives_nginx_a_certificate(tmp_path):
     assert tlscfg.covers(st["checkin"], "c.firma.cz") and "10.10.0.10" in st["checkin"]["names"]
     assert (d["ssl_dir"] / "admin.key").stat().st_mode & 0o077 == 0
     import ssl
-    for slot in ("admin", "checkin"):  # stejně jako nginx: řetěz + klíč k sobě patří
+    for slot in ("admin", "checkin"):  # like nginx: chain + key belong together
         ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(d["ssl_dir"] / f"{slot}.crt", d["ssl_dir"] / f"{slot}.key")
     assert (d["public"] / "ca.crt").exists() and (tmp_path / "device-ca.crt").exists()
-    # podruhé (aktualizace) nic nepřepisuje
+    # the second time (upgrade) overwrites nothing
     before = (d["ssl_dir"] / "admin.crt").read_bytes()
     assert tlscfg.bootstrap(s, live=tmp_path / "le", **d) == []
     assert (d["ssl_dir"] / "admin.crt").read_bytes() == before
-    # lokální režim: jen jeden slot
+    # local mode: only one slot
     d2, _, out2 = _boot(tmp_path / "loc", local=True)
     assert len(out2) == 1 and "192.168.88.10" in tlscfg.status(d2["public"])["admin"]["names"]
 
 
 def test_bootstrap_takes_over_legacy_letsencrypt(tmp_path):
-    """Starší instalace skriptem: jeden LE `mtcontroller` pro obě jména – převezme se, obnovy přes sync."""
+    """Older install by the script: one LE `mtcontroller` for both names – taken over, renewals via sync."""
     cert, key = _pair(["a.firma.cz", "c.firma.cz"])
     le = tmp_path / "le" / "mtcontroller"
     le.mkdir(parents=True)
@@ -98,14 +98,14 @@ def test_bootstrap_takes_over_legacy_letsencrypt(tmp_path):
     assert all("převzat" in x for x in out)
     m = tlscfg.marker(d["public"])
     assert m["admin"]["kind"] == "letsencrypt" and m["checkin"]["lineage"] == "mtcontroller"
-    # obnova certbotem → deploy hook → do obou slotů a reload nginx
+    # renewal by certbot → deploy hook → into both slots and nginx reload
     cert2, key2 = _pair(["a.firma.cz", "c.firma.cz"])
     (le / "fullchain.pem").write_bytes(cert2)
     (le / "privkey.pem").write_bytes(key2)
     run = _runner()
     assert sorted(tlscfg.sync(live=tmp_path / "le", run=run, **d)) == ["admin", "checkin"]
     assert (d["ssl_dir"] / "checkin.crt").read_bytes() == cert2 and ("systemctl", "reload", "nginx") in run.calls
-    assert tlscfg.sync(live=tmp_path / "le", run=run, **d) == []  # beze změny nic
+    assert tlscfg.sync(live=tmp_path / "le", run=run, **d) == []  # unchanged nothing
 
 
 def test_check_request_validation():
@@ -131,14 +131,14 @@ def test_check_request_validation():
     assert "PEM" in bad({"action": "custom", "slots": ["admin"], "cert": "nic", "key": key.decode()})
     old, okey = _pair(["a.firma.cz"], days=-1)
     assert "vypršel" in bad({"action": "custom", "slots": ["admin"], "cert": old.decode(), "key": okey.decode()})
-    # jiné jméno → jen varování; LE / vlastní na check-inu → varování o důvěře zařízení
+    # another name → only a warning; LE / own on the check-in → warning about device trust
     r = tlscfg.check_request({"action": "custom", "slots": ["admin", "checkin"], "cert": cert.decode(),
                               "key": key.decode()}, local=False, hosts=HOSTS)
     assert any("c.firma.cz" in w for w in r["warnings"]) and any("builtin-trust-store" in w for w in r["warnings"])
     r = tlscfg.check_request({"action": "letsencrypt", "slots": ["admin"], "email": "it@firma.cz"},
                              local=False, hosts=HOSTS)
     assert r["slots"] == ["admin"] and not r.get("warnings")
-    # lokální režim: vždy jen slot admin
+    # local mode: always only the admin slot
     assert tlscfg.check_request({"action": "own_ca", "slots": ["checkin"]}, local=True, hosts=HOSTS)["slots"] == ["admin"]
 
 
@@ -147,7 +147,7 @@ def test_apply_custom_and_revert_when_nginx_fails(tmp_path):
     own = (d["ssl_dir"] / "admin.crt").read_bytes()
     cert, key = _pair(["a.firma.cz"])
     req = {"action": "custom", "slots": ["admin"], "cert": cert.decode(), "key": key.decode()}
-    # nginx -t neprojde → zpět předchozí certifikát
+    # nginx -t fails → back to the previous certificate
     run = _runner({"nginx -t"})
     try:
         tlscfg.apply(req, local=False, hosts=HOSTS, ip="10.10.0.10", run=run, **d)
@@ -158,14 +158,14 @@ def test_apply_custom_and_revert_when_nginx_fails(tmp_path):
     run = _runner()
     res = tlscfg.apply(req, local=False, hosts=HOSTS, ip="10.10.0.10", run=run, **d)
     assert res["slots"] == ["admin"] and ("systemctl", "reload", "nginx") in run.calls
-    # HSTS jen s důvěryhodným certifikátem – s CA controlleru by prohlížeč nedovolil výjimku
+    # HSTS only with a trusted certificate – with the controller CA the browser would not allow an exception
     assert "Strict-Transport-Security" in (d["ssl_dir"] / "hsts-admin.conf").read_text()
     assert not (d["ssl_dir"] / "hsts-checkin.conf").exists()
     assert (d["ssl_dir"] / "admin.crt").read_bytes() == cert and (d["ssl_dir"] / "admin.key").read_bytes() == key
     assert (d["public"] / "admin.crt").read_bytes() == cert and not (d["public"] / "admin.key").exists()
     st = tlscfg.status(d["public"])
     assert st["admin"]["kind"] == "custom" and st["admin"]["issuer"].startswith("Firemni CA")
-    assert st["checkin"]["kind"] == "own_ca"  # druhý slot beze změny
+    assert st["checkin"]["kind"] == "own_ca"  # the second slot unchanged
 
 
 def test_apply_letsencrypt_failure_keeps_previous(tmp_path):
@@ -181,7 +181,7 @@ def test_apply_letsencrypt_failure_keeps_previous(tmp_path):
     assert (d["ssl_dir"] / "admin.crt").read_bytes() == own
     cb = [c for c in run.calls if c[0] == "certbot"][0]
     assert "--webroot" in cb and "a.firma.cz" in cb and "mtc-admin" in cb  # --cert-name mtc-admin
-    # úspěch: soubory z live/mtc-admin
+    # success: files from live/mtc-admin
     cert, key = _pair(["a.firma.cz"])
     le = tmp_path / "le" / "mtc-admin"
     le.mkdir(parents=True)
@@ -191,7 +191,7 @@ def test_apply_letsencrypt_failure_keeps_previous(tmp_path):
                  hosts=HOSTS, ip="10.10.0.10", run=_runner(), live=tmp_path / "le", **d)
     m = tlscfg.marker(d["public"])["admin"]
     assert m["kind"] == "letsencrypt" and m["lineage"] == "mtc-admin" and m["email"] == "it@firma.cz"
-    # zpět na CA controlleru (stejná CA – zařízení jí dál věří)
+    # back to the controller CA (the same CA – devices keep trusting it)
     ca = (d["public"] / "ca.crt").read_bytes()
     tlscfg.apply({"action": "own_ca", "slots": ["admin"]}, local=False, hosts=HOSTS, ip="10.10.0.10",
                  run=_runner(), device_ca=tmp_path / "device-ca.crt", **d)
@@ -200,7 +200,7 @@ def test_apply_letsencrypt_failure_keeps_previous(tmp_path):
 
 
 def test_apply_request_from_web(tmp_path):
-    """Web zapíše žádost (0600), root ji provede a zapíše stav; chyba se ukáže jako stav."""
+    """The web writes a request (0600), root executes it and writes the state; an error shows as the state."""
     d, s, _ = _boot(tmp_path)
     s.paths.data_dir.mkdir()
     cert, key = _pair(["a.firma.cz"])
@@ -214,8 +214,8 @@ def test_apply_request_from_web(tmp_path):
     assert tlscfg.apply_request(s, run=_runner({"certbot"}), live=tmp_path / "le", **d) == 1
     st = tlscfg.read_status(s.paths.data_dir)
     assert st["state"] == "error" and "Let's Encrypt" in st["error"]
-    assert tlscfg.status(d["public"])["admin"]["kind"] == "custom"  # běží dál ten předchozí
-    assert tlscfg.apply_request(s, run=_runner(), **d) == 0  # bez žádosti nic
+    assert tlscfg.status(d["public"])["admin"]["kind"] == "custom"  # the previous one keeps running
+    assert tlscfg.apply_request(s, run=_runner(), **d) == 0  # no request, nothing
 
 
 def test_doctor_tls(tmp_path):
@@ -262,7 +262,7 @@ def test_tls_endpoint():
         with operator_scope(db) as tx:
             a = tx.fetchone("SELECT after FROM audit_log WHERE action = 'system.tls_request'")
         assert a and "key" not in json.dumps(a["after"]) and "BEGIN" not in json.dumps(a["after"])
-        # ne-superadmin nic
+        # a non-superadmin nothing
         r = c.post(f"/api/admin/tenants/{tid}/users", json_body={"email": "t@firma.cz", "role": "tenant_admin"})
         t = _login(create_app(AppState(settings, db, box, [])), "t@firma.cz", r.json()["temp_password"])
         assert t.get("/api/admin/system/tls").status_code == 404
@@ -272,17 +272,17 @@ def test_tls_endpoint():
 
 
 def test_doctor_device_cert_not_from_controller_ca(tmp_path):
-    """Certifikát, který ověřují zařízení, není z CA controlleru → check-in selže
-    („no trusted CA certificate found“) – doctor to hlásí jako chybu a radí návrat."""
+    """A certificate verified by devices that is not from the controller CA → the check-in fails
+    ("no trusted CA certificate found") – doctor reports it as an error and advises reverting."""
     d, s, _ = _boot(tmp_path)
     cert, key = _pair(["a.firma.cz"])
-    tlscfg.install("admin", cert, key, "custom", **d)  # administrace zařízení neověřují
+    tlscfg.install("admin", cert, key, "custom", **d)  # devices do not verify the administration
     assert [x.status for x in doctor.check_tls(s, d["public"])] == [doctor.OK, doctor.OK]
     cert, key = _pair(["c.firma.cz"])
     tlscfg.install("checkin", cert, key, "custom", **d)
     c = doctor.check_tls(s, d["public"])[1]
     assert c.status == doctor.FAIL and "no trusted CA" in c.detail and "--slot checkin" in c.detail
-    # lokální režim: jedna adresa – certifikát administrace vidí i zařízení
+    # local mode: one address – devices also see the administration certificate
     d2, s2, _ = _boot(tmp_path / "loc", local=True)
     cert, key = _pair(["192.168.88.10"])
     tlscfg.install("admin", cert, key, "custom", **d2)

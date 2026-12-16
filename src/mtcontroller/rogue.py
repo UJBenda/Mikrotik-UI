@@ -1,14 +1,14 @@
-"""Detekce podvržených AP (jako Air Marshal v Meraki) a přehled sousedních Wi-Fi sítí.
+"""Rogue AP detection (like Air Marshal in Meraki) and an overview of neighbouring Wi-Fi networks.
 
-Zdroj: sken rádií AP (`/interface/wifi/scan`, starší `/interface/wireless/scan`) přes REST.
-Sken na chvíli přeruší klienty na rádiu, proto ho spouští správce ručně, nebo noční sken
-(politika Wi-Fi lokality `rogue_scan: night`, mezi 2. a 5. hodinou místního času).
+Source: a radio scan of the APs (`/interface/wifi/scan`, older `/interface/wireless/scan`) over REST.
+The scan briefly interrupts clients on the radio, so the admin starts it manually, or the night scan
+(site Wi-Fi policy `rogue_scan: night`, between 2 and 5 o'clock local time).
 
-Třídění BSSID:
-- own: rádio nebo virtuální AP spravovaného zařízení lokality (shoda MAC, nebo stejné
-  poslední tři bajty – virtuální AP mají lokálně spravovanou MAC odvozenou od rádia),
-- rogue: cizí BSSID, který vysílá SSID naší lokality (evil twin / podvržené AP) → alert,
-- neighbor: cizí síť (soused) – jen pro přehled a plán kanálů.
+BSSID classification:
+- own: a radio or virtual AP of a managed site device (MAC match, or the same last three bytes – virtual APs have
+  a locally administered MAC derived from the radio),
+- rogue: a foreign BSSID broadcasting our site's SSID (evil twin / spoofed AP) → alert,
+- neighbor: a foreign network (neighbour) – only for the overview and the channel plan.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def _int(v: Any) -> int | None:
 
 
 def parse_scan(rows: Any) -> list[dict]:
-    """Výstup skenu (wifi i wireless) → [{bssid, ssid, frequency, signal, security}]."""
+    """Scan output (wifi and wireless) → [{bssid, ssid, frequency, signal, security}]."""
     out = {}
     for r in rows if isinstance(rows, list) else [rows] if isinstance(rows, dict) else []:
         if not isinstance(r, dict):
@@ -97,7 +97,7 @@ def _site_context(tx: Tx, site_id: Any) -> tuple[set[str], set[str]]:
 
 
 def radios_of(inv: dict) -> list[tuple[str, str]]:
-    """[(menu, rozhraní)] – fyzická rádia zařízení (ne virtuální AP)."""
+    """[(menu, interface)] – physical radios of the device (not virtual APs)."""
     out = []
     for r in inv.get("wifi") or []:
         if isinstance(r, dict) and r.get("name") and not r.get("master-interface") and str(r.get("disabled")) != "true":
@@ -111,7 +111,7 @@ def radios_of(inv: dict) -> list[tuple[str, str]]:
 
 def scan_device(db: Database, box, tenant_id: Any, device_id: Any, user_id: Any = None, ip: str | None = None,
                 reason: str = "manual") -> dict:
-    """Sken rádií jednoho AP a uložení výsledku. Vrací souhrn."""
+    """Scans the radios of one AP and stores the result. Returns a summary."""
     with tenant_scope(db, tenant_id) as tx:
         d = tx.fetchone("""SELECT id, identity, serial, state, site_id, host(tunnel_ip) AS tunnel_ip,
                                   api_cert_fingerprint AS fp FROM device WHERE id = %(d)s""", {"d": str(device_id)})
@@ -135,7 +135,7 @@ def scan_device(db: Database, box, tenant_id: Any, device_id: Any, user_id: Any 
             try:
                 rows = api.post(f"/interface/{menu}/scan", {"numbers": iface, "duration": str(SCAN_SECONDS)})
                 found += parse_scan(rows)
-            except Exception as e:  # noqa: BLE001 – další rádio zkusit
+            except Exception as e:  # noqa: BLE001 – try the next radio
                 errors.append(f"{iface}: {str(e)[:150]}")
     finally:
         close = getattr(api, "close", None)
@@ -163,7 +163,7 @@ def store(db: Database, tenant_id: Any, site_id: Any, device_id: Any, found: lis
                        seen_by = EXCLUDED.seen_by, last_seen = now()""",
                 {"t": str(tenant_id), "s": str(site_id), "b": b["bssid"], "ssid": b["ssid"], "f": b["frequency"],
                  "sig": b["signal"], "sec": b["security"], "k": kind, "d": str(device_id)})
-        # co slyší právě toto AP – podklad pro optimalizaci kanálů (rfopt)
+        # what this AP hears – input for channel optimization (rfopt)
         from . import rfopt
 
         rfopt.save_scan(tx, tenant_id, site_id, device_id, seen)
@@ -195,7 +195,7 @@ def acknowledge(db: Database, tenant_id: Any, site_id: Any, bssid: str, ack: boo
 
 
 def nightly(db: Database, box, now: dt.datetime | None = None, tz: str | None = None) -> int:
-    """Noční sken AP lokalit s `rogue_scan: night` (jednou za ~20 h na zařízení, 2–5 h místního času)."""
+    """Night scan of APs of sites with `rogue_scan: night` (once per ~20 h per device, 2–5 h local time)."""
     from zoneinfo import ZoneInfo
 
     from . import regional

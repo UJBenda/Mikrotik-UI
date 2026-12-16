@@ -1,14 +1,14 @@
-"""Přístup k PostgreSQL a tenant kontext pro row-level security.
+"""PostgreSQL access and the tenant context for row-level security.
 
-Rozhraní je záměrně malé (transaction → fetchall/fetchone/execute), aby šlo
-v testech nahradit ovladačem, který mluví přímo s testovacím Postgresem.
+The interface is deliberately small (transaction → fetchall/fetchone/execute) so tests can replace it with a
+driver talking directly to the test Postgres.
 
-Parametry v SQL: `%(jmeno)s`. Hodnoty typu dict/list se posílají jako jsonb.
-inet/cidr sloupce vybírej jako text (`host(x)`, `x::text`), ať všude dostaneš str.
+SQL parameters: `%(name)s`. dict/list values are sent as jsonb.
+Select inet/cidr columns as text (`host(x)`, `x::text`) so you always get str.
 
-Každá transakce, která sahá na data tenanta, musí běžet v `tenant_scope`.
-Kontext se nastavuje přes SET LOCAL, takže se přes pool nepřelije
-do jiného požadavku. Bez kontextu RLS nevrátí nic.
+Every transaction that touches tenant data must run in `tenant_scope`.
+The context is set via SET LOCAL, so it does not leak through the pool into another request. Without a context
+RLS returns nothing.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ class Database(Protocol):
 
 class PsycopgDatabase:
     def __init__(self, conninfo: str) -> None:
-        import psycopg  # noqa: F401  (chyba importu má přijít hned při startu)
+        import psycopg  # noqa: F401  (an import error must come right at startup)
 
         self._conninfo = conninfo
 
@@ -61,7 +61,7 @@ class PsycopgDatabase:
         except psycopg.Error as e:
             raise DatabaseError(getattr(e, "sqlstate", None), str(e)) from e
         try:
-            with conn:  # commit při úspěchu, rollback při výjimce
+            with conn:  # commit on success, rollback on an exception
                 yield _PsycopgTx(conn)
         except psycopg.Error as e:
             raise DatabaseError(e.sqlstate, str(e)) from e
@@ -84,8 +84,8 @@ class _PsycopgTx:
     def _run(self, sql: str, params: Params, fetch: str) -> Any:
         import psycopg
 
-        # chyby SQL převést hned, aby `except DatabaseError` (např. unikátní jméno) fungoval
-        # uvnitř transakce stejně jako v testovacím ovladači
+        # convert SQL errors right away so `except DatabaseError` (e.g. a unique name) works
+        # inside a transaction the same as in the test driver
         try:
             with self._conn.cursor() as cur:
                 cur.execute(sql, self._adapt(params))
@@ -112,7 +112,7 @@ class _PsycopgTx:
 
 @contextmanager
 def tenant_scope(db: Database, tenant_id: uuid.UUID | str) -> Iterator[Tx]:
-    """Transakce omezená na jednoho tenanta."""
+    """A transaction limited to one tenant."""
     with db.transaction() as tx:
         tx.execute("SELECT set_config('app.tenant_id', %(t)s, true)", {"t": str(tenant_id)})
         yield tx
@@ -120,9 +120,8 @@ def tenant_scope(db: Database, tenant_id: uuid.UUID | str) -> Iterator[Tx]:
 
 @contextmanager
 def operator_scope(db: Database) -> Iterator[Tx]:
-    """Transakce přes všechny tenanty – jen pro provozovatele a interní služby
-    (worker, vyhledání zařízení podle check-in klíče). Volající musí mít
-    oprávnění ověřené dřív."""
+    """A transaction across all tenants – only for the operator and internal services
+    (worker, finding a device by its check-in key). The caller must have verified permissions beforehand."""
     with db.transaction() as tx:
         tx.execute("SELECT set_config('app.operator', 'on', true)")
         yield tx
@@ -141,6 +140,6 @@ def get_db() -> Database:
 
 
 def set_db(db: Database | None) -> None:
-    """Pro testy a CLI (migrace běží jinou rolí)."""
+    """For tests and the CLI (migrations run with another role)."""
     global _db
     _db = db

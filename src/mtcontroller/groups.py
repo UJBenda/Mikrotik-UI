@@ -1,12 +1,12 @@
-"""Skupiny (štítky) pro zařízení a klienty.
+"""Groups (tags) for devices and clients.
 
-Skupina je jen označení: hledání, filtrování a hlídání. Sama na zařízení nic nenastavuje. Patří buď celému zákazníkovi
-(`site_id` NULL – nabízí se ve všech lokalitách), nebo jedné lokalitě. Členem je zařízení (id) nebo klient (MAC);
-jeden člen může být ve více skupinách.
+A group is just a label: search, filtering and monitoring. It sets nothing on devices by itself. It belongs either
+to the whole customer (`site_id` NULL – offered in all sites) or to one site. A member is a device (id) or a client
+(MAC); one member can be in several groups.
 
-`watch`: hlídat dostupnost klientů ve skupině – když se klient `WATCH_AFTER_MIN` minut neozve, vznikne alert
-`group_client_offline` u zařízení, kde byl naposledy vidět (kamery, čtečky, stroje). Zařízení mají vlastní alert
-o nedostupnosti, ta se tu znovu nehlásí.
+`watch`: watch the availability of clients in the group – when a client is silent for `WATCH_AFTER_MIN` minutes,
+an alert `group_client_offline` is raised on the device where it was last seen (cameras, readers, machines).
+Devices have their own unavailability alert, it is not reported again here.
 """
 
 from __future__ import annotations
@@ -19,12 +19,12 @@ from .db import Database, Tx, tenant_scope
 from .services import NotFound, ServiceError, audit
 
 COLORS = ("blue", "orange", "green", "purple", "red", "gray")
-RULES = ("none", "no_internet")   # pravidlo provozu: co je u klientů skupiny normální (flowwatch); nic neblokuje
+RULES = ("none", "no_internet")   # traffic rule: what is normal for the group's clients (flowwatch); blocks nothing
 KINDS = ("device", "client")
 MAX_GROUPS = 200
 MAX_BATCH = 500
 WATCH_AFTER_MIN = 15
-WATCH_FORGET_DAYS = 14      # klient, který se neozval déle, se už nehlásí (vyřazený kus)
+WATCH_FORGET_DAYS = 14      # a client silent for longer is no longer reported (a retired unit)
 _MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
 
@@ -50,7 +50,7 @@ def _ref(kind: Any, ref: Any) -> tuple[str, str]:
 
 
 def listing(tx: Tx) -> list[dict]:
-    """Všechny skupiny zákazníka i s členy: [{id, name, color, site_id, watch, devices: [id], clients: [mac]}]."""
+    """All groups of the customer with members: [{id, name, color, site_id, watch, devices: [id], clients: [mac]}]."""
     out = {str(r["id"]): {"id": str(r["id"]), "name": r["name"], "color": r["color"], "watch": bool(r["watch"]), "rule": r["rule"],
                           "site_id": str(r["site_id"]) if r["site_id"] else None, "devices": [], "clients": []}
            for r in tx.fetchall("SELECT id, name, color, site_id, watch, rule FROM grp ORDER BY lower(name)")}
@@ -129,7 +129,7 @@ def delete(db: Database, tenant_id: Any, gid: Any, user_id: Any = None, ip: str 
 
 def members(db: Database, tenant_id: Any, gid: Any, add: Any, remove: Any, user_id: Any = None,
             ip: str | None = None) -> dict:
-    """Přidá a odebere členy: add / remove = [{kind, ref}]."""
+    """Adds and removes members: add / remove = [{kind, ref}]."""
     plus = [_ref(m.get("kind"), m.get("ref")) for m in (add or [])[:MAX_BATCH] if isinstance(m, dict)]
     minus = [_ref(m.get("kind"), m.get("ref")) for m in (remove or [])[:MAX_BATCH] if isinstance(m, dict)]
     with tenant_scope(db, tenant_id) as tx:
@@ -149,9 +149,9 @@ def members(db: Database, tenant_id: Any, gid: Any, add: Any, remove: Any, user_
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Klienti hlídaných skupin, kteří se přestali ozývat: [{tenant_id, device_id, kind, subject, severity, message}].
-    Hlásí se u zařízení, kde byl klient naposledy vidět, jinak u brány lokality. Skupina vázaná na lokalitu hlídá
-    klienta jen v ní."""
+    """Clients of watched groups that stopped responding: [{tenant_id, device_id, kind, subject, severity, message}].
+    Reported on the device where the client was last seen, otherwise on the site gateway. A group bound to a site
+    watches the client only there."""
     rows = tx.fetchall(
         f"""SELECT c.tenant_id, c.mac, c.ip, c.port, g.name AS grp, s.name AS site,
                    coalesce(nullif(n.label, ''), nullif(c.hostname, ''), c.mac) AS name,

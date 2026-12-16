@@ -1,13 +1,13 @@
-"""Test rychlosti mezi dvěma spravovanými zařízeními (RouterOS bandwidth-test přes REST v tunelu).
+"""Speed test between two managed devices (RouterOS bandwidth-test over REST in the tunnel).
 
-Postup (vše s pinningem certifikátu, nic nezůstane):
-1. cíl: dočasný uživatel `mtc-btest` (náhodné heslo jen v paměti, povolený jen ze zdrojové adresy)
-   a zapnutý bandwidth-server s ověřením – předchozí stav serveru se zapamatuje,
-2. zdroj: `/tool/bandwidth-test` na zvolenou adresu cíle po dobu testu,
-3. cíl: uživatel pryč, bandwidth-server zpět do původního stavu (i při chybě).
+Steps (all with certificate pinning, nothing is left behind):
+1. target: temporary user `mtc-btest` (random password only in memory, allowed only from the source address)
+   and the bandwidth-server enabled with authentication – the previous server state is remembered,
+2. source: `/tool/bandwidth-test` to the chosen target address for the test duration,
+3. target: user removed, bandwidth-server back to its original state (also on error).
 
-Test vytíží linku i CPU (malé routery CPU limituje víc než linka) a spotřebuje data: zhruba
-rychlost × doba (oba směry sčítat) – UI ukáže odhad předem.
+The test loads the link and the CPU (on small routers the CPU limits more than the link) and consumes data: roughly
+rate × duration (add both directions) – the UI shows an estimate beforehand.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def _pct(v: Any) -> int | None:
 
 
 def summarize(rows: list[dict]) -> dict:
-    """Vzorky ze zdroje → {samples: [{t, tx, rx}], tx_avg, rx_avg, tx_max, rx_max, cpu_local, cpu_remote, lost}."""
+    """Samples from the source → {samples: [{t, tx, rx}], tx_avg, rx_avg, tx_max, rx_max, cpu_local, cpu_remote, lost}."""
     samples = []
     for i, r in enumerate(x for x in rows if isinstance(x, dict)):
         samples.append({"t": i + 1, "tx": parse_bps(r.get("tx-current")), "rx": parse_bps(r.get("rx-current")),
@@ -68,7 +68,7 @@ def summarize(rows: list[dict]) -> dict:
 
 
 def target_addresses(inv: dict) -> list[dict]:
-    """Adresy cíle vhodné pro test (bez tunelu controlleru a bez dynamických link-local)."""
+    """Target addresses suitable for the test (without the controller tunnel and without dynamic link-local)."""
     out = []
     for a in inv.get("addresses") or []:
         if not isinstance(a, dict) or str(a.get("disabled")).lower() in ("true", "yes"):
@@ -133,7 +133,7 @@ def start(db: Database, box, tenant_id: Any, from_id: Any, to_id: Any, address: 
 
 
 def _source_ip(api_a, addr: str) -> str | None:
-    """Adresa, ze které zdroj na cíl půjde (pro omezení dočasného uživatele) – route lookup na zdroji."""
+    """The address the source will use towards the target (to restrict the temporary user) – a route lookup on the source."""
     try:
         r = api_a.post("/ip/route/check", {"dst-ip": addr, "once": "yes"})
         r = r[0] if isinstance(r, list) and r else r
@@ -158,7 +158,7 @@ def _run(db: Database, box, tenant_id: Any, test_id: int, a: dict, b: dict, addr
         if isinstance(prev, list):
             prev = prev[0] if prev else {}
         if any(u.get("name") == USER for u in (api_b.get("/user") or []) if isinstance(u, dict)):
-            api_b.post("/user/remove", {"numbers": USER})  # zbytek po přerušeném testu
+            api_b.post("/user/remove", {"numbers": USER})  # leftover from an interrupted test
         body = {"name": USER, "group": "mtc", "password": pw, "comment": "mtc: docasny ucet testu rychlosti"}
         if src:
             body["address"] = src + "/32"
@@ -179,7 +179,7 @@ def _run(db: Database, box, tenant_id: Any, test_id: int, a: dict, b: dict, addr
         if "2000" in error or "connection" in error.lower() or "refused" in error.lower():
             error += " – zkontroluj firewall na cíli (bandwidth-test TCP 2000, UDP 2001+)"
     finally:
-        # úklid na cíli vždy
+        # cleanup on the target always
         if api_b is not None:
             try:
                 if user_added:
@@ -204,7 +204,7 @@ def _run(db: Database, box, tenant_id: Any, test_id: int, a: dict, b: dict, addr
 
 
 def list_tests(tx: Tx, device_id: Any, limit: int = 20) -> list[dict]:
-    # nedokončený test po 5 minutách = selhal (web se mezitím restartoval)
+    # an unfinished test after 5 minutes = failed (the web restarted in the meantime)
     tx.execute("""UPDATE bw_test SET status = 'failed', error = 'test nedoběhl (restart controlleru?)', finished_at = now()
                   WHERE status = 'running' AND started_at < now() - interval '5 minutes'""")
     return tx.fetchall(

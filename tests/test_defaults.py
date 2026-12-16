@@ -1,4 +1,4 @@
-"""Výchozí konfigurace podle role, ohlášení klíčem lokality, zónový firewall, výchozí hesla."""
+"""Default configuration by role, enrollment with a site key, zone firewall, default passwords."""
 
 import copy
 import re
@@ -23,8 +23,8 @@ def test_default_scripts():
         assert f'comment="mtc-default:{role}"' in s and 'name="mtc-enroll"' in s
         assert "vlan-filtering=yes" in s and "routerboard get serial-number" in s
         assert "time-zone-name=" in s and 'mac-server set allowed-interface-list=none' in s
-        # skript nesmí obsahovat nic specifického pro jeden kus (Netinstall pro všechny)
-        assert "mtc-checkin" in s  # jen kontrola v enroll skriptu
+        # the script must not contain anything specific to one unit (Netinstall for all)
+        assert "mtc-checkin" in s  # only a check in the enroll script
     sw = defaults.script("switch", "https://c/enroll/K?role=switch", OPTS)
     assert ':foreach p in=[/interface ethernet find] do={ /interface bridge port add bridge=bridge' in sw
     assert "dhcp-client add interface=bridge" in sw and "firewall" not in sw
@@ -41,7 +41,7 @@ def test_default_scripts():
     one = defaults.one_liner("https://c/enroll/K/default/switch", OPTS)
     one.encode("ascii")
     assert _balanced(one) and "reset-configuration no-defaults=yes keep-users=yes" in one and "flash/" in one
-    # enroll skript se po adopci sám uklidí
+    # the enroll script cleans itself up after adoption
     e = defaults.enroll_source("https://c/enroll/K?role=switch", OPTS)
     assert 'script find name="mtc-checkin"' in e and 'scheduler remove [find name="mtc-enroll"]' in e
 
@@ -60,7 +60,7 @@ def test_fwmatrix():
            {"src": "LAN", "dst": "HOSTE", "action": "accept"}]
     s = fwmatrix.render(zones, pol, ["192.168.88.0/24"])
     _ok(s)
-    assert "in-interface-list=\"HOSTE\" out-interface-list=\"LAN\"" not in s  # hosté do LAN nesmí (výchozí zákaz)
+    assert "in-interface-list=\"HOSTE\" out-interface-list=\"LAN\"" not in s  # guests may not go to the LAN (default deny)
     m = fwmatrix.matrix(zones, pol)
     assert m["LAN"]["HOSTE"] == "accept" and m["HOSTE"]["LAN"] == "drop" and m["WAN"]["LAN"] == "drop"
     assert m["LAN"]["LAN"] == "accept" and m["WAN"]["WAN"] == "drop"
@@ -75,7 +75,7 @@ def test_fwmatrix():
 
 
 def _rules(script: str) -> list[dict]:
-    """Pravidla z vygenerovaného skriptu ve tvaru inventury (pro pohled Matice zón)."""
+    """Rules from the generated script in the inventory shape (for the Zone matrix view)."""
     out = []
     for ln in script.splitlines():
         if not ln.startswith("/ip firewall filter add "):
@@ -116,11 +116,11 @@ def test_reconcile_mgmt_static_and_pvid():
     assert "/interface bridge set bridge pvid=99" in a and "/interface bridge set bridge pvid=1" in rv
     assert 'ip address add address="192.168.77.11/24" interface=bridge' in a
     assert 'ip route add dst-address=0.0.0.0/0 gateway="192.168.77.1" comment="mtc mgmt"' in a
-    assert a.index("ip address add") < a.index("dhcp-client remove")  # nová adresa dřív, než zmizí DHCP
-    # návrat: nejdřív DHCP zpět, nakonec pryč statická adresa
+    assert a.index("ip address add") < a.index("dhcp-client remove")  # the new address before DHCP disappears
+    # revert: first DHCP back, finally remove the static address
     assert rv.index("dhcp-client add") < rv.index("ip address remove")
     assert r["additive"] is False and any("statická adresa" in c for c in r["changes"])
-    # zpět na DHCP
+    # back to DHCP
     inv2 = copy.deepcopy(inv)
     inv2["dhcp_client"] = []
     inv2["addresses"] = [{"address": "192.168.77.11/24", "interface": "bridge"}]
@@ -130,7 +130,7 @@ def test_reconcile_mgmt_static_and_pvid():
     assert r["revert"].index("ip route add") < r["revert"].index("dhcp-client remove")
 
 
-# --- tok přes API (DB) -----------------------------------------------------------------------------
+# --- flow via the API (DB) ------------------------------------------------------------------------
 
 def test_enroll_flow():
     from helpers import AsgiClient, drop_db
@@ -148,14 +148,14 @@ def test_enroll_flow():
         roles = {r["role"]: r for r in d["roles"]}
         assert set(roles) == set(defaults.ROLES) and roles["switch_ap"]["device_role"] == "ap"
         key = re.search(r"/enroll/([A-Za-z0-9_-]+)/default/switch", roles["switch"]["one_liner"]).group(1)
-        assert c.get(S + "/defaults").json() == d  # stejný klíč při dalším zobrazení
+        assert c.get(S + "/defaults").json() == d  # the same key at the next display
         f = c.get(S + "/defaults/firewall.rsc")
         assert f.status_code == 200 and f"/enroll/{key}" in f.text and "role=firewall" in f.text and "attachment" in f.headers["content-disposition"]
         with operator_scope(db) as tx:
             pol = str(tx.fetchone("SELECT data FROM site_policy WHERE module = 'enroll'")["data"])
-        assert key not in pol  # klíč jen jako hash a šifrovaně
+        assert key not in pol  # the key only as a hash and encrypted
         dev = AsgiClient(app, "checkin.test", client_ip="203.0.113.7")
-        # admin host enroll neobslouží, checkin host ano
+        # the admin host does not serve enroll, the checkin host does
         assert c.get(f"/enroll/{key}?role=switch").status_code == 404
         assert dev.get(f"/enroll/{key}/default/switch").status_code == 200
         assert dev.get(f"/enroll/spatny-klic?role=switch").status_code == 404
@@ -170,13 +170,13 @@ def test_enroll_flow():
             assert row["state"] == "pending" and row["role"] == "ap" and str(row["site_id"]) == sid
             assert tx.fetchone("SELECT role FROM device_intent WHERE device_id = %(d)s", {"d": row["id"]})["role"] == "ap"
         did = str(row["id"])
-        # klíč je víceúčelový (další kus), čekající lze ohlásit znovu
+        # the key is multi-use (another unit), a pending one can enroll again
         assert dev.post(f"/enroll/{key}/register", json_body={"serial": "HG409X1", "model": "cAP ax",
                                                               "version": "7.20.1", "role": "switch_ap"}).status_code == 200
-        # rotace: starý klíč přestane platit
+        # rotation: the old key stops working
         d2 = c.post(S + "/defaults", json_body={}).json()
         assert d2 != d and dev.get(f"/enroll/{key}?role=switch").status_code == 404
-        # po adopci: inventura s naší značkou = řízené zařízení bez převzetí resetem
+        # after adoption: an inventory with our mark = a managed device without a takeover reset
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET state = 'adopted', tunnel_ip = '10.200.1.9' WHERE id = %(d)s", {"d": did})
         inventory.store(db, tid, did, {"bridges": [{"name": "bridge", "comment": "mtc-default:switch_ap"}]}, [])
@@ -213,7 +213,7 @@ def test_factory_passwords():
             blob = bytes(tx.fetchone("SELECT ciphertext FROM factory_password WHERE serial = 'HG409B1'")["ciphertext"])
             aud = str(tx.fetchall("SELECT action, after FROM audit_log WHERE action LIKE 'factory_password%%'"))
         assert b"QWE7RT9ZUI" not in blob and "QWE7RT9ZUI" not in aud and "factory_password.reveal" in aud
-        # jiný tenant heslo nevidí; technik seznam ano, heslo ne
+        # another tenant does not see the password; a technician sees the list, not the password
         other = services.create_tenant(db, settings, "Jina")
         assert c.get(f"/api/admin/tenants/{other['id']}/factory-passwords").json() == []
         with operator_scope(db) as tx:

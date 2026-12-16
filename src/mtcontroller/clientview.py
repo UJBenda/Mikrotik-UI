@@ -1,12 +1,13 @@
-"""Rozbor připojení klienta (Klienti → Rozbor): jedna odpověď pro celou obrazovku.
+"""Client connection analysis (Clients → Analysis): one response for the whole screen.
 
-Skládá, co controller už má: Wi-Fi časovou osu klienta (`wifidiag.client_journey` – AP, signál, přechody,
-odpojení), cestu klienta sítí k internetu (`infra.site_view`), stav jeho AP (kanál, počet klientů v čase,
-cizí sítě na kanálu) a měření internetu lokality (`wanprobe.series`). Nic nového se ze zařízení neměří –
-jen přenesená data klienta se nově ukládají ke vzorkům (`wifi_sample.tx_bytes/rx_bytes`).
+Composes what the controller already has: the client's Wi-Fi timeline (`wifidiag.client_journey` – AP, signal,
+transitions, disconnects), the client's path through the network to the internet (`infra.site_view`), the state
+of its AP (channel, client count over time, foreign networks on the channel) and the site's internet measurement
+(`wanprobe.series`). Nothing new is measured on devices – only the client's transferred data are newly stored with
+the samples (`wifi_sample.tx_bytes/rx_bytes`).
 
-Co RouterOS přes API nedává a proto tu není: opakované přenosy (TX retries), vytížení éteru (airtime),
-rušení a seznam AP, která klienta „slyší“.
+What RouterOS does not provide over the API and is therefore missing here: retransmissions (TX retries), airtime
+utilization, interference and the list of APs that "hear" the client.
 """
 
 from __future__ import annotations
@@ -23,8 +24,8 @@ def _rows(inv: dict, key: str) -> list[dict]:
 
 
 def activity(samples: list[dict]) -> list[dict]:
-    """Čítače od připojení → přenesené bajty mezi sousedními vzorky. Čítač, který klesl, nebo jiné rádio
-    znamená nové připojení – počítá se od nuly."""
+    """Counters since connection → transferred bytes between neighbouring samples. A counter that dropped or another
+    radio means a new connection – counted from zero."""
     out: list[dict] = []
     prev: dict | None = None
     for s in samples:
@@ -43,7 +44,7 @@ def activity(samples: list[dict]) -> list[dict]:
 
 
 def _channel(invs: dict[str, dict], cap_of: dict, ap_id: str, radio: str) -> dict:
-    """Skutečný kanál rádia: monitor na AP, jinak monitor rozhraní CAP na správci."""
+    """Actual radio channel: monitor on the AP, otherwise monitor of the CAP interface on the manager."""
     cands = [(ap_id, radio)] + [k for k, v in cap_of.items() if v["ap_id"] == ap_id and v["radio"] == radio and k[0] != ap_id]
     for did, iface in cands:
         inv = invs.get(did, {})
@@ -57,7 +58,7 @@ def _channel(invs: dict[str, dict], cap_of: dict, ap_id: str, radio: str) -> dic
 
 
 def _path(view: dict, client: dict, wifi: dict | None, probe: dict) -> list[dict]:
-    """Klient → jeho zařízení → nadřazená zařízení až k bráně → internet. U každého kroku popis spoje k dalšímu."""
+    """Client → its device → parent devices up to the gateway → internet. For each step a description of the link to the next."""
     nodes = {n["id"]: n for n in view.get("nodes", [])}
     hops: list[dict] = [{"kind": "client", "name": client.get("label") or client.get("hostname") or client["mac"],
                          "l1": client["mac"], "l2": client.get("ip") or "", "icon": client.get("icon"),
@@ -102,7 +103,7 @@ def insight(tx: Tx, site_id: Any, mac: str, hours: int) -> dict:
     probe = wanprobe.series(tx, sid, hours)
     view = infra.site_view(tx, sid)
 
-    # AP: to, na kterém klient je teď; když není připojený, poslední z časové osy
+    # AP: the one the client is on now; when not connected, the last one from the timeline
     lanes = {ln["key"]: ln for ln in j["lanes"]}
     last_seg = j["segments"][-1] if j["segments"] else None
     wifi_now = None
@@ -124,7 +125,7 @@ def insight(tx: Tx, site_id: Any, mac: str, hours: int) -> dict:
         invs = {str(d["id"]): inventory.load(tx, d["id"], ["wifi", "wifi_radios", "wifi_monitor"]) for d in devs}
         cap_of = wifidiag.iface_map(devs, invs)
         ch = _channel(invs, cap_of, ap["ap_id"], ap["radio"])
-        # počet klientů AP v čase: vzorky jsou u toho, kdo drží registrační tabulku (AP nebo CAPsMAN)
+        # AP client count over time: the samples are with whoever holds the registration table (AP or CAPsMAN)
         step = 300 if hours <= 48 else 3600
         buckets: dict[Any, set] = {}
         for r in tx.fetchall(

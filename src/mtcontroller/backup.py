@@ -1,10 +1,9 @@
-"""Zálohy konfigurace přes REST: `/export show-sensitive file=…`, přečtení
-souboru po částech (`/file/read`, max 32 KiB na dotaz; záložně vlastnost
-`contents` u souborů do ~60 KiB), smazání souboru na zařízení.
+"""Configuration backups over REST: `/export show-sensitive file=…`, reading the file in chunks (`/file/read`,
+max 32 KiB per query; fallback to the `contents` property for files up to ~60 KiB), deleting the file on the device.
 
-Export obsahuje hesla, proto se ukládá jen šifrovaně (SecretBox, kontext
-vázaný na zařízení) a dešifruje se jen pro stažení/diff s auditem.
-Experimentální: chování `/file/read` přes REST je potřeba ověřit na zařízení.
+The export contains passwords, so it is stored only encrypted (SecretBox, context bound to the device) and
+decrypted only for download/diff with an audit.
+Experimental: the behaviour of `/file/read` over REST needs to be verified on a device.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ def fetch_export(api: RosApi, wait_s: float = 20.0) -> str:
         api.post("/export", {"file": FILE, "show-sensitive": ""})
     except RosApiError as e:
         if e.status and e.status >= 400:
-            # starší verze bez show-sensitive (citlivé údaje pak v exportu nejsou)
+            # older versions without show-sensitive (sensitive data are then not in the export)
             api.post("/export", {"file": FILE})
         else:
             raise
@@ -108,7 +107,7 @@ def _read_chunks(api: RosApi, name: str, size: int) -> str | None:
 
 
 def normalize(text: str) -> str:
-    """Bez hlavičky s datem exportu – kvůli detekci skutečných změn."""
+    """Without the header with the export date – to detect real changes."""
     lines = text.replace("\r\n", "\n").split("\n")
     if lines and lines[0].startswith("# ") and " by RouterOS " in lines[0]:
         lines = lines[1:]
@@ -121,8 +120,8 @@ def _ctx(device_id: Any) -> bytes:
 
 def store(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, text: str,
           reason: str = "scheduled", only_changes: bool = False, policy: dict | None = None) -> dict:
-    """Uloží export jako novou verzi. `only_changes`: beze změny se nová verze nezakládá (jen se posune čas
-    poslední zálohy). `policy`: retence – po uložení se promažou starší verze zařízení."""
+    """Stores the export as a new version. `only_changes`: without a change no new version is created (only the time of
+    the last backup moves). `policy`: retention – older versions of the device are pruned after saving."""
     raw = text.encode()
     content_sha = hashlib.sha256(normalize(text).encode()).hexdigest()
     sealed = box.seal(raw, _ctx(device_id))
@@ -148,7 +147,7 @@ def store(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, text: st
 
             devbackup.prune(tx, device_id, policy)
         if changed and prev is not None:
-            # změna konfigurace od poslední zálohy – pokud ji neprovedl controller, je to drift
+            # a configuration change since the last backup – if the controller did not make it, it is drift
             recent_plan = tx.fetchone(
                 """SELECT 1 FROM config_plan WHERE device_id = %(d)s AND status = 'applied'
                    AND finished_at > now() - interval '1 day'""", {"d": str(device_id)})
@@ -171,8 +170,8 @@ _SECRET_RE = re.compile(r'((?:password|passphrase|secret|private-key|psk|authent
 
 
 def redact(text: str, key: bytes) -> str:
-    """Pro diff v UI: hodnotu hesla nahradí značkou z HMAC s jednorázovým
-    klíčem – změna hesla je v diffu vidět, hodnota z ní zjistit nejde."""
+    """For the diff in the UI: replaces a password value with a marker from an HMAC with a one-time key – a password
+    change is visible in the diff, the value cannot be learned from it."""
     def sub(m: re.Match) -> str:
         tag = hmac.new(key, m.group(2).encode(), hashlib.sha256).hexdigest()[:8]
         return f"{m.group(1)}***{tag}"

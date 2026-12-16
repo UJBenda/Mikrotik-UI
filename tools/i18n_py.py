@@ -1,13 +1,13 @@
-"""Výpis textů, které skládá server (Python) a rozhraní je zobrazuje: chybové hlášky, alerty, nálezy kontrol…
+"""Listing of texts the server (Python) composes and the interface shows: error messages, alerts, check findings…
 
-Server zůstává česky (zdrojový jazyk); prohlížeč tyhle texty překládá stejným slovníkem jako své vlastní – podle
-šablony, kde jsou hodnoty nahrazené {0}, {1}, … (viz trServer v app.js). Tady se šablony z kódu vytahují:
+The server stays Czech (source language); the browser translates these texts with the same dictionary as its own –
+by a template where values are replaced by {0}, {1}, … (see trServer in app.js). The templates are extracted from
+the code here:
 
-- f-řetězec → literály + {n} za každý výraz; spojení řetězců přes + se bere jako jeden text,
-- bere se text, který je česky (má háček/čárku), je argumentem výjimky / funkce `_err`, nebo je označený
-  voláním `_T("…")`,
-- vynechávají se dokumentační řetězce, SQL, logování, RouterOS skripty, regulární výrazy
-  a texty bez písmen.
+- f-string → literals + {n} for each expression; string concatenation with + is taken as one text,
+- a text is taken when it is Czech (has a háček/čárka), is an argument of an exception / of the `_err` function, or
+  is marked with a `_T("…")` call,
+- docstrings, SQL, logging, RouterOS scripts, regular expressions and texts without letters are skipped.
 """
 
 from __future__ import annotations
@@ -21,12 +21,12 @@ SQL = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|GRANT
 SKIP_CALLS = {"debug", "info", "warning", "error", "exception", "critical", "execute", "fetchone", "fetchall", "q", "compile",
               "getLogger", "print", "add_argument", "add_parser", "audit"}
 ERR = re.compile(r"(Error|NotFound|Forbidden|Conflict|Failed|NoAnswer|Denied|Invalid|Timeout|Exception)$")
-FORCE = {"_T"}                              # označený text k překladu (i bez diakritiky): _T("Typ"), _T(f"Adresa: {x}")
-SKIP_FILES = {"cli.py", "migrate.py"}       # příkazová řádka a migrace mluví k provozovateli serveru, ne do rozhraní
+FORCE = {"_T"}                              # a text marked for translation (even without diacritics): _T("Typ"), _T(f"Adresa: {x}")
+SKIP_FILES = {"cli.py", "migrate.py"}       # the command line and migrations talk to the server operator, not into the interface
 
 
 def _template(node: ast.AST, n: list[int]) -> str | None:
-    """Řetězcový výraz → šablona, None pokud to řetězec není."""
+    """String expression → template, None if it is not a string."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
@@ -60,7 +60,7 @@ class Visitor(ast.NodeVisitor):
     def _doc(self, node: ast.AST) -> None:
         body = getattr(node, "body", None)
         if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
-            body[0].value.value = ""        # dokumentační řetězec
+            body[0].value.value = ""        # docstring
 
     def visit_Module(self, node: ast.Module) -> None:
         self._doc(node)
@@ -97,7 +97,7 @@ class Visitor(ast.NodeVisitor):
             return False
         t = " ".join(t.split()) if "\n" in t else t
         if t.lstrip().startswith("(?"):
-            return True                    # regulární výraz
+            return True                    # regular expression
         if self.skip or SQL.match(t) or not re.search(r"[^\W\d_]{2}", re.sub(r"\{\d+\}", "", t)):
             return True
         if self.force:
@@ -105,7 +105,7 @@ class Visitor(ast.NodeVisitor):
             return True
         if CZ.search(t) or (self.err and " " in t.strip()):
             if t.strip().startswith(("/", ":", "{")) and not CZ.search(t):
-                return True                # RouterOS příkaz
+                return True                # RouterOS command
             self.keys.append(t)
         return True
 
@@ -117,7 +117,7 @@ class Visitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _parts(self, node: ast.AST) -> None:
-        """Operandy spojení, které nejsou prostý řetězec (podmínka s texty), nesou vlastní klíče."""
+        """Operands of a concatenation that are not a plain string (a condition with texts) carry their own keys."""
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             self._parts(node.left)
             self._parts(node.right)
@@ -130,8 +130,8 @@ class Visitor(ast.NodeVisitor):
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         self._take(node)
-        force, self.force = self.force, 0  # označení platí pro celý text, ne pro výrazy uvnitř
-        for v in node.values:              # texty uvnitř výrazů (podmínky) jsou samostatné klíče
+        force, self.force = self.force, 0  # the mark applies to the whole text, not to the expressions inside
+        for v in node.values:              # texts inside expressions (conditions) are separate keys
             if isinstance(v, ast.FormattedValue):
                 self.visit(v.value)
         self.force = force
@@ -142,7 +142,7 @@ class Visitor(ast.NodeVisitor):
 
 
 def py_keys(root: Path, only: set[str] | None = None) -> list[str]:
-    """Texty ze všech modulů; `only` = jen z vyjmenovaných souborů (průvodce instalací)."""
+    """Texts from all modules; `only` = only from the listed files (installation wizard)."""
     keys: list[str] = []
     for f in sorted(root.rglob("*.py")):
         if f.name in SKIP_FILES or "sql" in f.parts or (only is not None and f.name not in only):

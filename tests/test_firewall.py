@@ -1,4 +1,4 @@
-"""Firewall jako zone-based: matice zón z výchozí konfigurace MikroTiku a výjimky."""
+"""Firewall as zone-based: zone matrix from the MikroTik default configuration and exceptions."""
 
 from mtcontroller import firewall
 
@@ -30,9 +30,9 @@ def test_defconf_matrix():
     a = firewall.analyze(DEFCONF)
     assert a["zones"] == ["WAN", "LAN"]
     m = a["matrix"]
-    assert m["LAN"]["WAN"]["decision"] == "allow" and m["LAN"]["WAN"]["rule"] is None  # výchozí accept
+    assert m["LAN"]["WAN"]["decision"] == "allow" and m["LAN"]["WAN"]["rule"] is None  # default accept
     assert m["WAN"]["LAN"]["decision"] == "block" and "dstnat" in m["WAN"]["LAN"]["note"]
-    # ipsec pravidla nemají určení místa: nejsou výjimkou jedné dvojice zón, platí všude (obecná)
+    # ipsec rules have no location: they are not an exception of one zone pair, they apply everywhere (general)
     assert m["WAN"]["LAN"]["exceptions"] == [] and a["general"]["forward"] == [5, 6]
     assert a["router"]["WAN"]["decision"] == "block" and a["router"]["LAN"]["decision"] == "allow"
     assert a["router"]["WAN"]["exceptions"] == [] and a["general"]["input"] == [2, 3]  # icmp, 127.0.0.1
@@ -54,8 +54,8 @@ def test_custom_zone_and_negation():
     a = firewall.analyze(inv)
     m = a["matrix"]
     assert m["GUEST"]["LAN"]["decision"] == "block" and m["GUEST"]["WAN"]["decision"] == "allow"
-    assert m["LAN"]["GUEST"]["decision"] == "allow"  # vypnuté pravidlo se nepočítá
-    assert m["GUEST"]["WAN"]["exceptions"] == [12] and m["LAN"]["WAN"]["exceptions"] == []  # udp/53 jen z vlan30
+    assert m["LAN"]["GUEST"]["decision"] == "allow"  # a disabled rule does not count
+    assert m["GUEST"]["WAN"]["exceptions"] == [12] and m["LAN"]["WAN"]["exceptions"] == []  # udp/53 only from vlan30
     r = {x["index"]: x for x in a["rules"]}
     assert r[12]["src_zones"] == ["GUEST"] and r[12]["dst_zones"] is None and r[5]["src_zones"] is None
 
@@ -68,26 +68,26 @@ def test_missing_return_traffic_note_and_no_data():
 
 
 def test_zone_by_address_list_and_interface():
-    """Pravidlo se k zóně váže seznamem rozhraní, rozhraním, adresou i address-listem; zóna bez IP jen rozhraním."""
+    """A rule binds to a zone by an interface list, interface, address and address-list; a zone without IP only by interface."""
     inv = {
         "if_lists": [{"name": "WAN"}, {"name": "LAN"}, {"name": "MNG"}, {"name": "GREGOR"}],
         "if_list_members": [{"list": "WAN", "interface": "ether1"}, {"list": "LAN", "interface": "vlan90"},
                             {"list": "MNG", "interface": "vlan93"}, {"list": "GREGOR", "interface": "vlan92"}],
         "addresses": [{"address": "192.168.90.1/24", "interface": "vlan90"}, {"address": "192.168.93.1/24", "interface": "vlan93"},
-                      {"address": "81.2.3.4/30", "interface": "ether1"}],                    # vlan92 (GREGOR) adresu nemá
+                      {"address": "81.2.3.4/30", "interface": "ether1"}],                    # vlan92 (GREGOR) has no address
         "routes_default": [{"gateway": "81.2.3.5", "immediate-gw": "81.2.3.5%ether1"}],
         "fw_addrlists": [{"list": "servery", "address": "192.168.93.10"}, {"list": "servery", "address": "192.168.93.11"},
                          {"list": "lan-cela", "address": "192.168.90.0/24"}, {"list": "vypnuty", "address": "192.168.90.5", "disabled": "true"}],
         "fw_filter": [
             {"chain": "forward", "action": "accept", "connection-state": "established,related"},
-            {"chain": "forward", "action": "accept", "protocol": "icmp"},                                        # 1 obecné
+            {"chain": "forward", "action": "accept", "protocol": "icmp"},                                        # 1 general
             {"chain": "forward", "action": "accept", "src-address": "192.168.90.0/24", "dst-address": "192.168.93.10",
              "protocol": "tcp", "dst-port": "443"},                                                           # 2 LAN → MNG
-            {"chain": "forward", "action": "accept", "src-address-list": "servery", "out-interface-list": "WAN"},  # 3 část MNG → WAN
-            {"chain": "forward", "action": "drop", "src-address-list": "lan-cela", "dst-address": "192.168.93.0/24"},  # 4 LAN → MNG vše
+            {"chain": "forward", "action": "accept", "src-address-list": "servery", "out-interface-list": "WAN"},  # 3 part MNG → WAN
+            {"chain": "forward", "action": "drop", "src-address-list": "lan-cela", "dst-address": "192.168.93.0/24"},  # 4 LAN → MNG all
             {"chain": "forward", "action": "accept", "in-interface": "vlan92", "dst-address": "8.8.8.8"},        # 5 GREGOR → internet
-            {"chain": "forward", "action": "drop", "in-interface": "vlan92"},                                    # 6 GREGOR → vše
-            {"chain": "forward", "action": "accept", "src-address-list": "neznamy", "protocol": "udp"},          # 7 neznámý seznam
+            {"chain": "forward", "action": "drop", "in-interface": "vlan92"},                                    # 6 GREGOR → all
+            {"chain": "forward", "action": "accept", "src-address-list": "neznamy", "protocol": "udp"},          # 7 unknown list
             {"chain": "forward", "action": "drop", "in-interface-list": "!WAN", "out-interface-list": "!WAN", "disabled": "true"},
         ],
     }
@@ -95,26 +95,26 @@ def test_zone_by_address_list_and_interface():
     m = a["matrix"]
     assert a["subnets"]["GREGOR"] == [] and a["subnets"]["LAN"] == ["192.168.90.0/24"]
     assert a["general"]["forward"] == [1]
-    # LAN → MNG: výjimka tcp/443 na jeden server, pak zákaz celé dvojice podle adres (pokrývají obě zóny celé)
+    # LAN → MNG: exception tcp/443 to one server, then deny of the whole pair by addresses (they cover both zones fully)
     assert m["LAN"]["MNG"] == {"decision": "block", "rule": 4, "exceptions": [2], "note": None}
     assert m["LAN"]["WAN"]["exceptions"] == [7] and m["LAN"]["WAN"]["rule"] is None
-    # MNG → WAN: seznam „servery“ je jen část zóny → výjimka, ne rozhodnutí
+    # MNG → WAN: the list "servery" is only part of the zone → an exception, not a decision
     assert m["MNG"]["WAN"]["exceptions"] == [3, 7] and m["MNG"]["WAN"]["decision"] == "allow"
     assert 3 not in m["LAN"]["WAN"]["exceptions"] and 3 not in m["MNG"]["LAN"]["exceptions"]
-    # zóna bez adresy se pozná podle rozhraní; 8.8.8.8 není v žádné místní podsíti → patří k internetu
+    # a zone without an address is recognized by the interface; 8.8.8.8 is in no local subnet → belongs to the internet
     assert m["GREGOR"]["WAN"] == {"decision": "block", "rule": 6, "exceptions": [5], "note": None}
     assert m["GREGOR"]["LAN"] == {"decision": "block", "rule": 6, "exceptions": [], "note": None}
     assert m["MNG"]["GREGOR"]["exceptions"] == [7]
     r = {x["index"]: x for x in a["rules"]}
     assert r[2]["src_zones"] == ["LAN"] and r[2]["dst_zones"] == ["MNG"] and r[5]["dst_zones"] == ["WAN"]
     assert r[8]["disabled"] and r[3]["summary"] == "do WAN, zdroj ∈ servery"
-    # bez inventury seznamů adres se pravidlo se seznamem bere jako možná výjimka všude (nic se neschová)
+    # without an address list inventory a rule with a list is taken as a possible exception everywhere (nothing hides)
     b = firewall.analyze({k: v for k, v in inv.items() if k != "fw_addrlists"})
     assert 3 in b["matrix"]["LAN"]["WAN"]["exceptions"] and b["matrix"]["LAN"]["MNG"]["rule"] is None
 
 
 def _zones3(**over):
-    """Výchozí konfigurace + zóna GUEST (vlan30) + adresy podsítí."""
+    """Default configuration + zone GUEST (vlan30) + subnet addresses."""
     inv = dict(DEFCONF, if_lists=DEFCONF["if_lists"] + [{"name": "GUEST"}],
                if_list_members=DEFCONF["if_list_members"] + [{"list": "GUEST", "interface": "vlan30"}],
                addresses=[{"address": "192.168.88.1/24", "interface": "bridge"}, {"address": "192.168.30.1/24", "interface": "vlan30"},
@@ -125,7 +125,7 @@ def _zones3(**over):
 
 
 def test_port_forward_accept_is_exception_not_open_zone():
-    # „povol přesměrované porty“ (connection-nat-state=dstnat) neotevírá celou zónu WAN → LAN
+    # "allow forwarded ports" (connection-nat-state=dstnat) does not open the whole WAN → LAN zone
     fw = DEFCONF["fw_filter"][:10] + [
         {"chain": "forward", "action": "accept", "connection-nat-state": "dstnat", "in-interface-list": "WAN"},
         {"chain": "forward", "action": "drop", "in-interface-list": "WAN"}]
@@ -145,7 +145,7 @@ def test_custom_chains_are_followed():
     a = firewall.analyze(_zones3(fw_filter=fw))
     m = a["matrix"]
     assert m["GUEST"]["WAN"]["decision"] == "allow" and m["GUEST"]["WAN"]["rule"] == 12
-    # drop bez určení místa v řetězci guest platí jen pro hosty (skok je vázaný na GUEST)
+    # a drop without a location in the guest chain applies only to guests (the jump is bound to GUEST)
     assert m["GUEST"]["LAN"]["decision"] == "block" and m["GUEST"]["LAN"]["rule"] == 14 and m["GUEST"]["LAN"]["exceptions"] == [13]
     assert m["LAN"]["GUEST"]["decision"] == "allow" and m["LAN"]["GUEST"]["rule"] is None
     assert m["WAN"]["LAN"]["decision"] == "block" and m["WAN"]["LAN"]["rule"] == 11
@@ -155,7 +155,7 @@ def test_custom_chains_are_followed():
 
 
 def test_unconditional_jump_return_and_conditional_jump():
-    # celý forward ve vlastním řetězci: odpovědi, invalid i obecná pravidla se počítají odtud
+    # the whole forward in its own chain: replies, invalid and general rules count from there
     fw = [{"chain": "forward", "action": "jump", "jump-target": "fw"},
           {"chain": "forward", "action": "drop", "in-interface-list": "WAN"},
           {"chain": "fw", "action": "accept", "connection-state": "established,related"},
@@ -168,20 +168,20 @@ def test_unconditional_jump_return_and_conditional_jump():
     a = firewall.analyze(dict(DEFCONF, fw_filter=fw))
     assert a["return_traffic"]["forward"] and a["drop_invalid"]["forward"] and a["general"]["forward"] == [4, 6]
     m = a["matrix"]
-    # WAN: return z řetězce fw → zpět do forward, kde rozhodne drop 1
+    # WAN: return from the fw chain → back to forward, where drop 1 decides
     assert m["WAN"]["LAN"]["decision"] == "block" and m["WAN"]["LAN"]["rule"] == 1
-    # LAN → WAN: podmíněný skok do smb je výjimka i s pravidlem uvnitř; rozhodne accept 7
+    # LAN → WAN: a conditional jump into smb is an exception including the rule inside; accept 7 decides
     assert m["LAN"]["WAN"] == {"decision": "allow", "rule": 7, "exceptions": [6, 8], "note": None}
     assert m["LAN"]["LAN"]["exceptions"] == [] and m["LAN"]["LAN"]["rule"] == 7
     assert "Ve forward chybí" not in " ".join(a["notes"])
-    # smyčka skoků nezasekne rozbor
+    # a jump loop does not stall the analysis
     loop = [{"chain": "forward", "action": "jump", "jump-target": "a"}, {"chain": "a", "action": "jump", "jump-target": "b"},
             {"chain": "b", "action": "jump", "jump-target": "a"}, {"chain": "forward", "action": "drop", "in-interface-list": "WAN"}]
     assert firewall.analyze(dict(DEFCONF, fw_filter=loop))["matrix"]["WAN"]["LAN"]["rule"] == 3
 
 
 def test_states_list_composition_and_pppoe_wan():
-    fw = [{"chain": "forward", "action": "accept", "connection-state": "established,invalid"},     # nová spojení ne
+    fw = [{"chain": "forward", "action": "accept", "connection-state": "established,invalid"},     # not new connections
           {"chain": "forward", "action": "drop", "connection-state": "!established,related", "in-interface-list": "WAN"},
           {"chain": "forward", "action": "drop", "in-interface-list": "INTERNAL", "out-interface-list": "INTERNAL"},
           {"chain": "forward", "action": "accept", "src-address": "8.8.8.8"}]
@@ -192,18 +192,18 @@ def test_states_list_composition_and_pppoe_wan():
     assert m["GUEST"]["LAN"]["rule"] == 2 and m["LAN"]["GUEST"]["rule"] == 2 and m["LAN"]["WAN"]["rule"] is None
     assert a["members"]["INTERNAL"] == ["bridge", "vlan30"]
     assert {r["index"]: r["kind"] for r in a["rules"]}[0] == "skip"
-    # brána jako jméno rozhraní (PPPoE): adresa z internetu patří zóně WAN
+    # gateway as an interface name (PPPoE): an address from the internet belongs to the WAN zone
     pp = _zones3(fw_filter=[fw[3]], if_list_members=[{"list": "LAN", "interface": "bridge"}, {"list": "WAN", "interface": "pppoe-out1"},
                                                      {"list": "GUEST", "interface": "vlan30"}],
                  routes_default=[{"gateway": "pppoe-out1"}])
     assert {x["index"]: x for x in firewall.analyze(pp)["rules"]}[0]["src_zones"] == ["WAN"]
-    # exclude ubere členy
+    # exclude removes members
     ex = _zones3(if_lists=DEFCONF["if_lists"] + [{"name": "GUEST"}, {"name": "INTERNAL", "include": "LAN,GUEST", "exclude": "GUEST"}])
     assert firewall.analyze(ex)["members"]["INTERNAL"] == ["bridge"]
 
 
 def test_unscoped_conditional_jump_is_general_not_exception_everywhere():
-    # běžný vzor „jump icmp protocol=icmp“: nesmí přidat výjimky do každé buňky matice
+    # the common pattern "jump icmp protocol=icmp": must not add exceptions into every matrix cell
     fw = DEFCONF["fw_filter"][:10] + [
         {"chain": "forward", "action": "jump", "jump-target": "icmp", "protocol": "icmp"},
         {"chain": "forward", "action": "drop", "in-interface-list": "WAN", "connection-nat-state": "!dstnat"},
@@ -214,5 +214,5 @@ def test_unscoped_conditional_jump_is_general_not_exception_everywhere():
     m = a["matrix"]
     assert 10 in a["general"]["forward"]
     assert m["LAN"]["WAN"]["exceptions"] == [] and m["GUEST"]["LAN"]["exceptions"] == []
-    assert m["LAN"]["GUEST"]["exceptions"] == [10, 13]      # jen pravidlo uvnitř, které samo určuje místo
+    assert m["LAN"]["GUEST"]["exceptions"] == [10, 13]      # only a rule inside that determines the location by itself
     assert m["WAN"]["LAN"]["rule"] == 11

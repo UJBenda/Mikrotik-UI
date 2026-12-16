@@ -1,7 +1,7 @@
-"""Podklady pro panel portů ve stylu UniFi: co je na portu připojené (s ikonou),
-anomálie portu za 24 h a jména/podsítě VLAN.
+"""Data for the UniFi-style port panel: what is connected to a port (with an icon),
+port anomalies over 24 h and VLAN names/subnets.
 
-Vše jen čte – inventuru, tabulku klientů, historii portů a vzorky čítačů.
+Everything is read-only – inventory, client table, port history and counter samples.
 """
 
 from __future__ import annotations
@@ -15,13 +15,13 @@ from typing import Any
 PHYS_RE = re.compile(r"^(ether|sfp|combo|qsfp)")
 CLIENT_FRESH_MINUTES = 30
 
-# typ zařízení podle modelu MikroTiku (board z MNDP/LLDP)
+# device type by MikroTik model (board from MNDP/LLDP)
 _ROS_BOARD = [
     (re.compile(r"^(rb)?(cap|wap|audience|netmetal|sxt|lhg|ldf|dynadish|mantbox|omnitik|netbox|groove|disc|cube|wireless wire)", re.I), "ap"),
     (re.compile(r"^(crs|css|netpower|fiberbox|cs)", re.I), "switch"),
     (re.compile(r"^(ccr|rb|hap|hex|l009|ltap|chateau|knot|ax|e50|ts|rds)", re.I), "router"),
 ]
-# typ koncového zařízení podle hostname / platformy / popisu portu (heuristika)
+# end device type by hostname / platform / port description (heuristic)
 _HOST_KIND = [
     (re.compile(r"(cam|ipc|kamer|hikvision|dahua|axis|nvr|dvr|reolink)", re.I), "camera"),
     (re.compile(r"(nas|synology|diskstation|qnap|truenas|backup)", re.I), "nas"),
@@ -45,12 +45,12 @@ def _true(v: Any) -> bool:
 
 
 def _port_of(iface: Any) -> list[str]:
-    """Soused hlášený na "bridge/ether3" nebo "ether3,bridge" → ["ether3"]."""
+    """Neighbour reported on "bridge/ether3" or "ether3,bridge" → ["ether3"]."""
     return [p for p in re.split(r"[,/]", str(iface or "")) if PHYS_RE.match(p)]
 
 
 def device_kind(*texts: Any, mikrotik: bool = False) -> str:
-    """Odhad typu zařízení pro ikonu: ap, switch, router, camera, nas, printer, server, phone, tv, pc, unknown."""
+    """Device type guess for the icon: ap, switch, router, camera, nas, printer, server, phone, tv, pc, unknown."""
     if mikrotik:
         for t in texts:
             for rx, kind in _ROS_BOARD:
@@ -67,11 +67,11 @@ def device_kind(*texts: Any, mikrotik: bool = False) -> str:
 
 
 def connected(inv: dict, clients: list[dict], managed: dict[str, str]) -> dict[str, dict]:
-    """Co je na kterém fyzickém portu: {port: {name, kind, mac, ip, count, managed, source}}.
+    """What is on which physical port: {port: {name, kind, mac, ip, count, managed, source}}.
 
-    Přednost má soused z MNDP/LLDP (je to infrastruktura), jinak klienti
-    z korelace, kteří byli na portu vidět v posledních minutách.
-    `managed` = {identity: role} spravovaných zařízení.
+    A neighbour from MNDP/LLDP takes precedence (it is infrastructure), otherwise clients from correlation that were
+    seen on the port in the last minutes.
+    `managed` = {identity: role} of managed devices.
     """
     out: dict[str, dict] = {}
     comments = {str(i.get("name")): i.get("comment") for i in _rows(inv, "interfaces")}
@@ -106,7 +106,7 @@ def connected(inv: dict, clients: list[dict], managed: dict[str, str]) -> dict[s
         if len(cl) == 1:
             kind = device_kind(first.get("hostname"), comments.get(port))
         else:
-            # víc MAC za portem = nespravovaný switch, hub nebo virtualizace
+            # more MACs behind a port = unmanaged switch, hub or virtualization
             kind = "switch" if len(cl) > 3 else device_kind(first.get("hostname"), comments.get(port))
             name = f"{name} +{len(cl) - 1}"
         out[port] = {"name": name, "kind": kind, "mac": first.get("mac"), "ip": first.get("ip"),
@@ -126,11 +126,11 @@ def managed_roles(tx) -> dict[str, str]:
         "SELECT identity, role::text AS role FROM device WHERE identity IS NOT NULL")}
 
 
-# --- anomálie portu (0–100) za posledních 24 h -----------------------------------------------
+# --- port anomaly (0–100) over the last 24 h ---------------------------------------------------
 
 def score(link_changes: int, flaps: int, errors: int, half_duplex: bool, fe_on_gbe: bool = False,
           loop: bool = False) -> dict:
-    """Skóre anomálie a důvody. Váhy: smyčka a výpadky linky nejvíc, chyby logaritmicky."""
+    """Anomaly score and reasons. Weights: loop and link drops the most, errors logarithmically."""
     s = 0.0
     why = []
     if loop:
@@ -153,7 +153,7 @@ def score(link_changes: int, flaps: int, errors: int, half_duplex: bool, fe_on_g
 
 
 def anomalies(tx, device_id: Any, inv: dict) -> dict[str, dict]:
-    """{port: {score, reasons}} – jen porty se skóre > 0."""
+    """{port: {score, reasons}} – only ports with a score > 0."""
     d = str(device_id)
     changes: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for r in tx.fetchall(
@@ -179,7 +179,7 @@ def anomalies(tx, device_id: Any, inv: dict) -> dict[str, dict]:
             continue
         half = m.get("full-duplex") is not None and not _true(m.get("full-duplex"))
         rate = str(m.get("rate") or "")
-        # FE linka na gigabitovém portu = typicky vadný kabel (2 páry)
+        # an FE link on a gigabit port = typically a faulty cable (2 pairs)
         fe = rate.endswith("Mbps") and rate.startswith("100") and name.startswith("ether")
         duplex[name] = (half, fe)
     loops = {str(e.get("name")) for e in _rows(inv, "ethernet") if e.get("loop-protect-status") == "disable"}
@@ -195,10 +195,10 @@ def anomalies(tx, device_id: Any, inv: dict) -> dict[str, dict]:
     return out
 
 
-# --- jména a podsítě VLAN ----------------------------------------------------------------------
+# --- VLAN names and subnets ----------------------------------------------------------------------
 
 def vlan_names(inv: dict) -> dict[str, dict]:
-    """{vid: {name, subnet}} z /interface/vlan a /ip/address (VLAN rozhraní na bridgi)."""
+    """{vid: {name, subnet}} from /interface/vlan and /ip/address (VLAN interfaces on the bridge)."""
     nets: dict[str, str] = {}
     for a in _rows(inv, "addresses"):
         if _true(a.get("disabled")) or not a.get("interface") or not a.get("address"):

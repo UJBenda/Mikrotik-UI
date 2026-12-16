@@ -1,4 +1,4 @@
-"""End-to-end: inventura, metriky, zálohy, NTP plány, detail a topologie."""
+"""End-to-end: inventory, metrics, backups, NTP plans, detail and topology."""
 
 import copy
 import re
@@ -55,14 +55,14 @@ def test_inventory_metrics_and_detail():
         inv_gw["resource"] = {"version": "7.24.1 (stable)", "board-name": "RB5009UG+S+", "uptime": "1d",
                               "free-memory": "500", "total-memory": "1000"}
 
-        # worker: inventura přes podvržené REST API
+        # worker: inventory via a fake REST API
         from test_inventory_backup import FakeApi
         apis = {"10.200.1.1": inv_gw, "10.200.1.2": inv_sw}
 
         def fake_device_api(tx, box_, dev, timeout=10.0):
             inv = apis[dev["tunnel_ip"]]
             resp = {}
-            for s in inventory.SECTIONS:  # více sekcí může číst stejnou cestu (bridge_ports/stp_ports)
+            for s in inventory.SECTIONS:  # several sections may read the same path (bridge_ports/stp_ports)
                 if s.name in inv or s.path not in resp:
                     resp[s.path] = inv.get(s.name, [])
             return FakeApi(resp)
@@ -72,7 +72,7 @@ def test_inventory_metrics_and_detail():
         try:
             assert worker.poll_inventory(db, box) == 2
             assert worker.poll_inventory(db, box) == 0  # do 5 minut znovu ne
-            # druhý vzorek o 5 minut později pro výpočet rychlosti
+            # second sample 5 minutes later for the rate computation
             with operator_scope(db) as tx:
                 tx.execute("UPDATE interface_sample SET at = at - interval '5 minutes'")
                 tx.execute("UPDATE device SET inventory_at = NULL")
@@ -117,7 +117,7 @@ def test_ntp_plan_flow():
 
         c = _login(app)
         base = f"/api/admin/tenants/{tid}"
-        # politika: primární musí být z lokality
+        # policy: the primary must be from the site
         r = c.post(f"{base}/sites/{sid}/policy/ntp", json_body={"primary_device_id": gw, "timezone": "Europe/Prague"})
         assert r.status_code == 200, r.text
         r = c.post(f"{base}/sites/{sid}/plans/ntp")
@@ -129,16 +129,16 @@ def test_ntp_plan_flow():
         assert "ntp server set enabled=yes" in p_gw["script"]
         assert 'servers="10.0.10.2,tik.cesnet.cz"' in p_cl["script"]
 
-        # režim observe → schválení odmítnuto
+        # observe mode → approval refused
         r = c.post(f"{base}/plans/{p_gw['id']}/approve")
         assert r.status_code == 400 and "observe" in r.text
         assert c.post(f"{base}/devices/{gw}/modules", json_body={"module": "ntp", "mode": "manage"}).status_code == 200
-        # VLAN zatím jen observe
+        # VLAN only observe so far
         assert c.post(f"{base}/devices/{gw}/modules", json_body={"module": "vlan", "mode": "manage"}).status_code == 400
         r = c.post(f"{base}/plans/{p_gw['id']}/approve")
         assert r.status_code == 200, r.text
 
-        # check-in doručí plán, ack ho označí jako aplikovaný
+        # the check-in delivers the plan, the ack marks it as applied
         dev = AsgiClient(app, "checkin.test")
         r = dev.post("/api/checkin", json_body={"sstp": "up"}, headers={"authorization": "Bearer key-GW1"})
         assert "/system ntp server set enabled=yes" in r.text
@@ -147,15 +147,15 @@ def test_ntp_plan_flow():
         with tenant_scope(db, tid) as tx:
             st = tx.fetchone("SELECT status FROM config_plan WHERE id = %(i)s", {"i": p_gw["id"]})["status"]
             inv_at = tx.fetchone("SELECT inventory_at FROM device WHERE id = %(d)s", {"d": gw})["inventory_at"]
-        assert st == "applied" and inv_at is None  # inventura se načte znovu
+        assert st == "applied" and inv_at is None  # the inventory is read again
 
-        # změna zařízení mezi vytvořením a schválením → plán propadne
+        # a device change between creation and approval → the plan lapses
         c.post(f"{base}/devices/{cl}/modules", json_body={"module": "ntp", "mode": "manage"})
         inv_cl["ntp_client"] = {"enabled": "true", "servers": "1.2.3.4"}
         inventory.store(db, tid, cl, inv_cl, [])
         r = c.post(f"{base}/plans/{p_cl['id']}/approve")
         assert r.status_code == 400 and "změnila" in r.text
-        assert c.post(f"{base}/plans/{p_cl['id']}/approve").status_code == 400  # už není draft
+        assert c.post(f"{base}/plans/{p_cl['id']}/approve").status_code == 400  # no longer a draft
     finally:
         drop_db(name)
 
@@ -165,7 +165,7 @@ def test_backups_store_diff_and_rbac():
     try:
         gw = _adopted(db, box, tid, sid, "GW1", "10.200.1.1", "gw")
         e1 = "# 2026-10-17 20:00:00 by RouterOS 7.20.1\n/system identity set name=gw\n/user add name=x password=tajne1\n"
-        e2 = e1.replace("2026-10-17", "2026-10-18")  # jen hlavička → beze změny
+        e2 = e1.replace("2026-10-17", "2026-10-18")  # only the header → unchanged
         e3 = e2.replace("name=gw", "name=gw2")
         b1 = backup.store(db, box, tid, gw, e1)
         b2 = backup.store(db, box, tid, gw, e2)
@@ -174,8 +174,8 @@ def test_backups_store_diff_and_rbac():
         with operator_scope(db) as tx:
             raw = [bytes(r["ciphertext"]) for r in tx.fetchall("SELECT ciphertext FROM device_backup")]
             actions = [r["action"] for r in tx.fetchall("SELECT action FROM audit_log")]
-        assert all(b"tajne1" not in x for x in raw)  # zálohy jen šifrovaně
-        assert actions.count("device.config_changed") == 1  # drift jen u skutečné změny
+        assert all(b"tajne1" not in x for x in raw)  # backups only encrypted
+        assert actions.count("device.config_changed") == 1  # drift only on a real change
 
         admin = _login(app)
         base = f"/api/admin/tenants/{tid}/devices/{gw}/backups"
@@ -184,7 +184,7 @@ def test_backups_store_diff_and_rbac():
         dl = admin.get(f"{base}/{b3['id']}/download")
         assert dl.status_code == 200 and "tajne1" in dl.text and "attachment" in dl.headers["content-disposition"]
 
-        # technik smí diff, ale ne stáhnout celý export s hesly
+        # a technician may diff, but not download the whole export with passwords
         with operator_scope(db) as tx:
             u = auth.create_user(tx, "tech@firma.cz", PASSWORD)
             tx.execute("INSERT INTO role_binding (user_id, role, tenant_id) VALUES (%(u)s, 'technician', %(t)s)",
@@ -192,7 +192,7 @@ def test_backups_store_diff_and_rbac():
         tech = _login(app, "tech@firma.cz")
         assert tech.get(f"{base}/{b3['id']}/diff").status_code == 200
         assert tech.get(f"{base}/{b3['id']}/download").status_code == 404
-        # vyžádání zálohy
+        # backup request
         assert tech.post(f"/api/admin/tenants/{tid}/devices/{gw}/backup").status_code == 200
     finally:
         drop_db(name)
@@ -256,7 +256,7 @@ def test_upgrade_and_firmware_commands():
         gw = _adopted(db, box, tid, sid, "GW1", "10.200.1.1", "gw")
         c = _login(app)
         url = f"/api/admin/tenants/{tid}/devices/{gw}/commands"
-        # dostupná verze zatím neznámá
+        # available version not known yet
         r = c.post(url, json_body={"kind": "upgrade", "version": "7.20.5"})
         assert r.status_code == 400 and "není známá" in r.json()["detail"]
         inv = modern()
@@ -264,19 +264,19 @@ def test_upgrade_and_firmware_commands():
         inventory.store(db, tid, gw, inv, [])
         devs = c.get(f"/api/admin/tenants/{tid}/devices").json()
         assert devs[0]["update_available"] and devs[0]["latest_version"] == "7.20.5"
-        # uživatel musí potvrdit přesně tu verzi, kterou zařízení nabízí
+        # the user must confirm exactly the version the device offers
         r = c.post(url, json_body={"kind": "upgrade", "version": "7.20.4"})
         assert r.status_code == 400 and "nabízí verzi 7.20.5" in r.json()["detail"]
         r = c.post(url, json_body={"kind": "upgrade", "version": "7.20.5"})
         assert r.status_code == 201, r.text
         cid = r.json()["command_id"]
-        # druhá aktualizace se nezařadí, dokud první neproběhne
+        # a second update is not queued until the first one runs
         assert c.post(url, json_body={"kind": "firmware"}).status_code == 400
 
         r = _device_post(app, "/api/checkin", "key-GW1", {"version": "7.20.1 (stable)", "sstp": "up"})
         s = r.text
         assert "check-for-updates once" in s and '"7.20.5"' in s
-        # ack odchází před instalací; instalace jen když verze ještě není nainstalovaná
+        # the ack leaves before the install; install only when the version is not installed yet
         assert s.index("/tool fetch") < s.index("/system package update install")
         assert 'installed-version] != "7.20.5"' in s
         s.encode("ascii")
@@ -286,7 +286,7 @@ def test_upgrade_and_firmware_commands():
             with operator_scope(db) as tx:
                 return [a for a in alerts.conditions(tx) if a.kind == "upgrade_failed"]
 
-        assert upgrade_alerts() == []  # lhůta na stažení a restart
+        assert upgrade_alerts() == []  # deadline for download and restart
         with operator_scope(db) as tx:
             tx.execute("UPDATE device_command SET finished_at = now() - interval '20 minutes' WHERE id = %(c)s",
                        {"c": cid})
@@ -294,7 +294,7 @@ def test_upgrade_and_firmware_commands():
         assert len(found) == 1 and "7.20.5" in found[0].message
         _device_post(app, "/api/checkin", "key-GW1", {"version": "7.20.5 (stable)", "sstp": "up"})
         assert upgrade_alerts() == []
-        # s novou verzí se rovnou zařadí RouterBOOT (příkaz si sám ověří, jestli je co aktualizovat)
+        # RouterBOOT is queued right with the new version (the command checks by itself whether there is anything to update)
         with operator_scope(db) as tx:
             fw = tx.fetchone("SELECT id, params FROM device_command WHERE device_id = %(d)s AND kind = 'firmware'", {"d": gw})
         assert fw and fw["params"]["after_upgrade"] == cid
@@ -303,13 +303,13 @@ def test_upgrade_and_firmware_commands():
         _device_post(app, "/api/checkin", "key-GW1", {"version": "7.20.5 (stable)", "sstp": "up"})
         _device_post(app, f"/api/checkin/ack?id={fw['id']}&status=done", "key-GW1")
 
-        # verze s kritickým známým problémem se odmítne
+        # a version with a critical known issue is refused
         inv["update"] = {"channel": "stable", "installed-version": "7.20.5", "latest-version": "7.24.2"}
         inventory.store(db, tid, gw, inv, [])
         r = c.post(url, json_body={"kind": "upgrade", "version": "7.24.2"})
         assert r.status_code == 400 and "kritický" in r.json()["detail"]
 
-        # RouterBOOT: restart jen při rozdílné verzi, po ack
+        # RouterBOOT: restart only on a different version, after the ack
         r = c.post(url, json_body={"kind": "firmware"})
         assert r.status_code == 201
         s = _device_post(app, "/api/checkin", "key-GW1", {"sstp": "up"}).text
@@ -334,7 +334,7 @@ def test_site_wifi_endpoint():
         w = c.get(f"/api/admin/tenants/{tid}/sites/{sid}/wifi").json()
         assert w["summary"]["radios"] == 3 and w["summary"]["clients"] == 3
         assert w["caps"][0]["identity"] == "cap-kancl"
-        # cizí tenant nevidí nic
+        # a foreign tenant sees nothing
         other = services.create_tenant(db, settings, "Jina")
         assert c.get(f"/api/admin/tenants/{other['id']}/sites/{sid}/wifi").json()["radios"] == []
     finally:
@@ -346,18 +346,18 @@ def test_traffic_endpoint():
     try:
         gw = _adopted(db, box, tid, sid, "GW1", "10.200.1.1", "gw")
         with tenant_scope(db, tid) as tx:
-            for k in range(4):  # 4 vzorky po 5 min, 1 MB/5 min navíc RX, 2 MB TX
+            for k in range(4):  # 4 samples per 5 min, 1 MB/5 min extra RX, 2 MB TX
                 tx.execute(
                     """INSERT INTO interface_sample (tenant_id, device_id, at, name, rx_bytes, tx_bytes)
                        VALUES (%(t)s, %(d)s, now() - make_interval(mins => %(m)s), 'ether1', %(rx)s, %(tx)s)""",
                     {"t": tid, "d": gw, "m": 140 - 5 * k, "rx": 1_000_000 * k, "tx": 2_000_000 * k})
-                # bridge nese stejný provoz znovu – do součtu zařízení nesmí
+                # the bridge carries the same traffic again – must not go into the device sum
                 tx.execute(
                     """INSERT INTO interface_sample (tenant_id, device_id, at, name, rx_bytes, tx_bytes)
                        VALUES (%(t)s, %(d)s, now() - make_interval(mins => %(m)s), 'bridge', %(rx)s, %(tx)s)""",
                     {"t": tid, "d": gw, "m": 140 - 5 * k, "rx": 9_000_000 * k, "tx": 9_000_000 * k})
-            # restart čítačů (záporný rozdíl) se nesmí ukázat jako špička
-            # (vzorky před 2 h – agregace zpracovává jen dokončené hodiny)
+            # a counter reset (negative difference) must not show as a peak
+            # (samples 2 h ago – the aggregation processes only finished hours)
             tx.execute("""INSERT INTO interface_sample (tenant_id, device_id, at, name, rx_bytes, tx_bytes)
                           VALUES (%(t)s, %(d)s, now() - interval '120 minutes', 'ether1', 5, 5)""",
                        {"t": tid, "d": gw})
@@ -370,11 +370,11 @@ def test_traffic_endpoint():
                    for p in r["points"])
         inventory.rollup(db)
         r = c.get(base + "?interface=ether1&hours=168").json()
-        # vzorky můžou ležet přes hranici hodiny – špička musí být aspoň v jedné hodině,
-        # hodina jen s restartem čítačů nesmí mít nesmyslnou hodnotu
+        # samples may lie across an hour boundary – the peak must be in at least one hour,
+        # an hour with only a counter reset must not have a nonsensical value
         assert r["resolution"] == "1h" and any((p["rx_max"] or 0) > 0 for p in r["points"])
         assert all(p["rx_max"] is None or p["rx_max"] < 10**9 for p in r["points"])
-        # bez interface = součet fyzických portů (ether1 je fyzický)
+        # without an interface = sum of physical ports (ether1 is physical)
         tot = c.get(base + "?hours=6").json()
         assert tot["interface"] == "*" and len(tot["points"]) == 3
         assert [p["rx"] for p in tot["points"]] == [p["rx"] for p in r_port["points"]]
@@ -394,10 +394,10 @@ def test_device_update_site_role_note():
         assert r.status_code == 200, r.text
         d = c.get(url).json()["device"]
         assert d["site_id"] == str(s2["id"]) and d["role"] == "gateway" and d["note"] == "rack 2, U14"
-        # přehled zařízení ukazuje identitu i poznámku
+        # the device overview shows the identity and the note
         row = next(x for x in c.get(f"/api/admin/tenants/{tid}/devices").json() if x["id"] == gw)
         assert row["note"] == "rack 2, U14" and "identity" in row
-        # lokalita cizího tenanta / neexistující, nepovolené pole, řídicí znaky
+        # site of a foreign tenant / non-existent, a disallowed field, control characters
         other = services.create_tenant(db, settings, "Jina")
         foreign = services.create_site(db, other["id"], "Cizi")
         assert c.patch(url, json_body={"site_id": str(foreign["id"])}).status_code == 404
@@ -405,7 +405,7 @@ def test_device_update_site_role_note():
         assert c.patch(url, json_body={"tunnel_ip": "10.200.9.9"}).status_code == 400
         assert c.patch(url, json_body={"note": "a\x1bb"}).status_code == 400
         assert c.patch(url, json_body={"role": "router"}).status_code == 400
-        # bez CSRF neprojde
+        # does not pass without CSRF
         token, c.csrf = c.csrf, None
         assert c.patch(url, json_body={"note": "x"}).status_code == 403
         c.csrf = token
@@ -450,7 +450,7 @@ def test_cli_device_check():
             assert cli.device_check(db, box, tid, "GW1", out=out.append) == 0 and api.closed
             text = "\n".join(out)
             assert "[OK] identita: gw" in text and "ether1=1Gbps, ether2=no-link" in text
-            assert "pw-GW1" not in text  # heslo se nikdy nevypíše
+            assert "pw-GW1" not in text  # the password is never printed
             out.clear()
             services.device_api = lambda tx, b, dev, timeout=10.0: Api(pin_fail=True)
             assert cli.device_check(db, box, tid, "GW1", out=out.append) == 1

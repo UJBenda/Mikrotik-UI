@@ -1,10 +1,11 @@
-"""Kontrola v konfiguraci po změně: zařízení potvrdilo, ale projevilo se to opravdu?
+"""Check in the configuration after a change: the device confirmed, but did it really take effect?
 
-Při vzniku plánu se k němu uloží `verify` – co se měnilo a s jakými parametry (port + požadovaný stav, lease…).
-Po aplikaci (a potvrzení u bezpečných změn) controller vynutí plnou inventuru a plán spočítá znovu ze stejného
-požadovaného stavu proti nové konfiguraci. Nezbyla žádná změna → `ok`; zbývají → `failed` s výpisem, co se
-neprojevilo (alert `change_not_applied`); inventura do VERIFY_TIMEOUT nepřišla → `unverified`.
-Moduly bez `verify` (převzetí, Wi-Fi, tabulky…) se takhle neověřují – mají vlastní kontroly.
+When a plan is created, `verify` is stored with it – what changed and with which parameters (port + desired state,
+lease…). After applying (and confirmation for safe changes) the controller forces a full inventory and computes the
+plan again from the same desired state against the new configuration. No change left → `ok`; changes remain →
+`failed` with a list of what did not take effect (alert `change_not_applied`); no inventory within
+VERIFY_TIMEOUT → `unverified`.
+Modules without `verify` (takeover, Wi-Fi, tables…) are not verified this way – they have their own checks.
 """
 from __future__ import annotations
 
@@ -17,8 +18,8 @@ from .db import Database, operator_scope, tenant_scope
 from .services import audit
 
 log = logging.getLogger("mtc.planverify")
-SETTLE = dt.timedelta(seconds=60)            # inventura musí být načtená aspoň takhle po aplikaci
-VERIFY_TIMEOUT = dt.timedelta(minutes=30)    # pak už se nečeká a výsledek je „neověřeno“
+SETTLE = dt.timedelta(seconds=60)            # the inventory must be read at least this long after applying
+VERIFY_TIMEOUT = dt.timedelta(minutes=30)    # then we stop waiting and the result is "unverified"
 
 
 def spec_port(port: str, desired: dict, uplinks: set[str] | None) -> dict:
@@ -47,7 +48,7 @@ def spec_hardening(codes: list[str]) -> dict:
 
 
 def remaining(spec: dict, inv: dict) -> list[Any]:
-    """Změny, které by plán ze stejného požadovaného stavu udělal teď. Prázdný seznam = vše se projevilo."""
+    """Changes the plan would make now from the same desired state. An empty list = everything took effect."""
     k = spec.get("k")
     try:
         if k == "port":
@@ -73,13 +74,13 @@ def remaining(spec: dict, inv: dict) -> list[Any]:
         if k == "hardening":
             present = {f.get("code") for f in inv.get("hardening") or [] if isinstance(f, dict)}
             return [{"field": c, "before": "nález trvá", "after": "opraveno"} for c in spec["codes"] if c in present]
-    except Exception as e:  # noqa: BLE001 – plán ze změněné konfigurace nejde spočítat (port zmizel…)
+    except Exception as e:  # noqa: BLE001 – the plan cannot be computed from the changed configuration (the port disappeared…)
         return [{"field": "kontrola", "before": None, "after": f"plán nejde znovu spočítat: {e}"}]
     return []
 
 
 def run(db: Database, now: dt.datetime | None = None) -> int:
-    """Krok workeru: ověří aplikované plány, u kterých už je čerstvá inventura. Vrací počet vyhodnocených."""
+    """Worker step: verifies applied plans that already have a fresh inventory. Returns the number evaluated."""
     now = now or dt.datetime.now(dt.timezone.utc)
     with operator_scope(db) as tx:
         rows = tx.fetchall(
@@ -97,7 +98,7 @@ def run(db: Database, now: dt.datetime | None = None) -> int:
                                   WHERE id = %(i)s AND verify_status = 'pending'""", {"i": r["id"]})
                     n += 1
                 elif now >= after:
-                    # plná inventura hned při příštím průchodu (pomalé sekce se jinak čtou jednou za hodinu)
+                    # a full inventory at the very next pass (slow sections are otherwise read once an hour)
                     tx.execute("""UPDATE device SET inventory_full_at = NULL WHERE id = %(d)s
                                   AND inventory_full_at IS NOT NULL AND inventory_full_at < %(a)s""",
                                {"d": r["device_id"], "a": after})

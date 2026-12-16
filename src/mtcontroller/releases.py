@@ -1,18 +1,17 @@
-"""Release notes RouterOS: changelogy verzí a výběr změn, které se týkají zařízení.
+"""RouterOS release notes: version changelogs and selecting changes that concern a device.
 
-Zdroj: https://download.mikrotik.com/routeros/<verze>/CHANGELOG (prostý text):
+Source: https://download.mikrotik.com/routeros/<version>/CHANGELOG (plain text):
 
-    What's new in 7.18.1 (2025-Feb-28 13:31):
+What's new in 7.18.1 (2025-Feb-28 13:31):
 
-    *) bridge - fixed ...;
-    !) ... důležitá změna (chování, kompatibilita)
+*) bridge - fixed ...;
+!) ... important change (behaviour, compatibility)
 
-Changelog verze obsahuje jen změny té verze, pro přechod 7.19.4 → 7.20.2 je
-potřeba 7.20, 7.20.1 a 7.20.2. Worker jednou denně stáhne chybějící changelogy
-pro verze, na které mají zařízení k dispozici aktualizaci.
+A version changelog contains only the changes of that version; for the step 7.19.4 → 7.20.2 we need 7.20, 7.20.1
+and 7.20.2. Once a day the worker downloads missing changelogs for versions devices have an update available to.
 
-Controller tím potřebuje odchozí HTTPS na download.mikrotik.com; bez něj se
-release notes prostě nezobrazí (nic jiného na tom nezávisí).
+The controller therefore needs outbound HTTPS to download.mikrotik.com; without it release notes are simply not
+shown (nothing else depends on it).
 """
 
 from __future__ import annotations
@@ -34,9 +33,9 @@ MAX_SIZE = 512 * 1024
 VERSION_RE = re.compile(r"^\d+\.\d+(\.\d+)?((beta|rc)\d+)?$")
 _HEAD = re.compile(r"What's new in (\S+) \(([^)]*)\)")
 _ENTRY = re.compile(r"^([*!])\)\s*(?:([\w./+-]+(?: [\w./+-]+)?) - )?(.*)$")
-MAX_PATCH = 12  # kolik oprav (7.x.N) zkoušet u přeskočené vedlejší verze
+MAX_PATCH = 12  # how many fixes (7.x.N) to try for a skipped minor version
 
-# komponenty, které ovlivňují samotnou správu (tunel, REST, skripty, aktualizace)
+# components that affect the management itself (tunnel, REST, scripts, updates)
 ALWAYS = {"system", "console", "routerboard", "package", "upgrade", "api", "rest-api", "www", "fetch",
           "scheduler", "script", "certificate", "sstp", "ppp", "ethernet", "interface", "user", "firewall",
           "defconf", "device-mode", "netinstall", "disk"}
@@ -70,9 +69,9 @@ def parse(text: str) -> dict[str, Any]:
 
 
 def between(current: str, target: str) -> list[str]:
-    """Kandidáti verzí, jejichž changelog se týká přechodu current → target
-    (bez current, včetně target). Nové vedlejší verze se zkouší od .0 do target,
-    resp. do MAX_PATCH u přeskočených vedlejších verzí (neexistující vrátí 404)."""
+    """Version candidates whose changelog concerns the step current → target
+    (without current, including target). New minor versions are tried from .0 to target,
+    or up to MAX_PATCH for skipped minor versions (non-existent ones return 404)."""
     if not VERSION_RE.match(target):
         return []
     c, t = ros_versions.parse(current), ros_versions.parse(target)
@@ -90,7 +89,7 @@ def between(current: str, target: str) -> list[str]:
 
 
 def device_components(inv: dict) -> set[str]:
-    """Komponenty changelogu, které na zařízení něco dělají."""
+    """Changelog components that do something on the device."""
     def has(k: str) -> bool:
         v = inv.get(k)
         return bool(v) if not isinstance(v, list) else any(isinstance(x, dict) for x in v)
@@ -120,7 +119,7 @@ def device_components(inv: dict) -> set[str]:
 
 
 def notes_for(db: Database, current: str, target: str, inv: dict) -> dict[str, Any]:
-    """Změny pro přechod current → target, rozdělené na relevantní a ostatní."""
+    """Changes for the step current → target, split into relevant and others."""
     versions = between(current, target)
     with operator_scope(db) as tx:
         rows = {r["version"]: r for r in tx.fetchall(
@@ -145,7 +144,7 @@ def notes_for(db: Database, current: str, target: str, inv: dict) -> dict[str, A
 
 
 def sync(db: Database, get: Getter = _http_get, limit: int = 40) -> int:
-    """Stáhne chybějící changelogy pro dostupné aktualizace ve flotile."""
+    """Downloads missing changelogs for available updates in the fleet."""
     with operator_scope(db) as tx:
         pairs = tx.fetchall(
             """SELECT DISTINCT split_part(d.ros_version, ' ', 1) AS cur, i.data->>'latest-version' AS lat
@@ -158,7 +157,7 @@ def sync(db: Database, get: Getter = _http_get, limit: int = 40) -> int:
             if v not in have and v not in want:
                 want.append(v)
     n = 0
-    dead_minor: set[str] = set()  # opravy jdou po sobě: po 404 vyšší opravy téže verze neexistují
+    dead_minor: set[str] = set()  # fixes come in sequence: after a 404 higher fixes of the same version do not exist
     tried = 0
     for v in want:
         minor = ".".join(v.split(".")[:2])
@@ -169,7 +168,7 @@ def sync(db: Database, get: Getter = _http_get, limit: int = 40) -> int:
         tried += 1
         try:
             raw = get(URL.format(v=v))
-        except Exception as e:  # noqa: BLE001 – bez internetu nic nerozbijeme
+        except Exception as e:  # noqa: BLE001 – without internet we break nothing
             log.info("changelog %s nelze stáhnout: %s", v, e)
             break
         if raw is None:
@@ -182,7 +181,7 @@ def sync(db: Database, get: Getter = _http_get, limit: int = 40) -> int:
         text = raw.decode("utf-8", errors="replace")
         info = parse(text)
         if not info["version"] and not info["entries"]:
-            continue  # není to changelog (např. chybová stránka)
+            continue  # it is not a changelog (e.g. an error page)
         with operator_scope(db) as tx:
             tx.execute("""INSERT INTO ros_release (version, released_at, changelog)
                           VALUES (%(v)s, %(r)s, %(c)s) ON CONFLICT (version) DO NOTHING""",
@@ -191,5 +190,5 @@ def sync(db: Database, get: Getter = _http_get, limit: int = 40) -> int:
     return n
 
 
-# verze, které na serveru neexistují (404) – v rámci běhu workeru se neopakují
+# versions that do not exist on the server (404) – not repeated within one worker run
 _missing: set[str] = set()

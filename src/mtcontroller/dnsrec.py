@@ -1,12 +1,13 @@
-"""Statické záznamy DNS na řízené bráně a kontrola, jestli je sítě a VPN vidí (maketa 47).
+"""Static DNS records on the managed gateway and a check whether networks and VPNs see them (mockup 47).
 
-- Záznamy (A, CNAME) jsou v `site_policy` (modul `dns_static`) a jsou součástí modelu brány: sladění (gwcfg)
-  přidá / změní / odebere záznamy s komentářem `mtc-dns`. Ruční záznamy na bráně (jiný komentář) controller
-  ukáže a nechá být; stejný ruční záznam, který správce převezme do seznamu, dostane komentář `mtc-dns`.
-- Kontrola: každá síť lokality (DNS v DHCP na bráně) a každý VPN server – dostávají klienti DNS brány? Jinak
-  záznamy brány nevidí. Neshodu jde u sítě potvrdit jako záměr (hosté s veřejným DNS); upozornění jen když
-  lokalita záznamy má a upozornění nevypnula. Navíc: brána přijímá dotazy (allow-remote-requests) a firewall
-  pouští DNS ze zóny.
+- Records (A, CNAME) are in `site_policy` (module `dns_static`) and are part of the gateway model: the reconcile
+  (gwcfg) adds / changes / removes records with the comment `mtc-dns`. Manual records on the gateway (another
+  comment) are shown and left alone; the same manual record that the admin adopts into the list gets the comment
+  `mtc-dns`.
+- Check: every site network (DNS in DHCP on the gateway) and every VPN server – do clients get the gateway DNS?
+  Otherwise they do not see the gateway's records. A mismatch can be confirmed for a network as intended (guests with
+  public DNS); an alert only when the site has records and has not turned alerts off. Also: the gateway accepts
+  queries (allow-remote-requests) and the firewall lets DNS in from the zone.
 """
 from __future__ import annotations
 
@@ -77,7 +78,7 @@ def validate(records: Any) -> list[dict]:
 
 
 def model(tx: Tx, site_id: Any) -> list[dict]:
-    """Záznamy pro model brány (gwcfg)."""
+    """Records for the gateway model (gwcfg)."""
     return [{"name": r["name"], "type": r["type"], "value": r["value"]} for r in get(tx, site_id)["records"]]
 
 
@@ -91,7 +92,7 @@ def _gateway(tx: Tx, site_id: Any) -> dict:
 
 
 def save_records(db: Database, tenant_id: Any, site_id: Any, records: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """Uloží seznam záznamů; nasazení (sladění brány) spouští volající."""
+    """Saves the record list; deployment (gateway reconcile) is started by the caller."""
     new = validate(records)
     with tenant_scope(db, tenant_id) as tx:
         d = _gateway(tx, site_id)
@@ -103,7 +104,7 @@ def save_records(db: Database, tenant_id: Any, site_id: Any, records: Any, user_
 
 
 def set_options(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """{alert: bool} = upozorňovat na neshodu; {ack: klíč, value: DNS} = neshoda je záměr; {unack: klíč}."""
+    """{alert: bool} = alert on a mismatch; {ack: key, value: DNS} = the mismatch is intended; {unack: key}."""
     if not isinstance(data, dict):
         raise ServiceError("nastavení musí být objekt")
     with tenant_scope(db, tenant_id) as tx:
@@ -126,7 +127,7 @@ def set_options(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: 
     return {"alert": new["alert"], "ack": new["ack"]}
 
 
-# --- sladění brány ------------------------------------------------------------------------------------------
+# --- gateway reconcile ------------------------------------------------------------------------------------------
 
 def _line(r: dict, comment: str = COMMENT) -> str:
     val = f"address={q(r['value'])}" if r["type"] == "A" else f"cname={q(r['value'])}"
@@ -138,7 +139,7 @@ def _cur_value(r: dict) -> str:
 
 
 def reconcile(inv: dict, want: list[dict]) -> tuple[list[tuple[str, str]], list[str]]:
-    """Záznamy mtc-dns na bráně podle seznamu. Bez inventury `dns_static` nic (nevíme, co na bráně je)."""
+    """mtc-dns records on the gateway by the list. Without the `dns_static` inventory nothing (we do not know what is on the gateway)."""
     rows = inv.get("dns_static")
     if not isinstance(rows, list):
         return [], []
@@ -158,7 +159,7 @@ def reconcile(inv: dict, want: list[dict]) -> tuple[list[tuple[str, str]], list[
         if cur is None:
             m = manual.get(k)
             if m is not None and _cur_value(m) == w["value"]:
-                # stejný ruční záznam – převzít (jen komentář)
+                # the same manual record – adopt it (comment only)
                 val = f"address={q(w['value'])}" if w["type"] == "A" else f"cname={q(w['value'])}"
                 mf = f'[find where name={q(w["name"])} and type={w["type"]} and {val} and comment!="{COMMENT}"]'
                 old_c = str(m.get("comment") or "")
@@ -183,7 +184,7 @@ def reconcile(inv: dict, want: list[dict]) -> tuple[list[tuple[str, str]], list[
     return pairs, changes
 
 
-# --- kontrola DNS v sítích ----------------------------------------------------------------------------------
+# --- DNS check in networks ----------------------------------------------------------------------------------
 
 def _classify(dns: list[str], gw: str | None) -> str:
     if not dns:
@@ -202,7 +203,7 @@ def _classify(dns: list[str], gw: str | None) -> str:
 
 
 def check(tx: Tx, site_id: Any) -> dict:
-    """Výsledky kontroly po sítích a VPN serverech; `ok` = první DNS je adresa brány v té síti."""
+    """Check results per network and VPN server; `ok` = the first DNS is the gateway address in that network."""
     from . import gwcfg, inventory, vpn
     from .takeover import _zone_gateway, load_intent
 
@@ -249,7 +250,7 @@ def check(tx: Tx, site_id: Any) -> dict:
 
 
 def bad(row: dict) -> bool:
-    """Síť záznamy brány nevidí (a není to potvrzený záměr)."""
+    """The network does not see the gateway's records (and it is not a confirmed intent)."""
     return not row["acked"] and (row["result"] in ("public", "other", "none") or row["fw"] is False)
 
 
@@ -274,8 +275,8 @@ def view(tx: Tx, site_id: Any) -> dict:
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Neshoda DNS: lokalita má statické záznamy, upozornění nevypnula a síť / VPN dostává jiné DNS než bránu
-    (nebo brána dotazy nepřijímá)."""
+    """DNS mismatch: the site has static records, has not turned alerts off and a network / VPN gets a DNS other than
+    the gateway (or the gateway does not accept queries)."""
     out = []
     for p in tx.fetchall("""SELECT p.site_id, p.tenant_id, (g.data->>'device_id') AS device_id FROM site_policy p
                             JOIN site_policy g ON g.site_id = p.site_id AND g.module = 'gateway'

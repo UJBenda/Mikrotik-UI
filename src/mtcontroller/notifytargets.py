@@ -1,9 +1,9 @@
-"""Cíle notifikací spravované v administraci (Systém → Notifikace).
+"""Notification targets managed in the administration (System → Notifications).
 
-Cíl = kam controller posílá upozornění a incidenty: Telegram, Slack, Nextcloud Talk, e-mail, JSON webhook.
-Uložené jsou v tabulce `notify_target` (jen provozovatel), tajemství šifrovaně přes SecretBox s kontextem
-`notify_target:<id>` – z API se nikdy nevrací, jen informace, že je vyplněné. Cíle z `config.toml`
-(`[[notify]]`) platí dál a v seznamu jsou vidět ke čtení. Odesílání samo je v notify.py.
+Target = where the controller sends alerts and incidents: Telegram, Slack, Nextcloud Talk, e-mail, JSON webhook.
+Stored in the `notify_target` table (operator only), secrets encrypted via SecretBox with the context
+`notify_target:<id>` – never returned from the API, only the information that it is filled in. Targets from
+`config.toml` (`[[notify]]`) still apply and are visible read-only in the list. Sending itself is in notify.py.
 """
 
 from __future__ import annotations
@@ -23,17 +23,17 @@ from .services import NotFound, ServiceError, audit
 log = logging.getLogger(__name__)
 
 KINDS = ("telegram", "slack", "nextcloud_talk", "email", "json")
-# která pole konfigurace daný druh používá (ostatní se zahodí)
+# which configuration fields a given kind uses (others are dropped)
 FIELDS = {"telegram": ("chat_id", "thread_id", "url"), "slack": (), "nextcloud_talk": ("url",), "json": ("url",),
           "email": ("url", "mail_from", "mail_to")}
 COMMON = ("min_severity", "language", "tenants")
-NEEDS_SECRET = {"telegram", "slack", "nextcloud_talk", "json"}      # e-mail smí být bez hesla
+NEEDS_SECRET = {"telegram", "slack", "nextcloud_talk", "json"}      # e-mail may be without a password
 MAX_TARGETS = 20
 MAX_SECRET = 2000
 
 
 class StoredTarget(NotifyTarget):
-    """Cíl z databáze: tajemství drží v paměti místo souboru."""
+    """Target from the database: keeps the secret in memory instead of a file."""
     secret_file: Path = Path("/dev/null")
     secret_value: str = ""
     id: str = ""
@@ -61,7 +61,7 @@ def _build(name: str, kind: str, config: dict, secret: str, tid: str = "") -> St
 
 
 def clean(data: Any, old: dict | None = None) -> tuple[str, str, dict, str | None, bool]:
-    """Ověří formulář. Vrací (název, druh, konfigurace, nové tajemství nebo None = ponechat, zapnuto)."""
+    """Validates the form. Returns (name, kind, configuration, new secret or None = keep, enabled)."""
     if not isinstance(data, dict):
         raise ServiceError("čekám objekt s nastavením")
     kind = str(data.get("kind") or (old or {}).get("kind") or "")
@@ -105,7 +105,7 @@ def clean(data: Any, old: dict | None = None) -> tuple[str, str, dict, str | Non
     probe = secret or "x"
     if kind == "telegram" and secret is None:
         probe = "1234567:" + "x" * 35
-    _build(name, kind, config, probe)                       # ověření stejnými pravidly jako config.toml
+    _build(name, kind, config, probe)                       # validation by the same rules as config.toml
     if secret is not None:
         from . import notify
 
@@ -122,7 +122,7 @@ def _public(r: dict) -> dict:
 
 
 def listing(db: Database, settings: Settings) -> list[dict]:
-    """Cíle z databáze a (ke čtení) z config.toml. Tajemství se nevrací."""
+    """Targets from the database and (read-only) from config.toml. Secrets are not returned."""
     with operator_scope(db) as tx:
         rows = tx.fetchall("SELECT * FROM notify_target ORDER BY name")
     out = [_public(r) for r in rows]
@@ -192,7 +192,7 @@ def delete(db: Database, tid: str, user_id: Any = None, ip: str | None = None) -
 
 
 def stored(db: Database, box: SecretBox | None) -> list[StoredTarget]:
-    """Zapnuté cíle z databáze připravené k odeslání. Cíl, který nejde rozšifrovat nebo sestavit, se přeskočí."""
+    """Enabled targets from the database ready for sending. A target that cannot be decrypted or built is skipped."""
     if box is None:
         return []
     with operator_scope(db) as tx:
@@ -201,13 +201,13 @@ def stored(db: Database, box: SecretBox | None) -> list[StoredTarget]:
     for r in rows:
         try:
             out.append(_build(r["name"], r["kind"], r["config"] or {}, _open(box, r), str(r["id"])))
-        except Exception as e:  # noqa: BLE001 – jeden vadný cíl nesmí zastavit ostatní
+        except Exception as e:  # noqa: BLE001 – one broken target must not stop the others
             log.warning("cíl notifikací %s nejde použít: %s", r["name"], type(e).__name__)
     return out
 
 
 def mark(db: Database, target: Any, error: str | None) -> None:
-    """Zapíše k cíli z databáze výsledek posledního odeslání (pro rozhraní)."""
+    """Records the result of the last send for a database target (for the interface)."""
     tid = getattr(target, "id", "")
     if not tid:
         return
@@ -216,13 +216,13 @@ def mark(db: Database, target: Any, error: str | None) -> None:
     try:
         with operator_scope(db) as tx:
             tx.execute("UPDATE notify_target SET status = status || %(s)s WHERE id = %(i)s", {"s": st, "i": tid})
-    except Exception:  # noqa: BLE001 – stav je jen informativní
+    except Exception:  # noqa: BLE001 – the state is informative only
         log.debug("stav cíle notifikací se nepodařilo zapsat")
 
 
 def test(db: Database, box: SecretBox, settings: Settings, tid: str, user_id: Any = None, ip: str | None = None,
          post=None, smtp=None) -> None:
-    """Zkušební zpráva na cíl z databáze (i vypnutý). Chyba služby se vrací jako ServiceError."""
+    """Test message to a database target (even a disabled one). A service error comes back as ServiceError."""
     from . import notify
 
     with operator_scope(db) as tx:

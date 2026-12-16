@@ -1,14 +1,14 @@
-"""Uložit = nasadit (jako UniFi): změny záměru lokality se na řízená zařízení pošlou hned.
+"""Save = deploy (like UniFi): changes of the site intent are sent to managed devices at once.
 
-Po uložení sítí, Wi-Fi, skupin AP, výjimek zařízení nebo portu řízeného switche se spočítá
-rozdíl (switchcfg.reconcile, CAPsMAN), plán se rovnou schválí pod jménem uživatele a zařízení
-se probudí (kick). Plány zůstávají jako žurnál a commit-confirm s automatickým návratem platí
-dál – na zařízení se nic nemění jinak než dřív, jen bez ručního „Schválit“.
+After saving networks, Wi-Fi, AP groups, device exceptions or a port of a managed switch the difference is computed
+(switchcfg.reconcile, CAPsMAN), the plan is approved right away under the user's name and the device is woken up
+(kick). Plans stay as a journal and commit-confirm with automatic revert still applies – nothing changes on the
+device differently than before, just without a manual "Approve".
 
-Plán zůstane ke schválení, když:
-- uživatel nemá právo schvalovat (technik) – výsledek `draft`,
-- modul je v `security.four_eyes_modules` – schválit musí jiný správce.
-Sledovaná zařízení (ne řízená) se nemění nikdy.
+The plan stays for approval when:
+- the user has no right to approve (technician) – result `draft`,
+- the module is in `security.four_eyes_modules` – another admin must approve.
+Monitored (not managed) devices are never changed.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def _approve(db: Database, settings: Settings, tenant_id: Any, item: dict, can_a
 
 def _wifi(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, site_id: Any, can_approve: bool,
           user_id: Any, ip: str | None) -> dict | None:
-    """CAPsMAN lokality: nový plán jen když se skript liší od posledního nasazeného."""
+    """Site CAPsMAN: a new plan only when the script differs from the last deployed one."""
     with tenant_scope(db, tenant_id) as tx:
         cur = takeover.load_intent(tx, site_id) or {}
         host = (cur.get("wifi") or {}).get("capsman_device_id")
@@ -48,7 +48,7 @@ def _wifi(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, site
         last = tx.fetchone("""SELECT script FROM config_plan WHERE device_id = %(d)s AND module = 'capsman'
                               AND status IN ('queued', 'confirming', 'applied') ORDER BY id DESC LIMIT 1""", {"d": host})
         if not last and not takeover.list_ssids(tx, site_id):
-            return None  # Wi-Fi na lokalitě zatím není
+            return None  # no Wi-Fi on the site yet
         try:
             w = takeover.wifi_preview(tx, site_id)
         except ServiceError as e:
@@ -70,7 +70,7 @@ def _wifi(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, site
 def site(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, site_id: Any, user_id: Any = None,
          ip: str | None = None, *, can_approve: bool = True, switches: bool = True, wifi: bool = True,
          only: set[str] | None = None) -> dict:
-    """Sladí řízená zařízení lokality se záměrem a rovnou nasadí. Vrací přehled pro UI:
+    """Reconciles the site's managed devices with the intent and deploys at once. Returns an overview for the UI:
     {"devices": [{device_id, device, result: ok|applying|draft|blocked|skipped, …}], "wifi": {…} | None}."""
     out: dict[str, Any] = {"devices": [], "wifi": None}
     with tenant_scope(db, tenant_id) as tx:
@@ -97,8 +97,8 @@ def is_managed(db: Database, tenant_id: Any, device_id: Any) -> bool:
 
 
 def override_for(desired: dict, state: dict, site_vids: list[int]) -> dict | None:
-    """Port řízeného switche: požadované VLAN z editoru / profilu → výjimka záměru zařízení.
-    None = VLAN portu se nemění. Všechny sítě lokality tagovaně = trunk (jako vestavěný profil)."""
+    """Port of a managed switch: desired VLANs from the editor / profile → device intent exception.
+    None = the port VLAN does not change. All site networks tagged = trunk (like the built-in profile)."""
     disabled = bool(desired.get("disabled", state.get("disabled")))
     pvid = int(desired.get("pvid") or state.get("pvid") or 1)
     raw = desired["tagged"] if "tagged" in desired else state.get("tagged") or []
@@ -119,8 +119,8 @@ def override_for(desired: dict, state: dict, site_vids: list[int]) -> dict | Non
 
 def port_vlans(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, device_id: Any,
                items: dict[str, dict], user_id: Any = None, ip: str | None = None, *, can_approve: bool = True) -> dict | None:
-    """VLAN portů řízeného zařízení: uloží výjimky do záměru zařízení a sladí (jen toto zařízení).
-    None = žádná VLAN změna. Změna, kterou by model odmítl (např. uplink jako access), se neuloží."""
+    """Port VLANs of a managed device: stores the exceptions into the device intent and reconciles (this device only).
+    None = no VLAN change. A change the model would refuse (e.g. the uplink as access) is not saved."""
     from .netsvc import device_view
 
     ctl = device_view(db, settings)
@@ -149,7 +149,7 @@ def port_vlans(db: Database, settings: Settings, box: SecretBox, tenant_id: Any,
             if o is None:
                 continue
             if port in by_bond:
-                # VLAN bondu (LACP) patří k bondu, ne k portu
+                # the VLAN of a bond (LACP) belongs to the bond, not the port
                 if o["mode"] == "off":
                     raise ServiceError(f"{port}: LACP nejde vypnout – zruš ho")
                 for k in ("mode", "vlan", "tagged"):
@@ -168,7 +168,7 @@ def port_vlans(db: Database, settings: Settings, box: SecretBox, tenant_id: Any,
 
 def _store(tx, tenant_id: Any, d: dict, inv: dict, site_intent: dict, old: dict, change: dict, ctl: dict,
            user_id: Any, ip: str | None, what: dict) -> Any:
-    """Ověří nový záměr zařízení modelem (nové překážky = změna se neuloží), uloží ho a zapíše audit."""
+    """Validates the new device intent with the model (new blockers = the change is not saved), saves it and writes the audit."""
     names = {p["name"] for p in switchcfg.physical_ports(inv)}
     try:
         new = intent.validate_device({"ports": change.get("ports", old["ports"] or {}), "mgmt": old["mgmt"] or {},
@@ -192,8 +192,8 @@ def _store(tx, tenant_id: Any, d: dict, inv: dict, site_intent: dict, old: dict,
 
 def bond(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, device_id: Any, kind: str, params: dict,
          user_id: Any = None, ip: str | None = None, *, can_approve: bool = True) -> dict:
-    """LACP na řízeném zařízení: bond je součást záměru zařízení, vytvoří / zruší ho sladění.
-    Členy jsou libovolné porty – nemusí sousedit."""
+    """LACP on a managed device: the bond is part of the device intent, the reconcile creates / removes it.
+    Members are any ports – they need not be adjacent."""
     from . import bondcfg
     from .netsvc import device_view
 
@@ -234,7 +234,7 @@ def bond(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
                 prof = profiles.expand(profiles.get(tx, int(params["profile_id"])), profiles.site_vlans(tx, device_id))
                 vlan = {k: prof.get(k) for k in ("pvid", "tagged") if prof.get(k) is not None}
             if not vlan and members:
-                # výchozí: VLAN převzít z prvního portu (jako u sledovaných zařízení)
+                # default: take the VLAN from the first port (as for monitored devices)
                 try:
                     st0 = portcfg.port_state(inv, members[0])
                     vlan = {"pvid": st0.get("pvid"), "tagged": st0.get("tagged") or []}
@@ -255,6 +255,6 @@ def bond(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
 
 
 def split(desired: dict) -> tuple[dict, dict]:
-    """Požadavek portu → (VLAN část pro záměr, zbytek pro plán portu: PoE, popis, edge, hlídač…)."""
+    """Port request → (VLAN part for the intent, the rest for the port plan: PoE, description, edge, watchdog…)."""
     return ({k: v for k, v in desired.items() if k in VLAN_KEYS},
             {k: v for k, v in desired.items() if k not in VLAN_KEYS})

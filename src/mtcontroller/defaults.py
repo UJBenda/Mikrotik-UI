@@ -1,22 +1,18 @@
-"""Výchozí konfigurace podle role (jako tovární nastavení UniFi) a ohlášení controlleru.
+"""Default configuration by role (like UniFi factory defaults) and enrollment to the controller.
 
-Technik zvolí roli, controller vygeneruje skript `mtc-default.rsc` a ten jde na
-zařízení buď Netinstallem jako vlastní výchozí konfigurace (`netinstall -s`,
-platí i po resetu tlačítkem), nebo na běžícím kusu přes
-`reset-configuration no-defaults=yes run-after-reset=`.
+The technician picks a role, the controller generates the script `mtc-default.rsc` and it goes to the device
+either via Netinstall as its own default configuration (`netinstall -s`, also applies after a button reset), or on
+a running unit via `reset-configuration no-defaults=yes run-after-reset=`.
 
-Výchozí stav (všechny role kromě firewallu): všechny porty v jednom bridge
-(`vlan-filtering=yes`, vše ve VLAN 1 bez tagu), management přes DHCP na bridgi,
-NTP, vypnuté zbytečné služby. AP: rádia vypnutá, SSID přijdou až z CAPsMANu po
-adopci. Firewall: WAN ether1 (DHCP klient), LAN bridge 192.168.88.1/24 s DHCP
-serverem, zónový firewall (fwmatrix). Značka role v komentáři bridge
-`mtc-default:<role>` – podle ní controller po adopci pozná, že konfigurace je
-naše a zařízení může řídit bez resetu.
+Default state (all roles except firewall): all ports in one bridge (`vlan-filtering=yes`, everything in VLAN 1
+untagged), management via DHCP on the bridge, NTP, unnecessary services off. AP: radios off, SSIDs come from
+CAPsMAN after adoption. Firewall: WAN ether1 (DHCP client), LAN bridge 192.168.88.1/24 with a DHCP server, zone
+firewall (fwmatrix). The role mark in the bridge comment `mtc-default:<role>` – by it the controller recognizes
+after adoption that the configuration is ours and it can manage the device without a reset.
 
-Ohlášení: scheduler `mtc-enroll` každou minutu zkusí `/enroll/<klíč lokality>`;
-zařízení se zaregistruje jako čekající (schvaluje se ručně). Po instalaci
-check-inu (adopce, krok 2) se scheduler sám odstraní. Skript nezávisí na
-sériovém čísle – jeden soubor pro všechny kusy dané role a lokality.
+Enrollment: the `mtc-enroll` scheduler tries `/enroll/<site key>` every minute; the device registers as pending
+(approved manually). After the check-in is installed (adoption, step 2) the scheduler removes itself. The script
+does not depend on the serial number – one file for all units of a given role and site.
 """
 
 from __future__ import annotations
@@ -31,7 +27,7 @@ ROLES = {
     "switch_capsman": "switch + CAPsMAN",
     "firewall": "firewall / router",
 }
-# role zařízení v controlleru (device.role) a role řízeného režimu
+# device role in the controller (device.role) and the managed-mode role
 DEVICE_ROLE = {"switch": "switch", "ap": "ap", "switch_ap": "ap", "switch_capsman": "switch", "firewall": "gateway"}
 MARK = "mtc-default:"
 LAN_ADDR, LAN_NET, LAN_POOL = "192.168.88.1/24", "192.168.88.0/24", "192.168.88.10-192.168.88.254"
@@ -42,7 +38,7 @@ def _indent(block: str) -> str:
 
 
 def enroll_source(enroll_url: str, opts: FetchOpts) -> str:
-    """Zdroj skriptu mtc-enroll: dokud zařízení nemá check-in, zkouší se ohlásit."""
+    """Source of the mtc-enroll script: until the device has a check-in, it tries to enroll."""
     return f""":if ([:len [/system script find name="mtc-checkin"]] > 0) do={{
   /system scheduler remove [find name="mtc-enroll"]
   /system script remove [find name="mtc-enroll"]
@@ -92,10 +88,10 @@ def script(role: str, enroll_url: str, opts: FetchOpts, *, ntp: list[str] | None
                  '/interface bridge port add bridge=bridge interface=$p comment="mtc" }')
     else:
         L.append(':foreach p in=[/interface ethernet find] do={ /interface bridge port add bridge=bridge interface=$p comment="mtc" }')
-    # VLAN filtrování od začátku – řízení pak jen přidává VLAN, nic nepřepíná
+    # VLAN filtering from the start – management then only adds VLANs, switches nothing
     L.append("/interface bridge set bridge vlan-filtering=yes")
     if role in ("ap", "switch_ap"):
-        # rádia mlčí, dokud je po adopci nepřevezme CAPsMAN lokality
+        # radios stay silent until the site CAPsMAN takes them over after adoption
         L.append(":do { /interface wifi disable [find] } on-error={}")
         L.append(":do { /interface wireless disable [find] } on-error={}")
     if fw:
@@ -129,9 +125,9 @@ def script(role: str, enroll_url: str, opts: FetchOpts, *, ntp: list[str] | None
 
 
 def one_liner(default_url: str, opts: FetchOpts) -> str:
-    """Pro běžící zařízení: stáhnout výchozí konfiguraci a resetovat na ni (smaže stávající konfiguraci)."""
-    # starší zařízení mají trvalé soubory jen ve flash/ (jinde jsou v RAM a reset by je smazal)
-    # prázdné zařízení (smazaná konfigurace) nejdřív dostane IP z DHCP, aby skript stáhlo
+    """For a running device: download the default configuration and reset to it (deletes the existing configuration)."""
+    # older devices have persistent files only in flash/ (elsewhere they are in RAM and a reset would delete them)
+    # an empty device (deleted configuration) first gets an IP from DHCP to download the script
     boot = device_mode_guard() + "; " + _one_line(net_bootstrap_body()) + "; "
     trust = _one_line(trust_ca_body(opts)) + "; " if opts.ca_url else ""
     return ('{ ' + boot + trust + ':local p ""; :if ([:len [/file find name="flash" type="directory"]] > 0) do={ :set p "flash/" }; '
@@ -141,7 +137,7 @@ def one_liner(default_url: str, opts: FetchOpts) -> str:
 
 
 def role_from_inventory(inv: dict) -> str | None:
-    """Role z naší výchozí konfigurace (komentář bridge), jinak None."""
+    """Role from our default configuration (bridge comment), otherwise None."""
     v = inv.get("bridges")
     for b in v if isinstance(v, list) else []:
         c = str((b or {}).get("comment") or "")

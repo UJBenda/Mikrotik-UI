@@ -1,14 +1,13 @@
-"""Plán kanálů Wi-Fi lokality (obdoba UniFi Channel AI, zjednodušeně).
+"""Site Wi-Fi channel plan (counterpart of UniFi Channel AI, simplified).
 
-UniFi plánuje z RF skenů. Sken na RouterOS (`/interface wifi scan`) na chvíli
-přeruší provoz rádia, proto ho controller nespouští a vychází z toho, co ví
-bez rušení: AP jedné lokality se mohou navzájem slyšet (konzervativní
-předpoklad), ostatní lokality ne. Cíl je co nejméně AP na stejném kanálu,
-přednost mají kanály bez DFS a současný kanál AP (méně změn).
+UniFi plans from RF scans. A scan on RouterOS (`/interface wifi scan`) briefly interrupts the radio's traffic, so
+the controller does not start it and works from what it knows without interference: APs of one site may hear each
+other (a conservative assumption), other sites do not. The goal is as few APs on the same channel as possible,
+preferring channels without DFS and the AP's current channel (fewer changes).
 
-Kanály jsou pro EU (ETSI): 2,4 GHz 1/6/11, 5 GHz 36–64 a 100–140, bez
-kanálů 120–128 (meteoradary, 10 min čekání na volný kanál) a bez 149+.
-Výsledek je jen doporučení – nic se nemění.
+Channels are for the EU (ETSI): 2.4 GHz 1/6/11, 5 GHz 36–64 and 100–140, without channels 120–128 (weather
+radars, 10 min wait for a free channel) and without 149+.
+The result is only a recommendation – nothing is changed.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from collections import Counter
 from typing import Any
 
 CH24 = [2412, 2437, 2462]
-# řídicí kanál bloku podle šířky; pořadí = preference (bez DFS první)
+# control channel of the block by width; order = preference (without DFS first)
 CH5 = {
     20: [5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320, 5500, 5520, 5540, 5560, 5580, 5660, 5680, 5700],
     40: [5180, 5220, 5260, 5300, 5500, 5540, 5660],
@@ -30,7 +29,7 @@ WIDTHS = (80, 40, 20)
 
 
 def chan(freq: int) -> int:
-    """Frekvence řídicího kanálu → číslo kanálu."""
+    """Control channel frequency → channel number."""
     return (freq - 2407) // 5 if freq < 3000 else (freq - 5000) // 5
 
 
@@ -54,13 +53,13 @@ def parse_channel(v: Any) -> tuple[int | None, int | None]:
 
 
 def width_mhz(v: Any) -> int | None:
-    """Šířka z konfigurace: "20/40/80mhz" → 80, "20mhz" → 20, "20/40mhz-Ce" → 40."""
+    """Width from the configuration: "20/40/80mhz" → 80, "20mhz" → 20, "20/40mhz-Ce" → 40."""
     nums = [int(x) for x in re.findall(r"(20|40|80|160)", str(v or ""))]
     return max(nums) if nums else None
 
 
 def _block(freq: int, width: int) -> int | None:
-    """Řídicí kanál bloku dané šířky, ve kterém frekvence leží."""
+    """Control channel of the block of the given width the frequency lies in."""
     for f in CH5.get(width, []):
         if f <= freq < f + width:
             return f
@@ -82,7 +81,7 @@ def band_of(r: dict) -> str | None:
 
 
 def site_width(n: int) -> int:
-    """Šířka v 5 GHz podle počtu AP: aby se AP vešly vedle sebe bez sdílení kanálu."""
+    """Width in 5 GHz by the number of APs: so the APs fit side by side without sharing a channel."""
     for w in WIDTHS:
         if n <= len(CH5[w]):
             return w
@@ -90,11 +89,11 @@ def site_width(n: int) -> int:
 
 
 def _assign(radios: list[dict], channels: list[int], cur_key) -> dict[int, int]:
-    """Vyrovnané přiřazení: nejdřív ponechá současné kanály do limitu, zbytek dostane nejméně použitý."""
+    """Balanced assignment: first keeps the current channels up to the limit, the rest gets the least used one."""
     cap = max(1, math.ceil(len(radios) / len(channels)))
     use: Counter = Counter()
     out: dict[int, int] = {}
-    # kanál si ponechávají přednostně běžící AP s nejvíc klienty (změna kanálu je odpojí)
+    # running APs with the most clients keep their channel first (a channel change disconnects them)
     order = sorted(range(len(radios)), key=lambda k: (not radios[k].get("running", True), -(radios[k].get("clients") or 0), k))
     for k in order:
         r = radios[k]
@@ -112,12 +111,12 @@ def _assign(radios: list[dict], channels: list[int], cur_key) -> dict[int, int]:
 
 
 def _clash(freqs: list[tuple[int, int]]) -> int:
-    """Počet dvojic AP, jejichž kanály se překrývají."""
+    """Number of AP pairs whose channels overlap."""
     n = 0
     for i, (fa, wa) in enumerate(freqs):
         for fb, wb in freqs[i + 1:]:
             if fa < 3000 and fb < 3000:
-                # 2,4 GHz: kanál zabírá ~22 MHz, 40 MHz šířka sahá o 20 MHz výš (1/6/11 se nepřekrývají)
+                # 2.4 GHz: a channel takes ~22 MHz, 40 MHz width reaches 20 MHz higher (1/6/11 do not overlap)
                 a0, b0 = (fa - 11, fa + 11 + (20 if wa >= 40 else 0)), (fb - 11, fb + 11 + (20 if wb >= 40 else 0))
                 n += a0[0] < b0[1] and b0[0] < a0[1]
             elif fa > 5000 and fb > 5000:
@@ -132,8 +131,8 @@ def _span(f: int, w: int) -> tuple[int, int]:
 
 
 def plan(radios: list[dict], max_width: int = 80, dfs: bool = True) -> dict:
-    """radios: výstup wifi._radio (+ freq_now, width_now). Vrací {items, before, after, notes}.
-    `max_width` a `dfs` = Wi-Fi politika lokality (řízený režim)."""
+    """radios: output of wifi._radio (+ freq_now, width_now). Returns {items, before, after, notes}.
+    `max_width` and `dfs` = the site Wi-Fi policy (managed mode)."""
     aps = [r for r in radios if not r.get("disabled") and not r.get("master")
            and "station" not in str(r.get("mode") or "") and band_of(r) in ("2.4", "5")]
     items: list[dict] = []
@@ -151,7 +150,7 @@ def plan(radios: list[dict], max_width: int = 80, dfs: bool = True) -> dict:
             width = min(site_width(len(group)), max_width if max_width in CH5 else 80)
             channels = CH5[width]
             if not dfs:
-                # bez DFS je v 80 MHz jen jeden blok: zúžit, dokud se AP nevejdou vedle sebe
+                # without DFS there is only one block in 80 MHz: narrow until the APs fit side by side
                 for w in [x for x in WIDTHS if x <= width]:
                     width, channels = w, [c for c in CH5[w] if c not in DFS]
                     if len(channels) >= len(group):
@@ -170,7 +169,7 @@ def plan(radios: list[dict], max_width: int = 80, dfs: bool = True) -> dict:
             f_now = r.get("freq_now")
             w_now = r.get("width_now") or width_mhz(r.get("width")) or 20
             same_block = f_now is not None and cur(r) == assign[k]
-            # užší rádio může zůstat na svém kanálu uvnitř bloku; širší se jen zúží (rozšiřovat neradíme)
+            # a narrower radio may stay on its channel inside the block; a wider one is only narrowed (we do not advise widening)
             f_new = f_now if same_block else assign[k]
             w_new = min(w_now, width)
             if f_now:
@@ -215,7 +214,7 @@ def _width_arg(w: int) -> str:
 
 
 def _q(name: Any) -> str:
-    """Jméno rozhraní pochází ze zařízení – do příkazu jen přes routeros.q()."""
+    """The interface name comes from the device – into the command only via routeros.q()."""
     from .routeros import q
 
     try:

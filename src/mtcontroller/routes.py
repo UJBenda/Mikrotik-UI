@@ -1,15 +1,14 @@
-"""Routy na zařízení přes koncentrátor, ke kterému jsou právě připojená.
+"""Routes to devices via the concentrator they are currently connected to.
 
-Se dvěma koncentrátory nestačí jedna statická routa poolu: po přepnutí
-zařízení na vpn2 by správa šla dál přes vpn1. Worker proto (je-li zapnuto
-`tunnel.manage_routes`) každou minutu porovná aktivní SSTP relace na
-koncentrátorech s routami /32 v hlavní tabulce a srovná je.
+With two concentrators one static route of the pool is not enough: after a device switches to vpn2 the
+management would still go via vpn1. Therefore the worker (when `tunnel.manage_routes` is on) compares the active
+SSTP sessions on the concentrators with the /32 routes in the main table every minute and aligns them.
 
-- Spravuje jen své routy – označené protokolem PROTO (`ip route … proto 186`);
-  ostatních rout se nedotkne. Statická routa celého poolu zůstává jako záloha.
-- Koncentrátor, který neodpověděl, se nepovažuje za prázdný: jeho routy zůstanou.
-- Adresy z koncentrátoru se validují (musí být v poolu) dřív, než jdou do `ip`.
-- Worker potřebuje CAP_NET_ADMIN (drop-in pro systemd, viz docs/install.md).
+- It manages only its own routes – marked with the protocol PROTO (`ip route … proto 186`); other routes are not
+  touched. The static route of the whole pool stays as a fallback.
+- A concentrator that did not answer is not considered empty: its routes stay.
+- Addresses from the concentrator are validated (must be in the pool) before they go to `ip`.
+- The worker needs CAP_NET_ADMIN (a systemd drop-in, see docs/install.md).
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ def _run(args: list[str], stdin: str | None = None) -> str:
 
 
 def gateway(c: ConcentratorConfig) -> str:
-    """Adresa koncentrátoru v síti controlleru (route_via, jinak host z api_url)."""
+    """Concentrator address in the controller network (route_via, otherwise the host from api_url)."""
     gw = c.route_via or urlsplit(c.api_url).hostname or ""
     return str(ipaddress.ip_address(gw))
 
@@ -53,8 +52,8 @@ def current(run: Runner = _run) -> dict[str, str]:
 
 
 def desired(settings: Settings, sessions: dict[str, dict[str, str] | None]) -> tuple[dict[str, str], set[str]]:
-    """Vrací ({ip zařízení: brána}, {brány koncentrátorů, které neodpověděly}).
-    Pořadí koncentrátorů v konfiguraci rozhoduje, je-li zařízení vidět na dvou."""
+    """Returns ({device ip: gateway}, {gateways of concentrators that did not answer}).
+    The order of concentrators in the configuration decides when a device is seen on two."""
     pool = ipaddress.ip_network(settings.tunnel.pool)
     want: dict[str, str] = {}
     unknown: set[str] = set()
@@ -75,7 +74,7 @@ def desired(settings: Settings, sessions: dict[str, dict[str, str] | None]) -> t
 
 
 def plan(have: dict[str, str], want: dict[str, str], unknown: set[str]) -> list[str]:
-    """Příkazy pro `ip -batch`."""
+    """Commands for `ip -batch`."""
     cmds = [f"route replace {ip}/32 via {gw} proto {PROTO}" for ip, gw in sorted(want.items()) if have.get(ip) != gw]
     cmds += [f"route del {ip}/32 proto {PROTO}" for ip, gw in sorted(have.items())
              if ip not in want and gw not in unknown]
@@ -83,12 +82,12 @@ def plan(have: dict[str, str], want: dict[str, str], unknown: set[str]) -> list[
 
 
 def sync(settings: Settings, providers, run: Runner = _run) -> int:
-    """Srovná routy podle aktivních relací. Vrací počet změn."""
+    """Aligns routes by the active sessions. Returns the number of changes."""
     sessions: dict[str, dict[str, str] | None] = {}
     for p in providers:
         try:
             sessions[p.name] = p.active_sessions()
-        except Exception as e:  # noqa: BLE001 – nedostupný koncentrátor
+        except Exception as e:  # noqa: BLE001 – unreachable concentrator
             log.warning("routy: koncentrátor %s neodpověděl: %s", p.name, e)
             sessions[p.name] = None
         finally:

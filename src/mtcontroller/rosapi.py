@@ -1,12 +1,12 @@
-"""Klient REST API RouterOS v7 s pinningem certifikátu.
+"""RouterOS v7 REST API client with certificate pinning.
 
-RouterOS zařízení a koncentrátor mají vlastní (self-signed) certifikáty pro
-www-ssl. Místo důvěry v CA ověřujeme přesný SHA-256 otisk certifikátu:
-- koncentrátor: otisk je v konfiguraci (tunnel.concentrators[].api_fingerprint),
-- zařízení: otisk nahlásí samo přes ověřený check-in během provisioningu.
-Spojení s jiným certifikátem se ukončí dřív, než se pošlou přihlašovací údaje.
+RouterOS devices and the concentrator have their own (self-signed) certificates for www-ssl. Instead of trusting a
+CA we verify the exact SHA-256 fingerprint of the certificate:
+- concentrator: the fingerprint is in the configuration (tunnel.concentrators[].api_fingerprint),
+- device: it reports the fingerprint itself via the authenticated check-in during provisioning.
+A connection with another certificate is closed before credentials are sent.
 
-Jen stdlib (http.client + ssl), bez dalších závislostí.
+Only stdlib (http.client + ssl), no further dependencies.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ class _PinnedConnection(http.client.HTTPSConnection):
     def __init__(self, host: str, port: int, fingerprint: str, timeout: float) -> None:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        # Řetěz ani hostname neověřujeme – ověřujeme přímo otisk certifikátu.
+        # We verify neither the chain nor the hostname – we verify the certificate fingerprint directly.
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         super().__init__(host, port, context=ctx, timeout=timeout)
@@ -92,8 +92,8 @@ class RosApi:
 
     def request(self, method: str, path: str, body: Any = None,
                 params: dict[str, str] | None = None, read: bool = False) -> Any:
-        """Jeden dotaz. Spojení se drží otevřené (keep-alive) a znovu použije;
-        při jeho ztrátě se jednou otevře nové – vždy s novou kontrolou otisku."""
+        """One request. The connection is kept open (keep-alive) and reused;
+        when it is lost a new one is opened once – always with a new fingerprint check."""
         url = "/rest" + quote(path, safe="/*-._~")
         if params:
             url += "?" + urlencode(params)
@@ -101,10 +101,10 @@ class RosApi:
         headers = {"Authorization": self._auth, "Accept": "application/json", "Connection": "keep-alive"}
         if data is not None:
             headers["Content-Type"] = "application/json"
-        # Zápis se po chybě spojení nikdy neopakuje – zařízení ho mohlo stihnout provést a druhý pokus by ho udělal
-        # dvakrát (druhý záznam, druhé spuštění skriptu). Aby zápis neselhal jen kvůli spojení, které server mezitím
-        # zavřel, jde vždy po čerstvém spojení; znovupoužití a opakování zůstává jen pro čtení.
-        write = method != "GET" and not read      # read=True: POST jen na čtení (např. /console/inspect)
+        # A write is never repeated after a connection error – the device may have executed it and a second attempt would do it
+        # twice (a second record, a second script run). So that a write does not fail only because of a connection the server
+        # closed in the meantime, it always goes over a fresh connection; reuse and retry stay for reads only.
+        write = method != "GET" and not read      # read=True: a read-only POST (e.g. /console/inspect)
         if write:
             self.close()
         for attempt in (1, 2):
@@ -123,8 +123,8 @@ class RosApi:
                 raise
             except (OSError, socket.timeout, http.client.HTTPException) as e:
                 self.close()
-                # znovu jen pokud selhalo už dříve otevřené (např. serverem zavřené) spojení;
-                # po timeoutu ne – zařízení může dotaz ještě zpracovávat
+                # again only if an already opened connection failed (e.g. closed by the server);
+                # not after a timeout – the device may still be processing the request
                 if attempt == 1 and reused and not write and not isinstance(e, (socket.timeout, TimeoutError)):
                     continue
                 raise RosApiError(None, f"{type(e).__name__}: {e}") from e
@@ -142,7 +142,7 @@ class RosApi:
         return self.request("GET", path, params=params or None)
 
     def post(self, path: str, body: dict) -> Any:
-        """Spuštění příkazu (POST = libovolný příkaz konzole)."""
+        """Running a command (POST = any console command)."""
         return self.request("POST", path, body)
 
     def put(self, path: str, body: dict) -> Any:

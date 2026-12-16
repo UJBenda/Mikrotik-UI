@@ -1,4 +1,4 @@
-"""Adopce na jeden krok: řetězec po schválení až do řízeného stavu."""
+"""One-step adoption: the chain after approval all the way to the managed state."""
 
 import copy
 
@@ -28,21 +28,21 @@ def test_simple_switch_goes_to_takeover_plan():
         _start(db, tid, sw)
         assert _flow(db, sw)["adopt_flow"]["step"] == "provision"
         assert adoptflow.step(db, settings, box, tid, sw) == "inventory"
-        # stará inventura (před schválením) nestačí – čeká na novou
+        # an old inventory (before approval) is not enough – waits for a new one
         assert adoptflow.step(db, settings, box, tid, sw) is None
         inventory.store(db, tid, sw, copy.deepcopy(INV), [])
-        # lokalita bez sítí: čeká s vysvětlením
+        # site without networks: waits with an explanation
         assert adoptflow.step(db, settings, box, tid, sw) == "takeover"
         assert "nemá sítě" in _flow(db, sw)["adopt_flow"]["msg"]
         assert c.put(f"/api/admin/tenants/{tid}/sites/{sid}/intent", json_body=INTENT_RAW).status_code == 200
-        # simple → převzetí načisto bez ptaní: plán schválený a ve frontě
+        # simple → clean takeover without asking: plan approved and queued
         assert adoptflow.run_all(db, settings, box) == 1
         f = _flow(db, sw)["adopt_flow"]
         assert f["step"] == "takeover_wait" and f["plan_id"], f
         with operator_scope(db) as tx:
             p = tx.fetchone("SELECT module, status::text AS s FROM config_plan WHERE id = %(i)s", {"i": f["plan_id"]})
         assert p == {"module": "takeover", "s": "queued"}
-        # převzetí potvrzené (zařízení řízené) → Wi-Fi → hotovo
+        # takeover confirmed (device managed) → Wi-Fi → done
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET managed_at = now() WHERE id = %(d)s", {"d": sw})
         assert adoptflow.step(db, settings, box, tid, sw) == "wifi"
@@ -75,14 +75,14 @@ def test_custom_needs_confirm_and_conforming_without_reset():
         assert adoptflow.step(db, settings, box, tid, sw) == "needs_confirm"
         f = _flow(db, sw)["adopt_flow"]
         assert "vlastní konfiguraci" in f["msg"] and f["removed"]
-        assert adoptflow.run_all(db, settings, box) == 0  # čeká na uživatele
-        # „ponechat ke sledování“ řetězec ukončí; „přepsat“ pokračuje převzetím
+        assert adoptflow.run_all(db, settings, box) == 0  # waits for the user
+        # "keep for monitoring" ends the chain; "overwrite" continues with a takeover
         r = c.post(base + f"/devices/{sw}/adopt", json_body={"action": "overwrite"})
         assert r.status_code == 200, r.text
         assert r.json()["adopt_flow"]["step"] == "takeover_wait"
         r = c.post(base + f"/devices/{sw}/adopt", json_body={"action": "monitor"})
         assert r.json()["adopt_flow"] is None
-        # conforming (VLAN na jednom bridgi): řízené hned, bez resetu, rozdíl doladí sladění
+        # conforming (VLANs on one bridge): managed at once, without a reset, the reconcile fixes the difference
         with operator_scope(db) as tx:
             tx.execute("UPDATE config_plan SET status = 'discarded' WHERE device_id = %(d)s", {"d": sw})
         _start(db, tid, sw)
@@ -139,8 +139,8 @@ def test_monitored_device_can_be_taken_into_management():
 
 
 def test_site_auto_adopt_approves_by_model():
-    """Lokalita s automatickou adopcí: ohlášené zařízení se schválí samo s rolí podle modelu;
-    bez ptaní se pak převezme jen tovární konfigurace (jednoduchá počká na člověka)."""
+    """A site with automatic adoption: an enrolled device is approved by itself with a role by model;
+    without asking, only a factory configuration is then taken over (a simple one waits for a human)."""
     from helpers import AsgiClient, drop_db
     from test_flow import _login, _setup
 
@@ -161,13 +161,13 @@ def test_site_auto_adopt_approves_by_model():
 
         register("SER0001", "CRS326-24G-2S+")
         d = c.get(f"/api/admin/tenants/{tid}/devices").json()[0]
-        assert d["state"] == "pending" and not d["adopt_flow"]  # výchozí: ruční schválení
-        # jen na omezenou dobu a volitelně jen pro vyjmenovaná sériová čísla
+        assert d["state"] == "pending" and not d["adopt_flow"]  # default: manual approval
+        # only for a limited time and optionally only for listed serial numbers
         for bad in ({"enabled": True, "hours": 0}, {"enabled": True, "hours": 500}, {"enabled": True, "serials": "SER 0002; x"}):
             assert c.request("PUT", f"/api/admin/tenants/{tid}/sites/{sid}/auto-adopt", json_body=bad).status_code == 400, bad
         r = c.request("PUT", f"/api/admin/tenants/{tid}/sites/{sid}/auto-adopt", json_body={"enabled": True, "serials": "ser0003"})
         assert r.status_code == 200 and r.json()["serials"] == ["SER0003"] and r.json()["until"]
-        register("SER0009", "CRS326-24G-2S+")          # není na seznamu → čeká na člověka
+        register("SER0009", "CRS326-24G-2S+")          # not on the list → waits for a human
         d9 = next(x for x in c.get(f"/api/admin/tenants/{tid}/devices").json() if x["serial"] == "SER0009")
         assert d9["state"] == "pending"
         r = c.request("PUT", f"/api/admin/tenants/{tid}/sites/{sid}/auto-adopt", json_body={"enabled": True, "hours": 2})
@@ -183,13 +183,13 @@ def test_site_auto_adopt_approves_by_model():
             did = d["id"]
             tx.execute("UPDATE device SET state = 'adopted' WHERE id = %(d)s", {"d": did})
         assert {"site.auto_adopt", "device.auto_adopt", "device.approve", "device.auto_adopt_skipped"} <= acts
-        # okno vypršelo: další zařízení čeká na člověka a lokalita hlásí vypnuto
+        # the window expired: the next device waits for a human and the site reports off
         with operator_scope(db) as tx:
             tx.execute("UPDATE site SET auto_adopt_until = now() - make_interval(mins => 1) WHERE id = %(s)s", {"s": sid})
         register("SER0004", "CRS326-24G-2S+")
         d4 = next(x for x in c.get(f"/api/admin/tenants/{tid}/devices").json() if x["serial"] == "SER0004")
         assert d4["state"] == "pending" and c.get(f"/api/admin/tenants/{tid}/sites").json()[0]["auto_adopt"] is False
-        # jednoduchá (ne tovární) konfigurace: automat se zeptá, ručně schválená by šla rovnou
+        # a simple (not factory) configuration: the automat asks, a manually approved one would go straight
         assert c.put(f"/api/admin/tenants/{tid}/sites/{sid}/intent", json_body=INTENT_RAW).status_code == 200
         adoptflow.step(db, settings, box, tid, did)
         inventory.store(db, tid, did, copy.deepcopy(INV), [])
@@ -199,7 +199,7 @@ def test_site_auto_adopt_approves_by_model():
 
 
 def test_monitor_role_follows_model():
-    """„Jen sledovat“ nedělá ze všeho bránu: role podle modelu, brána je v lokalitě jedna."""
+    """"Monitor only" does not make everything a gateway: role by model, there is one gateway per site."""
     from mtcontroller.services import role_for_model as r
 
     assert r("CRS326-24G-2S+", False) == "switch" and r("CSS610-8G-2S+", True) == "switch"
@@ -208,7 +208,7 @@ def test_monitor_role_follows_model():
     assert r("CCR2004-16G-2S+", False) == "gateway" and r("hEX S", True) == "switch"
     assert r("hAP ax^2", False) == "gateway" and r("hAP ax^2", True) == "ap"
     assert r("LHG 5", False) == "ptp" and r("RBLHG-5nD", True) == "ptp" and r("SXTsq 5 ac", False) == "ptp"
-    # kódy modelů, jak je hlásí /system routerboard
+    # model codes as /system routerboard reports them
     assert r("RB960PGS", False) == "gateway" and r("RB960PGS", True) == "switch"          # hEX PoE
     assert r("C52iG-5HaxD2HaxD", True) == "ap" and r("RBD52G-5HacD2HnD", False) == "gateway"  # hAP ax2, hAP ac2
     assert r("cAPGi-5HaxD2HaxD", False) == "ap" and r("RBwAPG-5HacD2HnD", True) == "ap"

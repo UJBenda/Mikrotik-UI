@@ -1,4 +1,4 @@
-"""Překlad textů serveru mimo prohlížeč: notifikace, průvodce instalací, záchranné údaje."""
+"""Translating server texts outside the browser: notifications, installation wizard, recovery details."""
 
 import json
 import shutil
@@ -25,17 +25,17 @@ def test_translator_basics():
     t = translate.translator("en")
     assert t("skupina neexistuje") == "the group does not exist"
     assert t("převzetí nelze: lokalita nemá záměr") == "takeover not possible: the site has no intent"
-    assert t("nová VLAN 30 (Kamery)") == "new VLAN 30 (Kamery)"          # jméno od uživatele zůstává
+    assert t("nová VLAN 30 (Kamery)") == "new VLAN 30 (Kamery)"          # a name from the user stays
     assert t("SW-Velín") == "SW-Velín"
     assert t("řádek jedna\nskupina neexistuje\n") == "řádek jedna\nthe group does not exist\n"
-    # čeština a neplatný kód = beze změny; jazyk bez slovníku = anglicky (stejně jako v prohlížeči)
+    # Czech and an invalid code = unchanged; a language without a dictionary = English (same as in the browser)
     for lang in ("cs", "", None, "../en", "EN"):
         assert translate.translator(lang)("skupina neexistuje") == "skupina neexistuje", lang
     assert translate.translator("xx")("skupina neexistuje") == "the group does not exist"
 
 
 def test_same_result_as_browser():
-    """Server (translate.py) a prohlížeč (trServer v app.js) musí překládat stejně."""
+    """The server (translate.py) and the browser (trServer in app.js) must translate the same way."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node není k dispozici")
@@ -68,7 +68,7 @@ def test_partial_language_falls_back_to_english(tmp_path):
 
 
 def test_packaged_dictionaries_are_consistent():
-    """Každý slovník v balíčku: jen známé klíče, stejné zástupné znaky, průvodce instalací přeložený celý."""
+    """Every shipped dictionary: only known keys, the same placeholders, the installation wizard fully translated."""
     import sys
     sys.path.insert(0, str(ROOT / "tools"))
     import i18n
@@ -127,7 +127,7 @@ def test_telegram_and_slack_targets():
     alert = {"id": 5, "tenant_id": "x", "severity": "critical", "kind": "offline", "message": "sw <kravin> & spol: offline"}
     sent = []
     post = lambda url, body, headers: sent.append((url, json.loads(body), headers))  # noqa: E731
-    # Telegram: token v adrese, konverzace a téma v těle, prostý text bez formátování
+    # Telegram: token in the URL, chat and topic in the body, plain text without formatting
     tg = _target("telegram", TOKEN, thread_id=12)
     notify.send(tg, alert, False, post=post)
     url, body, headers = sent.pop()
@@ -139,11 +139,11 @@ def test_telegram_and_slack_targets():
     long = dict(alert, message="x" * 5000)
     notify.send(tg, long, False, post=post)
     assert len(sent.pop()[1]["text"]) == notify.TELEGRAM_MAX
-    # Slack: adresa webhooku je tajemství, znaky & < > jako entity
+    # Slack: the webhook URL is a secret, the characters & < > as entities
     notify.send(_target("slack", HOOK), alert, False, post=post)
     url, body, _ = sent.pop()
     assert url == HOOK and body == {"text": "🔴 sw &lt;kravin&gt; &amp; spol: offline"}
-    # chyba služby: v hlášce je stav a popis, nikdy token ani adresa webhooku
+    # service error: the message has the status and description, never the token or the webhook URL
     def fail(url, body, headers):
         raise urllib.error.HTTPError(url, 400, "Bad Request", {}, io.BytesIO(b'{"ok":false,"description":"Bad Request: chat not found"}'))
     for target, secret in ((tg, TOKEN), (_target("slack", HOOK), "tajnytoken")):
@@ -153,13 +153,13 @@ def test_telegram_and_slack_targets():
     with pytest.raises(RuntimeError) as e:
         notify.send(tg, alert, False, post=lambda *a: (_ for _ in ()).throw(OSError(f"nelze {TOKEN}")))
     assert TOKEN not in str(e.value)
-    # špatně vyplněné tajemství se pozná před odesláním
+    # a wrongly filled secret is recognized before sending
     with pytest.raises(RuntimeError, match="token bota"):
         notify.send(_target("telegram", "neco"), alert, False, post=post)
     with pytest.raises(RuntimeError, match="adresu webhooku"):
         notify.send(_target("slack", "http://hooks.slack.com/x"), alert, False, post=post)
     assert sent == []
-    # konfigurace: telegram potřebuje chat_id, slack nesmí mít url, ostatní url potřebují
+    # configuration: telegram needs chat_id, slack must not have a url, the others need a url
     for kind, kw in (("telegram", {"chat_id": ""}), ("telegram", {"chat_id": "abc"}), ("telegram", {"url": "smtp://x"}),
                      ("slack", {"url": HOOK}), ("json", {"url": ""})):
         with pytest.raises(ValueError):
@@ -169,14 +169,14 @@ def test_telegram_and_slack_targets():
 def test_notifications_in_configured_language():
     alert = {"id": 5, "tenant_id": "x", "severity": "critical", "kind": "device_offline", "message": "gw: vytížení CPU 97 %"}
     settings = Settings.model_validate({"language": "en"})
-    # e-mail: předmět i tělo anglicky
+    # e-mail: subject and body in English
     t = _target("email")
     m = notify.email_message(t, alert, False, notify._lang(settings, t))
     assert m["Subject"] == "[MTC] CRITICAL: gw: CPU load 97 %"
     body = m.get_content()
     assert "gw: CPU load 97 %" in body and "Type: device_offline" in body and "Severity: critical" in body
     assert notify.email_message(t, alert, True, notify._lang(settings, t))["Subject"].startswith("[MTC] Resolved: ")
-    # webhook: text i alert.message přeložené, kódy beze změny; podpis sedí na odeslané tělo
+    # webhook: text and alert.message translated, codes unchanged; the signature matches the sent body
     sent = []
     w = _target("json")
     notify.send(w, alert, False, post=lambda url, body, headers: sent.append((body, headers)), t=notify._lang(settings, w))
@@ -185,7 +185,7 @@ def test_notifications_in_configured_language():
     import hashlib
     import hmac
     assert sent[0][1]["X-MTC-Signature"] == "sha256=" + hmac.new(b"tajne", sent[0][0], hashlib.sha256).hexdigest()
-    # jazyk cíle má přednost před jazykem controlleru; výchozí je čeština
+    # the target language takes precedence over the controller language; the default is Czech
     cz = _target("email", language="cs")
     assert notify.email_message(cz, alert, False, notify._lang(settings, cz))["Subject"] == "[MTC] KRITICKÉ: gw: vytížení CPU 97 %"
     en = _target("email", language="en")

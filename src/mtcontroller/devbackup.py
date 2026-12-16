@@ -1,16 +1,17 @@
-"""Zálohy konfigurace zařízení: které zařízení zálohovat, společná pravidla zákazníka, verze a porovnání.
+"""Device configuration backups: which devices to back up, shared customer rules, versions and comparison.
 
-Záloha je textový export RouterOS (`/export show-sensitive`), uložený šifrovaně v databázi (viz backup.py) –
-je tedy součástí každé zálohy controlleru i jejích kopií v cloudu. Zálohovat jde řízená i jen sledovaná
-zařízení; u každého se dá zálohování vypnout (`device.backup_enabled`).
+A backup is the RouterOS text export (`/export show-sensitive`), stored encrypted in the database (see backup.py)
+– so it is part of every controller backup and its cloud copies. Both managed and monitored-only devices can be
+backed up; backups can be turned off per device (`device.backup_enabled`).
 
-Pravidla jsou jedna pro zákazníka (`device_backup_policy`):
-- `follow` – řídit se plánem zálohy controlleru: zařízení se zazálohují v jeho termínu a drží se stejná retence,
-- `custom` – vlastní interval (hodiny) a vlastní retence (posledních N + týdenní + měsíční verze),
-- `only_changes` – novou verzi uložit jen tehdy, když se konfigurace od minulé zálohy změnila.
+The rules are one per customer (`device_backup_policy`):
+- `follow` – follow the controller backup schedule: devices are backed up at its time and the same retention applies,
+- `custom` – own interval (hours) and own retention (last N + weekly + monthly versions),
+- `only_changes` – store a new version only when the configuration changed since the last backup.
 
-Obnova na zařízení se odsud zatím nespouští (export se nedá nahrát zpět bez resetu zařízení a ztráty
-certifikátů tunelu); k dispozici je porovnání verze s aktuálním stavem a stažení exportu.
+Restore to the device is not started from here yet (the export cannot be loaded back without resetting the device
+and losing the tunnel certificates); comparing a version with the current state and downloading the export are
+available.
 """
 
 from __future__ import annotations
@@ -74,14 +75,14 @@ def set_policy(tx: Tx, tenant_id: Any, data: dict, user_id: Any = None, ip: str 
 
 
 def effective(pol: dict, plan: dict) -> dict:
-    """Pravidla po dosazení plánu controlleru (režim follow přebírá jeho retenci)."""
+    """Rules after substituting the controller schedule (follow mode takes over its retention)."""
     if pol["mode"] == "follow":
         return {**pol, "keep": plan.get("keep", 14), "weekly": plan.get("weekly", 0), "monthly": plan.get("monthly", 0)}
     return pol
 
 
 def last_slot(plan: dict, now: dt.datetime) -> dt.datetime | None:
-    """Poslední termín plánu controlleru, který už nastal (nejdál týden zpět)."""
+    """The last controller schedule deadline that has passed (at most a week back)."""
     if not plan.get("enabled"):
         return None
     h, m = (int(x) for x in plan["time"].split(":"))
@@ -94,17 +95,17 @@ def last_slot(plan: dict, now: dt.datetime) -> dt.datetime | None:
 
 
 def cutoff(pol: dict, plan: dict, now: dt.datetime) -> dt.datetime:
-    """Zařízení se zálohou starší než tento okamžik je na řadě."""
+    """A device with a backup older than this moment is due."""
     if pol["mode"] == "follow":
         s = last_slot(plan, now)
         if s is not None:
             return s
-        return now - dt.timedelta(hours=24)      # plán controlleru je vypnutý → aspoň denně
+        return now - dt.timedelta(hours=24)      # the controller schedule is off → at least daily
     return now - dt.timedelta(hours=pol["every_hours"])
 
 
 def cutoffs(db: Database, keep_default: int = 14, now: dt.datetime | None = None) -> tuple[dict[str, dt.datetime], dict[str, dict]]:
-    """({tenant: hranice}, {tenant: účinná pravidla}) pro worker; zákazníci bez řádku mají výchozí pravidla."""
+    """({tenant: boundary}, {tenant: effective rules}) for the worker; customers without a row have the default rules."""
     now = now or dt.datetime.now().astimezone()
     plan = backupplan.load(db, keep_default)
     cuts, pols = {}, {}
@@ -118,7 +119,7 @@ def cutoffs(db: Database, keep_default: int = 14, now: dt.datetime | None = None
 
 
 def prune(tx: Tx, device_id: Any, pol: dict) -> int:
-    """Promaže verze zařízení podle retence. Nejnovější verze zůstává vždy."""
+    """Prunes device versions by retention. The newest version always stays."""
     rows = tx.fetchall("SELECT id, taken_at FROM device_backup WHERE device_id = %(d)s", {"d": str(device_id)})
     kept = retention.select_dated([(r["taken_at"], r["id"]) for r in rows], pol["keep"], pol["weekly"], pol["monthly"])
     drop = [r["id"] for r in rows if r["id"] not in kept]
@@ -129,7 +130,7 @@ def prune(tx: Tx, device_id: Any, pol: dict) -> int:
 
 
 def overview(tx: Tx, db: Database, tenant_id: Any, site_id: Any = None, keep_default: int = 14) -> dict:
-    """Stránka Zálohy zařízení: pravidla, plán controlleru (pro režim follow) a zařízení se stavem záloh."""
+    """Device backups page: rules, controller schedule (for follow mode) and devices with backup state."""
     plan = backupplan.load(db, keep_default)
     pol = policy(tx, tenant_id)
     devs = tx.fetchall(

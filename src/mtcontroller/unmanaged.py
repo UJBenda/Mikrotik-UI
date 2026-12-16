@@ -1,12 +1,12 @@
-"""Nespravované switche a cizí úseky: evidence portů, za kterými něco větví, a upozornění na nové.
+"""Unmanaged switches and foreign segments: records of ports behind which something branches, and alerts on new ones.
 
-Port spravovaného zařízení je „nespravovaný“, když za ním visí aspoň `MIN_CLIENTS` drátových klientů (virtuály
-jednoho hostitele – Hyper-V, VMware, KVM… – se počítají jako jeden), nebo
-drátový klient spolu se spravovaným zařízením (`shared`). Dva klienti na portu se nepočítají – bývá to
-IP telefon s počítačem za ním.
+A port of a managed device is "unmanaged" when at least `MIN_CLIENTS` wired clients hang behind it (virtual
+machines of one host – Hyper-V, VMware, KVM… – count as one), or a wired client together with a managed device
+(`shared`). Two clients on a port do not count – it is usually an IP phone with a computer behind it.
 
-První průchod lokality zapíše nalezené porty jako výchozí stav (`baseline`) a nic nehlásí. Co přibude později
-a vydrží aspoň `SETTLE_MIN` minut, hlásí alert `unmanaged_switch`, dokud to správce neschválí nebo to nezmizí.
+The first pass of a site records the found ports as the baseline (`baseline`) and reports nothing. What appears
+later and lasts at least `SETTLE_MIN` minutes is reported with the `unmanaged_switch` alert until the admin
+approves it or it disappears.
 """
 
 from __future__ import annotations
@@ -17,29 +17,29 @@ from .db import Tx
 from .services import audit
 
 MIN_CLIENTS = 3
-SETTLE_MIN = 10        # jak dlouho musí nález vydržet, než se ohlásí (stěhování klienta, restart switche)
-FORGET_HOURS = 24      # neschválený nález, který zmizel, se po této době zapomene
-BASELINE_HOURS = 24    # jak dlouho po prvním průchodu lokality se nálezy berou jako výchozí stav
+SETTLE_MIN = 10        # how long a finding must last before it is reported (client move, switch restart)
+FORGET_HOURS = 24      # an unapproved finding that disappeared is forgotten after this time
+BASELINE_HOURS = 24    # how long after the first pass of a site findings are taken as the baseline
 
 
-# virtuální síťovky (Hyper-V, VMware, KVM/QEMU, VirtualBox, Xen, Docker): víc takových MAC na portu je jeden
-# hostitel s virtuály, ne switch – počítají se dohromady jako jeden klient
+# virtual NICs (Hyper-V, VMware, KVM/QEMU, VirtualBox, Xen, Docker): several such MACs on a port are one
+# host with VMs, not a switch – they count together as one client
 VIRTUAL_OUI = ("00:15:5D", "00:50:56", "00:0C:29", "00:05:69", "00:1C:14", "52:54:00", "08:00:27", "00:16:3E", "02:42:")
 
 
 def _hosts(macs: list[str]) -> int:
-    """Kolik fyzických koncových zařízení odpovídá MAC adresám na portu (virtuály jednoho hostitele = 1)."""
+    """How many physical end devices correspond to the MAC addresses on a port (VMs of one host = 1)."""
     virt = [m for m in macs if m.upper().startswith(VIRTUAL_OUI)]
     return len(macs) - len(virt) + (1 if virt else 0)
 
 
 def detect(clients: list[dict]) -> dict[tuple[str, str], dict]:
-    """Z výstupu clients.correlate: {(zařízení, port): {clients, shared}}."""
+    """From the output of clients.correlate: {(device, port): {clients, shared}}."""
     out: dict[tuple[str, str], dict] = {}
     macs: dict[tuple[str, str], list[str]] = {}
     for c in clients:
-        # nejistá poloha (MAC jen na portu nahoru, za přímo připojeným spravovaným zařízením, na dvou místech
-        # zároveň) není důkaz větvení – počítají se jen klienti s jistou polohou
+        # an uncertain location (MAC only on the upstream port, behind a directly connected managed device, in two places
+        # at once) is no proof of branching – only clients with a certain location count
         if not c.get("device_id") or c.get("wifi") or not c.get("port") or c.get("via_link") or c.get("uncertain"):
             continue
         k = (str(c["device_id"]), str(c["port"]))
@@ -51,8 +51,8 @@ def detect(clients: list[dict]) -> dict[tuple[str, str], dict]:
 
 
 def record(tx: Tx, tenant_id: Any, site_id: Any, found: dict[tuple[str, str], dict], have_clients: bool = True) -> int:
-    """Zapíše nález po inventuře klientů lokality. Vrací počet nově založených řádků.
-    Výchozí stav se sbírá prvních `BASELINE_HOURS` hodin od prvního průchodu s daty (inventury nabíhají postupně)."""
+    """Records a finding after the site client inventory. Returns the number of newly created rows.
+    The baseline is collected during the first `BASELINE_HOURS` hours from the first pass with data (inventories ramp up gradually)."""
     if not have_clients:
         return 0
     first = tx.fetchone("""SELECT unmanaged_scanned_at IS NULL AS first,
@@ -90,7 +90,7 @@ def what(r: dict) -> str:
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Nové, neschválené nálezy, které vydržely aspoň SETTLE_MIN minut a pořád trvají."""
+    """New, unapproved findings that lasted at least SETTLE_MIN minutes and are still ongoing."""
     rows = tx.fetchall(_SQL + """ WHERE NOT u.approved AND NOT u.baseline AND d.state = 'adopted'
                                    AND u.last_seen > now() - interval '30 minutes'
                                    AND u.last_seen - u.first_seen >= make_interval(mins => %(m)s)""", {"m": SETTLE_MIN})

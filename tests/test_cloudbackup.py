@@ -1,5 +1,5 @@
-"""Zálohy do cloudu (Nextcloud, Google Drive, OneDrive) proti napodobeným API, plán záloh
-a hlídání (alerty provozovatele)."""
+"""Cloud backups (Nextcloud, Google Drive, OneDrive) against imitated APIs, backup schedule
+and monitoring (operator alerts)."""
 
 import base64
 import datetime as dt
@@ -184,7 +184,7 @@ class FakeOneDrive:
             return Resp(200, {}, json.dumps({"access_token": "at", "refresh_token": self.refresh}).encode())
         root = f"{graph}/me/drive/special/approot"
         if url.startswith("https://up.test/"):
-            assert "Authorization" not in headers  # předem podepsaná URL
+            assert "Authorization" not in headers  # pre-signed URL
             s = self.sessions[url]
             if method == "DELETE":
                 return Resp(204, {}, b"")
@@ -206,7 +206,7 @@ class FakeOneDrive:
             return Resp(200, {}, json.dumps({"uploadUrl": u}).encode())
         if url.startswith(root + "/children"):
             items = [{"id": k, "name": v["name"], "size": len(v["data"])} for k, v in self.files.items()]
-            # stránkování: po dvou
+            # paging: two at a time
             skip = int(_q(url).get("skip", 0))
             page = items[skip:skip + 2]
             nxt = f"{root}/children?skip={skip + 2}" if skip + 2 < len(items) else None
@@ -246,37 +246,37 @@ def test_plan_validation_and_due():
         except ServiceError:
             pass
     tz = dt.timezone(dt.timedelta(hours=2))
-    mon = dt.datetime(2026, 10, 19, 3, 20, tzinfo=tz)  # pondělí po 03:15
+    mon = dt.datetime(2026, 10, 19, 3, 20, tzinfo=tz)  # Monday after 03:15
     assert backupplan.due(p, mon, last_backup=None)
-    assert not backupplan.due(p, mon.replace(hour=3, minute=0), None)  # ještě nebyl čas
-    assert not backupplan.due(p, mon, last_backup=mon.replace(minute=16))  # už hotovo (i ručně)
-    assert backupplan.due(p, mon.replace(hour=22), last_backup=mon - dt.timedelta(days=1))  # dohnat týž den
-    assert not backupplan.due(p, mon + dt.timedelta(days=1), None)  # úterý není v plánu
+    assert not backupplan.due(p, mon.replace(hour=3, minute=0), None)  # not time yet
+    assert not backupplan.due(p, mon, last_backup=mon.replace(minute=16))  # already done (even manually)
+    assert backupplan.due(p, mon.replace(hour=22), last_backup=mon - dt.timedelta(days=1))  # catch up the same day
+    assert not backupplan.due(p, mon + dt.timedelta(days=1), None)  # Tuesday is not in the schedule
     err = mon.replace(minute=17)
-    assert not backupplan.due(p, mon.replace(minute=40), None, last_error_at=err)  # po chybě hodinu pauza
+    assert not backupplan.due(p, mon.replace(minute=40), None, last_error_at=err)  # after an error an hour's pause
     assert backupplan.due(p, mon.replace(hour=4, minute=30), None, last_error_at=err)
     assert not backupplan.due({**p, "enabled": False}, mon, None)
-    assert backupplan.max_gap_hours(p) == 6 * 24  # neděle → pondělí 1 den, pondělí → neděle 6 dní
+    assert backupplan.max_gap_hours(p) == 6 * 24  # Sunday → Monday 1 day, Monday → Sunday 6 days
     assert backupplan.max_gap_hours(backupplan.defaults()) == 24
 
 
 def test_tiered_retention(tmp_path):
-    """Posledních N + týdenní + měsíční: z období zůstává nejstarší záloha, cizí soubory se nemažou."""
+    """Last N + weekly + monthly: the oldest backup of a period stays, foreign files are not deleted."""
     from mtcontroller import retention, sysbackup
 
     daily = [f"mtc-vm-{d:%Y%m%d}-023000.mtcbak" for d in (dt.date(2025, 9, 1) + dt.timedelta(days=i) for i in range(450))]
     kept = retention.select(daily, 14, 0, 12)
     newest = sorted(daily)[-14:]
-    assert set(newest) <= kept and len(kept) == 14 + 12                      # posledních 14 + první záloha 12 měsíců
+    assert set(newest) <= kept and len(kept) == 14 + 12                      # last 14 + the first backup of 12 months
     monthly = sorted(kept - set(newest))
     assert all(n[-16:-14] == "01" for n in monthly)
     assert monthly[0] == "mtc-vm-20251201-023000.mtcbak" and monthly[-1] == "mtc-vm-20261101-023000.mtcbak"
-    assert retention.select(daily, 14) == set(newest)                        # bez stupňů jako dřív
+    assert retention.select(daily, 14) == set(newest)                        # without tiers as before
     wk = retention.select(daily, 3, 4, 0)
-    assert len(wk) == 6 and "mtc-vm-20261123-023000.mtcbak" in wk            # 3 poslední + pondělky 3 starších týdnů
-    assert "poznamky.txt" in retention.select(daily + ["poznamky.txt"], 1)   # bez času v názvu = nemazat
+    assert len(wk) == 6 and "mtc-vm-20261123-023000.mtcbak" in wk            # the last 3 + Mondays of 3 older weeks
+    assert "poznamky.txt" in retention.select(daily + ["poznamky.txt"], 1)   # without a time in the name = do not delete
     assert retention.describe(14, 0, 12) == "posledních 14, měsíční 12×"
-    # lokální promazání: zálohy jen 1. a 15. den v měsíci, nechat 2 poslední + 3 měsíční
+    # local pruning: backups only on the 1st and 15th of the month, keep the last 2 + 3 monthly
     for n in [x for x in daily if x[-16:-14] in ("01", "15")][-10:]:
         (tmp_path / n).write_bytes(b"x")
     removed = sysbackup.prune(tmp_path, 2, 0, 3)
@@ -285,7 +285,7 @@ def test_tiered_retention(tmp_path):
 
 
 class FakeDropbox:
-    """Napodobené API Dropboxu: PKCE výměna kódu, nahrání jedním voláním i relací, výpis, mazání."""
+    """Imitated Dropbox API: PKCE code exchange, upload in one call and by session, listing, deletion."""
 
     def __init__(self):
         self.files: dict[str, bytes] = {}
@@ -368,31 +368,31 @@ def test_dropbox_pkce_upload_and_monthly_retention(monkeypatch):
             raise AssertionError("špatný kód prošel")
         except cloudbackup.CloudError as e:
             assert "znovu" in str(e)
-        dev = cloudbackup.device_start(db, box, t)                # po chybě nový pokus (nový verifier)
+        dev = cloudbackup.device_start(db, box, t)                # after an error a new attempt (new verifier)
         d.challenge = _q(dev["url"])["code_challenge"]
         assert cloudbackup.auth_code(db, box, t, " KOD-Z-DROPBOXU-123 ", req=d) == {"state": "done"} and d.verifier_ok
         tt = _load(db, box, t)
         assert tt.secret["refresh_token"] == "rt-dropbox" and "code_verifier" not in tt.secret and tt.status["authorized"]
         assert "client_secret" not in tt.secret
-        assert cloudbackup.check(db, box, t, req=d) == "it@firma.cz · /zalohy"   # složka ještě není – nevadí
-        # zálohy 1. a 15. v měsíci přes 4 měsíce: zůstanou 2 poslední + první z posledních 3 měsíců
+        assert cloudbackup.check(db, box, t, req=d) == "it@firma.cz · /zalohy"   # the folder does not exist yet – no matter
+        # backups on the 1st and 15th over 4 months: the last 2 + the first of the last 3 months stay
         tmp = Path(tempfile.mkdtemp())
         names = [f"mtc-vm-2026{m:02d}{day:02d}-023000.mtcbak" for m in (8, 9, 10, 11) for day in (1, 15)]
         monkeypatch.setattr(cloudbackup, "DROPBOX_SMALL", 1024 * 1024)
         monkeypatch.setattr(cloudbackup, "DROPBOX_CHUNK", 512 * 1024)
         for i, n in enumerate(names):
             f = tmp / n
-            f.write_bytes(os.urandom(1300 * 1024 if i == len(names) - 1 else 2048))   # poslední jde relací po částech
+            f.write_bytes(os.urandom(1300 * 1024 if i == len(names) - 1 else 2048))   # the last one goes by session in parts
             assert cloudbackup.upload_one(db, box, _load(db, box, t), f, d)["ok"]
         assert sorted(k.rsplit("/", 1)[1][7:15] for k in d.files) == ["20260901", "20261001", "20261101", "20261115"]
         assert d.files["/zalohy/" + names[-1]] == (tmp / names[-1]).read_bytes()
         assert d.calls.count("files/upload_session/append_v2") == 1 and "files/upload_session/finish" in d.calls
         assert _load(db, box, t).status["remote_count"] == 4
-        # ověření, že záloha v úložišti opravdu je a má správnou velikost
+        # verifying that the backup really is in the storage and has the right size
         v = cloudbackup.verify(db, box, t, tmp, req=d)
         assert v["ok"] and v["count"] == 4 and v["newest"] == names[-1] and v["size_ok"] and not v["missing"]
         key = "/zalohy/" + names[-1]
-        d.files[key] = d.files[key][:-10]                                   # poškozená (kratší) kopie
+        d.files[key] = d.files[key][:-10]                                   # a damaged (shorter) copy
         v = cloudbackup.verify(db, box, t, tmp, req=d)
         assert not v["ok"] and v["size_ok"] is False and not v["missing"]
         del d.files[key]
@@ -414,7 +414,7 @@ def test_nextcloud_upload_chunked_and_retention():
         nc = FakeNextcloud()
         t = cloudbackup.create(db, box, {"kind": "nextcloud", "url": "https://cloud.test/", "user": "mtc",
                                          "password": "app-pass-1234", "folder": "Zálohy/MTC", "keep": 2})
-        # heslo v DB jen šifrovaně
+        # the password only encrypted in the DB
         with operator_scope(db) as tx:
             r = tx.fetchone("SELECT config, ciphertext FROM backup_target WHERE id = %(i)s", {"i": t})
         assert b"app-pass" not in bytes(r["ciphertext"]) and "password" not in r["config"]
@@ -424,23 +424,23 @@ def test_nextcloud_upload_chunked_and_retention():
         small = tmp / "mtc-vm-20261001-023000.mtcbak"
         small.write_bytes(b"x" * 100)
         assert cloudbackup.upload_one(db, box, _load(db, box, t), small, nc)["ok"]
-        assert not any(u for u in nc.calls if "/uploads/" in u[1])  # malý soubor jedním PUT
+        assert not any(u for u in nc.calls if "/uploads/" in u[1])  # a small file in one PUT
         for f in files:
             r = cloudbackup.upload_one(db, box, _load(db, box, t), f, nc)
             assert r["ok"], r
         names = sorted(p.rsplit("/", 1)[1] for p in nc.files)
-        assert names == [files[1].name, files[2].name]  # nechá 2 poslední
+        assert names == [files[1].name, files[2].name]  # keeps the last 2
         assert nc.files["/files/mtc/Zálohy/MTC/" + files[2].name] == files[2].read_bytes()
-        assert not nc.uploads  # rozpracované nahrávání uklizené
+        assert not nc.uploads  # unfinished upload cleaned up
         st = _load(db, box, t).status
         assert st["last_file"] == files[2].name and st["last_error"] is None
-        # špatné heslo → chyba se zapíše, další pokus až po odkladu
+        # wrong password → the error is recorded, the next attempt only after the delay
         cloudbackup.update(db, box, t, {"password": "spatne-heslo-999"})
         r = cloudbackup.upload_one(db, box, _load(db, box, t), files[2], nc)
         assert not r["ok"] and "heslo aplikace" in r["error"]
         st = _load(db, box, t).status
         assert st["attempts"] == 1 and st["next_try"] > time.time() + 600
-        # úprava bez hesla heslo nemění
+        # editing without a password does not change the password
         cloudbackup.update(db, box, t, {"keep": 5})
         assert _load(db, box, t).secret["password"] == "spatne-heslo-999"
         with operator_scope(db) as tx:
@@ -452,7 +452,7 @@ def test_nextcloud_upload_chunked_and_retention():
 
 
 class small_chunks:
-    """1280 KiB = násobek 256 KiB (Google) i 320 KiB (OneDrive) – víc částí i u malého souboru."""
+    """1280 KiB = a multiple of 256 KiB (Google) and 320 KiB (OneDrive) – more parts even for a small file."""
 
     def __enter__(self):
         self.old = cloudbackup.CHUNK, cloudbackup.SMALL
@@ -493,7 +493,7 @@ def test_google_drive_device_flow_upload_retention():
         assert dev["user_code"] == "ABCD-EFGH" and "google.com/device" in dev["url"]
         pub = [x for x in cloudbackup.listing(db) if x["id"] == t][0]
         assert pub["auth"]["user_code"] == "ABCD-EFGH" and "DEV-G" not in json.dumps(pub)
-        # dřív než interval se API neptá
+        # the API is not asked sooner than the interval
         assert cloudbackup.device_poll(db, box, t, req=g)["state"] == "pending" and g.polls == 0
         now = time.time() + 6
         assert cloudbackup.device_poll(db, box, t, req=g, now=now)["state"] == "pending" and g.polls == 1
@@ -508,8 +508,8 @@ def test_google_drive_device_flow_upload_retention():
         stored = {v["name"]: v["data"] for v in g.files.values() if not v.get("folder")}
         assert sorted(stored) == [files[1].name, files[2].name] and stored[files[2].name] == files[2].read_bytes()
         folder = [k for k, v in g.files.items() if v.get("folder")]
-        assert len(folder) == 1 and _load(db, box, t).config["folder_id"] == folder[0]  # složka jen jednou
-        # odvolaný přístup → cíl se označí jako nepřihlášený
+        assert len(folder) == 1 and _load(db, box, t).config["folder_id"] == folder[0]  # the folder only once
+        # revoked access → the target is marked as not logged in
         g.refresh = "jiny"
         r = cloudbackup.upload_one(db, box, _load(db, box, t), files[2], g)
         assert not r["ok"] and "přihlas" in r["error"]
@@ -528,13 +528,13 @@ def test_onedrive_rotating_token_and_paging():
         cloudbackup.device_start(db, box, t, req=m)
         now = time.time() + 6
         r = cloudbackup.device_poll(db, box, t, req=m, now=now)
-        assert r["state"] == "pending" and r["interval"] == 10  # slow_down → delší interval
+        assert r["state"] == "pending" and r["interval"] == 10  # slow_down → longer interval
         assert cloudbackup.device_poll(db, box, t, req=m, now=now + 11)["state"] == "done"
         tmp = Path(tempfile.mkdtemp())
         files = _backups(tmp, 5)
         for f in files:
             assert cloudbackup.upload_one(db, box, _load(db, box, t), f, m)["ok"]
-        # každé obnovení vrátí nový refresh token – musí se uložit, jinak by další běh selhal
+        # every refresh returns a new refresh token – it must be stored, otherwise the next run would fail
         assert _load(db, box, t).secret["refresh_token"] == m.refresh == "rt-ms-6"
         assert sorted(v["name"] for v in m.files.values()) == [f.name for f in files[2:]]
         assert "MikroTik Controller" in cloudbackup.check(db, box, t, req=m)
@@ -551,15 +551,15 @@ def test_worker_sync_pending_and_force():
         g = cloudbackup.create(db, box, {"kind": "gdrive", "client_id": "123-abc.apps.googleusercontent.com",
                                          "client_secret": "GOCSPX-secret"})
         tmp = Path(tempfile.mkdtemp())
-        assert cloudbackup.sync(db, box, tmp, req=nc, background=False) == 0  # žádná záloha
+        assert cloudbackup.sync(db, box, tmp, req=nc, background=False) == 0  # no backup
         files = _backups(tmp, 2, size=1000)
-        # Google není přihlášený → přeskočí; Nextcloud dostane nejnovější
+        # Google not logged in → skipped; Nextcloud gets the newest
         assert [x[0].id for x in cloudbackup.pending(db, box, tmp)] == [t]
         assert cloudbackup.sync(db, box, tmp, req=nc, background=False) == 1
         assert list(nc.files) == ["/files/mtc/MikroTik-Controller/" + files[1].name]
-        assert cloudbackup.sync(db, box, tmp, req=nc, background=False) == 0  # už tam je
+        assert cloudbackup.sync(db, box, tmp, req=nc, background=False) == 0  # already there
         cloudbackup.request_upload(db, t)
-        assert cloudbackup.sync(db, box, tmp, req=nc, background=False) == 1  # „Odeslat teď“
+        assert cloudbackup.sync(db, box, tmp, req=nc, background=False) == 1  # "Send now"
         assert not _load(db, box, t).status["force"]
         from mtcontroller import doctor
         ch = {c.name: c for c in doctor.check_backup_targets(db)}
@@ -590,14 +590,14 @@ def test_system_alerts_notify_once():
         t0 = time.time() - 3 * 86400
         os.utime(old, (t0, t0))
         act = sysalerts.reconcile(db, settings, post=post)
-        assert "backup_stale" in act and len(sent) == 1 and sent[0][0] == "https://hook.test/x"  # jen cíl provozovatele
+        assert "backup_stale" in act and len(sent) == 1 and sent[0][0] == "https://hook.test/x"  # only the operator target
         assert "h stará" in sent[0][1]["text"]
         sysalerts.reconcile(db, settings, post=post)
-        assert len(sent) == 1  # podruhé už ne
-        os.utime(old, None)  # čerstvá záloha
+        assert len(sent) == 1  # not the second time
+        os.utime(old, None)  # fresh backup
         assert sysalerts.reconcile(db, settings, post=post) == {}
         assert len(sent) == 2 and sent[1][1]["resolved"]
-        # cíl, který opakovaně selhává
+        # a target that fails repeatedly
         t = cloudbackup.create(db, box, {"kind": "nextcloud", "url": "https://cloud.test", "user": "mtc",
                                          "password": "app-pass-1234"})
         with operator_scope(db) as tx:
@@ -650,7 +650,7 @@ def test_backup_endpoints_plan_targets():
 
 
 def test_http_client_keeps_308_and_errors():
-    """Skutečný urllib: 308 (Google „pokračuj“) se nesmí brát jako přesměrování, 4xx vrací tělo."""
+    """Real urllib: 308 (Google "continue") must not be taken as a redirect, 4xx returns the body."""
     import http.server
     import threading
 

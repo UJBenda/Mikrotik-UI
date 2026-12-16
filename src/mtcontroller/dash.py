@@ -1,7 +1,8 @@
-"""Přehled lokality: souhrn brány a linky, odezva internetu, nejvytíženější AP a klienti, co je pod dohledem.
+"""Site overview: gateway and uplink summary, internet latency, the busiest APs and clients, what is being watched.
 
-Jen čte, co už sbírají jiné moduly (inventury, hodinové agregace provozu, klienti, spoje, zdraví portů, alerty,
-`wanprobe`). Co se neměří, vrací se jako None / prázdný seznam a rozhraní to nezobrazí.
+Only reads what other modules already collect (inventories, hourly traffic aggregates, clients, links, port
+health, alerts, `wanprobe`). What is not measured comes back as None / an empty list and the interface does not
+show it.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
         """SELECT count(*) FILTER (WHERE ssid IS NULL) AS wired, count(*) FILTER (WHERE ssid IS NOT NULL) AS wifi
            FROM client WHERE site_id = %(s)s AND last_seen > now() - interval '15 minutes'""", p)
     counts["wired"], counts["wifi"] = int(cl["wired"] or 0), int(cl["wifi"] or 0)
-    # zdraví po rolích: kolik jich je a která jsou offline (pro dílky Brána / Switche / Wi-Fi nahoře v přehledu)
+    # health by role: how many there are and which are offline (for the Gateway / Switches / Wi-Fi tiles at the top of the overview)
     roles: dict[str, dict] = {}
     for d in devs:
         r = roles.setdefault(d["role"], {"total": 0, "offline": []})
@@ -74,7 +75,7 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
                               AND ((l.a_device = h.device_id AND l.a_iface = h.name)
                                    OR (l.b_device = h.device_id AND l.b_iface = h.name)))
             GROUP BY h.device_id ORDER BY 2 DESC LIMIT 15""", dict(p, re=WIFI_IFACE_RE))
-    # konec rádiového spoje bez Wi-Fi klientů není AP, i když se jeho rozhraní jmenuje jinak než ve spoji
+    # the end of a radio link without Wi-Fi clients is not an AP, even when its interface is named differently than in the link
     link_ends = {str(x) for r in tx.fetchall(
         "SELECT a_device, b_device FROM wlink WHERE site_id = %(s)s AND kind <> 'foreign'", p)
         for x in (r["a_device"], r["b_device"])}
@@ -85,9 +86,9 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
     top_aps = [{"device_id": str(r["device_id"]), "name": names.get(str(r["device_id"]), "?"), "bytes": int(r["bytes"] or 0),
                 "clients": int(wcl.get(str(r["device_id"]), {}).get("n") or 0)} for r in aps
                if str(r["device_id"]) not in link_ends or wcl.get(str(r["device_id"]))][:5]
-    # Nejvytíženější switche: provoz na kabelových portech. Každý přepnutý rámec jedním portem přijde a druhým odejde,
-    # proto polovina součtu (příjem + odeslání přes všechny porty) ≈ kolik dat zařízením prošlo. AP se switchem
-    # (hAP) tak má Wi-Fi provoz mezi AP a to, co přes něj jen protéká po kabelu, tady.
+    # Busiest switches: traffic on wired ports. Every switched frame comes in on one port and leaves on another,
+    # so half of the sum (receive + send over all ports) ≈ how much data passed the device. An AP with a switch
+    # (hAP) thus has its Wi-Fi traffic among the APs and what only flows through it over cable here.
     sw = tx.fetchall(
         f"""SELECT h.device_id, {_BYTES} AS bytes, count(DISTINCT h.name) FILTER (
                        WHERE coalesce(h.rx_bps_avg, 0) + coalesce(h.tx_bps_avg, 0) > 0) AS ports
@@ -96,7 +97,7 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
             GROUP BY h.device_id ORDER BY 2 DESC LIMIT 5""", dict(p, re=WIRED_IFACE_RE))
     top_switches = [{"device_id": str(r["device_id"]), "name": names.get(str(r["device_id"]), "?"),
                      "bytes": int(r["bytes"] or 0) // 2, "ports": int(r["ports"] or 0)} for r in sw if int(r["bytes"] or 0) > 0]
-    # rozložení signálu Wi-Fi klientů (průměr podle AP schová pár klientů se slabým signálem)
+    # Wi-Fi client signal distribution (an average per AP hides a few clients with a weak signal)
     sh = tx.fetchone(
         """WITH c AS (SELECT substring(signal from '^-?[0-9]+')::int AS s FROM client
                       WHERE site_id = %(s)s AND ssid IS NOT NULL AND signal ~ '^-?[0-9]+'
@@ -109,7 +110,7 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
     signal = [{"device_id": k, "name": names.get(k, "?"), "signal": v["signal"], "clients": int(v["n"])}
               for k, v in wcl.items() if v["signal"] is not None]
 
-    # drátový klient sám na portu: provoz portu = provoz klienta (u Wi-Fi klientů historii provozu nemáme)
+    # a wired client alone on a port: port traffic = client traffic (we have no traffic history for Wi-Fi clients)
     top_clients = tx.fetchall(
         f"""WITH c AS (SELECT device_id, port, min(mac) AS mac, min(coalesce(nullif(hostname, ''), mac)) AS name
                        FROM client WHERE site_id = %(s)s AND ssid IS NULL AND device_id IS NOT NULL
@@ -144,7 +145,7 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
     todo_n = int(tx.fetchone(
         """SELECT count(*) AS n FROM alert a JOIN device d ON d.id = a.device_id
            WHERE d.site_id = %(s)s AND a.resolved_at IS NULL AND NOT {MUTED}""".replace("{MUTED}", alertmute.IS_MUTED), p)["n"])
-    # služby z NetFlow (port a protokol); jen když má lokalita toky
+    # services from NetFlow (port and protocol); only when the site has flows
     from .flow import service_name
     svc = tx.fetchall(
         """SELECT proto, port, sum(bytes_up + bytes_down) AS bytes FROM flow_hourly
@@ -159,7 +160,7 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
     services = [{"name": k, "bytes": v} for k, v in top[:4] if v > 0]
     rest = other + sum(v for _, v in top[4:])
     if rest > 0:
-        services.append({"name": "", "bytes": rest})      # „ostatní“ – text doplní rozhraní
+        services.append({"name": "", "bytes": rest})      # "other" – the interface fills in the text
     return {"hours": int(hours), "gateway": gateway, "counts": counts, "roles": roles, "signal_hist": signal_hist,
             "services": services, "probe": wanprobe.series(tx, site_id, hours),
             "top_aps": top_aps, "top_switches": top_switches, "top_clients": top_clients, "links": links[:6], "ports": ports[:6], "signal": signal,
@@ -169,8 +170,8 @@ def site_dash(tx: Tx, site_id: Any, hours: int = 24) -> dict:
 
 
 def vpn_tile(tx: Tx, site_id: Any) -> dict | None:
-    """Dílek VPN na přehledu: kolik klientů je připojených teď (handshake do 3 min) po serverech, podezření,
-    končící platnost. None = lokalita VPN nemá."""
+    """VPN tile in the overview: how many clients are connected now (handshake within 3 min) per server, suspicion,
+    expiring validity. None = the site has no VPN."""
     from . import inventory, vpn, vpnwatch
     from .takeover import _zone_gateway
 

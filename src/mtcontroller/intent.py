@@ -1,10 +1,10 @@
-"""Záměr lokality pro řízený režim (F5a): sítě, management a výchozí přístupová síť.
+"""Site intent for managed mode (F5a): networks, management and the default access network.
 
-Uživatel zadává *co* chce (sítě a role zařízení), controller z toho počítá *jak*
-(bridge, VLAN tabulky, role portů – switchcfg.py). Záměr se ukládá do
-site_policy (module 'intent'); výjimky zařízení do device_intent.
+The user enters *what* they want (networks and device roles), the controller computes *how* (bridge, VLAN tables,
+port roles – switchcfg.py). The intent is stored in site_policy (module 'intent'); device exceptions in
+device_intent.
 
-Jen čisté funkce (validace a normalizace) – bez DB.
+Only pure functions (validation and normalization) – no DB.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def _network(raw: dict) -> dict:
 
 
 def validate(data: dict) -> dict:
-    """Záměr lokality z UI → normalizovaný záměr (nebo IntentError)."""
+    """Site intent from the UI → normalized intent (or IntentError)."""
     if not isinstance(data, dict):
         raise IntentError("záměr musí být objekt")
     raw_nets = data.get("networks")
@@ -123,10 +123,10 @@ def validate(data: dict) -> dict:
         "wifi": validate_wifi(data.get("wifi") or {}),
         "networks": nets,
         "mgmt_vlan": mgmt[0]["vlan_id"],
-        # management bez tagu na trunkách: nové zařízení zapojené kamkoli hned dostane IP
+        # management untagged on trunks: a new device plugged in anywhere gets an IP at once
         "mgmt_native": bool(data.get("mgmt_native", True)),
         "access_vlan": access_vid,
-        # nový spravovaný soused na přístupovém portu → port se rozšíří na trunk (jen přidá VLAN)
+        # a new managed neighbour on an access port → the port is widened to a trunk (only adds VLANs)
         "auto_trunk": bool(data.get("auto_trunk", True)),
     }
 
@@ -136,8 +136,8 @@ def network(intent: dict, vid: int) -> dict | None:
 
 
 def validate_device(data: dict, intent: dict | None, ports: set[str] | None = None) -> dict:
-    """Výjimky zařízení: {"ports": {port: {"mode": access|trunk|hybrid|off, "vlan": vid, "tagged": [vid]}},
-    hybrid = native VLAN `vlan` + vybrané tagované (vlastní profil portu);
+    """Device exceptions: {"ports": {port: {"mode": access|trunk|hybrid|off, "vlan": vid, "tagged": [vid]}},
+    hybrid = native VLAN `vlan` + selected tagged ones (custom port profile);
     "mgmt": {"mode": "dhcp"} | {"mode": "static", "address": "a.b.c.d/nn"}}."""
     if not isinstance(data, dict):
         raise IntentError("výjimky musí být objekt")
@@ -174,7 +174,7 @@ def validate_device(data: dict, intent: dict | None, ports: set[str] | None = No
     out["bonds"] = _bonds(data.get("bonds") or [], vids, ports)
     for b in out["bonds"]:
         for port in b["ports"]:
-            # člen bondu nemá vlastní VLAN – platí nastavení bondu
+            # a bond member has no VLAN of its own – the bond settings apply
             out["ports"].pop(port, None)
     m = data.get("mgmt") or {}
     if not isinstance(m, dict):
@@ -204,7 +204,7 @@ LACP_HASHES = ("layer-2", "layer-2-and-3", "layer-3-and-4")
 
 
 def _bonds(raw: Any, vids: set[int], ports: set[str] | None) -> list[dict]:
-    """LACP bondy řízeného zařízení. Členy jsou libovolné porty (nemusí sousedit), každý nejvýš v jednom bondu."""
+    """LACP bonds of a managed device. Members are any ports (need not be adjacent), each in at most one bond."""
     if not isinstance(raw, list) or len(raw) > 16:
         raise IntentError("LACP: neplatný seznam (max. 16)")
     out: list[dict] = []
@@ -254,8 +254,8 @@ def _bonds(raw: Any, vids: set[int], ports: set[str] | None) -> list[dict]:
 
 
 def from_observed(observed: list[dict]) -> dict:
-    """Návrh záměru ze sítí zjištěných na zařízeních (dhcpguard.site_networks) –
-    uživatel ho jen pojmenuje a potvrdí. Nic se tím nemění."""
+    """Intent proposal from networks found on devices (dhcpguard.site_networks) –
+    the user only names and confirms it. Nothing changes by it."""
     nets: list[dict] = []
     seen: set[int] = set()
     for o in observed:
@@ -267,7 +267,7 @@ def from_observed(observed: list[dict]) -> dict:
                      "vlan_id": vid, "purpose": "lan", "subnet": o.get("subnet"),
                      "gateway": o.get("gateway"), "dns": []})
     if nets:
-        # management = netagovaná síť (nebo první); typicky tam dnes zařízení mají IP
+        # management = the untagged network (or the first); typically devices have an IP there today
         mg = next((n for n in nets if n["vlan_id"] == 1), nets[0])
         mg["purpose"] = "mgmt"
     return {"networks": nets, "mgmt_native": True, "auto_trunk": True,
@@ -278,16 +278,16 @@ def from_observed(observed: list[dict]) -> dict:
 
 COUNTRY_RE = re.compile(r"^[A-Za-z][A-Za-z .'-]{1,39}$")
 SSID_BANDS = ("2.4", "5", "2.4,5")
-MAX_SSIDS = 16         # na lokalitě (rozdělené do skupin AP)
-MAX_SSIDS_PER_BAND = 4  # doporučení na rádio (beacony každého SSID zabírají vysílací čas) – nad tím varování
-HARD_SSIDS_PER_RADIO = 8  # víc virtuálních AP rádia MikroTik spolehlivě neutáhnou
+MAX_SSIDS = 16         # on the site (split into AP groups)
+MAX_SSIDS_PER_BAND = 4  # recommendation per radio (the beacons of every SSID take airtime) – above that a warning
+HARD_SSIDS_PER_RADIO = 8  # MikroTik radios cannot reliably handle more virtual APs
 MAX_GROUPS = 32
-MAX_PPSK = 1000        # na SSID (RouterOS: 10000 hesel celkem na zařízení)
+MAX_PPSK = 1000        # per SSID (RouterOS: 10000 passphrases in total per device)
 GROUP_ID_RE = re.compile(r"^[a-z0-9-]{1,24}$")
 
 
 def validate_wifi(raw: dict) -> dict:
-    """Wi-Fi politika lokality: zařízení s CAPsMANem, země, DFS, max. šířka v 5 GHz."""
+    """Site Wi-Fi policy: device with CAPsMAN, country, DFS, max. width in 5 GHz."""
     if not isinstance(raw, dict):
         raise IntentError("Wi-Fi: neplatné nastavení")
     host = raw.get("capsman_device_id") or None
@@ -335,9 +335,9 @@ def validate_wifi(raw: dict) -> dict:
 
 
 def validate_ssid(raw: dict, vids: set[int], need_psk: bool, group_ids: set[str] | None = None) -> dict:
-    """SSID z UI. Heslo (psk) je povinné u nového SSID; u úpravy prázdné = beze změny.
-    groups = skupiny AP, kde se vysílá ([] = všechna AP); ppsk = více hesel s VLAN
-    (None = beze změny, [] = vypnout; prázdné heslo položky = ponechat uložené podle jména)."""
+    """SSID from the UI. The passphrase (psk) is mandatory for a new SSID; on edit empty = unchanged.
+    groups = AP groups where it is broadcast ([] = all APs); ppsk = multiple passphrases with VLAN
+    (None = unchanged, [] = off; an empty item passphrase = keep the stored one by name)."""
     if not isinstance(raw, dict):
         raise IntentError("SSID musí být objekt")
     ssid = str(raw.get("ssid") or "")

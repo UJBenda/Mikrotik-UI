@@ -1,17 +1,18 @@
-"""Jak často controller čte data ze zařízení a kolik je to stojí.
+"""How often the controller reads data from devices and what it costs them.
 
-Dva intervaly na lokalitu:
+Two intervals per site:
 
-- **provoz** (`site.poll_traffic_s`) – lehký dotaz jen na počítadla rozhraní (`/interface`), ze kterých jsou grafy
-  provozu a žebříčky v přehledu,
-- **inventura** (`site.poll_inventory_min`) – všechno ostatní (porty, klienti, sousedé, STP…).
+- **traffic** (`site.poll_traffic_s`) – a light query only for interface counters (`/interface`), which feed the
+  traffic charts and the rankings in the overview,
+- **inventory** (`site.poll_inventory_min`) – everything else (ports, clients, neighbours, STP…).
 
-Výchozí je 5 minut pro obojí; provoz se pak čte s inventurou a žádný dotaz navíc nevzniká. Samostatně se provoz
-čte jen tam, kde je jeho interval kratší než interval inventury.
+The default is 5 minutes for both; traffic is then read with the inventory and no extra query is made. Traffic is
+read separately only where its interval is shorter than the inventory interval.
 
-Zátěž se hlídá u každého zařízení: jak dlouho poslední čtení trvalo (`traffic_ms`, `inventory_ms`) a zatížení
-procesoru z ohlášení. Zařízení, které je vytížené nebo odpovídá pomalu, se z častějšího čtení na čtvrt hodiny
-vyřadí (`traffic_slow_until`) – čte se dál s inventurou. Controller tak sám nepřitíží zařízení, které nestíhá.
+Load is watched per device: how long the last read took (`traffic_ms`, `inventory_ms`) and the CPU load from the
+check-in. A device that is busy or answers slowly is dropped from the more frequent reading for a quarter of an hour
+(`traffic_slow_until`) – it keeps being read with the inventory. So the controller does not add load to a device
+that cannot keep up.
 """
 
 from __future__ import annotations
@@ -21,15 +22,15 @@ from typing import Any
 from .db import Database, Tx, tenant_scope
 from .services import NotFound, ServiceError, audit
 
-TRAFFIC_CHOICES = (30, 60, 120, 300, 600)          # sekundy
+TRAFFIC_CHOICES = (30, 60, 120, 300, 600)          # seconds
 INVENTORY_CHOICES = (2, 5, 10, 15, 30)             # minuty
 TRAFFIC_PROPLIST = "name,type,running,dynamic,rx-byte,tx-byte,rx-error,tx-error,rx-drop,tx-drop,link-downs"
-SLOW_CPU = 90               # % – zatížení procesoru z ohlášení, od kterého se častější čtení vypne
-SLOW_SHARE = 0.25           # čtení smí trvat nejvýš čtvrtinu intervalu
+SLOW_CPU = 90               # % – CPU load from the check-in above which the more frequent reading is turned off
+SLOW_SHARE = 0.25           # a read may take at most a quarter of the interval
 SLOW_FOR_MIN = 15
 CPU_FRESH_MIN = 3
 
-# zařízení, kterým se má provoz přečíst samostatně (podmínka nad tabulkou device)
+# devices whose traffic should be read separately (condition over the device table)
 DUE = f"""site_id IS NOT NULL
   AND (SELECT s.poll_traffic_s < s.poll_inventory_min * 60 FROM site s WHERE s.id = device.site_id)
   AND (traffic_slow_until IS NULL OR traffic_slow_until < now())
@@ -38,7 +39,7 @@ DUE = f"""site_id IS NOT NULL
 
 
 def slow_reason(ms: int, interval_s: int, cpu: Any) -> str | None:
-    """Proč zařízení z častějšího čtení vyřadit (None = stíhá)."""
+    """Why to drop the device from the more frequent reading (None = it keeps up)."""
     try:
         c = int(str(cpu))
     except (TypeError, ValueError):
@@ -51,7 +52,7 @@ def slow_reason(ms: int, interval_s: int, cpu: Any) -> str | None:
 
 
 def store_traffic(db: Database, tenant_id: Any, device_id: Any, rows: Any, ms: int) -> str | None:
-    """Uloží vzorky počítadel z lehkého čtení. Vrací důvod, pokud zařízení vyřadil z častějšího čtení."""
+    """Stores counter samples from the light read. Returns the reason if it dropped the device from the more frequent reading."""
     from .inventory import insert_samples, interface_samples
 
     with tenant_scope(db, tenant_id) as tx:
@@ -70,7 +71,7 @@ def store_traffic(db: Database, tenant_id: Any, device_id: Any, rows: Any, ms: i
 
 
 def store_traffic_error(db: Database, tenant_id: Any, device_id: Any) -> None:
-    """Nepovedené čtení: další pokus až za celý interval, ne hned v dalším kole."""
+    """Failed read: the next attempt only after a full interval, not in the next round."""
     with tenant_scope(db, tenant_id) as tx:
         tx.execute("UPDATE device SET traffic_at = now(), traffic_ms = NULL WHERE id = %(d)s", {"d": str(device_id)})
 
@@ -117,7 +118,7 @@ def set_site(db: Database, tenant_id: Any, site_id: Any, traffic_s: Any, invento
             raise NotFound("lokalita neexistuje")
         tx.execute("UPDATE site SET poll_traffic_s = %(t)s, poll_inventory_min = %(i)s WHERE id = %(s)s",
                    {"t": traffic_s, "i": inventory_min, "s": str(site_id)})
-        # nové nastavení = nová šance i pro zařízení, která byla z častějšího čtení vyřazená
+        # a new setting = a new chance even for devices that were dropped from the more frequent reading
         tx.execute("UPDATE device SET traffic_slow_until = NULL, traffic_slow_why = NULL WHERE site_id = %(s)s", {"s": str(site_id)})
         audit(tx, "site.polling", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
               before={"traffic_s": old["poll_traffic_s"], "inventory_min": old["poll_inventory_min"]},

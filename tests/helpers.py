@@ -1,8 +1,7 @@
-"""Společné pomůcky testů: testovací DB, ASGI klient, falešný koncentrátor.
+"""Shared test helpers: test DB, ASGI client, fake concentrator.
 
-Testy s DB potřebují lokální PostgreSQL 16+ s trust autentizací na unix
-socketu a role mtc_owner / mtc_app (vytvoří je tests/db/run.sh). Když DB
-není k dispozici, testy se přeskočí.
+Tests with a DB need a local PostgreSQL 16+ with trust authentication on the unix socket and the roles
+mtc_owner / mtc_app (created by tests/db/run.sh). When the DB is not available, the tests are skipped.
 """
 
 from __future__ import annotations
@@ -26,8 +25,8 @@ SOCKET = Path("/var/run/postgresql/.s.PGSQL.5432")
 
 
 def fresh_db():
-    """Vytvoří čistou DB s aplikovanými migracemi, vrátí (app_db, name)."""
-    # v CI (MTC_REQUIRE_DB=1) se databázové testy nesmí tiše přeskočit – oddělení zákazníků (RLS) se musí ověřit
+    """Creates a clean DB with migrations applied, returns (app_db, name)."""
+    # in CI (MTC_REQUIRE_DB=1) the database tests must not be skipped silently – customer separation (RLS) must be verified
     must = bool(os.environ.get("MTC_REQUIRE_DB"))
     if not SOCKET.exists():
         (pytest.fail if must else pytest.skip)("PostgreSQL není k dispozici")
@@ -47,7 +46,7 @@ def fresh_db():
     su.query("REVOKE ALL ON SCHEMA public FROM PUBLIC; ALTER SCHEMA public OWNER TO mtc_owner")
     su.close()
     if os.environ.get("MTC_TEST_PSYCOPG"):
-        # produkční cesta: skutečný psycopg (serverové parametry, typy)
+        # the production path: real psycopg (server-side parameters, types)
         from mtcontroller.db import PsycopgDatabase
 
         migrate.upgrade(PsycopgDatabase(f"dbname={name} user=mtc_owner host=/var/run/postgresql"))
@@ -57,7 +56,7 @@ def fresh_db():
 
 
 def owner_db(name: str):
-    """Připojení rolí vlastníka schématu (migrace) k testovací DB."""
+    """Connection with the schema owner role (migrations) to the test DB."""
     if os.environ.get("MTC_TEST_PSYCOPG"):
         from mtcontroller.db import PsycopgDatabase
 
@@ -77,7 +76,7 @@ def drop_db(name: str) -> None:
 
 def make_settings(tmp: Path, concentrators: int = 1, local: bool = False) -> Settings:
     if local:
-        # lokální režim: controller v LAN, bez koncentrátorů
+        # local mode: controller in the LAN, no concentrators
         return Settings.model_validate({
             "web": {"ui_host": "admin.test", "checkin_host": "checkin.test"},
             "tunnel": {"provider": "none", "controller_ip": "192.168.88.10"},
@@ -130,7 +129,7 @@ class Response:
 
 
 class AsgiClient:
-    """Minimální ASGI klient (bez httpx), drží cookies a CSRF token."""
+    """Minimal ASGI client (no httpx), keeps cookies and the CSRF token."""
 
     def __init__(self, app, host: str, client_ip: str = "198.51.100.7") -> None:
         self.app, self.host, self.client_ip = app, host, client_ip
@@ -173,7 +172,7 @@ class AsgiClient:
         try:
             asyncio.run(self.app(scope, receive, send))
         except Exception:
-            # jako skutečný server: Starlette po odeslání odpovědi 500 výjimku pustí dál (kvůli logu) – odpověď platí
+            # like a real server: Starlette re-raises the exception after sending the 500 response (for the log) – the response stands
             if not out.get("status"):
                 raise
         resp = Response(out["status"], out["headers"], out["body"])
@@ -208,20 +207,20 @@ def uid() -> str:
 
 
 def _no_kick() -> None:
-    # okamžité doručení přes REST v testech nejde (zařízení neexistují)
+    # immediate delivery over REST does not work in tests (the devices do not exist)
     from mtcontroller import services
 
     services.KICK_ENABLED = False
     from mtcontroller import cmdcheck
 
-    cmdcheck.FETCH_ENABLED = False      # slovník konzole se ze zařízení nečte
+    cmdcheck.FETCH_ENABLED = False      # the console dictionary is not read from devices
 
 
 _no_kick()
 
 
 def no_wait(db) -> None:
-    """Notifikace výpadků bez čekání na souvislosti (incidenty) – pro testy, které hlídají samotné odeslání."""
+    """Outage notifications without waiting for correlation (incidents) – for tests that watch the sending itself."""
     from mtcontroller.db import operator_scope
 
     with operator_scope(db) as tx:

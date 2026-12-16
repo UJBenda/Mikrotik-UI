@@ -1,15 +1,15 @@
-"""Automatický výkon vysílání AP (jako Auto TX power v UniFi/Meraki a vyrovnání pásem v Aruba AI Insights).
+"""Automatic AP transmit power (like Auto TX power in UniFi/Meraki and band balancing in Aruba AI Insights).
 
-RF sken by přerušil klienty, proto plán vychází z dat, která controller má: počet AP lokality
-v pásmu, kombinace pásem na AP a signál klientů na rádiu. Pravidla:
+An RF scan would interrupt clients, so the plan is based on data the controller has: number of site APs in the
+band, band combination on the AP and client signal on the radio. Rules:
 
-- jediné AP v pásmu: nechat výchozí maximum RouterOS (pokrytí je důležitější než rušení),
-- hustota AP v pásmu 5 GHz: 2–3 AP → 20 dBm, 4–7 → 17 dBm, 8 a víc → 14 dBm,
-- 2,4 GHz na dvoupásmovém AP o 6 dB níž než 5 GHz: dvoupásmoví klienti pak volí 5 GHz
-  (vyrovnání pásem) a 2,4 GHz se méně překrývá,
-- korekce podle klientů rádia (aspoň 3): medián signálu silnější než −50 dBm → o 3 dB níž
-  (AP „křičí“ a klienti se drží), slabší než −72 dBm → o 3 dB výš,
-- meze 2,4 GHz 8–20 dBm, 5 GHz 10–23 dBm; zákonný strop (EIRP) dál hlídá RouterOS podle země.
+- a single AP in the band: keep the RouterOS default maximum (coverage matters more than interference),
+- AP density in the 5 GHz band: 2–3 APs → 20 dBm, 4–7 → 17 dBm, 8 and more → 14 dBm,
+- 2.4 GHz on a dual-band AP 6 dB lower than 5 GHz: dual-band clients then choose 5 GHz (band balancing) and
+  2.4 GHz overlaps less,
+- correction by the radio's clients (at least 3): median signal stronger than −50 dBm → 3 dB lower (the AP
+  "shouts" and clients stick), weaker than −72 dBm → 3 dB higher,
+- limits 2.4 GHz 8–20 dBm, 5 GHz 10–23 dBm; the legal cap (EIRP) is still enforced by RouterOS by country.
 """
 
 from __future__ import annotations
@@ -36,8 +36,8 @@ def _band(r: dict) -> str:
 
 
 def plan(radios: list[dict], mode: str = "balanced") -> dict[tuple[str, str], dict]:
-    """radios: [{device_id, interface, band ('2ghz'/'5ghz' nebo '2.4'/'5'), signals: [dBm, …]}].
-    Vrací {(device_id, interface): {tx_power: int | None, reason}} – None = výchozí maximum."""
+    """radios: [{device_id, interface, band ('2ghz'/'5ghz' or '2.4'/'5'), signals: [dBm, …]}].
+    Returns {(device_id, interface): {tx_power: int | None, reason}} – None = default maximum."""
     out: dict[tuple[str, str], dict] = {}
     if mode not in MODES or mode == "auto":
         for r in radios:
@@ -73,7 +73,7 @@ def plan(radios: list[dict], mode: str = "balanced") -> dict[tuple[str, str], di
 
 
 def signals(inv: dict) -> dict[str, list[int]]:
-    """Signál klientů podle rozhraní z registrační tabulky (např. '-61' nebo '-61dBm')."""
+    """Client signal by interface from the registration table (e.g. '-61' or '-61dBm')."""
     out: dict[str, list[int]] = {}
     for c in inv.get("wifi_clients") or []:
         if not isinstance(c, dict):

@@ -1,11 +1,10 @@
-"""Bezpečnostní audit konfigurace zařízení (jen čtení, z inventury).
+"""Device configuration security audit (read-only, from the inventory).
 
-Kontroly podle doporučení MikroTiku pro zabezpečení routeru. Každý nález má
-závažnost, krátký popis a návrh opravy (příkaz RouterOS). Controller nic
-nemění – oprava je na správci (později jako plán změn s rollbackem).
+Checks according to MikroTik's router hardening recommendations. Every finding has a severity, a short description
+and a suggested fix (RouterOS command). The controller changes nothing – the fix is up to the admin (later as a
+change plan with rollback).
 
-Kritické nálezy (veřejná IP bez filtru na input, otevřený DNS resolver) vedou
-na alert `security_exposed`.
+Critical findings (public IP without an input filter, open DNS resolver) lead to the `security_exposed` alert.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ from __future__ import annotations
 import ipaddress
 from typing import Any
 
-# služby bez šifrování
+# services without encryption
 _PLAINTEXT = {"telnet": "Telnet", "ftp": "FTP", "www": "WebFig přes HTTP", "api": "API (8728) bez TLS"}
 _ENCRYPTED = {"ssh", "winbox", "api-ssl", "www-ssl"}
 
@@ -47,8 +46,8 @@ def public_addresses(inv: dict) -> list[str]:
 
 
 def input_catch_all(inv: dict) -> bool:
-    """Má input chain pravidlo, které zahazuje „vše ostatní“ (případně z WAN rozhraní)?
-    Pravidla omezená na protokol, port, zdrojovou adresu nebo jen 'invalid' se nepočítají."""
+    """Does the input chain have a rule that drops "everything else" (possibly from the WAN interface)?
+    Rules limited to a protocol, port, source address or only 'invalid' do not count."""
     for r in _rows(inv, "fw_filter"):
         if r.get("chain") != "input" or _true(r.get("disabled")) or _true(r.get("dynamic")):
             continue
@@ -62,7 +61,7 @@ def input_catch_all(inv: dict) -> bool:
     return False
 
 
-# výchozí stav funkcí podle režimu device-mode (RouterOS 7.17+, manuál MikroTiku): home / basic / advanced / rose
+# default feature state by device-mode (RouterOS 7.17+, MikroTik manual): home / basic / advanced / rose
 DM_DEFAULTS = {
     "fetch": {"home": False, "basic": True, "advanced": True, "enterprise": True, "rose": True},
     "scheduler": {"home": False, "basic": True, "advanced": True, "enterprise": True, "rose": True},
@@ -72,8 +71,8 @@ DM_DEFAULTS = {
 
 
 def device_mode(inv: dict) -> dict | None:
-    """Režim a stav funkcí, které controller používá ({mode, flagged, features: {fetch: bool, …}}).
-    None = zařízení device-mode nemá nebo ho inventura ještě nečetla. Prázdná hodnota = výchozí stav režimu."""
+    """Mode and state of features the controller uses ({mode, flagged, features: {fetch: bool, …}}).
+    None = the device has no device-mode or the inventory has not read it yet. An empty value = the mode's default state."""
     dm = _obj(inv, "device_mode")
     if not dm or not dm.get("mode"):
         return None
@@ -176,11 +175,11 @@ def audit(inv: dict) -> list[dict]:
     return out
 
 
-# --- opravy jedním klikem ------------------------------------------------------------------------
-# Jen nálezy s přesným, vratným příkazem bez dosazování (žádné „<síť správy>“) a bez rizika ztráty
-# správy: controller jede přes www-ssl v tunelu, check-in přes fetch. Oprava je plán s commit-confirm.
+# --- one-click fixes ------------------------------------------------------------------------
+# Only findings with an exact, reversible command without substitution (no "<management network>") and without risk of losing
+# management: the controller runs over www-ssl in the tunnel, check-in over fetch. The fix is a plan with commit-confirm.
 FIXES: dict[str, tuple[str, str, str]] = {
-    # kód: (popis, příkaz, návrat)
+    # code: (description, command, revert)
     "service_telnet": ("vypnout Telnet", "/ip service set telnet disabled=yes", "/ip service set telnet disabled=no"),
     "service_ftp": ("vypnout FTP", "/ip service set ftp disabled=yes", "/ip service set ftp disabled=no"),
     "service_www": ("vypnout WebFig přes HTTP (zůstane HTTPS)", "/ip service set www disabled=yes",
@@ -195,12 +194,12 @@ FIX_SECTIONS = ["ip_services", "socks", "proxy", "bw_server"]
 
 
 def fixable(findings: list[dict]) -> list[dict]:
-    """Nálezy doplněné o možnost opravy jedním klikem (fixable, fix_label)."""
+    """Findings extended with the one-click fix option (fixable, fix_label)."""
     return [dict(f, fixable=f.get("code") in FIXES, fix_label=FIXES.get(f.get("code"), ("",))[0]) for f in findings]
 
 
 def fix_scripts(codes: list[str], findings: list[dict]) -> tuple[str, str, list[str]]:
-    """(skript, návrat, popisy) pro vybrané kódy, které zařízení opravdu má jako nález."""
+    """(script, revert, descriptions) for selected codes the device really has as findings."""
     present = {f.get("code") for f in findings}
     chosen = [c for c in dict.fromkeys(codes) if c in FIXES and c in present]
     if not chosen:
