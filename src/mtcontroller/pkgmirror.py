@@ -1,15 +1,15 @@
-"""Balíčky RouterOS přes controller pro izolovaná zařízení.
+"""RouterOS packages via the controller for isolated devices.
 
-Řízené switche a AP v lokálním režimu nevidí do internetu (izolace, etapa 3c), takže si
-aktualizace ani ovladač Wi-Fi nestáhnou z mikrotik.com. Balíčky proto stahuje controller
-(worker, HTTPS z download.mikrotik.com) do `<data_dir>/pkg` a zařízení si je bere z
-`/api/checkin/pkg/<soubor>` s klíčem check-inu. Podpis balíčku ověřuje RouterOS při instalaci.
+Managed switches and APs in local mode cannot reach the internet (isolation, stage 3c), so they cannot download
+updates or the Wi-Fi driver from mikrotik.com. The controller therefore downloads packages (worker, HTTPS from
+download.mikrotik.com) into `<data_dir>/pkg` and devices take them from `/api/checkin/pkg/<file>` with the check-in
+key. RouterOS verifies the package signature at install.
 
-- Příkaz `upgrade` / `wifi_package` izolovaného zařízení se doručí, až jsou balíčky u controlleru
-  (do té doby čeká ve frontě, worker je mezitím stáhne).
-- Dostupnou verzi zjišťuje controller (upgrade.mikrotik.com, NEWESTa7.<kanál>) a doplní ji do
-  inventury izolovaného zařízení – stejně jako by ji nahlásilo zařízení samo.
-- Výjimka „Povolit přístup do internetu“ u zařízení = zařízení bere vše jako dřív přímo.
+- The `upgrade` / `wifi_package` command of an isolated device is delivered once the packages are at the
+  controller (until then it waits in the queue, the worker downloads them meanwhile).
+- The controller finds the available version (upgrade.mikrotik.com, NEWESTa7.<channel>) and fills it into the
+  isolated device's inventory – the same as the device would report itself.
+- The exception "Allow internet access" on a device = the device takes everything directly as before.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def pkg_dir(data_dir: Path) -> Path:
 
 
 def isolated(tx: Tx, settings, device_id: Any) -> bool:
-    """Bez přístupu do internetu: lokální režim, řízené zařízení, bez výjimky."""
+    """Without internet access: local mode, managed device, no exception."""
     if not settings.tunnel.local:
         return False
     r = tx.fetchone("""SELECT d.managed_at, coalesce(i.internet, false) AS internet FROM device d
@@ -62,7 +62,7 @@ def _arch_ver(inv: dict) -> tuple[str, str]:
 
 
 def upgrade_files(inv: dict, version: str) -> list[str]:
-    """Všechny zapnuté balíčky zařízení v cílové verzi (routeros + wifi-qcom…)."""
+    """All enabled packages of the device in the target version (routeros + wifi-qcom…)."""
     arch, _v = _arch_ver(inv)
     names = [n for n, p in packages.installed(inv).items() if not packages._true(p.get("disabled"))]
     if "routeros" not in names:
@@ -97,7 +97,7 @@ def files_for(inv: dict, cmd: dict) -> list[str]:
     return wifi_files(inv)
 
 
-# --- stažení (worker) -----------------------------------------------------------------------------------------
+# --- download (worker) -----------------------------------------------------------------------------------------
 
 def _http_get(url: str, dst: Path | None = None) -> bytes | None:
     req = urllib.request.Request(url, headers={"User-Agent": "mtcontroller"})
@@ -129,14 +129,14 @@ def fetch(data_dir: Path, files: list[str], get: Getter = _http_get) -> int:
                 raise ValueError("stažený balíček je prázdný")
             os.replace(tmp, dst)
             n += 1
-        except Exception as e:  # noqa: BLE001 – další balíček zkusit tak jako tak
+        except Exception as e:  # noqa: BLE001 – try the next package anyway
             log.warning("balíček %s se nestáhl: %s", f, e)
             tmp.unlink(missing_ok=True)
     return n
 
 
 def wanted(db: Database, settings) -> list[str]:
-    """Balíčky, na které čekají příkazy izolovaných zařízení."""
+    """Packages that commands of isolated devices wait for."""
     from . import inventory
 
     out: set[str] = set()
@@ -156,7 +156,7 @@ def wanted(db: Database, settings) -> list[str]:
 
 
 def latest(get: Getter = _http_get) -> dict[str, str]:
-    """Nejnovější verze v kanálech (jako ji vidí zařízení samo)."""
+    """The newest version in the channels (as the device itself sees it)."""
     out = {}
     for ch in CHANNELS:
         try:
@@ -170,7 +170,7 @@ def latest(get: Getter = _http_get) -> dict[str, str]:
 
 
 def run(db: Database, settings, get: Getter = _http_get) -> int:
-    """Krok workeru: stáhnout čekající balíčky, jednou za 6 h zjistit verze, promazat staré."""
+    """Worker step: download waiting packages, find versions once per 6 h, prune old ones."""
     data_dir = settings.paths.data_dir
     n = fetch(data_dir, wanted(db, settings), get)
     if settings.tunnel.local:
@@ -191,7 +191,7 @@ def run(db: Database, settings, get: Getter = _http_get) -> int:
 
 
 def fill_update(db: Database, settings, device_id: Any, data: dict) -> None:
-    """Inventura izolovaného zařízení: dostupnou verzi doplní controller (zařízení se nezeptá)."""
+    """Inventory of an isolated device: the controller fills in the available version (the device does not ask)."""
     upd = data.get("update")
     if not isinstance(upd, dict) or upd.get("latest-version"):
         return
@@ -204,14 +204,14 @@ def fill_update(db: Database, settings, device_id: Any, data: dict) -> None:
         data["update"] = {**upd, "latest-version": v, "status": "zjistil controller (zařízení bez internetu)"}
 
 
-# --- skripty pro zařízení ------------------------------------------------------------------------------------
+# --- scripts for devices ------------------------------------------------------------------------------------
 
-SPACE_MARGIN = 256 * 1024     # rezerva nad velikost balíčků
-SPACE_LEFT = 64 * 1024        # po stažení musí zbýt – jinak se disk zaplnil a balíček může být neúplný
+SPACE_MARGIN = 256 * 1024     # reserve above the package size
+SPACE_LEFT = 64 * 1024        # something must remain after the download – otherwise the disk filled up and the package may be incomplete
 
 
 def files_size(data_dir: Path, files: list[str]) -> int | None:
-    """Součet velikostí balíčků u controlleru; None, když některý chybí (velikost neznámá)."""
+    """Sum of package sizes at the controller; None when one is missing (size unknown)."""
     total = 0
     for f in files:
         try:
@@ -222,8 +222,8 @@ def files_size(data_dir: Path, files: list[str]) -> int | None:
 
 
 def _fetch_lines(files: list[str], base: str, key: str, check_certificate: str, need: int | None = None) -> list[str]:
-    """Stažení balíčků z controlleru. `need` = jejich velikost: zařízení si předem ověří místo (plný disk
-    umí RouterOS „vyřešit“ uříznutým souborem bez chyby) a po stažení, že nějaké zbylo."""
+    """Downloading packages from the controller. `need` = their size: the device checks the space beforehand (RouterOS
+    can "solve" a full disk with a truncated file without an error) and after the download that some is left."""
     lines = [':local p ""', ':if ([:len [/file find name="flash" type="directory"]] > 0) do={ :set p "flash/" }']
     for f in files:
         lines.append(f"/file remove [find name=($p . {q(f)})]")
@@ -248,7 +248,7 @@ def _fetch_lines(files: list[str], base: str, key: str, check_certificate: str, 
 
 def upgrade_body(version: str, files: list[str], base: str, key: str, check_certificate: str,
                  need: int | None = None) -> str:
-    """Aktualizace z balíčků u controlleru: stáhnout, restart nainstaluje (tail)."""
+    """Update from packages at the controller: download, the restart installs them (tail)."""
     if not routeros._VERSION.match(version):
         raise ValueError(f"neplatná verze {version!r}")
     v = q(version)

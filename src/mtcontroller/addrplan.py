@@ -1,9 +1,10 @@
-"""Evidence adres – IPAM lokality a zákazníka (maketa 40): kdo má jakou adresu, co je volné a kde se to bije.
+"""Address records – site and customer IPAM (mockup 40): who has which address, what is free and where it clashes.
 
-Skládá to, co controller už ví z inventur zařízení (adresy rozhraní = podsítě a infrastruktura, DHCP servery,
-pooly a leases, ARP) a z tabulky klientů (kde a kdy naposledy), s evidencí v controlleru: podsítě jen pro evidenci,
-plán zákazníka (supernet, site_id NULL) a vyhrazené adresy. Do zařízení se odsud nic nezapisuje – rezervace
-v DHCP jde přes editor leasu (leases.plan s návratem).
+Composes what the controller already knows from device inventories (interface addresses = subnets and
+infrastructure, DHCP servers, pools and leases, ARP) and from the client table (where and when last seen), with
+records in the controller: subnets only for records, the customer's plan (supernet, site_id NULL) and reserved
+addresses. Nothing is written to devices from here – a DHCP reservation goes through the lease editor (leases.plan
+with revert).
 """
 from __future__ import annotations
 
@@ -15,12 +16,12 @@ from . import dhcpguard, inventory, leases, oui
 from .db import Tx
 from .services import NotFound, ServiceError, audit
 
-MAP_MIN_PREFIX = 22      # mapa adres jen do /22 (1022 adres)
-STALE_DAYS = 90          # rezervace, kterou jsme tak dlouho neviděli → návrh uvolnit
-FREE_DAYS = 30           # volná adresa = ani tak dlouho ji nikdo neměl
+MAP_MIN_PREFIX = 22      # address map only up to /22 (1022 addresses)
+STALE_DAYS = 90          # a reservation we have not seen for so long → suggest releasing it
+FREE_DAYS = 30           # free address = nobody has had it for this long
 SECTIONS = ["addresses", "interfaces", "vlans", "bridges", "bridge_vlans", "dhcp_servers", "dhcp_relays", "ip_pools",
             "dhcp_leases", "arp", "dhcp_usage", "dhcp_client", "if_list_members"]
-# pořadí, když o jedné adrese víme z víc zdrojů: infrastruktura > rezervace > dynamický lease > ručně (jen ARP)
+# order when we know about one address from several sources: infrastructure > reservation > dynamic lease > manual (ARP only)
 PRIO = {"infra": 0, "static": 1, "dynamic": 2, "manual": 3, "reserved": 4}
 
 
@@ -61,14 +62,14 @@ def _label(d: dict) -> str:
 
 
 def subnets_of(devs: list[dict], invs: dict[str, dict], notes: list[dict]) -> list[dict]:
-    """Podsítě lokality: vnitřní sítě z adres rozhraní (dhcpguard), WAN bloky bran a podsítě jen pro evidenci."""
+    """Site subnets: internal networks from interface addresses (dhcpguard), gateway WAN blocks and record-only subnets."""
     out: dict[str, dict] = {}
     role = {str(d["id"]): d["role"] for d in devs}
     for n in dhcpguard.site_networks(devs, invs)["networks"]:
         mode = (n.get("dhcp") or {}).get("mode")
         kind = "dhcp" if mode == "server" else "relay" if mode == "relay" else "manual"
         cur = out.get(n["subnet"])
-        # stejná podsíť na víc zařízeních (správa na switchi): přednost má ta s DHCP serverem, pak brána
+        # the same subnet on several devices (management on a switch): the one with a DHCP server wins, then the gateway
         rank = (0 if kind == "dhcp" else 1, 0 if role.get(n["router_id"]) == "gateway" else 1)
         if cur and cur["_rank"] <= rank:
             continue
@@ -107,7 +108,7 @@ def subnets_of(devs: list[dict], invs: dict[str, dict], notes: list[dict]) -> li
 
 
 def _pools(net: ipaddress.IPv4Network, invs: dict[str, dict]) -> tuple[list[tuple[int, int]], list[dict]]:
-    """Rozsahy DHCP poolů a servery, které podsíť obsluhují."""
+    """DHCP pool ranges and the servers serving the subnet."""
     ranges: list[tuple[int, int]] = []
     servers = []
     for did, inv in invs.items():
@@ -126,7 +127,7 @@ def _in(n: int, ranges: list[tuple[int, int]]) -> bool:
 
 
 def addresses(tx: Tx, site_id: Any, net: ipaddress.IPv4Network, devs: list[dict], invs: dict[str, dict]) -> dict:
-    """Adresy jedné podsítě: odkud o nich víme, kdo je má (MAC, jméno, kde), konflikty, mapa a volné adresy."""
+    """Addresses of one subnet: where we know them from, who has them (MAC, name, where), conflicts, map and free addresses."""
     names = {str(d["id"]): _label(d) for d in devs}
     rows: dict[int, dict] = {}
 
@@ -173,7 +174,7 @@ def addresses(tx: Tx, site_id: Any, net: ipaddress.IPv4Network, devs: list[dict]
             if not mac:
                 continue
             if int(ip) in rows and rows[int(ip)]["kind"] == "infra" and not rows[int(ip)]["macs"]:
-                continue                                    # vlastní adresa zařízení v ARP sousedního routeru
+                continue                                    # the device's own address in the ARP of a neighbouring router
             add_mac(row(int(ip), "manual"), mac, True)
 
     clients = tx.fetchall(
@@ -273,7 +274,7 @@ def addresses(tx: Tx, site_id: Any, net: ipaddress.IPv4Network, devs: list[dict]
 
 def free_ips(net: ipaddress.IPv4Network, rows: dict[int, dict], ranges: list[tuple[int, int]],
              recent: dict[int, dt.datetime], now: dt.datetime, n: int, in_pool: bool = False) -> list[str]:
-    """Volné adresy: nikdo je nemá, nejsou vyhrazené, nikdo je neměl FREE_DAYS dní a (bez in_pool) leží mimo pool."""
+    """Free addresses: nobody has them, they are not reserved, nobody had them for FREE_DAYS days and (without in_pool) they lie outside the pool."""
     out = []
     for h in (net.hosts() if net.prefixlen < 31 else []):
         k = int(h)
@@ -288,7 +289,7 @@ def free_ips(net: ipaddress.IPv4Network, rows: dict[int, dict], ranges: list[tup
 
 
 def site_view(tx: Tx, site_id: Any, cidr: str | None = None) -> dict:
-    """Podsítě lokality s využitím; s cidr i adresy jedné podsítě (bez cidr první podsíť se seznamem)."""
+    """Site subnets with usage; with cidr also the addresses of one subnet (without cidr the first subnet with the list)."""
     from . import flowwatch
 
     site = tx.fetchone("SELECT flow_watch FROM site WHERE id = %(s)s", {"s": str(site_id)})
@@ -299,7 +300,7 @@ def site_view(tx: Tx, site_id: Any, cidr: str | None = None) -> dict:
     notes = tx.fetchall("SELECT id, cidr::text AS cidr, name, vlan_id, note FROM ipam_subnet WHERE site_id = %(s)s",
                         {"s": str(site_id)})
     subs = subnets_of(devs, invs, notes)
-    # obsazenost všech podsítí naráz: adresy, které známe z rozhraní, leasů, ARP, klientů a vyhrazení
+    # occupancy of all subnets at once: addresses we know from interfaces, leases, ARP, clients and reservations
     known: set[int] = set()
     for inv in invs.values():
         for key, f in (("addresses", "address"), ("dhcp_leases", "address"), ("arp", "address")):
@@ -324,7 +325,7 @@ def site_view(tx: Tx, site_id: Any, cidr: str | None = None) -> dict:
         s["used"] = sum(1 for n in known if lo <= n <= hi)
         s["pct"] = round(s["used"] * 100 / hosts) if hosts else 0
         s["pool_pct"] = round(d["used"] * 100 / d["size"]) if d.get("size") and d.get("used") is not None else None
-    # překryv s podsítěmi jiných lokalit zákazníka (vadí, až se lokality propojí VPN)
+    # overlap with subnets of the customer's other sites (matters once the sites are joined by VPN)
     mine = [s for s in subs if s["kind"] != "wan"]
     overlaps = []
     for o in _tenant_subnets(tx, exclude=site_id):
@@ -347,7 +348,7 @@ def site_view(tx: Tx, site_id: Any, cidr: str | None = None) -> dict:
 
 
 def _tenant_subnets(tx: Tx, exclude: Any = None) -> list[dict]:
-    """Podsítě všech lokalit zákazníka (bez adres – jen z adres rozhraní a evidence)."""
+    """Subnets of all the customer's sites (without addresses – only from interface addresses and records)."""
     notes = tx.fetchall("SELECT id, site_id, cidr::text AS cidr, name, vlan_id, note FROM ipam_subnet WHERE site_id IS NOT NULL")
     out: list[dict] = []
     for s in tx.fetchall("SELECT id, name FROM site ORDER BY name"):
@@ -363,7 +364,7 @@ def _tenant_subnets(tx: Tx, exclude: Any = None) -> list[dict]:
 
 
 def tenant_view(tx: Tx) -> dict:
-    """Podsítě všech lokalit zákazníka, plán (supernety) a překryvy mezi lokalitami."""
+    """Subnets of all the customer's sites, the plan (supernets) and overlaps between sites."""
     notes = tx.fetchall("SELECT id, site_id, cidr::text AS cidr, name, vlan_id, note FROM ipam_subnet ORDER BY cidr")
     all_subs = _tenant_subnets(tx)
     overlaps = []
@@ -389,7 +390,7 @@ def tenant_view(tx: Tx) -> dict:
 
 
 def next_free(plan: ipaddress.IPv4Network, taken: list[ipaddress.IPv4Network], prefix: int) -> str | None:
-    """První volný blok dané velikosti v plánu zákazníka (návrh podsítě pro novou lokalitu nebo VLAN)."""
+    """The first free block of the given size in the customer's plan (subnet suggestion for a new site or VLAN)."""
     if prefix < plan.prefixlen:
         return None
     for cand in plan.subnets(new_prefix=prefix):
@@ -399,7 +400,7 @@ def next_free(plan: ipaddress.IPv4Network, taken: list[ipaddress.IPv4Network], p
 
 
 def search(tx: Tx, q: str) -> list[dict]:
-    """Hledání IP, MAC nebo jména napříč lokalitami zákazníka (klienti, vyhrazené adresy, poznámky)."""
+    """Searching an IP, MAC or name across the customer's sites (clients, reserved addresses, notes)."""
     q = (q or "").strip()[:60]
     if len(q) < 2:
         return []
@@ -419,7 +420,7 @@ def search(tx: Tx, q: str) -> list[dict]:
     return [dict(r, site_id=str(r["site_id"])) for r in rows]
 
 
-# --- evidence: vyhrazené adresy a podsítě ----------------------------------------------------------
+# --- records: reserved addresses and subnets ----------------------------------------------------------
 
 def _clean_note(v: Any, n: int = 200) -> str:
     s = str(v or "").strip()
@@ -474,7 +475,7 @@ def del_reserve(tx: Tx, tenant_id: Any, rid: str, user_id: Any, ip: str | None) 
 
 
 def add_subnet(tx: Tx, tenant_id: Any, site_id: Any | None, data: dict, user_id: Any, ip: str | None) -> dict:
-    """Podsíť jen pro evidenci (lokalita) nebo plán zákazníka (site_id None)."""
+    """Record-only subnet (site) or customer plan (site_id None)."""
     net = _net(data.get("cidr"))
     if "/" not in str(data.get("cidr")) or str(net) != str(data.get("cidr")).strip():
         raise ServiceError(f"zadej podsíť přesně, např. {net}")

@@ -1,12 +1,12 @@
-"""Logy ze zařízení: RouterOS posílá syslog (UDP) přes tunel na controller, služba mtc-syslog
-(`python3 -m mtcontroller.devlog`) je ukládá k zařízení.
+"""Logs from devices: RouterOS sends syslog (UDP) over the tunnel to the controller, the mtc-syslog service
+(`python3 -m mtcontroller.devlog`) stores them with the device.
 
-- Zapnutí po zařízení: off | errors (critical, error, warning) | info (+ info bez debug).
-  Na zařízení jen `/system logging action` „mtc“ a pravidla s touto akcí – nic jiného se nemění.
-- Zdroj = tunelová IP zařízení (src-address v akci); jiné adresy se zahodí.
-- Pojistka: víc než syslog.max_lines_per_minute řádků za minutu od zařízení se zahodí a započítá.
-- Objem po dnech (řádky, bajty, zahozené) – kolik logy stojí dat.
-- Volitelně přeposlání do SIEM (syslog.forward) s identitou zařízení.
+- Enabled per device: off | errors (critical, error, warning) | info (+ info without debug).
+  On the device only the `/system logging action` "mtc" and rules with this action – nothing else changes.
+- Source = the device's tunnel IP (src-address in the action); other addresses are dropped.
+- Safeguard: more than syslog.max_lines_per_minute lines per minute from a device are dropped and counted.
+- Volume per day (lines, bytes, dropped) – how much data the logs cost.
+- Optional forwarding to a SIEM (syslog.forward) with the device identity.
 """
 
 from __future__ import annotations
@@ -30,21 +30,21 @@ log = logging.getLogger("mtc.devlog")
 LEVELS = ("off", "errors", "info")
 LEVEL_TOPICS = {"errors": ["critical", "error", "warning"], "info": ["critical", "error", "warning", "info,!debug"]}
 ACTION = "mtc"
-# odhad na drátě: UDP/IP + SSTP/TLS režie na řádek
+# estimate on the wire: UDP/IP + SSTP/TLS overhead per line
 WIRE_OVERHEAD = 90
 _PRI = re.compile(rb"^<(\d{1,3})>")
 _BSD_TS = re.compile(r"^[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d ")
-_TOPICS = re.compile(r"^([a-z0-9-]+(?:,[a-z0-9-]+)+) (.*)$", re.S)  # RouterOS: vždy téma,závažnost
+_TOPICS = re.compile(r"^([a-z0-9-]+(?:,[a-z0-9-]+)+) (.*)$", re.S)  # RouterOS: always topic,severity
 _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def config_body(level: str, controller_ip: str, port: int, src_ip: str | None, wifi: bool = False) -> str:
-    """Skript pro zařízení: akce „mtc“ (remote syslog na controller přes tunel) a pravidla podle úrovně.
-    wifi = navíc události klientů Wi-Fi (téma wireless: připojení, odpojení s důvodem, roaming)."""
+    """Script for the device: action "mtc" (remote syslog to the controller over the tunnel) and rules by level.
+    wifi = plus Wi-Fi client events (topic wireless: connect, disconnect with reason, roaming)."""
     if level not in LEVELS:
         raise ValueError("úroveň logů: off | errors | info")
     if wifi and level == "off":
-        level = "errors"  # Wi-Fi události potřebují akci mtc
+        level = "errors"  # Wi-Fi events need the mtc action
     lines = [f"/system logging remove [find action={q(ACTION)}]",
              f":do {{ /system logging action remove [find name={q(ACTION)}] }} on-error={{}}"]
     if level != "off":
@@ -59,7 +59,7 @@ def config_body(level: str, controller_ip: str, port: int, src_ip: str | None, w
 
 
 def parse(data: bytes) -> tuple[int, str, str]:
-    """(závažnost 0–7, témata, zpráva) z jednoho syslog datagramu RouterOS (BSD i bez hlavičky)."""
+    """(severity 0–7, topics, message) from one RouterOS syslog datagram (BSD and without a header)."""
     sev = 6
     m = _PRI.match(data)
     if m:
@@ -68,7 +68,7 @@ def parse(data: bytes) -> tuple[int, str, str]:
     text = _CTRL.sub(" ", data.decode("utf-8", "replace")).strip()
     if _BSD_TS.match(text):
         text = text[16:]
-        # BSD hlavička: „Oct 19 20:53:00 host témata zpráva“ – host přeskočit, jen když za ním jsou témata
+        # BSD header: "Oct 19 20:53:00 host topics message" – skip the host only when topics follow it
         parts = text.split(" ", 1)
         if len(parts) == 2 and _TOPICS.match(parts[1]):
             text = parts[1]
@@ -81,7 +81,7 @@ def parse(data: bytes) -> tuple[int, str, str]:
 
 def set_level(db: Database, settings: Settings, tenant_id: Any, device_id: Any, level: str | None, user_id: Any = None,
               ip: str | None = None, wifi: bool | None = None) -> dict:
-    """Úroveň logů a/nebo Wi-Fi události klientů (None = beze změny)."""
+    """Log level and/or Wi-Fi client events (None = unchanged)."""
     with tenant_scope(db, tenant_id) as tx:
         d = tx.fetchone("SELECT state, syslog_level, syslog_wifi, host(tunnel_ip) AS tip FROM device WHERE id = %(d)s",
                         {"d": str(device_id)})
@@ -105,11 +105,11 @@ def set_level(db: Database, settings: Settings, tenant_id: Any, device_id: Any, 
 
 
 def render(settings: Settings, cmd: dict, dev: dict) -> str:
-    """Cíl = tunelová adresa koncentrátoru (zařízení IP controlleru nevidí); koncentrátor ho dst-natuje
-    na controller a zdroj (tunelová IP zařízení) zůstane – podle něj se log přiřadí."""
+    """Target = the concentrator's tunnel address (the device does not see the controller IP); the concentrator dst-nats it
+    to the controller and the source (the device's tunnel IP) stays – the log is assigned by it."""
     from .ipam import concentrator_address
 
-    # lokální režim: bez tunelu rovnou na adresu controlleru v LAN
+    # local mode: without a tunnel straight to the controller's LAN address
     dst = settings.tunnel.controller_ip if settings.tunnel.local else str(concentrator_address(settings.tunnel.pool))
     return config_body(str(cmd["params"].get("level") or "off"), dst,
                        settings.syslog.port, dev.get("tunnel_ip"), bool(cmd["params"].get("wifi")))
@@ -117,7 +117,7 @@ def render(settings: Settings, cmd: dict, dev: dict) -> str:
 
 def query(tx: Tx, device_id: Any, text: str = "", min_severity: int = 7, limit: int = 300,
           before_id: int | None = None) -> list[dict]:
-    """Logy zařízení od nejnovějších; text hledá v tématech i zprávě."""
+    """Device logs from the newest; the text searches topics and the message."""
     like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" if text else None
     return tx.fetchall(
         """SELECT id, at, severity, topics, message FROM device_log
@@ -128,9 +128,9 @@ def query(tx: Tx, device_id: Any, text: str = "", min_severity: int = 7, limit: 
         {"d": str(device_id), "s": int(min_severity), "b": before_id, "l": like, "n": int(limit)})
 
 
-# --- logy celé lokality (sekce Logy a diagnostika) -------------------------------------------------------------
+# --- logs of the whole site (Logs and diagnostics section) -------------------------------------------------------------
 
-# téma z témat RouterOS a textu: přihlášení, rozhraní a linky, DHCP, Wi-Fi, firewall, systém
+# topic from RouterOS topics and the text: login, interfaces and links, DHCP, Wi-Fi, firewall, system
 GROUP_SQL = """CASE
   WHEN l.topics ~ '(^|,)account(,|$)' OR l.message ~* '(login failure|logged in|logged out)' THEN 'login'
   WHEN l.topics ~ '(^|,)(wireless|wifi|caps|capsman)(,|$)' THEN 'wifi'
@@ -153,8 +153,8 @@ def _csv(v: Any, allowed: tuple | None = None, limit: int = 50) -> str | None:
 
 def site_query(tx: Tx, site_id: Any, *, devices: Any = None, text: str = "", levels: Any = None, groups: Any = None,
                until: datetime | None = None, before_id: int | None = None, limit: int = 300, facet_hours: int = 24) -> dict:
-    """Logy všech zařízení lokality od nejnovějších (do `until`) s filtry; počty pro filtry za `facet_hours`
-    před `until` (jen s textovým filtrem, ať je vidět, kolik čeho je)."""
+    """Logs of all site devices from the newest (up to `until`) with filters; counts for the filters over `facet_hours`
+    before `until` (only with a text filter, so it shows how much of what there is)."""
     like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" if text else None
     args = {"s": str(site_id), "dev": _csv(devices), "lv": _csv(levels, LEVEL_NAMES), "gr": _csv(groups, GROUPS),
             "l": like, "u": until, "b": before_id, "n": int(limit), "fh": int(facet_hours)}
@@ -182,7 +182,7 @@ def site_query(tx: Tx, site_id: Any, *, devices: Any = None, text: str = "", lev
 
 
 def site_axis(tx: Tx, site_id: Any, hours: int = 24, back: int = 0, limit: int = 500) -> dict:
-    """Události pro časovou osu: chyby a varování za `hours` hodin, `back` hodin zpět od teď."""
+    """Events for the timeline: errors and warnings over `hours` hours, `back` hours back from now."""
     rows = tx.fetchall(
         f"""SELECT l.at, l.severity, l.message, coalesce(d.identity, d.serial) AS device
             FROM device_log l JOIN device d ON d.id = l.device_id
@@ -217,19 +217,19 @@ def retention(db: Database, days: int) -> int:
     return r["n"]
 
 
-# --- příjem ---------------------------------------------------------------------------------------
+# --- receiving ---------------------------------------------------------------------------------------
 
 class Collector:
-    """Datagramy → buffer → zápis po tenantech. Zdroj se ověřuje proti tunelovým IP zařízení."""
+    """Datagrams → buffer → writes per tenant. The source is verified against the devices' tunnel IPs."""
 
     def __init__(self, db: Database, settings: Settings) -> None:
         self.db, self.settings = db, settings
         self.devices: dict[str, dict] = {}
         self.loaded = 0.0
         self.buf: list[tuple] = []
-        self.wifi: list[tuple] = []   # (tenant, site, device, čas, událost)
-        self.rate: dict[str, list] = defaultdict(lambda: [0, 0])   # device → [minuta, počet]
-        self.stats: dict[tuple, list] = defaultdict(lambda: [0, 0, 0])  # (tenant, device, den) → [řádky, bajty, zahozené]
+        self.wifi: list[tuple] = []   # (tenant, site, device, time, event)
+        self.rate: dict[str, list] = defaultdict(lambda: [0, 0])   # device → [minute, count]
+        self.stats: dict[tuple, list] = defaultdict(lambda: [0, 0, 0])  # (tenant, device, day) → [lines, bytes, dropped]
         self.fwd = None
         if settings.syslog.forward:
             host, _, port = settings.syslog.forward.rpartition(":")
@@ -336,7 +336,7 @@ async def serve(db: Database, settings: Settings) -> None:
     loop = asyncio.get_running_loop()
     transport, _ = await loop.create_datagram_endpoint(lambda: _Proto(col), local_addr=(host, settings.syslog.port))
     log.info("syslog poslouchá na %s:%d", host, settings.syslog.port)
-    # toky z bran (NetFlow v9 / IPFIX) přijímá stejná služba; když port nejde otevřít, logy běží dál
+    # flows from gateways (NetFlow v9 / IPFIX) are received by the same service; when the port cannot be opened, logs keep running
     from . import flow
 
     fcol = flow.Collector(db, settings)

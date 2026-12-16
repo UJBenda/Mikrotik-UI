@@ -1,13 +1,11 @@
-"""DHCP leases a statické IP (rezervace) jednoho DHCP serveru.
+"""DHCP leases and static IPs (reservations) of one DHCP server.
 
-Přehled sítě: leases (statické = rezervace, dynamické), zařízení s ručně
-nastavenou IP (jsou v ARP, ale ne v leases), výrobce podle MAC, poloha
-z korelace klientů (switch/port, AP/SSID), poznámka z controlleru, mapa
-adres podsítě a konflikty (stejná IP na víc MAC, ruční IP v rozsahu poolu).
+Network overview: leases (static = reservations, dynamic), devices with a manually set IP (they are in ARP but not
+in leases), vendor by MAC, location from client correlation (switch/port, AP/SSID), note from the controller, the
+subnet address map and conflicts (the same IP on several MACs, a manual IP inside the pool range).
 
-Změny (rezervace, změna IP, popis, DHCP options, address-listy, blokování,
-zrušení rezervace, nová DHCP option) jdou jako plán modulu `dhcp`
-s návratovým skriptem – stejně jako změny portů.
+Changes (reservation, IP change, description, DHCP options, address lists, blocking, removing a reservation, a new
+DHCP option) go as a plan of the `dhcp` module with a revert script – the same as port changes.
 """
 
 from __future__ import annotations
@@ -26,8 +24,8 @@ MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 OPT_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 LIST_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}(,[A-Za-z0-9_.-]{1,40}){0,9}$")
 COMMENT_RE = re.compile(r"^[\x20-\x7e]{0,100}$")
-MAP_MIN_PREFIX = 22   # mapa adres jen do /22 (1022 adres)
-# předvolby DHCP options pro UI: (kód, popis, typ hodnoty)
+MAP_MIN_PREFIX = 22   # address map only up to /22 (1022 addresses)
+# DHCP option presets for the UI: (code, description, value type)
 OPTION_PRESETS = [(6, "DNS servery", "ip"), (42, "NTP servery", "ip"), (66, "TFTP server (telefony)", "text"),
                   (67, "Boot soubor", "text"), (150, "TFTP server Cisco", "ip"), (252, "WPAD URL", "text")]
 
@@ -62,7 +60,7 @@ def find_server(inv: dict, name: str) -> dict:
 
 
 def server_network(inv: dict, srv: dict) -> tuple[ipaddress.IPv4Interface | None, list[tuple[int, int]]]:
-    """(adresa rozhraní serveru = brána a podsíť, rozsahy poolu včetně next-pool)."""
+    """(server interface address = gateway and subnet, pool ranges including next-pool)."""
     iface = str(srv.get("interface") or "")
     addr = None
     for a in _rows(inv, "addresses"):
@@ -89,7 +87,7 @@ def _in(ip: int, ranges: list[tuple[int, int]]) -> bool:
 
 
 def server_view(inv: dict, server: str, clients: dict[str, dict], notes: dict[str, str]) -> dict:
-    """Přehled jednoho DHCP serveru. clients = {MAC: řádek tabulky client}, notes = {MAC: poznámka}."""
+    """Overview of one DHCP server. clients = {MAC: client table row}, notes = {MAC: note}."""
     srv = find_server(inv, server)
     addr, ranges = server_network(inv, srv)
     net = addr.network if addr else None
@@ -212,7 +210,7 @@ def _ipkey(ip: Any) -> int:
 
 
 def suggest_ip(net, ranges, used: set[int], gw: str | None) -> str | None:
-    """První volná adresa mimo pool (pro rezervaci)."""
+    """First free address outside the pool (for a reservation)."""
     if not net:
         return None
     for h in net.hosts():
@@ -222,10 +220,10 @@ def suggest_ip(net, ranges, used: set[int], gw: str | None) -> str | None:
     return None
 
 
-# --- plán změny leasu --------------------------------------------------------------------------
+# --- lease change plan --------------------------------------------------------------------------
 
 def option_value(kind: str, raw: str) -> str:
-    """Hodnota DHCP option ve formátu RouterOS: ip → 'a.b.c.d' (víc IP přes čárku), text → s'…', hex → 0x…"""
+    """DHCP option value in RouterOS format: ip → 'a.b.c.d' (more IPs by comma), text → s'…', hex → 0x…"""
     raw = str(raw or "").strip()
     if kind == "ip":
         ips = [x.strip() for x in raw.split(",") if x.strip()]
@@ -250,7 +248,7 @@ def option_value(kind: str, raw: str) -> str:
 
 
 def config_basis(inv: dict) -> str:
-    """Otisk statických leases a DHCP options (dynamické leases se mění pořád)."""
+    """Fingerprint of static leases and DHCP options (dynamic leases change all the time)."""
     data = {
         "l": sorted((str(l.get("server")), norm_mac(l.get("mac-address")), str(l.get("address")),
                      str(l.get("comment") or ""), str(l.get("dhcp-option") or ""), str(l.get("address-lists") or ""),
@@ -265,7 +263,7 @@ def config_basis(inv: dict) -> str:
 
 def plan(inv: dict, server: str, mac: str, desired: dict) -> dict:
     """{changes, apply, revert, warnings, summary}. desired: address, comment, options, address_lists,
-    block_access, remove, new_options=[{name, code, type, value}]. Nic nemění."""
+    block_access, remove, new_options=[{name, code, type, value}]. Changes nothing."""
     srv = find_server(inv, server)
     mac = norm_mac(mac)
     if not MAC_RE.match(mac):
@@ -375,7 +373,7 @@ def plan(inv: dict, server: str, mac: str, desired: dict) -> dict:
         apply.append(f"/ip dhcp-server lease set {find_st} " + " ".join(sets))
         revert.append(f"/ip dhcp-server lease set {find_st} " + " ".join(olds))
     elif dynamic:
-        # dynamický lease → statický (rezervace), pak nastavení
+        # dynamic lease → static (reservation), then the settings
         apply.append(f"/ip dhcp-server lease make-static [find server={S} mac-address={M} dynamic=yes]")
         apply.append(f"/ip dhcp-server lease set {find_st} " + " ".join([f"address={ipn}"] + sets))
         revert.append(f"/ip dhcp-server lease remove {find_st}")
@@ -414,7 +412,7 @@ def _fmt(v: Any) -> str:
     return str(v) if v not in (None, "") else "–"
 
 
-# --- nastavení sítě DHCP (platí pro všechny klienty serveru) ------------------------------------------
+# --- DHCP network settings (apply to all clients of the server) ------------------------------------------
 
 DOMAIN_RE = re.compile(r"^([A-Za-z0-9-]{1,63}\.)*[A-Za-z0-9-]{1,63}$")
 
@@ -455,8 +453,8 @@ def _ip_list(v: Any, label: str) -> list[str]:
 
 
 def network_plan(inv: dict, server: str, desired: dict) -> dict:
-    """Globální nastavení sítě DHCP serveru: DNS, NTP, doména a DHCP options pro všechny klienty
-    (/ip dhcp-server network). desired: dns, ntp, domain, options, new_options. Nic nemění."""
+    """Global DHCP server network settings: DNS, NTP, domain and DHCP options for all clients
+    (/ip dhcp-server network). desired: dns, ntp, domain, options, new_options. Changes nothing."""
     srv = find_server(inv, server)
     addr, _ranges = server_network(inv, srv)
     if not addr:
@@ -524,7 +522,7 @@ def network_plan(inv: dict, server: str, desired: dict) -> dict:
 
 
 def server_for_client(invs: dict[str, dict], mac: str, ip: str | None) -> tuple[str, str] | None:
-    """(id zařízení, jméno DHCP serveru) pro klienta: podle leasu s jeho MAC, jinak podle podsítě jeho IP."""
+    """(device id, DHCP server name) for a client: by the lease with its MAC, otherwise by the subnet of its IP."""
     m = norm_mac(mac)
     for did, inv in invs.items():
         for l in _rows(inv, "dhcp_leases"):
@@ -544,8 +542,8 @@ def server_for_client(invs: dict[str, dict], mac: str, ip: str | None) -> tuple[
 
 
 def client_lease(inv: dict, server: str, mac: str) -> dict:
-    """Stav leasu klienta na serveru: rezervace (fix), adresa a address-listy; plus známá jména listů
-    (z firewallu a leasů zařízení) jako nabídka do formuláře."""
+    """Lease state of a client on the server: reservation (fix), address and address lists; plus known list names
+    (from the firewall and the device's leases) as options for the form."""
     m = norm_mac(mac)
     st = dyn = None
     for l in _rows(inv, "dhcp_leases"):

@@ -1,12 +1,13 @@
-"""Zjištění z provozu: co je na tocích podezřelé nebo neobvyklé. Vidí jen kdo s kým a kolik, ne obsah.
+"""Findings from traffic: what is suspicious or unusual in the flows. It only sees who talks to whom and how much,
+not the content.
 
-- **skenování portů / sítě, hádání hesel** – pozná kolektor z nezkrácených toků jedné dávky (`detect`), protože
-  hodinové součty drobné pokusy slévají do řádku „ostatní“. Ukládá se do `flow_finding`.
-- **pravidlo skupiny** – skupina s pravidlem „nemá mluvit do internetu“ (kamery, stroje): klient skupiny, který
-  za poslední dvě hodiny přenesl do internetu víc než `RULE_MIN_BYTES` (čas a DNS se nepočítají).
-- **nezvyklý objem** – klient odeslal za 24 hodin víc než trojnásobek svého obvyklého dne a aspoň o 1 GB víc.
+- **port / network scanning, password guessing** – detected by the collector from the untruncated flows of one batch
+  (`detect`), because hourly sums merge small attempts into the "other" row. Stored in `flow_finding`.
+- **group rule** – a group with the rule "must not talk to the internet" (cameras, machines): a client of the group
+  that transferred more than `RULE_MIN_BYTES` to the internet over the last two hours (time and DNS do not count).
+- **unusual volume** – a client sent more than three times its usual day in 24 hours and at least 1 GB more.
 
-Vše se hlásí jako alerty u brány (`alerts`) a ukazuje v přehledu provozu (`site_findings`).
+Everything is reported as alerts on the gateway (`alerts`) and shown in the traffic overview (`site_findings`).
 """
 
 from __future__ import annotations
@@ -16,28 +17,28 @@ from typing import Any
 
 from .db import Tx
 
-EPHEMERAL = 32768           # od tohoto portu výš jsou dočasné porty klientů (Linux 32768+, Windows 49152+)
-SCAN_PORTS = 100            # různých portů od jednoho klienta za jednu dávku kolektoru (5 minut)
-SWEEP_PEERS = 200           # různých adres na témže portu
-SCAN_AVG_BYTES = 5000       # průměr na pokus – skenování jsou drobné pokusy, ne běžný provoz
-SWEEP_SKIP = {(17, 53), (6, 53), (17, 123), (6, 443), (17, 443), (6, 80)}     # běžné služby s mnoha cíli
-BRUTE_FLOWS = 100           # spojení jedné protistrany na jeden port správy za dávku
+EPHEMERAL = 32768           # from this port up are the clients' ephemeral ports (Linux 32768+, Windows 49152+)
+SCAN_PORTS = 100            # different ports from one client in one collector batch (5 minutes)
+SWEEP_PEERS = 200           # different addresses on the same port
+SCAN_AVG_BYTES = 5000       # average per attempt – scans are small attempts, not normal traffic
+SWEEP_SKIP = {(17, 53), (6, 53), (17, 123), (6, 443), (17, 443), (6, 80)}     # common services with many destinations
+BRUTE_FLOWS = 100           # connections of one peer to one management port per batch
 BRUTE_PORTS = {(6, 22): "SSH", (6, 23): "Telnet", (6, 3389): "RDP", (6, 8291): "WinBox", (6, 21): "FTP",
                (6, 5900): "VNC", (6, 445): "SMB"}
-ACTIVE_MIN = 30             # jak dlouho po posledním výskytu se zjištění z kolektoru drží aktivní
+ACTIVE_MIN = 30             # how long after the last occurrence a collector finding stays active
 KEEP_DAYS = 30
 RULE_MIN_BYTES = 1_000_000
 VOLUME_TIMES = 3
 VOLUME_MIN_EXTRA = 1_000_000_000
 VOLUME_MIN_DAYS = 3
 VOLUME_CACHE_S = 600
-# Nastavení hlídání lokality (site.flow_watch): klíč → (výchozí, nejmenší, největší); True/False = vypínač
+# Site monitoring settings (site.flow_watch): key → (default, minimum, maximum); True/False = switch
 DEFAULTS: dict[str, Any] = {"scan": True, "scan_ports": SCAN_PORTS, "sweep_peers": SWEEP_PEERS,
                             "brute": True, "brute_flows": BRUTE_FLOWS,
                             "volume": True, "volume_times": VOLUME_TIMES, "volume_extra_mb": VOLUME_MIN_EXTRA // 1_000_000,
-                            # vytížený port (portstats.util_rows): využití linky nad % déle než minut
+                            # busy port (portstats.util_rows): link utilization above % for longer than minutes
                             "port_util": True, "port_util_pct": 80, "port_util_min": 10,
-                            # zaplněný DHCP pool (alert dhcp_pool_full, IPAM): obsazeno aspoň %
+                            # full DHCP pool (alert dhcp_pool_full, IPAM): occupied at least %
                             "pool_full": True, "pool_full_pct": 90}
 LIMITS = {"scan_ports": (20, 5000), "sweep_peers": (20, 5000), "brute_flows": (10, 10000), "volume_times": (2, 20),
           "volume_extra_mb": (100, 100000), "port_util_pct": (50, 100), "port_util_min": (5, 240),
@@ -45,7 +46,7 @@ LIMITS = {"scan_ports": (20, 5000), "sweep_peers": (20, 5000), "brute_flows": (1
 
 
 def settings(raw: Any) -> dict:
-    """Uložené nastavení doplněné o výchozí hodnoty; nesmyslné hodnoty se nahradí výchozími."""
+    """Stored settings completed with default values; nonsensical values are replaced by defaults."""
     raw = raw if isinstance(raw, dict) else {}
     out = dict(DEFAULTS)
     for k, v in raw.items():
@@ -57,7 +58,7 @@ def settings(raw: Any) -> dict:
 
 
 def clean(data: Any) -> dict:
-    """Ověří nastavení z formuláře; ukládají se jen hodnoty odlišné od výchozích."""
+    """Validates the settings from the form; only values different from the defaults are stored."""
     from .services import ServiceError
 
     if not isinstance(data, dict):
@@ -85,9 +86,9 @@ _volume: tuple[float, list[dict]] = (0.0, [])
 
 
 def detect(agg: dict[tuple, list[int]], conf: dict[str, dict] | None = None) -> list[dict]:
-    """Z dávky kolektoru {(zařízení, hodina, klient, peer, proto, port): [ven, dovnitř, pakety, toky]} vybere
-    skenování portů (`scan`), procházení sítě na jednom portu (`sweep`) a hádání hesel (`brute`). Čistá funkce.
-    `conf`: nastavení hlídání podle zařízení (z `settings`); bez něj výchozí."""
+    """From a collector batch {(device, hour, client, peer, proto, port): [out, in, packets, flows]} picks
+    port scanning (`scan`), network sweeping on one port (`sweep`) and password guessing (`brute`). Pure function.
+    `conf`: monitoring settings per device (from `settings`); without it the defaults."""
     per: dict[tuple, dict] = {}
     out: list[dict] = []
     conf = conf or {}
@@ -96,7 +97,7 @@ def detect(agg: dict[tuple, list[int]], conf: dict[str, dict] | None = None) -> 
         if peer == "0.0.0.0" and not port:
             continue
         c = per.setdefault((did, client), {"ports": set(), "byport": {}, "bytes": 0, "n": 0})
-        if port < EPHEMERAL:          # dočasné porty klientů jsou odpovědi a běžná spojení, ne zkoušení služeb
+        if port < EPHEMERAL:          # ephemeral client ports are replies and ordinary connections, not service probing
             c["ports"].add((proto, port))
         c["byport"].setdefault((proto, port), set()).add(peer)
         c["bytes"] += up + down
@@ -218,7 +219,7 @@ def _volume_rows(tx: Tx, site_id: Any) -> list[dict]:
 
 
 def site_findings(tx: Tx, site_id: Any) -> list[dict]:
-    """Aktuální zjištění lokality pro přehled provozu: [{kind, severity, client, text, at}]."""
+    """Current site findings for the traffic overview: [{kind, severity, client, text, at}]."""
     items = _collector(tx, site_id) + _group_rule(tx, site_id) + _volume_rows(tx, site_id)
     order = {"critical": 0, "warning": 1, "info": 2}
     items.sort(key=lambda f: order.get(f["severity"], 3))
@@ -226,8 +227,8 @@ def site_findings(tx: Tx, site_id: Any) -> list[dict]:
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Zjištění všech lokalit jako alerty u brány: [{tenant_id, device_id, kind, subject, severity, message}].
-    Nezvyklý objem se přepočítává jednou za 10 minut (prochází týden součtů)."""
+    """Findings of all sites as alerts on the gateway: [{tenant_id, device_id, kind, subject, severity, message}].
+    Unusual volume is recomputed once per 10 minutes (it walks a week of sums)."""
     global _volume
     if time.monotonic() - _volume[0] > VOLUME_CACHE_S or not _volume[0]:
         _volume = (time.monotonic(), _volume_rows(tx, None))

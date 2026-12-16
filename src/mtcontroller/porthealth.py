@@ -1,11 +1,13 @@
-"""Zdraví ethernetových portů: chybové čítače podle druhu, chybovost vůči provozu, optický výkon SFP.
+"""Ethernet port health: error counters by kind, error rate against traffic, SFP optical power.
 
-RouterOS vede čítače chyb od startu (jen rostou). Při každé inventuře se proto spočítá rozdíl proti
-předchozímu stavu a přičte se do hodinového řádku `port_error_hourly`. Hodnotí se **poměr chyb k rámcům**,
-ne absolutní číslo – vytížený uplink s pár chybami nevadí, tichý port, kde je vadný každý stý rámec, ano.
+RouterOS keeps error counters since boot (they only grow). So at every inventory the difference against the
+previous state is computed and added into the hourly row `port_error_hourly`. The **ratio of errors to frames** is
+rated, not an absolute number – a busy uplink with a few errors does not matter, a quiet port where every hundredth
+frame is broken does.
 
-Podrobné čítače dává `/interface/ethernet` (sekce `ethernet_stats`); které z nich čip opravdu vede, se liší,
-chybějící se prostě nepočítají. Když podrobnosti nejsou, zůstává součet rx-error + tx-error z `/interface`.
+Detailed counters come from `/interface/ethernet` (section `ethernet_stats`); which of them the chip really keeps
+varies, missing ones are simply not counted. When details are missing, the sum rx-error + tx-error from
+`/interface` remains.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from .db import Tx
 
 PHYS_RE = re.compile(r"^(ether|sfp|combo|qsfp)")
 
-# druh chyby → čítače RouterOS, které do něj patří
+# error kind → RouterOS counters that belong to it
 KINDS: dict[str, tuple[str, ...]] = {
     "fcs": ("rx-fcs-error", "tx-fcs-error", "rx-code-error"),
     "align": ("rx-align-error",),
@@ -34,7 +36,7 @@ ERROR_KINDS = ("fcs", "align", "fragment", "jabber", "size", "overflow", "late_c
 COLS = ("rx_packets", "tx_packets", "generic", *KINDS, "drops")
 STATS_PROPS = "name," + ",".join(c for v in KINDS.values() for c in v)
 
-# co druh chyby nejčastěji znamená (pro text alertu)
+# what the error kind most often means (for the alert text)
 HINTS = {
     "fcs": "kabel, konektor nebo rušení", "align": "kabel nebo neshoda duplexu", "fragment": "kabel, rušení nebo kolize",
     "jabber": "vadná síťová karta protistrany", "size": "neshoda MTU", "overflow": "port nestíhá – přetížení, flow control",
@@ -43,10 +45,10 @@ HINTS = {
 LABELS = {"fcs": "FCS", "align": "zarovnání", "fragment": "fragmenty", "jabber": "jabber", "size": "délka rámce",
           "overflow": "přetečení", "late_collision": "pozdní kolize", "other": "nosná", "generic": "chyby"}
 
-WARN_MIN, WARN_RATIO = 20, 1e-4        # aspoň 20 chyb za hodinu a aspoň 0,01 % rámců
-CRIT_MIN, CRIT_RATIO = 100, 1e-2       # aspoň 100 chyb a aspoň 1 % rámců
-BLIND_MIN = 100                        # když počty rámců nejsou: absolutní práh
-STALE_SECONDS = 2 * 3600               # starší předchozí stav = rozdíl by patřil jiné době
+WARN_MIN, WARN_RATIO = 20, 1e-4        # at least 20 errors per hour and at least 0.01 % of frames
+CRIT_MIN, CRIT_RATIO = 100, 1e-2       # at least 100 errors and at least 1 % of frames
+BLIND_MIN = 100                        # when frame counts are missing: an absolute threshold
+STALE_SECONDS = 2 * 3600               # an older previous state = the difference would belong to another time
 SFP_DROP_DB, SFP_MIN_HOURS, SFP_DAYS = 3.0, 24, 7
 FLAP_DOWNS = 5
 
@@ -72,7 +74,7 @@ def _rows(inv: dict, key: str) -> list[dict]:
 
 
 def counters(inv: dict) -> dict[str, dict[str, int]]:
-    """{port: {sloupec: stav čítače}} – jen čítače, které zařízení opravdu vrátilo."""
+    """{port: {column: counter state}} – only counters the device really returned."""
     out: dict[str, dict[str, int]] = {}
     for i in _rows(inv, "interfaces"):
         name = str(i.get("name") or "")
@@ -97,7 +99,7 @@ def counters(inv: dict) -> dict[str, dict[str, int]]:
 
 
 def deltas(prev: dict[str, dict[str, int]], cur: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
-    """Přírůstky čítačů. Pokles kteréhokoli čítače portu = restart/vynulování → port se v tomto kroku přeskočí."""
+    """Counter increments. A drop of any counter of the port = restart/reset → the port is skipped in this step."""
     out = {}
     for port, c in cur.items():
         p = prev.get(port)
@@ -110,7 +112,7 @@ def deltas(prev: dict[str, dict[str, int]], cur: dict[str, dict[str, int]]) -> d
 
 
 def record(tx: Tx, tenant_id: Any, device_id: Any, data: dict[str, Any]) -> int:
-    """Před přepsáním inventury: přičte přírůstky čítačů a poslední výkon SFP do aktuální hodiny."""
+    """Before the inventory is overwritten: adds counter increments and the last SFP power into the current hour."""
     if "interfaces" not in data and "ethernet_stats" not in data:
         return 0
     rows = tx.fetchall(
@@ -142,12 +144,12 @@ def record(tx: Tx, tenant_id: Any, device_id: Any, data: dict[str, Any]) -> int:
 
 
 def evaluate(row: dict) -> dict:
-    """Z hodinového součtu: {errors, packets, ratio, kinds, top, level}. level: ok | warning | critical."""
+    """From the hourly sum: {errors, packets, ratio, kinds, top, level}. level: ok | warning | critical."""
     kinds = {k: int(row.get(k) or 0) for k in ERROR_KINDS if int(row.get(k) or 0) > 0}
     detailed = sum(kinds.values())
     generic = int(row.get("generic") or 0)
     if generic > detailed:
-        # souhrnný čítač vidí víc než podrobné (nebo podrobné nejsou vůbec)
+        # the summary counter sees more than the detailed ones (or there are no detailed ones at all)
         kinds["generic"] = generic - detailed
     errors = max(detailed, generic)
     packets = int(row.get("rx_packets") or 0) + int(row.get("tx_packets") or 0)
@@ -181,8 +183,8 @@ def message(port: str, ev: dict) -> str:
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Porty s chybovostí nad prahem za poslední hodinu a SFP s poklesem výkonu proti vlastnímu normálu.
-    Vrací [{tenant_id, device_id, kind, port, severity, message}] (bez jména zařízení)."""
+    """Ports with an error rate above the threshold over the last hour and SFPs with a power drop against their own normal.
+    Returns [{tenant_id, device_id, kind, port, severity, message}] (without the device name)."""
     out = []
     for r in tx.fetchall(
             f"""SELECT h.tenant_id, h.device_id, h.name, {_SUMS} FROM port_error_hourly h
@@ -201,7 +203,7 @@ def alerts(tx: Tx) -> list[dict]:
 
 
 def sfp_drops(tx: Tx, site_id: Any = None) -> list[dict]:
-    """SFP, jejichž poslední přijímaný výkon je aspoň o 3 dB pod průměrem předchozích 7 dní."""
+    """SFPs whose last received power is at least 3 dB below the average of the previous 7 days."""
     return [r for r in tx.fetchall(
         """WITH cur AS (SELECT DISTINCT ON (h.device_id, h.name) h.tenant_id, h.device_id, h.name, h.hour, h.sfp_rx
                         FROM port_error_hourly h JOIN device d ON d.id = h.device_id AND d.state = 'adopted'
@@ -217,8 +219,8 @@ def sfp_drops(tx: Tx, site_id: Any = None) -> list[dict]:
 
 
 def site_health(tx: Tx, site_id: Any) -> dict[tuple[str, str], dict]:
-    """{(device_id, port): zdraví} pro sekci Porty: chyby za hodinu a 24 h, výpadky linky, SFP.
-    `why` jsou kódy důvodů (texty skládá rozhraní): errors, flap, sfp."""
+    """{(device_id, port): health} for the Ports section: errors per hour and 24 h, link drops, SFP.
+    `why` are reason codes (the interface composes the texts): errors, flap, sfp."""
     out: dict[tuple[str, str], dict] = {}
 
     def get(r: dict) -> dict:
@@ -269,7 +271,7 @@ def site_health(tx: Tx, site_id: Any) -> dict[tuple[str, str], dict]:
 
 
 def history(tx: Tx, device_id: Any, port: str, hours: int = 48) -> list[dict]:
-    """Hodinová řada chyb jednoho portu (pro graf v sekci Porty)."""
+    """Hourly error series of one port (for the chart in the Ports section)."""
     rows = tx.fetchall(
         f"""SELECT hour, {", ".join(COLS)}, sfp_rx FROM port_error_hourly
             WHERE device_id = %(d)s AND name = %(n)s AND hour > now() - make_interval(hours => %(h)s) ORDER BY hour""",

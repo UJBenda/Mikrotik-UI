@@ -1,13 +1,13 @@
-"""Cestování v čase na mapě lokality a přeskakování MAC mezi porty.
+"""Time travel on the site map and MAC flapping between ports.
 
-Mapa v minulosti se skládá ze tří zdrojů:
-- `infra_snapshot` – strom zařízení (kdo visí na kom a kterým portem), stav zařízení, porty a linky k internetu.
-  Ukládá se jen při změně, takže stojí málo místa;
-- `client_move` – kam se který klient přesunul (zařízení, port / SSID); poloha v čase T je poslední přesun před T;
-- `client_session` – jestli byl klient v čase T vůbec připojený.
+The map in the past is composed from three sources:
+- `infra_snapshot` – the device tree (who hangs on whom and through which port), device state, ports and uplinks to
+  the internet. Stored only on change, so it takes little space;
+- `client_move` – where each client moved (device, port / SSID); the location at time T is the last move before T;
+- `client_session` – whether the client was connected at time T at all.
 
-Z `client_move` se zároveň hlídá přeskakování MAC: drátový klient, který se opakovaně objevuje střídavě na různých
-portech, znamená smyčku, duplicitní MAC nebo vadný switch po cestě.
+From `client_move` MAC flapping is watched as well: a wired client that repeatedly appears alternately on different
+ports means a loop, a duplicate MAC or a faulty switch on the way.
 """
 from __future__ import annotations
 
@@ -20,20 +20,20 @@ from typing import Any
 from .db import Database, Tx, operator_scope, tenant_scope
 
 log = logging.getLogger("mtcontroller.timemachine")
-EVERY_S = 300                    # jak často se topologie lokality porovnává s posledním snímkem
+EVERY_S = 300                    # how often the site topology is compared with the last snapshot
 KEEP_DAYS = 30
 FLAP_WINDOW_MIN = 60
-FLAP_MOVES = 4                   # tolik přesunů za okno = přeskakování
-LOOP_MACS = 5                    # tolik přeskakujících MAC najednou = podezření na smyčku
+FLAP_MOVES = 4                   # this many moves per window = flapping
+LOOP_MACS = 5                    # this many flapping MACs at once = suspected loop
 _last: dict[str, float] = {}
 _last_prune = 0.0
-# co z uzlu mapy patří do snímku (bez vytížení a klientů – ti se skládají z přesunů)
+# what of a map node belongs into the snapshot (without load and clients – those are composed from moves)
 _NODE_KEYS = ("id", "kind", "guess", "label", "model", "role", "state", "version", "stp_root", "stp_priority", "poe_w",
               "ports", "wans", "members", "parent", "level", "uplink_port", "parent_port")
 
 
 def slim(view: dict) -> dict:
-    """Mapa → snímek: jen struktura a stav, bez klientů a bez čísel, která se mění pořád (CPU, RAM)."""
+    """Map → snapshot: only structure and state, without clients and without numbers that change all the time (CPU, RAM)."""
     return {"nodes": [{k: n.get(k) for k in _NODE_KEYS if k in n} for n in view.get("nodes") or []],
             "externals": view.get("externals") or [], "wans": view.get("wans") or []}
 
@@ -45,7 +45,7 @@ def signature(snap: dict) -> str:
 
 
 def store(tx: Tx, tenant_id: Any, site_id: Any, view: dict) -> bool:
-    """Uloží snímek, pokud se topologie od posledního změnila. Vrací, jestli uložil."""
+    """Stores a snapshot if the topology changed since the last one. Returns whether it stored."""
     snap = slim(view)
     if not snap["nodes"]:
         return False
@@ -59,7 +59,7 @@ def store(tx: Tx, tenant_id: Any, site_id: Any, view: dict) -> bool:
 
 
 def snapshot(db: Database, force: bool = False) -> int:
-    """Krok workeru: lokalitám, které jsou na řadě, porovná mapu s posledním snímkem. Vrací počet nových snímků."""
+    """Worker step: for sites that are due compares the map with the last snapshot. Returns the number of new snapshots."""
     from . import infra
 
     global _last_prune
@@ -68,7 +68,7 @@ def snapshot(db: Database, force: bool = False) -> int:
                                WHERE state IN ('adopted', 'offline') AND site_id IS NOT NULL""")
         if time.monotonic() - _last_prune > 3600:
             _last_prune = time.monotonic()
-            # nejnovější snímek lokality zůstává vždy (topologie se nemusí měnit měsíce)
+            # the newest snapshot of a site always stays (the topology may not change for months)
             tx.execute("""DELETE FROM infra_snapshot s WHERE s.at < now() - make_interval(days => %(d)s)
                           AND EXISTS (SELECT 1 FROM infra_snapshot n WHERE n.site_id = s.site_id AND n.at > s.at)""",
                        {"d": KEEP_DAYS})
@@ -83,7 +83,7 @@ def snapshot(db: Database, force: bool = False) -> int:
         _last[key] = time.monotonic()
         try:
             with tenant_scope(db, s["tenant_id"]) as tx:
-                # pravidelný krok je jediné místo, kde se paměť mapy učí (rodič se mění až po HOLD shodných krocích)
+                # the regular step is the only place where the map memory learns (the parent changes only after HOLD matching steps)
                 n += store(tx, s["tenant_id"], s["site_id"], infra.site_view(tx, s["site_id"], learn_tenant=s["tenant_id"]))
         except Exception:
             log.exception("lokalita %s: snímek topologie selhal", key)
@@ -91,7 +91,7 @@ def snapshot(db: Database, force: bool = False) -> int:
 
 
 def record_moves(tx: Tx, tenant_id: Any, site_id: Any, rows: list[dict]) -> int:
-    """Po inventuře klientů zapíše, kdo je jinde než minule (nové zařízení nebo port; u Wi-Fi jiné AP)."""
+    """After the client inventory records who is elsewhere than last time (new device or port; for Wi-Fi another AP)."""
     rows = [{"mac": r["mac"], "device_id": str(r["device_id"]), "port": r.get("port"), "ssid": r.get("ssid"),
              "firm": bool(r.get("firm", True))} for r in rows if r.get("device_id")]
     if not rows:
@@ -107,7 +107,7 @@ def record_moves(tx: Tx, tenant_id: Any, site_id: Any, rows: list[dict]) -> int:
 
 
 def sessions_at(tx: Tx, site_id: Any, when: Any) -> list[dict]:
-    """Klienti připojení v čase `when` a místo jejich posledního přesunu před ním (zařízení, port / SSID)."""
+    """Clients connected at time `when` and the place of their last move before it (device, port / SSID)."""
     p = {"s": str(site_id), "t": when}
     return [dict(r) for r in tx.fetchall(
         """SELECT s.mac, s.wifi, s.device AS device_name, s.port AS s_port, s.ssid AS s_ssid, s.vlan,
@@ -121,8 +121,8 @@ def sessions_at(tx: Tx, site_id: Any, when: Any) -> list[dict]:
 
 
 def at(tx: Tx, site_id: Any, when: Any) -> dict | None:
-    """Mapa lokality v čase `when`: poslední snímek topologie před ním + klienti, kteří tehdy byli připojení,
-    na místě svého posledního přesunu. None = z té doby ještě žádný snímek není."""
+    """Site map at time `when`: the last topology snapshot before it + clients connected then, at the place of their last
+    move. None = there is no snapshot from that time yet."""
     from . import clientmeta
 
     p = {"s": str(site_id), "t": when}
@@ -140,7 +140,7 @@ def at(tx: Tx, site_id: Any, when: Any) -> dict | None:
         n.setdefault("mem", None)
     placed = []
     for c in cl:
-        # bez záznamu o přesunu (starší data) platí místo, kde relace začala
+        # without a move record (older data) the place where the session started applies
         node = by_id.get(str(c["device_id"])) if c["device_id"] else by_label.get(str(c["device_name"]))
         if node is None:
             continue
@@ -150,7 +150,7 @@ def at(tx: Tx, site_id: Any, when: Any) -> dict | None:
         node["clients"].append(row)
         placed.append(row)
     clientmeta.annotate(tx, placed)
-    # klienti za odhadnutým nespravovaným switchem patří pod jeho uzel, ne pod zařízení nad ním
+    # clients behind a guessed unmanaged switch belong under its node, not under the device above it
     for h in nodes:
         if h.get("kind") == "hub" and h.get("guess") and h.get("parent") in by_id:
             par = by_id[h["parent"]]
@@ -162,9 +162,9 @@ def at(tx: Tx, site_id: Any, when: Any) -> dict | None:
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Přeskakování MAC: drátový klient s aspoň FLAP_MOVES přesuny za hodinu, který se vrací na stejná místa.
-    Víc takových klientů najednou v jedné lokalitě = podezření na smyčku.
-    Počítají se jen jisté polohy (koncový port). Odhad polohy na páteřním portu se mezi inventurami mění sám."""
+    """MAC flapping: a wired client with at least FLAP_MOVES moves per hour that returns to the same places.
+    Several such clients at once in one site = suspected loop.
+    Only certain locations count (edge port). A location guessed on a backbone port changes by itself between inventories."""
     rows = tx.fetchall(
         """SELECT m.tenant_id, m.site_id, m.mac, count(*) AS moves,
                   count(DISTINCT (m.device_id, m.port)) AS places,

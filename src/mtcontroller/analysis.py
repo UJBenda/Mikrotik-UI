@@ -1,12 +1,11 @@
-"""Analýza inventury: shoda s cílovým VLAN modelem a návrh migrace.
+"""Inventory analysis: match with the target VLAN model and a migration proposal.
 
-Cílový model: jeden bridge s vlan-filtering=yes, tagování v
-/interface bridge vlan, přístupové porty přes pvid, L3 přes VLAN rozhraní
-na bridge, ingress-filtering zapnutý.
+Target model: one bridge with vlan-filtering=yes, tagging in /interface bridge vlan, access ports via pvid, L3 via
+VLAN interfaces on the bridge, ingress-filtering on.
 
-Vše je čisté (bez I/O) – vstupem je slovník sekcí z inventory.collect().
-Migrační plán VLAN je zatím jen náhled (dry-run): spouštět ho controller
-neumí, dokud ho neověříme v laboratoři na všech typech zařízení.
+Everything is pure (no I/O) – the input is the section dictionary from inventory.collect().
+The VLAN migration plan is only a preview (dry-run) so far: the controller cannot run it until we verify it in a
+lab on all device types.
 """
 
 from __future__ import annotations
@@ -73,17 +72,18 @@ class VlanReport:
         return {"status": self.status, "findings": [f.as_dict() for f in self.findings], "summary": self.summary}
 
 
-# nálezy, které znamenají, že si nastavení VLAN odporuje a provoz nejde tam, kam má – hlásí se i jako alert
+# findings meaning the VLAN settings contradict each other and traffic does not go where it should – also reported as an alert
 CONFLICT_CODES = ("pvid_mismatch", "pvid_tagged", "untagged_multiple", "bridge_not_tagged")
 
 
 def pvid_findings(bridges: list[dict], ports: list[dict], bvlans: list[dict]) -> list[Finding]:
-    """PVID portu proti tabulce VLAN na bridge (jen bridge s vlan-filtering).
+    """Port PVID against the VLAN table on the bridge (only bridges with vlan-filtering).
 
-    Netagovaný rámec, který na port přijde, jde do VLAN podle `pvid` portu; ven z portu jde bez tagu VLAN, ve které
-    je port v tabulce uvedený jako netagovaný. Když se ty dvě nastavení liší, jde provoz jedním směrem do jedné
-    VLAN a druhým do jiné – zařízení za portem nekomunikuje, nebo komunikuje v cizí síti.
-    Berou se jen ručně zapsané řádky tabulky; řádek, který si RouterOS podle pvid přidá sám, v pořádku je."""
+    An untagged frame arriving at a port goes into the VLAN by the port's `pvid`; out of the port it goes untagged from
+    the VLAN in which the port is listed as untagged in the table. When those two settings differ, traffic goes into one
+    VLAN in one direction and into another in the other – the device behind the port does not communicate, or
+    communicates in a foreign network.
+    Only manually written table rows are taken; a row RouterOS adds by itself by the pvid is fine."""
     out: list[Finding] = []
     for b in bridges:
         name = b.get("name")
@@ -103,7 +103,7 @@ def pvid_findings(bridges: list[dict], ports: list[dict], bvlans: list[dict]) ->
         for iface, p in members:
             pv = str(p.get("pvid") or "1")
             if not pv.isdigit() or str(p.get("frame-types") or "") == "admit-only-vlan-tagged":
-                continue                                 # port jen pro tagovaný provoz: pvid se nepoužije
+                continue                                 # a port only for tagged traffic: the pvid is not used
             pvid, un = int(pv), untagged.get(iface, set())
             where = f"{iface} ({name})" if iface != name else f"bridge {name}"
             if un and pvid not in un:
@@ -123,7 +123,7 @@ def pvid_findings(bridges: list[dict], ports: list[dict], bvlans: list[dict]) ->
 
 
 def vlan_conflicts(inv: dict) -> list[dict]:
-    """Rozpory v nastavení VLAN pro alerty (ukládá se při inventuře do sekce `vlan_check`): [{code, text, object}]."""
+    """VLAN settings contradictions for alerts (stored in the `vlan_check` section at inventory): [{code, text, object}]."""
     return [{"code": x.code, "text": x.text, "object": (x.objects or [""])[0]}
             for x in analyze_vlan(inv).findings if x.code in CONFLICT_CODES]
 
@@ -187,8 +187,8 @@ def analyze_vlan(inv: dict) -> VlanReport:
                                      [f"{v.get('name')} na {name}"]))
             for p in ports:
                 if p.get("bridge") == name and str(p.get("ingress-filtering", "true")).lower() in ("false", "no"):
-                    # přístupový port, který tagované rámce nepřijímá vůbec, ingress-filtering k ničemu nepotřebuje
-                    # (netagovaný provoz jde do VLAN podle pvid, kde port členem vždy je) – jen poznámka pro jednotnost
+                    # an access port that does not accept tagged frames at all does not need ingress-filtering
+                    # (untagged traffic goes into the VLAN by pvid, where the port is always a member) – only a note for consistency
                     access = str(p.get("frame-types") or "") == "admit-only-untagged-and-priority-tagged"
                     f.append(Finding("ingress_filtering_off", "info" if access else "warning",
                                      "Přístupový port bez ingress-filtering – tagované rámce nepřijímá, riziko to není; "
@@ -215,7 +215,7 @@ def analyze_vlan(inv: dict) -> VlanReport:
     return VlanReport(status, f, summary)
 
 
-# --- návrh migrace (dry-run) --------------------------------------------------------
+# --- migration proposal (dry-run) --------------------------------------------------------
 
 
 @dataclass
@@ -233,8 +233,8 @@ class MigrationPlan:
 
 
 def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
-    """Převod vzoru „bridge na každou VLAN + VLAN rozhraní na trunku" na jeden
-    bridge s vlan-filtering. Složitější zapojení vrací blockers (ruční řešení)."""
+    """Converting the pattern "a bridge per VLAN + VLAN interfaces on the trunk" into one bridge with vlan-filtering.
+    More complex setups return blockers (manual solution)."""
     bridges = [b for b in _rows(inv, "bridges") if _enabled(b)]
     bnames = [str(b.get("name")) for b in bridges]
     ports = [p for p in _rows(inv, "bridge_ports") if _enabled(p) and _static(p)]
@@ -247,7 +247,7 @@ def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
     if not bridges:
         return MigrationPlan(False, "", [], "", ["Zařízení nemá žádný bridge."], [])
 
-    # cílový bridge: zadaný, nebo ten bez VLAN členů (nativní LAN), nebo první
+    # target bridge: the given one, or the one without VLAN members (native LAN), or the first
     def members(b: str) -> list[dict]:
         return [p for p in ports if p.get("bridge") == b]
 
@@ -257,9 +257,9 @@ def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
     if target not in bnames:
         return MigrationPlan(False, target, [], "", [f"Bridge {target} neexistuje."], [])
 
-    trunk_tags: dict[str, set[int]] = {}   # fyzický port -> tagované VLAN
+    trunk_tags: dict[str, set[int]] = {}   # physical port -> tagged VLANs
     access: dict[str, int] = {}            # port -> pvid
-    bridge_vid: dict[str, int] = {}        # původní bridge -> VLAN
+    bridge_vid: dict[str, int] = {}        # original bridge -> VLAN
     remove_vlan_ifaces: list[str] = []
     for b in bnames:
         vmem = [vlans[str(p.get("interface"))] for p in members(b) if str(p.get("interface")) in vlans]
@@ -285,7 +285,7 @@ def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
             access[iface] = vid
     for v in vlans.values():
         if str(v.get("name")) not in remove_vlan_ifaces and str(v.get("interface")) in bnames:
-            continue  # VLAN rozhraní na bridge (už cílový model) – ponechat
+            continue  # VLAN interface on the bridge (already the target model) – keep
         if str(v.get("name")) not in remove_vlan_ifaces and str(v.get("interface")) not in bnames:
             warnings.append(f"VLAN rozhraní {v.get('name')} na {v.get('interface')} není v žádném bridge – zůstává beze změny.")
     for port in trunk_tags:
@@ -303,11 +303,11 @@ def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
         if vid == 1:
             continue
         name = f"vlan{vid}"
-        # nové rozhraní vzniká dřív, než se smaže staré – jméno nesmí kolidovat ani se starým
+        # the new interface is created before the old one is deleted – the name must not collide even with the old one
         while name in names_in_use:
             name += "-br"
         new_vlan_iface[vid] = name
-    # 1) porty do cílového bridge s pvid
+    # 1) ports into the target bridge with pvid
     for iface, vid in sorted(access.items()):
         steps.append(f"Port {iface}: do bridge {target}, pvid {vid}" + (" (trunk)" if iface in trunk_tags else ""))
         lines.append(f"/interface bridge port set [find interface={q(iface)}] bridge={q(target)} pvid={vid}")
@@ -315,7 +315,7 @@ def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
         if iface not in access:
             steps.append(f"Port {iface}: přidat do bridge {target} jako trunk")
             lines.append(f"/interface bridge port add bridge={q(target)} interface={q(iface)} pvid=1 comment=\"mtc: migrace VLAN\"")
-    # 2) tabulka VLAN na bridge
+    # 2) VLAN table on the bridge
     for vid in vids:
         if vid == 1:
             continue
@@ -326,7 +326,7 @@ def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
         if untagged:
             cmd += f" untagged={q(','.join(untagged))}"
         lines.append(cmd + ' comment="mtc: migrace VLAN"')
-    # 3) L3: nová VLAN rozhraní na bridge, přesun adres a DHCP
+    # 3) L3: new VLAN interfaces on the bridge, moving addresses and DHCP
     for b, vid in sorted(bridge_vid.items()):
         if b == target:
             continue
@@ -339,7 +339,7 @@ def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
         for d in dhcp:
             if d.get("interface") == b:
                 lines.append(f"/ip dhcp-server set [find name={q(str(d.get('name')))}] interface={q(nv)}")
-    # 4) úklid starých objektů
+    # 4) cleaning up old objects
     for v in sorted(set(remove_vlan_ifaces)):
         lines.append(f"/interface bridge port remove [find interface={q(v)}]")
         lines.append(f"/interface vlan remove [find name={q(v)}]")
@@ -347,7 +347,7 @@ def plan_vlan_migration(inv: dict, target: str | None = None) -> MigrationPlan:
         if b != target:
             steps.append(f"Odstranit bridge {b}")
             lines.append(f"/interface bridge remove [find name={q(b)}]")
-    # 5) až nakonec zapnout filtrování
+    # 5) enable filtering at the very end
     steps.append(f"Zapnout vlan-filtering na {target}")
     lines.append(f"/interface bridge set [find name={q(target)}] vlan-filtering=yes")
     lines.append("}")
@@ -385,7 +385,7 @@ def addresses(inv: dict) -> list[ipaddress.IPv4Interface]:
 
 
 def reachable_address(server_inv: dict, client_inv: dict) -> str | None:
-    """Adresa serveru ve stejné síti jako některá adresa klienta."""
+    """Server address in the same network as some client address."""
     srv = addresses(server_inv)
     for c in addresses(client_inv):
         for s in srv:

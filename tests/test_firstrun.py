@@ -1,4 +1,4 @@
-"""Průvodce prvního spuštění (balíček .deb): plán, konfigurace, vlastní CA, nginx, aplikace a web."""
+"""First-run wizard (.deb package): plan, configuration, own CA, nginx, application and web."""
 
 import json
 import re
@@ -32,13 +32,13 @@ def test_plan_validation():
     p = firstrun.SetupPlan.model_validate(LOCAL | {"admin_nets": ["192.168.88.7/24", " ", "10.0.0.0/8"]})
     assert p.admin_nets == ["192.168.88.0/24", "10.0.0.0/8"]
     bad = [
-        LOCAL | {"checkin_host": "jiny.lan"},  # lokálně jedna adresa
-        LOCAL | {"mode": "remote"},  # vzdáleně dvě jména
-        LOCAL | {"certs": "letsencrypt", "acme_email": "a@b.cz"},  # LE neumí IP
+        LOCAL | {"checkin_host": "jiny.lan"},  # locally one address
+        LOCAL | {"mode": "remote"},  # remotely two names
+        LOCAL | {"certs": "letsencrypt", "acme_email": "a@b.cz"},  # LE cannot do IPs
         LOCAL | {"controller_ip": "127.0.0.1"},
         LOCAL | {"admin_nets": []},
         LOCAL | {"ui_host": "bad host", "checkin_host": "bad host"},
-        {**LOCAL, "mode": "remote", "ui_host": "a.cz", "checkin_host": "b.cz", "certs": "letsencrypt"},  # bez e-mailu
+        {**LOCAL, "mode": "remote", "ui_host": "a.cz", "checkin_host": "b.cz", "certs": "letsencrypt"},  # without an e-mail
     ]
     for b in bad:
         with pytest.raises(ValidationError):
@@ -72,10 +72,10 @@ def test_own_ca_chain_and_fingerprint(tmp_path):
     assert [str(i) for i in san.get_values_for_type(x509.IPAddress)] == ["192.168.88.10"]
     assert san.get_values_for_type(x509.DNSName) == ["mtc.lan"]
     assert (ssl / "ca.key").stat().st_mode & 0o077 == 0 and key.stat().st_mode & 0o077 == 0
-    # otisk ve formátu RouterOS (sha256 DER, hex)
+    # fingerprint in RouterOS format (sha256 DER, hex)
     assert routeros.ca_fingerprint(dca) == ca.fingerprint(hashes.SHA256()).hex()
     assert pub.read_bytes() == dca.read_bytes()
-    # další běh použije stejnou CA – zařízení jí dál věří
+    # the next run uses the same CA – devices keep trusting it
     fp = routeros.ca_fingerprint(dca)
     firstrun.ensure_own_ca(["192.168.88.11"], ssl, dca, pub)
     routeros._CA_CACHE.clear()
@@ -95,7 +95,7 @@ def test_device_scripts_trust_own_ca(tmp_path):
     line = routeros.adopt_one_liner("https://checkin.test", "TOKEN", opts)
     assert "\n" not in line and line.isascii() and _balanced(line)
     assert f'fingerprint="{fp}"' in line and line.index("mtc-ca.crt") < line.index("/adopt/TOKEN")
-    # cizí certifikát z HTTP se smaže
+    # a foreign certificate from HTTP is deleted
     assert "/certificate remove $c" in line
     body = routeros.trust_ca_body(opts)
     assert body.isascii() and _balanced("{\n" + body + "}\n")
@@ -103,10 +103,10 @@ def test_device_scripts_trust_own_ca(tmp_path):
     assert f'fingerprint="{fp}"' in enroll and _balanced(enroll)
     one = defaults.one_liner("https://checkin.test/enroll/K/default/ap", opts)
     assert "\n" not in one and _balanced(one) and one.index("mtc-ca.crt") < one.index("mtc-default.rsc")
-    # bez vlastní CA beze změny
+    # without an own CA unchanged
     plain = routeros.FetchOpts("yes-without-crl")
     assert routeros.trust_ca_body(plain) == "" and "mtc-ca.crt" not in routeros.adopt_one_liner("https://c", "T", plain)
-    # bez ověřování (lab) se CA nestahuje
+    # without verification (lab) the CA is not downloaded
     s.security.device_check_certificate = "no"
     assert routeros.fetch_opts(s).ca_url == ""
 
@@ -170,7 +170,7 @@ def test_install_then_finish(tmp_path):
     assert _req(env, {"action": "install", "plan": plan, "admin": "a@b.cz"}) == 0
     st = _st(env)
     assert st["state"] == "ready" and backups == [1]
-    # zatím běží průvodce: nginx controlleru připravený, ale nezapnutý
+    # the wizard is still running: the controller nginx prepared but not enabled
     assert (env.nginx / "sites-enabled" / "mtcontroller-setup.conf").exists()
     assert not (env.nginx / "sites-enabled" / "mtcontroller.conf").exists()
     s = load_settings(env.etc / "config.toml", environ={})
@@ -194,7 +194,7 @@ def test_install_then_finish(tmp_path):
     assert not (env.etc / "setup-code").exists() and not (firstrun.setup_dir(env.data) / "kit.json").exists()
     assert any(c[:2] == ("systemctl", "disable") for c in env.calls)
 
-    # podruhé (už nastaveno) nic nepřepíše
+    # the second time (already set up) overwrites nothing
     before = (env.etc / "config.toml").read_text()
     assert _req(env, {"action": "install", "plan": LOCAL}) == 1
     assert _st(env)["state"] == "error" and (env.etc / "config.toml").read_text() == before
@@ -210,12 +210,12 @@ def test_finish_reverts_when_nginx_fails(tmp_path):
     env.run = lambda *c, check=True: Bad() if c[:2] == ("nginx", "-t") else _R()
     assert _req(env, {"action": "finish"}) == 1
     assert "nginx -t" in _st(env)["detail"]
-    assert (env.nginx / "sites-enabled" / "mtcontroller-setup.conf").exists()  # průvodce zůstal dostupný
+    assert (env.nginx / "sites-enabled" / "mtcontroller-setup.conf").exists()  # the wizard stayed available
     assert not (env.nginx / "sites-enabled" / "mtcontroller.conf").exists()
 
 
 def test_restore_flow(tmp_path):
-    """Obnova: root obnoví soubory ze zálohy, nginx a certifikát podle uloženého plánu."""
+    """Restore: root restores files from the backup, nginx and the certificate by the stored plan."""
     got = {}
     plan = LOCAL | {"controller_ip": "192.168.88.20", "ui_host": "192.168.88.20", "checkin_host": "192.168.88.20"}
 
@@ -233,14 +233,14 @@ def test_restore_flow(tmp_path):
     assert got == {"file": b"MTCBAK1\nxx", "pw": pw}
     assert not (firstrun.setup_dir(env.data) / "upload.mtcbak").exists()
     st = _st(env)
-    assert st["state"] == "ready" and "192.168.88.20" in st["warning"]  # server má jinou IP než záloha
+    assert st["state"] == "ready" and "192.168.88.20" in st["warning"]  # the server has a different IP than the backup
     kit = json.loads((firstrun.setup_dir(env.data) / "kit.json").read_text())
     assert kit["backup_passphrase"] == pw and kit["restored"]["migrated"] == [18, 19]
     assert "POZOR" in firstrun.kit_text(kit) and "0.0.9" in firstrun.kit_text(kit)
     assert (env.etc / "backup.key").read_text().strip() == pw
     conf = (env.nginx / "sites-available" / "mtcontroller.conf").read_text()
     assert "proxy_set_header Host 192.168.88.20;" in conf and "allow 192.168.88.0/24;" in conf
-    # chyba obnovy (např. špatné heslo) se ukáže průvodci a nahraný soubor zmizí
+    # a restore error (e.g. wrong password) shows in the wizard and the uploaded file disappears
     shutil.rmtree(env.etc)
     env2 = _env(tmp_path / "b", restore=lambda p, w: (_ for _ in ()).throw(sysbackup.BackupError("špatné heslo zálohy")))
     (firstrun.setup_dir(env2.data) / "upload.mtcbak").write_bytes(b"x")
@@ -250,7 +250,7 @@ def test_restore_flow(tmp_path):
 
 
 def test_restore_older_install_without_plan(tmp_path):
-    """Záloha z instalace skriptem (bez setup-plan.json): plán z konfigurace + sítě z průvodce."""
+    """Backup from a script install (without setup-plan.json): plan from the configuration + networks from the wizard."""
     def restore(path, pw):
         (tmp_path / "etc" / "config.toml").write_text(
             '[web]\nui_host = "mtc-admin.firma.cz"\ncheckin_host = "mtc-checkin.firma.cz"\n'
@@ -267,13 +267,13 @@ def test_restore_older_install_without_plan(tmp_path):
 
 
 def test_apply_rejects_tampered_request(tmp_path):
-    """Požadavek píše méně privilegovaný průvodce – root ho ověřuje znovu."""
+    """The request is written by the less privileged wizard – root verifies it again."""
     env = _env(tmp_path)
     evil = LOCAL | {"ui_host": 'x"; include /etc/shadow; #', "checkin_host": 'x"; include /etc/shadow; #'}
     assert _req(env, {"action": "install", "plan": evil}) == 1
     assert _st(env)["state"] == "error" and not (env.etc / "config.toml").exists()
     assert _req(env, {"action": "rm -rf"}) == 1
-    assert _req(env, LOCAL) == 1  # starý formát bez akce
+    assert _req(env, LOCAL) == 1  # old format without an action
 
 
 def test_setup_web(tmp_path):
@@ -288,7 +288,7 @@ def test_setup_web(tmp_path):
         assert c.get("/setup/static/setup.js").status_code == 200
         assert c.get("/setup/static/setup.css").status_code == 200
         assert c.get("/setup/static/app.js").status_code == 404
-        # průvodce v jiném jazyce: zavaděč, slovníky (bez kódu – před přihlášením) a přeložené odpovědi
+        # wizard in another language: loader, dictionaries (without the code – before login) and translated responses
         assert "data-dict" in c.get("/").text and c.get("/setup/static/i18n.js").status_code == 200
         langs = {x["code"] for x in c.get("/setup/i18n/index.json").json()["languages"]}
         assert {"cs", "en"} <= langs
@@ -324,14 +324,14 @@ def test_setup_web(tmp_path):
         assert req["action"] == "install" and req["plan"]["mode"] == "local" and req["admin"] == "admin@firma.cz"
         assert "dlouhe-heslo" not in json.dumps(req)
         assert c.get("/setup/api/status", headers=h).json()["state"] == "queued"
-        # během nastavování další požadavek neprojde
+        # during the setup another request does not pass
         assert c.post("/setup/api/apply", json_body=body, headers=h).status_code == 409
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM role_binding WHERE role = 'superadmin'")["n"] == 1
             assert tx.fetchone("SELECT name FROM tenant")["name"] == "Doma"
             assert tx.fetchone("SELECT name FROM site")["name"] == "Dům"
             assert "user.create_superadmin" in [r["action"] for r in tx.fetchall("SELECT action FROM audit_log")]
-        # stav „ready“ vrací záchranné údaje
+        # the "ready" state returns the recovery details
         firstrun._status(firstrun.setup_dir(data), "ready", "ok", step=5)
         (firstrun.setup_dir(data) / "kit.json").write_text(json.dumps(firstrun.kit(firstrun.SetupPlan.model_validate(LOCAL), "heslo-zaloh-123")))
         st = c.get("/setup/api/status", headers=h).json()
@@ -339,9 +339,9 @@ def test_setup_web(tmp_path):
         assert "záchranné údaje" in st["kit_text"]
         en = c.get("/setup/api/status", headers=h | {"x-lang": "en"}).json()
         assert "recovery details" in en["kit_text"] and "heslo-zaloh-123" in en["kit_text"] and "no passwords" in en["kit"]["db"]["auth"]
-        # opakované odeslání (např. po chybě aplikace) druhého admina nezaloží
+        # a repeated submit (e.g. after an application error) does not create a second admin
         assert c.post("/setup/api/apply", json_body=body, headers=h).json()["admin"]["created"] is False
-        # hádání kódu se zablokuje
+        # code guessing gets blocked
         for _ in range(12):
             c.get("/setup/api/info", headers={"x-setup-code": "X"})
         assert c.get("/setup/api/info", headers=h).status_code == 403
@@ -377,7 +377,7 @@ def test_new_code_format():
 
 
 def _le_files(live: Path, slot: str, host: str) -> bytes:
-    """Podvržený výsledek certbotu (jiná CA než controlleru)."""
+    """Fake certbot result (a CA other than the controller's)."""
     from cryptography.hazmat.primitives import serialization
 
     ca_key, ca = firstrun.make_ca("Fake LE")
@@ -395,7 +395,7 @@ REMOTE_LE = {**LOCAL, "mode": "remote", "ui_host": "a.firma.cz", "checkin_host":
 
 
 def test_install_letsencrypt_fails_falls_back_to_own_ca(tmp_path):
-    """Certbot selže (DNS, port 80) – instalace doběhne s certifikátem od CA controlleru a varováním."""
+    """Certbot fails (DNS, port 80) – the install finishes with a certificate from the controller CA and a warning."""
     env = _env(tmp_path)
 
     class Bad:
@@ -412,7 +412,7 @@ def test_install_letsencrypt_fails_falls_back_to_own_ca(tmp_path):
         assert info["issuer"].startswith("mtc controller CA") and (env.ssl / f"{slot}.key").stat().st_mode & 0o077 == 0
         assert tlscfg.marker(env.ssl.parent / "mtc-public")[slot]["kind"] == "own_ca"
     assert tlscfg.covers(tlscfg.inspect((env.ssl / "checkin.crt").read_bytes()), "c.firma.cz")
-    # CA pro zařízení je v konfiguraci vždy
+    # the CA for devices is always in the configuration
     s = load_settings(env.etc / "config.toml", environ={})
     assert s.security.device_ca_file == env.etc / "device-ca.crt" and (env.etc / "device-ca.crt").exists()
     kit = json.loads((firstrun.setup_dir(env.data) / "kit.json").read_text())
@@ -434,15 +434,15 @@ def test_install_letsencrypt_ok(tmp_path):
 
 
 def test_upgrade_nginx_legacy_letsencrypt_paths(tmp_path):
-    """Instalace skriptem s Let's Encrypt, který neexistuje: nginx nenaběhne. Oprava přesměruje
-    certifikáty na sloty (admin blok → admin, check-in blok → checkin)."""
+    """Script install with a non-existent Let's Encrypt: nginx does not start. The repair redirects
+    the certificates to the slots (admin block → admin, check-in block → checkin)."""
     env = _env(tmp_path)
     le_c, le_k = "/etc/letsencrypt/live/mtcontroller/fullchain.pem", "/etc/letsencrypt/live/mtcontroller/privkey.pem"
     tpl = (env.share / "nginx" / "mtcontroller.conf").read_text()
     legacy = (tpl.replace("mtc-admin.example.cz", "a.firma.cz").replace("mtc-checkin.example.cz", "c.firma.cz")
               .replace("__ADMIN_CERT__", le_c).replace("__ADMIN_KEY__", le_k)
               .replace("__CHECKIN_CERT__", le_c).replace("__CHECKIN_KEY__", le_k)
-              # starší šablona: pevné HSTS (s CA controlleru prohlížeč nedovolí výjimku)
+              # older template: fixed HSTS (with the controller CA the browser does not allow an exception)
               .replace("include __ADMIN_HSTS__;", 'add_header Strict-Transport-Security "max-age=31536000" always;')
               .replace("    include __CHECKIN_HSTS__;\n", ""))
     (env.nginx / "sites-available" / "mtcontroller.conf").write_text(legacy)
@@ -456,8 +456,8 @@ def test_upgrade_nginx_legacy_letsencrypt_paths(tmp_path):
     assert f"ssl_certificate     {env.ssl}/admin.crt;" in admin and f"{env.ssl}/admin.key;" in admin
     assert f"ssl_certificate     {env.ssl}/checkin.crt;" in checkin and f"{env.ssl}/checkin.key;" in checkin
     assert ("systemctl", "reload-or-restart", "nginx") in env.calls
-    assert not firstrun.upgrade_nginx(env)  # podruhé nic
-    # nginx -t neprojde → zpět původní
+    assert not firstrun.upgrade_nginx(env)  # the second time nothing
+    # nginx -t fails → back to the original
     (env.nginx / "sites-available" / "mtcontroller.conf").write_text(legacy)
 
     class Bad:
@@ -469,7 +469,7 @@ def test_upgrade_nginx_legacy_letsencrypt_paths(tmp_path):
 
 
 def test_write_does_not_chown_when_not_root(tmp_path):
-    """Průvodce (mtcontroller, seccomp bez @privileged): chown by proces zabil SIGSYS – HTTP 502."""
+    """Wizard (mtcontroller, seccomp without @privileged): chown would kill the process with SIGSYS – HTTP 502."""
     import os
     import shutil as sh
 
@@ -483,14 +483,14 @@ def test_write_does_not_chown_when_not_root(tmp_path):
         assert not called and (tmp_path / "a.json").read_text() == "{}"
         os.geteuid = lambda: 0
         firstrun._write(tmp_path / "b.json", "{}", 0o640, ("mtcontroller", "mtcontroller"))
-        assert called  # root vlastníka nastaví
+        assert called  # root sets the owner
     finally:
         sh.chown, os.geteuid = orig_chown, orig_euid
 
 
 def test_nginx_repair_after_install_script_on_package_install(tmp_path):
-    """install.sh na instalaci z balíčku zapsal šablonu vzdálené správy (dvě stejná jména) –
-    mtc-admin nginx-repair vrátí konfiguraci z plánu průvodce."""
+    """install.sh wrote the remote-management template (two identical names) over a package install –
+    mtc-admin nginx-repair restores the configuration from the wizard plan."""
     env = _env(tmp_path)
     assert _req(env, {"action": "install", "plan": LOCAL}) == 0
     conf = env.nginx / "sites-available" / "mtcontroller.conf"
@@ -501,6 +501,6 @@ def test_nginx_repair_after_install_script_on_package_install(tmp_path):
            .replace("__CHECKIN_CERT__", f"{env.ssl}/checkin.crt").replace("__CHECKIN_KEY__", f"{env.ssl}/checkin.key")
            .replace("__ADMIN_HSTS__", f"{env.ssl}/hsts-admin*.conf").replace("__CHECKIN_HSTS__", f"{env.ssl}/hsts-checkin*.conf"))
     conf.write_text(bad)
-    assert not firstrun.upgrade_nginx(env)  # běžná aktualizace nic nepozná
+    assert not firstrun.upgrade_nginx(env)  # an ordinary upgrade notices nothing
     assert firstrun.upgrade_nginx(env, force=True)
     assert conf.read_text() == good and "default_server" in good

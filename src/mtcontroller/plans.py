@@ -1,12 +1,12 @@
-"""Plány změn konfigurace (požadovaný stav → diff → schválení → aplikace).
+"""Configuration change plans (desired state → diff → approval → apply).
 
-Zásady:
-- Modul smí na zařízení zapisovat jen v režimu `manage` (device_module).
-  Výchozí je `observe` – controller jen čte a ukazuje odchylky.
-- Plán vzniká z konkrétní inventury (basis_sha). Pokud se zařízení mezitím
-  změní, plán se při schválení zneplatní (superseded) a je nutné ho vygenerovat znovu.
-- U modulů v security.four_eyes_modules musí plán schválit jiný uživatel než autor.
-- Aplikace jde přes frontu příkazů (kind 'apply_plan'); výsledek se potvrdí ackem.
+Principles:
+- A module may write to a device only in `manage` mode (device_module).
+  The default is `observe` – the controller only reads and shows deviations.
+- A plan is created from a specific inventory (basis_sha). If the device changes meanwhile, the plan is invalidated
+  at approval (superseded) and has to be generated again.
+- For modules in security.four_eyes_modules a user other than the author must approve the plan.
+- Applying goes via the command queue (kind 'apply_plan'); the result is confirmed by an ack.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from .services import NotFound, ServiceError, _s, audit, enqueue
 
 MODULES = {"ntp", "ports", "vlan", "firewall", "capsman", "dhcp_snooping", "dhcp"}
 MANAGEABLE = {"ntp", "ports", "dhcp_snooping", "dhcp"}
-CONFIRM_MINUTES = 5  # výchozí okno pro potvrzení změny s automatickým návratem
+CONFIRM_MINUTES = 5  # default window for confirming a change with automatic revert
 NO_CHANGE = "žádná změna oproti aktuálnímu stavu"
 
 
@@ -78,7 +78,7 @@ def set_module_mode(db: Database, tenant_id: Any, device_id: Any, module: str, m
 
 
 def module_modes(tx: Tx, device_id: Any) -> dict[str, str]:
-    """Režim modulů zařízení. Řízené zařízení (převzaté do řízení) má spravovatelné moduly vždy `manage`."""
+    """Device module modes. A managed device (taken over) always has manageable modules in `manage`."""
     rows = tx.fetchall("SELECT module, mode FROM device_module WHERE device_id = %(d)s", {"d": str(device_id)})
     out = {m: "observe" for m in MODULES} | {r["module"]: r["mode"] for r in rows}
     if tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND managed_at IS NOT NULL", {"d": str(device_id)}):
@@ -126,8 +126,8 @@ def get_site_policy(tx: Tx, site_id: Any, module: str) -> dict | None:
 
 def generate_ntp_plans(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None,
                        ip: str | None = None) -> list[dict]:
-    """Pro každé adoptované zařízení lokality spočítá rozdíl proti politice
-    a vytvoří plán (draft). Vrací přehled včetně zařízení beze změn."""
+    """For each adopted device of the site computes the difference against the policy
+    and creates a plan (draft). Returns an overview including devices without changes."""
     out = []
     with tenant_scope(db, tenant_id) as tx:
         policy = get_site_policy(tx, site_id, "ntp")
@@ -168,7 +168,7 @@ def generate_ntp_plans(db: Database, tenant_id: Any, site_id: Any, user_id: Any 
 
 
 def site_snooping(tx: Tx, site_id: Any) -> tuple[dict, list[dict], dict]:
-    """Analýza DHCP snoopingu lokality z aktuálních inventur: (výsledek, zařízení, inventury)."""
+    """Site DHCP snooping analysis from current inventories: (result, devices, inventories)."""
     devs = tx.fetchall(
         """SELECT id, serial, identity, model, role::text AS role, ros_version FROM device
            WHERE site_id = %(s)s AND state IN ('adopted', 'offline') ORDER BY identity, serial""", {"s": str(site_id)})
@@ -183,7 +183,7 @@ def site_snooping(tx: Tx, site_id: Any) -> tuple[dict, list[dict], dict]:
 
 def generate_snooping_plans(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None,
                             ip: str | None = None) -> dict:
-    """Plány DHCP snoopingu (draft) pro zařízení lokality se známou cestou ke všem DHCP zdrojům."""
+    """DHCP snooping plans (draft) for site devices with a known path to all DHCP sources."""
     with tenant_scope(db, tenant_id) as tx:
         res, devs, invs = site_snooping(tx, site_id)
         n = 0
@@ -214,7 +214,7 @@ def approve_plan(db: Database, settings: Settings, tenant_id: Any, plan_id: int,
                  ip: str | None = None) -> int:
     from . import cmdcheck
 
-    # kontrola příkazů proti slovníku konzole zařízení (chyba v režimu block plán zastaví, audit už je zapsaný)
+    # command check against the device's console dictionary (an error in block mode stops the plan, the audit is already written)
     cmdcheck.gate(db, tenant_id, plan_id, user_id, ip)
     superseded = False
     with tenant_scope(db, tenant_id) as tx:
@@ -234,13 +234,13 @@ def approve_plan(db: Database, settings: Settings, tenant_id: Any, plan_id: int,
             if p["state"] != "adopted":
                 raise ServiceError("převzetí lze spustit jen u zařízení, které je online")
         elif p["module"] in ("switch", "capsman", "wifitable") and p["managed_at"] is not None:
-            pass  # řízené zařízení: konfiguraci určuje záměr lokality
+            pass  # managed device: the configuration is decided by the site intent
         elif p["module"] in ("hardening", "wan", "vpn"):
-            pass  # wan: scénář linek nastavuje uživatel s rolí správce výslovně pro bránu lokality  # oprava bezpečnostního nálezu – výslovná volba uživatele, s automatickým návratem
+            pass  # wan: the uplink scenario is set by a user with the admin role explicitly for the site gateway  # security finding fix – an explicit user choice, with automatic revert
         elif p["module"] == "switch":
             raise ServiceError("sladění se záměrem je jen pro řízená zařízení")
         elif p["module"] in MANAGEABLE and p["managed_at"] is not None:
-            pass  # řízené zařízení: controller spravuje vše kolem switchingu (bez přepínačů modulů)
+            pass  # managed device: the controller manages everything around switching (without module switches)
         elif module_modes(tx, p["device_id"]).get(p["module"]) != "manage":
             raise ServiceError(f"modul {p['module']} je na zařízení v režimu observe – nejdřív přepni na manage")
         if p["state"] not in ("adopted", "offline"):
@@ -275,7 +275,7 @@ def discard_plan(db: Database, tenant_id: Any, plan_id: int, user_id: Any, ip: s
 
 def create_port_plan(db: Database, tenant_id: Any, device_id: Any, port: str, desired: dict,
                      user_id: Any = None, ip: str | None = None, uplinks: set[str] | None = None) -> dict:
-    """Plán změny portu (draft) s návratovým skriptem; předchozí draft pro stejný port zruší."""
+    """Port change plan (draft) with a revert script; cancels the previous draft for the same port."""
     with tenant_scope(db, tenant_id) as tx:
         if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state IN ('adopted', 'offline')",
                            {"d": str(device_id)}):
@@ -334,7 +334,7 @@ def _insert_ports_plan(tx: Tx, tenant_id: Any, device_id: Any, inv: dict, p: dic
 
 def create_ports_plan(db: Database, tenant_id: Any, device_id: Any, items: dict[str, dict], user_id: Any = None,
                       ip: str | None = None, uplinks: set[str] | None = None, warnings: list[str] | None = None) -> dict:
-    """Jeden plán pro víc portů zařízení (hromadná úprava, profil na víc portů)."""
+    """One plan for several ports of a device (bulk edit, profile on several ports)."""
     with tenant_scope(db, tenant_id) as tx:
         inv = _ports_ready(tx, device_id)
         try:
@@ -348,13 +348,13 @@ def create_ports_plan(db: Database, tenant_id: Any, device_id: Any, items: dict[
 
 def create_bond_plan(db: Database, tenant_id: Any, device_id: Any, kind: str, params: dict, user_id: Any = None,
                      ip: str | None = None, uplinks: set[str] | None = None) -> dict:
-    """LACP bond z portů, zrušení bondu controlleru, nebo MLAG (jeden switch dvojice)."""
+    """LACP bond from ports, removing a controller bond, or MLAG (one switch of the pair)."""
     from . import bondcfg
 
     with tenant_scope(db, tenant_id) as tx:
         inv = _ports_ready(tx, device_id)
         if tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND managed_at IS NOT NULL", {"d": str(device_id)}):
-            # porty i VLAN řízeného switche určuje záměr – bond by sladění rozbilo, VLAN přidá sladění samo
+            # ports and VLANs of a managed switch are decided by the intent – a bond would break the reconcile, the reconcile adds VLANs itself
             raise ServiceError("řízené zařízení: VLAN lokality nasazuje controller sám" if kind == "site_vlans"
                                else "řízené zařízení: LACP zatím jen u sledovaných zařízení")
         try:
@@ -399,7 +399,7 @@ def plan_script(tx: Tx, plan_id: int, device_id: Any) -> dict:
 
 
 def finish_plan(tx: Tx, command_id: int, ok: bool) -> None:
-    """Výsledek aplikace. Plán s návratovým skriptem čeká na potvrzení (confirming)."""
+    """Apply result. A plan with a revert script waits for confirmation (confirming)."""
     tx.execute(
         """UPDATE config_plan SET finished_at = now(),
                -- kontrola v konfiguraci (planverify) proběhne až u plánu ve stavu applied
@@ -414,7 +414,7 @@ def finish_plan(tx: Tx, command_id: int, ok: bool) -> None:
 
 
 def pending_confirm(tx: Tx, device_id: Any) -> dict | None:
-    """Plán čekající na potvrzení, pro který ještě není ve frontě potvrzení."""
+    """A plan waiting for confirmation for which no confirmation is queued yet."""
     return tx.fetchone(
         """SELECT p.id, p.tenant_id, p.module, (p.confirm_deadline < now()) AS overdue FROM config_plan p WHERE p.device_id = %(d)s AND p.status = 'confirming'
              AND NOT EXISTS (SELECT 1 FROM device_command c WHERE c.plan_id = p.id AND c.kind = 'confirm_plan'
@@ -432,7 +432,7 @@ def confirm_done(tx: Tx, plan_id: int, ok: bool, tenant_id: Any = None) -> None:
 
             takeover.finished(tx, tenant_id, plan_id, True)
     elif module == "takeover":
-        # potvrzení převzetí selhalo = na zařízení neběží bootstrap (vrátilo se ze zálohy)
+        # takeover confirmation failed = no bootstrap runs on the device (it restored from the backup)
         from . import takeover
 
         takeover.finished(tx, tenant_id, plan_id, False)
@@ -448,7 +448,7 @@ def rolled_back(tx: Tx, command_id: int) -> dict | None:
 
 def create_lease_plan(db: Database, tenant_id: Any, device_id: Any, server: str, mac: str, desired: dict,
                       user_id: Any = None, ip: str | None = None) -> dict:
-    """Plán změny DHCP leasu (rezervace/statická IP, options, …) s návratovým skriptem."""
+    """DHCP lease change plan (reservation/static IP, options, …) with a revert script."""
     with tenant_scope(db, tenant_id) as tx:
         if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state IN ('adopted', 'offline')",
                            {"d": str(device_id)}):
@@ -482,7 +482,7 @@ def create_lease_plan(db: Database, tenant_id: Any, device_id: Any, server: str,
 
 def create_network_plan(db: Database, tenant_id: Any, device_id: Any, server: str, desired: dict,
                         user_id: Any = None, ip: str | None = None) -> dict:
-    """Plán změny nastavení sítě DHCP (DNS, NTP, doména, options pro všechny klienty) s návratem."""
+    """DHCP network settings change plan (DNS, NTP, domain, options for all clients) with revert."""
     with tenant_scope(db, tenant_id) as tx:
         if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state IN ('adopted', 'offline')",
                            {"d": str(device_id)}):
@@ -514,7 +514,7 @@ def create_network_plan(db: Database, tenant_id: Any, device_id: Any, server: st
 
 def set_client_note(db: Database, tenant_id: Any, mac: str, note: str, user_id: Any = None,
                     ip: str | None = None) -> dict:
-    """Jen poznámka (zpětná kompatibilita) – popisek a ikonu řeší clientmeta.set_client."""
+    """Only a note (backward compatibility) – label and icon are handled by clientmeta.set_client."""
     from .clientmeta import set_client
 
     return set_client(db, tenant_id, mac, {"note": note}, user_id, ip)
@@ -522,8 +522,8 @@ def set_client_note(db: Database, tenant_id: Any, mac: str, note: str, user_id: 
 
 def create_hardening_plan(db: Database, tenant_id: Any, device_id: Any, codes: list[str], user_id: Any = None,
                           ip: str | None = None) -> dict:
-    """Plán opravy bezpečnostních nálezů (vypnutí nešifrovaných služeb, proxy…) s automatickým návratem.
-    Oprava je výslovná akce uživatele, proto nepotřebuje režim „správa“ modulu."""
+    """Plan to fix security findings (disabling unencrypted services, proxy…) with automatic revert.
+    The fix is an explicit user action, so it does not need the module's "manage" mode."""
     from . import hardening
 
     if not isinstance(codes, list) or not codes or not all(isinstance(c, str) for c in codes):

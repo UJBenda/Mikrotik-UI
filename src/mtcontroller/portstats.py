@@ -1,10 +1,9 @@
-"""Provoz na portech lokality (sekce Provoz): pro vybraná zařízení a úsek času každý fyzický
-port s rolí, VLAN, rychlostí linky, objemem, špičkou, využitím, chybami a malým grafem;
-k tomu řada provozu „hran“ (WAN brány, jinak uplinky vybraných zařízení), aby se provoz
-přes dva switche nepočítal dvakrát.
+"""Traffic on site ports (Traffic section): for the selected devices and time slice every physical port with its
+role, VLAN, link speed, volume, peak, utilization, errors and a small chart; plus a traffic series of the "edges"
+(gateway WAN, otherwise uplinks of the selected devices) so traffic through two switches is not counted twice.
 
-Vše jen čte – čítače rozhraní (`interface_sample` po 5 minutách, starší `interface_hourly`),
-inventuru a tabulku klientů.
+Everything is read-only – interface counters (`interface_sample` per 5 minutes, older `interface_hourly`),
+the inventory and the client table.
 """
 
 from __future__ import annotations
@@ -20,13 +19,13 @@ from .ports import port_info
 from .services import ServiceError
 
 PHYS_RE = re.compile(r"^(ether|sfp|combo|qsfp)")
-FINE_HOURS = 48          # do kdy jsou 5min vzorky (interface_sample) – starší úsek z hodinových agregací
+FINE_HOURS = 48          # until when 5-min samples exist (interface_sample) – an older slice comes from hourly aggregates
 MAX_DAYS = 400
 SPARK_BINS = 24
-SERIES_BINS = 288        # body řady hran (5 min na 24 h)
+SERIES_BINS = 288        # edge series points (5 min over 24 h)
 
-# role portu: wan (internet brány), uplink (směr k bráně), infra (k dalšímu switchi/routeru), ap, client, none
-DOWN_RX = {"wan", "uplink"}   # tam teče stažení dovnitř portu (rx); jinde ven k připojenému (tx)
+# port role: wan (gateway internet), uplink (towards the gateway), infra (to another switch/router), ap, client, none
+DOWN_RX = {"wan", "uplink"}   # there the download flows into the port (rx); elsewhere out to the connected one (tx)
 
 
 def _rate_bps(rate: Any) -> int | None:
@@ -42,7 +41,7 @@ def _rate_bps(rate: Any) -> int | None:
 
 
 def window(start: Any, end: Any) -> tuple[datetime, datetime]:
-    """Úsek z časové osy; bez něj posledních 24 h. Konec nejdál teď, délka nejvýš MAX_DAYS."""
+    """A slice from the timeline; without it the last 24 h. The end at most now, the length at most MAX_DAYS."""
     def p(v: Any) -> datetime | None:
         if not v:
             return None
@@ -82,7 +81,7 @@ def _vlans(p: dict) -> dict:
     return {"pvid": pvid, "tagged": tagged}
 
 
-# --- čítače ------------------------------------------------------------------------------------
+# --- counters ------------------------------------------------------------------------------------
 
 FINE_SQL = """
 WITH s AS (
@@ -121,8 +120,8 @@ GROUP BY dev, name, bin
 
 
 def counters(tx, devs: list[str], a: datetime, b: datetime, bins: int) -> tuple[list[dict], str, float]:
-    """Řádky (dev, name, bin, bajty, špičky, chyby) v `bins` dílech úseku; jemně z 5min vzorků, je-li to možné.
-    Vrací i délku dílu v sekundách (nejméně 5 min, z hodinových agregací hodina)."""
+    """Rows (dev, name, bin, bytes, peaks, errors) in `bins` parts of the slice; fine from 5-min samples when possible.
+    Also returns the part length in seconds (at least 5 min, an hour from hourly aggregates)."""
     fine = a > datetime.now(timezone.utc) - timedelta(hours=FINE_HOURS)
     span = (b - a).total_seconds()
     step = max(300.0 if fine else 3600.0, span / bins)
@@ -147,7 +146,7 @@ def _devices(tx, site_id: Any, only: list[str] | None) -> list[dict]:
 
 
 def site_ports(tx, site_id: Any, start: Any = None, end: Any = None, only: list[str] | None = None) -> dict:
-    """Porty vybraných zařízení lokality (bez výběru všech) za úsek; řada hran a součty."""
+    """Ports of the selected site devices (no selection = all) for the slice; the edge series and sums."""
     a, b = window(start, end)
     all_devs = _devices(tx, site_id, None)
     devs = [d for d in all_devs if not only or d["id"] in set(only)]
@@ -221,8 +220,8 @@ def site_ports(tx, site_id: Any, start: Any = None, end: Any = None, only: list[
 
 
 def edge_ports(devs: list[dict], meta: dict[tuple[str, str], dict]) -> set[tuple[str, str]]:
-    """Kudy provoz vybraných zařízení vstupuje: WAN brány; zařízení bez vybrané brány svým uplinkem.
-    Switch, jehož nadřazené zařízení je taky vybrané, se nepočítá – jeho provoz už je v uplinku nad ním."""
+    """Where the traffic of the selected devices enters: the gateway WAN; devices without a selected gateway by their uplink.
+    A switch whose parent device is also selected does not count – its traffic is already in the uplink above it."""
     out: set[tuple[str, str]] = set()
     names = {d["name"] for d in devs}
     for d in devs:
@@ -249,7 +248,7 @@ def edge_series(tx, devs: list[dict], meta: dict, a: datetime, b: datetime) -> d
         if k not in ports:
             continue
         rx_down = meta[k]["role"] in DOWN_RX
-        # průměr dílu z bajtů, ne špička – součet přes porty má smysl jen pro průměry
+        # the part average from bytes, not the peak – a sum across ports only makes sense for averages
         dnb, upb = (r["rx_bytes"], r["tx_bytes"]) if rx_down else (r["tx_bytes"], r["rx_bytes"])
         avg = [int((dnb or 0) * 8 / step), int((upb or 0) * 8 / step)]
         for bucket in (tot.setdefault(r["bin"], [0, 0]), per.setdefault(r["dev"], {}).setdefault(r["bin"], [0, 0])):
@@ -265,8 +264,8 @@ def edge_series(tx, devs: list[dict], meta: dict, a: datetime, b: datetime) -> d
 # --- jeden port --------------------------------------------------------------------------------
 
 def port_detail(tx, site_id: Any, device_id: str, port: str, start: Any = None, end: Any = None) -> dict:
-    """Port vybraný v tabulce: řada stažení/odeslání v úseku a kdo port vytěžuje (klienti na portu
-    s objemem z toků brány, pokud se sbírají)."""
+    """Port selected in the table: download/upload series in the slice and who loads the port (clients on the port
+    with volume from gateway flows, if they are collected)."""
     a, b = window(start, end)
     dev = tx.fetchone("SELECT id::text AS id FROM device WHERE id = %(d)s AND site_id = %(s)s",
                       {"d": device_id, "s": str(site_id)})
@@ -306,9 +305,9 @@ def port_detail(tx, site_id: Any, device_id: str, port: str, start: Any = None, 
             "clients": clients, "flows": bool(usage)}
 
 
-# --- vytížený port: využití linky nad práh lokality déle než N minut (alert + Firewall → Zabezpečení) -----------
+# --- busy port: link utilization above the site threshold for longer than N minutes (alert + Firewall → Security) -----------
 
-UTIL_FLOOR_BPS = 5_000_000       # porty pod 5 Mb/s se ani nezkoumají (10M linka by jinak potřebovala inventuru vždy)
+UTIL_FLOOR_BPS = 5_000_000       # ports below 5 Mb/s are not even examined (a 10M link would otherwise always need the inventory)
 UTIL_FRESH = timedelta(minutes=15)
 
 
@@ -317,8 +316,8 @@ def _fmt_rate(bps: int) -> str:
 
 
 def util_rows(tx, site_id: Any = None) -> list[dict]:
-    """Porty, které jsou souvisle nad `port_util_pct` % rychlosti linky aspoň `port_util_min` minut
-    (nastavení Hlídání provozu lokality). Bere se průměr každého 5min vzorku, ne krátké špičky."""
+    """Ports continuously above `port_util_pct` % of the link speed for at least `port_util_min` minutes
+    (site Traffic monitoring settings). The average of each 5-min sample is taken, not short peaks."""
     from . import flowwatch
 
     sites = tx.fetchall("""SELECT id::text AS id, flow_watch FROM site
@@ -357,7 +356,7 @@ def util_rows(tx, site_id: Any = None) -> list[dict]:
             continue
         thr = speed * c["port_util_pct"] / 100
         start = None
-        for r in reversed(samples):          # souvislý úsek nad prahem od posledního vzorku zpět
+        for r in reversed(samples):          # continuous stretch above the threshold from the last sample back
             if r["bps"] < thr:
                 break
             start = r["prev"]
@@ -378,7 +377,7 @@ UTIL_CACHE_S = 120
 
 
 def util_alerts(tx) -> list[dict]:
-    """util_rows všech lokalit pro alerty; přepočet nejvýš jednou za 2 minuty (vzorky jsou po 5 minutách)."""
+    """util_rows of all sites for alerts; recomputed at most once per 2 minutes (samples are per 5 minutes)."""
     import time
 
     global _util_cache

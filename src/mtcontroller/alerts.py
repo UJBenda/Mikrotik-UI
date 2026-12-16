@@ -1,9 +1,8 @@
-"""Vyhodnocení alertů (worker, každý tick) a jejich životní cyklus.
+"""Alert evaluation (worker, every tick) and their life cycle.
 
-Každá podmínka vrací množinu aktivních klíčů (zařízení, druh, předmět).
-Nový klíč = otevřený alert, trvající = aktualizace last_seen, zmizelý =
-automatické uzavření. Notifikace se posílají při otevření a uzavření
-(viz notify.py); neúspěšné odeslání se zkusí znovu v dalším ticku.
+Each condition returns a set of active keys (device, kind, subject).
+A new key = an opened alert, ongoing = last_seen updated, disappeared = automatic closing. Notifications are sent
+on opening and closing (see notify.py); a failed send is retried in the next tick.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from .db import Database, Tx, operator_scope
 
 log = logging.getLogger("mtc.alerts")
 
-FLAP_LINK_DOWNS = 5        # výpadků linky za 2 hodiny
+FLAP_LINK_DOWNS = 5        # link drops within 2 hours
 CPU_HIGH = 90
 MEM_HIGH = 90
 BACKUP_STALE_HOURS = 48
@@ -48,7 +47,7 @@ def conditions(tx: Tx) -> list[Active]:
                   d.last_status, d.inventory_error, d.inventory_at, d.backup_at, d.adopted_at,
                   (SELECT data FROM device_inventory i WHERE i.device_id = d.id AND i.section = 'resource') AS res
            FROM device d WHERE d.state IN ('adopted', 'offline', 'provisioning')""")
-    # odchylky od vlastního normálu zařízení (stejná hodina za posledních 14 dní) – jen u zařízení online
+    # deviations from the device's own normal (the same hour over the last 14 days) – only for online devices
     from . import baseline
 
     labels = {str(d["id"]): _label(d) for d in devs if d["state"] == "adopted"}
@@ -81,7 +80,7 @@ def conditions(tx: Tx) -> list[Active]:
             pinv = _inv.load(tx, i, ["packages", "resource", "wifi", "wireless", "wifi_radios"])
             if pinv.get("packages"):
                 ws = packages.wifi_status(pinv)
-                # hlásit u AP a všude, kde je jasná náprava (špatný ovladač na desce, která umí lepší)
+                # report on APs and wherever the fix is clear (a wrong driver on a board that can do better)
                 if not ws["ok"] and (d.get("role") == "ap" or ws["fix"]):
                     out.append(Active(t, i, "wifi_package", "", "warning", f"{name}: Wi-Fi ovladač – {ws['problem']}"))
                 mism = packages.version_mismatch(pinv)
@@ -123,67 +122,67 @@ def conditions(tx: Tx) -> list[Active]:
                 HAVING sum(h.link_downs) >= {FLAP_LINK_DOWNS}"""):
         out.append(Active(r["tenant_id"], r["device_id"], "port_flapping", r["name"], "warning",
                           f"{_label(r)}: port {r['name']} – {r['downs']} výpadků linky za 2 h"))
-    # bezdrátové spoje: výpadek a zhoršení proti vlastnímu normálu spoje
+    # wireless links: outage and degradation against the link's own normal
     from . import wlink
 
     for r in wlink.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # cizí zařízení (airOS): výpadek, pád spoje, signál pod očekáváním, souběh kanálů
+    # third-party devices (airOS): outage, link drop, signal below expectation, channel overlap
     from . import extdev
 
     for r in extdev.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # nesoulad STP mezi switchi lokality: protokol, MSTP region a revize, způsob počítání ceny portu
+    # STP mismatch between site switches: protocol, MSTP region and revision, port cost method
     from . import stp
 
     for r in stp.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # klienti hlídaných skupin, kteří se přestali ozývat
+    # clients of watched groups that stopped responding
     from . import groups
 
     for r in groups.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # zjištění z provozu: skenování, hádání hesel, pravidla skupin, nezvyklý objem
+    # findings from traffic: scanning, password guessing, group rules, unusual volume
     from . import flowwatch
 
     for r in flowwatch.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # VPN klienti: podezření na zneužití klíče, končící platnost, nepoužívané klíče, plný pool, tichý server
+    # VPN clients: suspected key misuse, expiring validity, unused keys, full pool, silent server
     from . import vpnwatch
 
     for r in vpnwatch.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # bod–více bodů: klient odpadl od vysílače, klient u jiného AP
+    # point-to-multipoint: a client dropped from the transmitter, a client at another AP
     from . import ptmp
 
     for r in ptmp.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # WireGuard mezi lokalitami: spoj dole / jede po záložní cestě
+    # WireGuard between sites: link down / running over the backup path
     from . import s2s
 
     for r in s2s.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # statické záznamy DNS: síť / VPN, která DNS brány nedostává (záznamy tam nefungují)
+    # static DNS records: a network / VPN that does not get the gateway DNS (records do not work there)
     from . import dnsrec
 
     for r in dnsrec.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # vytížený port: využití linky nad práh lokality déle než N minut (Hlídání provozu)
+    # busy port: link utilization above the site threshold for longer than N minutes (Traffic monitoring)
     from . import portstats
 
     for r in portstats.util_alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["text"]))
-    # nově přibylé nespravované switche (něco, co větví síť bez vědomí správce)
+    # newly appeared unmanaged switches (something branching the network without the admin knowing)
     from . import unmanaged
 
     for r in unmanaged.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # přeskakování MAC mezi porty a podezření na smyčku
+    # MAC flapping between ports and a suspected loop
     from . import timemachine
 
     for r in timemachine.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
-    # chybovost portů (poměr chyb k rámcům, druh chyby) a pokles optického výkonu SFP
+    # port error rate (ratio of errors to frames, error kind) and SFP optical power drop
     names = {str(d["id"]): _label(d) for d in devs}
     for r in porthealth.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["port"], r["severity"],
@@ -201,7 +200,7 @@ def conditions(tx: Tx) -> list[Active]:
         elif not (r["after"] or {}).get("by_controller"):
             out.append(Active(r["tenant_id"], r["device_id"], "config_drift", "", "info",
                               f"{_label(r)}: konfigurace změněna mimo controller (viz zálohy)"))
-    # bezpečné změny: vrácené (24 h) a nepotvrzené po termínu
+    # safe changes: reverted (24 h) and unconfirmed after the deadline
     for r in tx.fetchall(
             """SELECT p.tenant_id, p.device_id, p.id AS plan_id, p.summary, p.status::text AS status,
                       d.identity, d.serial, d.id
@@ -214,14 +213,14 @@ def conditions(tx: Tx) -> list[Active]:
         else:
             out.append(Active(r["tenant_id"], r["device_id"], "change_unconfirmed", str(r["plan_id"]), "warning",
                               f"{_label(r)}: změna „{r['summary']}“ čeká na potvrzení po termínu – zařízení se neozývá"))
-    # změna potvrzená zařízením, která se v konfiguraci neprojevila (kontrola po plné inventuře, planverify)
+    # a change confirmed by the device that did not take effect in the configuration (check after a full inventory, planverify)
     for r in tx.fetchall(
             """SELECT p.tenant_id, p.device_id, p.id AS plan_id, p.summary, d.identity, d.serial, d.id
                FROM config_plan p JOIN device d ON d.id = p.device_id
                WHERE p.verify_status = 'failed' AND p.status = 'applied' AND p.verify_at > now() - interval '7 days'"""):
         out.append(Active(r["tenant_id"], r["device_id"], "change_not_applied", str(r["plan_id"]), "warning",
                           f"{_label(r)}: změna „{r['summary']}“ se podle kontroly v konfiguraci neprojevila"))
-    # DHCP pooly a NTP: jen zařízení, která DHCP server / NTP klienta mají
+    # DHCP pools and NTP: only devices that have a DHCP server / NTP client
     for r in tx.fetchall(
             """SELECT d.id, d.tenant_id, d.identity, d.serial, s.flow_watch,
                       jsonb_object_agg(i.section, i.data) AS inv
@@ -230,7 +229,7 @@ def conditions(tx: Tx) -> list[Active]:
                  AND i.section IN ('dhcp_usage', 'ntp_client', 'resource', 'hardening')
                GROUP BY d.id, d.tenant_id, d.identity, d.serial, s.flow_watch"""):
         inv = r["inv"] or {}
-        # práh zaplnění poolu se nastavuje u lokality (Nastavení → Upozornění → Hlídání), výchozí health.POOL_FULL_PCT
+        # the pool fill threshold is set per site (Settings → Alerts → Monitoring), default health.POOL_FULL_PCT
         pool = flowwatch.settings(r["flow_watch"])
         for p in inv.get("dhcp_usage") or [] if pool["pool_full"] else []:
             if p["pct"] >= pool["pool_full_pct"]:
@@ -254,7 +253,7 @@ def conditions(tx: Tx) -> list[Active]:
         out.append(Active(r["tenant_id"], r["device_id"], "port_half_duplex", r["name"], "warning",
                           f"{_label(r)}: port {r['name']} běží v half-duplexu ({r['rate'] or '?'}) – "
                           "nesoulad autonegociace s protistranou?"))
-    # rozpory v nastavení VLAN (pvid portu proti tabulce VLAN na bridge…) – i u sledovaných zařízení
+    # VLAN settings contradictions (port pvid against the VLAN table on the bridge…) – also for monitored devices
     for r in tx.fetchall(
             """SELECT i.tenant_id, i.device_id, e->>'code' AS code, e->>'text' AS text, e->>'object' AS object,
                       d.identity, d.serial, d.id
@@ -264,7 +263,7 @@ def conditions(tx: Tx) -> list[Active]:
         out.append(Active(r["tenant_id"], r["device_id"], "vlan_conflict", f"{r['object']} {r['code']}"[:200],
                           "warning" if r["code"] == "untagged_multiple" else "critical",
                           f"{_label(r)}: {r['object']}: {r['text'][0].lower() + r['text'][1:]}"))
-    # cizí DHCP server: /ip dhcp-server alert hlásí unknown-server
+    # foreign DHCP server: /ip dhcp-server alert reports unknown-server
     for r in tx.fetchall(
             """SELECT i.tenant_id, i.device_id, e->>'interface' AS iface, e->>'unknown-server' AS srv,
                       d.identity, d.serial, d.id
@@ -275,7 +274,7 @@ def conditions(tx: Tx) -> list[Active]:
         out.append(Active(r["tenant_id"], r["device_id"], "rogue_dhcp", r["iface"] or "", "critical",
                           f"{_label(r)}: na {r['iface']} odpovídá cizí DHCP server {r['srv']} – "
                           "najdi ho v Klientech podle MAC a zapni DHCP snooping"))
-    # podvržené AP: cizí BSSID vysílá SSID lokality (sken AP), dokud ho správce neoznačí jako známé
+    # rogue AP: a foreign BSSID broadcasts the site SSID (AP scan) until the admin marks it as known
     for r in tx.fetchall(
             """SELECT b.tenant_id, b.seen_by AS device_id, b.bssid, b.ssid, b.signal, d.identity, d.serial, d.id
                FROM wifi_bss b JOIN device d ON d.id = b.seen_by
@@ -284,7 +283,7 @@ def conditions(tx: Tx) -> list[Active]:
                           f"{_label(r)}: cizí AP {r['bssid']} vysílá naše SSID „{r['ssid']}“"
                           + (f" ({r['signal']} dBm)" if r["signal"] is not None else "")
                           + " – podvržená síť? Najdi ho, nebo ho v Wi-Fi označ jako známé"))
-    # loop protect zablokoval port = na portu je smyčka (RouterOS port dočasně vypne)
+    # loop protect blocked a port = there is a loop on the port (RouterOS temporarily disables the port)
     for r in tx.fetchall(
             """SELECT i.tenant_id, i.device_id, e->>'name' AS name, d.identity, d.serial, d.id
                FROM device_inventory i JOIN device d ON d.id = i.device_id,
@@ -313,8 +312,8 @@ def conditions(tx: Tx) -> list[Active]:
 
 
 def reconcile(db: Database) -> tuple[list[dict], list[dict]]:
-    """Otevře nové, aktualizuje trvající a uzavře zmizelé alerty.
-    Vrací (otevřené, uzavřené) pro notifikace."""
+    """Opens new, updates ongoing and closes disappeared alerts.
+    Returns (opened, closed) for notifications."""
     opened, closed = [], []
     with operator_scope(db) as tx:
         active = {a.key: a for a in conditions(tx)}

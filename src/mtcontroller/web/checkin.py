@@ -1,9 +1,9 @@
-"""Endpointy pro zařízení: adopce a check-in. Odpovědi jsou RouterOS skripty.
+"""Endpoints for devices: adoption and check-in. Responses are RouterOS scripts.
 
-Autentizace zařízení: `Authorization: Bearer <check-in klíč>` přes TLS
-s ověřeným certifikátem serveru (RouterOS fetch check-certificate).
-Pozn.: HMAC podpis z návrhu RouterOS skriptování neumí spočítat, proto
-bearer klíč (256 bitů, v DB jen hash).
+Device authentication: `Authorization: Bearer <check-in key>` over TLS with a verified server certificate
+(RouterOS fetch check-certificate).
+Note: RouterOS scripting cannot compute the HMAC signature from the design, hence the bearer key (256 bits, only
+the hash in the DB).
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from .app import client_ip, get_state, json_response, script_response
 
 log = logging.getLogger("mtc.checkin")
 MAX_BODY = 16384
-# odmítnutá adopce z jednořádkového příkazu: odpověď 200 se skriptem, který na zařízení vypíše důvod
-# (/tool fetch při 4xx skončí jen „Status 400, Bad Request“ a soubor se skriptem neuloží)
+# refused adoption from the one-line command: a 200 response with a script that prints the reason on the device
+# (/tool fetch on a 4xx ends only with "Status 400, Bad Request" and does not save the file with the script)
 _ADOPT_ERR = 200
 
 
@@ -52,7 +52,7 @@ async def adopt_stage1(request: Request) -> Response:
     st = get_state(request)
     token = request.path_params["token"]
     if len(token) > 100 or not await run_in_threadpool(services.adoption_token_valid, st.db, token):
-        # 200 se skriptem: RouterOS fetch při 4xx skončí jen „Status 404“ a technik nevidí proč
+        # 200 with a script: RouterOS fetch on a 4xx ends only with "Status 404" and the technician does not see why
         return script_response(routeros.error_script("adopcni token je neplatny, pouzity nebo prosly - vygeneruj novy prikaz"), _ADOPT_ERR)
     url = f"{_base(st)}/adopt/{token}/register"
     return script_response(routeros.adopt_stage1(url, _opts(st)))
@@ -76,10 +76,10 @@ async def adopt_register(request: Request) -> Response:
     return script_response(script)
 
 
-# --- výchozí konfigurace: ohlášení klíčem lokality ---------------------------------------------
+# --- default configuration: enrollment with the site key ---------------------------------------------
 
 async def enroll_stage1(request: Request) -> Response:
-    """Zařízení s naší výchozí konfigurací se ohlašuje (scheduler mtc-enroll)."""
+    """A device with our default configuration enrolls (scheduler mtc-enroll)."""
     from .. import defaults
 
     st = get_state(request)
@@ -108,7 +108,7 @@ async def enroll_register(request: Request) -> Response:
 
 
 async def enroll_default(request: Request) -> Response:
-    """Výchozí konfigurace pro běžící zařízení (one-liner z UI)."""
+    """Default configuration for a running device (one-liner from the UI)."""
     from .. import defaults
 
     st = get_state(request)
@@ -119,7 +119,7 @@ async def enroll_default(request: Request) -> Response:
 
 
 async def enroll_prep(request: Request) -> Response:
-    """Připravená konfigurace jednoho zařízení (jednořádkový příkaz z průvodce Připravit zařízení)."""
+    """Prepared configuration of one device (one-line command from the Prepare device wizard)."""
     from .. import prep
 
     st = get_state(request)
@@ -160,13 +160,13 @@ async def ack(request: Request) -> Response:
     except (ValueError, ServiceError):
         return script_response("bad request\n", 400)
     if ok and status == "done":
-        # další příkaz nebo potvrzení změny doručit hned (zařízení mezitím dokončí skript)
+        # deliver the next command or the change confirmation right away (the device finishes the script meanwhile)
         services.kick(st.db, st.settings, st.box, dev["tenant_id"], dev["id"], delay=3.0)
     return script_response("ok\n" if ok else "ignored\n")
 
 
 async def bootstrap(request: Request) -> Response:
-    """Bootstrap převzetí do řízení – stahuje ho zařízení během schváleného příkazu."""
+    """Takeover bootstrap – the device downloads it during the approved command."""
     from .. import takeover
 
     st = get_state(request)
@@ -183,7 +183,7 @@ async def bootstrap(request: Request) -> Response:
 
 
 async def pkg(request: Request) -> Response:
-    """Balíček RouterOS z controlleru (zařízení bez internetu) – jen s klíčem check-inu."""
+    """RouterOS package from the controller (device without internet) – only with the check-in key."""
     from starlette.responses import FileResponse
 
     from .. import pkgmirror
@@ -200,7 +200,7 @@ async def pkg(request: Request) -> Response:
 
 
 async def _auto_adopt(st, reg, ip) -> None:
-    """Lokalita s automatickou adopcí: schválit hned; chyba adopci nezastaví (zůstane čekající)."""
+    """Site with automatic adoption: approve at once; an error does not stop the adoption (it stays pending)."""
     try:
         await run_in_threadpool(services.auto_adopt, st.db, st.settings, st.box, st.providers, reg, ip)
     except services.ServiceError as e:
@@ -213,9 +213,9 @@ def _ascii(s: str) -> str:
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()[:200]
 
 
-# --- pozvánka VPN (veřejná stránka na check-in hostname) ---------------------------------------------------
-# Zaměstnanec otevře odkaz, zadá ověřovací kód; klíč a PSK vzniknou v jeho prohlížeči (wgkit.js), controller
-# dostane jen veřejný klíč a PSK. Odkaz platí 24 h, na jedno použití, po 5 špatných kódech se zneplatní.
+# --- VPN invitation (public page on the check-in hostname) ---------------------------------------------------
+# The employee opens the link, enters the verification code; the key and PSK are created in their browser (wgkit.js), the controller
+# gets only the public key and the PSK. The link is valid 24 h, single use, invalidated after 5 wrong codes.
 _VPN_STATIC = {"wgkit.js": "application/javascript", "invite.js": "application/javascript", "invite.css": "text/css"}
 _VPN_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -240,7 +240,7 @@ async def vpn_invite_page(request: Request) -> Response:
     page = page.replace("__NAME__", _html(info["person"] + (f" · {info['device']}" if info["device"] else "")))
     lang = invite_lang(request.headers.get("accept-language", ""), st.settings.paths.data_dir)
     if lang != "cs":
-        # jen texty této stránky v jazyce prohlížeče (JSON se nespouští – CSP ho pustí)
+        # only the texts of this page in the browser's language (JSON is not executed – CSP lets it through)
         from ..translate import translator
 
         tr = translator(lang, st.settings.paths.data_dir)
@@ -255,7 +255,7 @@ _INVITE_KEYS: list[str] = []
 
 
 def invite_keys() -> list[str]:
-    """Texty stránky pozvánky (stejná pravidla jako tools/i18n.py: textové uzly HTML, __("…") v invite.js)."""
+    """Texts of the invitation page (the same rules as tools/i18n.py: HTML text nodes, __("…") in invite.js)."""
     import re
     from html.parser import HTMLParser
     from pathlib import Path
@@ -286,8 +286,8 @@ def invite_keys() -> list[str]:
 
 
 def invite_lang(header: str, data_dir) -> str:
-    """Jazyk stránky pozvánky podle prohlížeče (Accept-Language): první, který controller umí; jinak angličtina,
-    bez hlavičky čeština."""
+    """Language of the invitation page by the browser (Accept-Language): the first one the controller knows; otherwise
+    English, without the header Czech."""
     from ..translate import I18N_DIR, valid_lang
 
     out = []

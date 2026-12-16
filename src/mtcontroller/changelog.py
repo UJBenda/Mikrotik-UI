@@ -1,18 +1,18 @@
-"""Historie změn konfigurace zařízení: kdo, kdy, odkud a jakými příkazy.
+"""Device configuration change history: who, when, from where and with which commands.
 
-Tři zdroje, které se v přehledu skládají do jednoho seznamu:
+Three sources combined into one list in the overview:
 
-- **controller** – plány změn (`config_plan`: použito, selhalo, vráceno); kdo je schválil a skript, který se poslal.
-  Plán bez člověka (automatické použití) je „automatika“.
-- **mimo controller** – `/system/history` zařízení, čtená při každé inventuře (i u sledovaných zařízení): akce,
-  uživatel RouterOS, čas a příkazy redo/undo, pokud je verze RouterOS vrací. Nové položky se poznají podle
-  rostoucího `.id` (ukazatel v sekci inventury `history_cursor`); historie je jen v paměti zařízení a restartem
-  se maže, proto se čte v každé inventuře. Odkud změna přišla (WinBox, SSH, adresa) se doplní z logů zařízení,
-  pokud je posílá na controller (řádky „… changed by winbox:admin@adresa“).
-- **porovnání záloh** – když historie nestačila (restart před inventurou): záloha se liší a controller o změně
-  neví. Jméno pak chybí.
+- **controller** – change plans (`config_plan`: applied, failed, reverted); who approved them and the script that
+  was sent. A plan without a human (automatic apply) is "automation".
+- **outside the controller** – the device's `/system/history`, read at every inventory (also for monitored devices):
+  action, RouterOS user, time and redo/undo commands if the RouterOS version returns them. New items are recognized
+  by the growing `.id` (cursor in the inventory section `history_cursor`); the history is only in the device memory
+  and a restart erases it, so it is read at every inventory. Where the change came from (WinBox, SSH, address) is
+  filled in from the device logs if it sends them to the controller (lines "… changed by winbox:admin@address").
+- **backup comparison** – when the history was not enough (restart before the inventory): the backup differs and the
+  controller does not know about the change. The name is then missing.
 
-Hodnoty hesel a klíčů se v příkazech nahrazují `***` ještě před uložením.
+Password and key values in the commands are replaced by `***` before storing.
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ from typing import Any
 
 from .db import Tx
 
-FIRST_DAYS = 7              # první čtení: jen položky za poslední týden
-GROUP_GAP_S = 300           # položky téhož uživatele do 5 minut po sobě = jedna změna
+FIRST_DAYS = 7              # first read: only items from the last week
+GROUP_GAP_S = 300           # items of the same user within 5 minutes of each other = one change
 GROUP_MAX = 40
 KEEP_DAYS = 400
 MAX_COMMANDS = 200
@@ -51,9 +51,9 @@ def _when(v: Any) -> dt.datetime | None:
 
 
 def parse_history(rows: Any, clock: Any, now: float, api_user: str | None = None) -> list[dict]:
-    """/system/history → [{rid, at, by, action, redo, undo, mtc}] od nejstarší. Čas položky je v místním čase
-    zařízení; přepočítá se podle rozdílu proti hodinám zařízení (`/system/clock`), takže nezáleží na časovém pásmu
-    ani na špatně nastavených hodinách. Bez čitelného času se bere okamžik čtení."""
+    """/system/history → [{rid, at, by, action, redo, undo, mtc}] from the oldest. The item time is in the device's local
+    time; it is converted by the difference against the device clock (`/system/clock`), so neither the time zone nor a
+    wrongly set clock matters. Without a readable time the moment of reading is taken."""
     clock = clock if isinstance(clock, dict) else {}
     dev_now = _when(f"{clock.get('date') or ''} {clock.get('time') or ''}")
     out = []
@@ -75,8 +75,8 @@ def parse_history(rows: Any, clock: Any, now: float, api_user: str | None = None
 
 
 def fresh(entries: list[dict], last: int | None, now: float) -> list[dict]:
-    """Položky, které controller ještě neviděl. Nejvyšší `.id` menší než minule = zařízení se restartovalo
-    a historie začala znovu – nové je všechno."""
+    """Items the controller has not seen yet. A highest `.id` lower than last time = the device restarted
+    and the history started again – everything is new."""
     if not entries:
         return []
     if last is None:
@@ -108,7 +108,7 @@ def origin_of(via: str) -> tuple[str, str]:
 
 
 def _origin(tx: Tx, device_id: Any, user: str, a: float, b: float) -> str:
-    """Odkud změna přišla – z logu zařízení kolem času změny (jen pokud zařízení logy posílá)."""
+    """Where the change came from – from the device log around the change time (only if the device sends logs)."""
     rows = tx.fetchall(
         """SELECT message FROM device_log WHERE device_id = %(d)s
              AND at BETWEEN to_timestamp(%(a)s::double precision) AND to_timestamp(%(b)s::double precision)
@@ -146,7 +146,7 @@ def _commands(g: list[dict]) -> list[dict]:
 
 def record(tx: Tx, tenant_id: Any, device_id: Any, rows: Any, clock: Any, cursor: Any, now: float,
            api_user: str | None = None) -> dict:
-    """Zapíše nové položky historie zařízení jako změny a vrátí nový ukazatel (sekce `history_cursor`)."""
+    """Writes the device's new history items as changes and returns the new cursor (section `history_cursor`)."""
     last = cursor.get("last") if isinstance(cursor, dict) and isinstance(cursor.get("last"), int) else None
     entries = parse_history(rows, clock, now, api_user)
     if not entries:
@@ -168,7 +168,7 @@ def _iso(v: Any) -> str:
 
 
 def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", limit: int = 300) -> dict:
-    """Změny zařízení od nejnovější: {items: [{key, at, source, who, origin, summary, n, commands, result, backup_id}],
+    """Device changes from the newest: {items: [{key, at, source, who, origin, summary, n, commands, result, backup_id}],
     counts: {all, controller, outside, auto}}. `source`: controller | outside | auto."""
     p = {"d": str(device_id), "n": int(days) if days else KEEP_DAYS}
     plans = tx.fetchall(
@@ -186,7 +186,7 @@ def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", 
                       "who": "automatika" if r["auto"] else (r["email"] or "?"), "origin": "controller",
                       "summary": r["summary"], "n": len(lines), "commands": [{"op": "+", "text": ln} for ln in lines],
                       "result": r["status"], "backup_id": None,
-                      # kontrola v konfiguraci po změně (planverify): pending | ok | failed | unverified | None
+                      # check in the configuration after the change (planverify): pending | ok | failed | unverified | None
                       "verify": r["verify_status"], "verify_left": ((r["verify_detail"] or {}).get("changes") or [])[:10]})
         a = r["approved_at"] or r["at"]
         windows.append((a - dt.timedelta(minutes=1), (r["finished_at"] or a) + dt.timedelta(minutes=10)))
@@ -195,7 +195,7 @@ def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", 
             """SELECT id, at, source, actor, origin, summary, commands, n FROM config_change
                WHERE device_id = %(d)s AND at > now() - make_interval(days => %(n)s)""", p):
         if r["source"] == "api":
-            # zápis servisním účtem v době, kdy běžel plán = tentýž plán, který už v seznamu je
+            # a write by the service account while a plan was running = the same plan that is already in the list
             if any(a <= r["at"] <= b for a, b in windows):
                 continue
             src_, who, origin = "controller", "controller", f"servisní účet {r['actor']}"
@@ -209,7 +209,7 @@ def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", 
             """SELECT id, at, (after->>'backup_id')::bigint AS backup_id FROM audit_log
                WHERE action = 'device.config_changed' AND target = %(t)s AND coalesce(after->>'by_controller', 'false') <> 'true'
                  AND at > now() - make_interval(days => %(n)s)""", {**p, "t": f"device:{device_id}"}):
-        # změnu už vysvětluje historie zařízení (položka za posledních 26 h před zálohou)
+        # the change is already explained by the device history (an item within the last 26 h before the backup)
         if any(r["at"] - dt.timedelta(hours=26) <= x <= r["at"] for x in outside_at):
             continue
         items.append({"key": f"b{r['id']}", "at": r["at"], "source": "outside", "who": "neznámý",

@@ -1,16 +1,17 @@
-"""Firewall – přehled a kontrola (jen čtení): nálezy nad pravidly brány a zkouška „prošlo by to?“.
+"""Firewall – overview and check (read-only): findings over the gateway rules and the "would it pass?" test.
 
-Nálezy (`check`):
-- co je z internetu přesměrované dovnitř a je to rizikové (vzdálená plocha, SSH, databáze…) bez omezení zdroje,
-- z internetu dovnitř nebo na router není nic zakázáno,
-- pravidla, která se nikdy nepoužijí, protože dřívější pravidlo stejný provoz už rozhodlo,
-- pravidla bez jediného zásahu od startu brány (počítadla RouterOS jsou od restartu, proto až po týdnu běhu),
-- pravidla přidaná mimo controller na bráně, kterou controller řídí,
-- chybějící povolení odpovědí a zahazování neplatných spojení (z firewall.analyze).
+Findings (`check`):
+- what is forwarded from the internet inside and is risky (remote desktop, SSH, databases…) without a source restriction,
+- nothing is denied from the internet inside or to the router,
+- rules that are never used because an earlier rule already decided the same traffic,
+- rules without a single hit since the gateway started (RouterOS counters are since the restart, so only after a week of runtime),
+- rules added outside the controller on a gateway the controller manages,
+- missing allowing of replies and dropping of invalid connections (from firewall.analyze).
 
-Zkouška (`trace`) projde řetězec pravidel pro NOVÉ spojení zdroj → cíl stejně jako router: první pravidlo, které
-sedí a rozhoduje (accept / drop / reject), určí výsledek. Podmínky, které z inventury vyhodnotit nejde (čas,
-značky, obsah, omezení počtu…), se neodhadují – pravidlo se uvede jako „možná zasáhne“ a jde se dál.
+The test (`trace`) walks the rule chain for a NEW connection source → destination the same way as the router: the
+first rule that matches and decides (accept / drop / reject) determines the result. Conditions that cannot be
+evaluated from the inventory (time, marks, content, rate limits…) are not guessed – the rule is listed as "may hit"
+and the walk continues.
 """
 
 from __future__ import annotations
@@ -24,13 +25,13 @@ from .firewall import ALLOW, BLOCK, FULL, _nets, _rows, _true
 
 SECTIONS = ["fw_filter", "fw_nat", "fw_addrlists", "if_lists", "if_list_members", "addresses", "routes_default",
             "dhcp_client", "resource"]
-# porty, které nemají být z internetu dostupné komukoli: [(port, služba)]
+# ports that must not be reachable from the internet for anyone: [(port, service)]
 RISKY = {3389: "vzdálená plocha (RDP)", 22: "SSH", 23: "telnet", 445: "sdílení souborů (SMB)", 139: "sdílení souborů (SMB)",
          5900: "VNC", 3306: "databáze MySQL", 5432: "databáze PostgreSQL", 1433: "databáze MS SQL", 8291: "WinBox",
          8728: "API RouterOS", 21: "FTP", 161: "SNMP", 5060: "telefonie (SIP)", 2049: "NFS", 6379: "Redis", 27017: "MongoDB"}
 UNUSED_AFTER_DAYS = 7
 MAX_JUMPS = 8
-# podmínky, které zkouška umí vyhodnotit; ostatní z firewall.COND_KEYS dávají „možná“
+# conditions the test can evaluate; the others from firewall.COND_KEYS give "maybe"
 KNOWN = {"protocol", "dst-port", "port", "src-address", "src-address-list", "dst-address", "dst-address-list",
          "dst-address-type"}
 
@@ -46,7 +47,7 @@ def _ports(spec: Any) -> list[tuple[int, int]]:
 
 
 def uptime_days(inv: dict) -> float | None:
-    """Jak dlouho brána běží (počítadla pravidel jsou od startu). None = neznámé."""
+    """How long the gateway has been running (rule counters are since boot). None = unknown."""
     res = inv.get("resource")
     if isinstance(res, list):
         res = res[0] if res else {}
@@ -63,7 +64,7 @@ def _f(level: str, code: str, title: str, text: str, rules: list[int] | None = N
 
 
 def _exposed(inv: dict, ctx: firewall.Ctx) -> tuple[list[dict], list[dict]]:
-    """(nálezy, seznam přesměrování z internetu) z pravidel dst-nat."""
+    """(findings, list of forwards from the internet) from dst-nat rules."""
     wan_ifs = {i for z in ctx.wan for i in ctx.members.get(z, [])}
     found, ports = [], []
     for i, r in enumerate(_rows(inv, "fw_nat")):
@@ -98,10 +99,10 @@ def _exposed(inv: dict, ctx: firewall.Ctx) -> tuple[list[dict], list[dict]]:
 
 
 def _shadowed(fw: dict, inv: dict, ctx: firewall.Ctx) -> list[tuple[int, int]]:
-    """[(pravidlo, které se nepoužije; dřívější pravidlo, které ho zastínilo)]."""
+    """[(rule that is never used; earlier rule that shadowed it)]."""
     out = []
     for chain in ("forward", "input"):
-        deciders: list[tuple[int, dict, dict]] = []      # (index, zdrojové zóny celé, cílové zóny celé)
+        deciders: list[tuple[int, dict, dict]] = []      # (index, source zones whole, destination zones whole)
         for idx, r in enumerate(_rows(inv, "fw_filter")):
             if r.get("chain") != chain:
                 continue
@@ -123,7 +124,7 @@ def _shadowed(fw: dict, inv: dict, ctx: firewall.Ctx) -> list[tuple[int, int]]:
 
 
 def check(inv: dict, managed: bool = False) -> dict | None:
-    """Nálezy a souhrn firewallu brány. None = firewall není v inventuře."""
+    """Findings and summary of the gateway firewall. None = the firewall is not in the inventory."""
     fw = firewall.analyze(inv)
     if fw is None:
         return None
@@ -180,7 +181,7 @@ def check(inv: dict, managed: bool = False) -> dict | None:
                         "counters": any(r["packets"] is not None for r in active)}}
 
 
-# --- zkouška: prošlo by to? ---------------------------------------------------------------------------------------
+# --- test: would it pass? ---------------------------------------------------------------------------------------
 
 class TraceError(ValueError):
     pass
@@ -195,7 +196,7 @@ def _ip(v: Any, src: bool) -> ipaddress.IPv4Address:
 
 
 def _iface_of(ip: ipaddress.IPv4Address, inv: dict, wan: list[str]) -> tuple[str | None, bool]:
-    """(rozhraní, kde adresa leží; je to adresa samotného routeru)."""
+    """(interface where the address lies; it is the router's own address)."""
     best: tuple[int, str] | None = None
     local = False
     for a in _rows(inv, "addresses"):
@@ -229,7 +230,7 @@ def _addr_match(spec: Any, ip: ipaddress.IPv4Address, lists: dict | None = None,
 
 
 def _rule_match(r: dict, q: dict, ctx: firewall.Ctx) -> tuple[bool | None, list[str]]:
-    """(sedí / nesedí / nevím, podmínky, které nešly vyhodnotit)."""
+    """(matches / does not match / don't know, conditions that could not be evaluated)."""
     unknown: list[str] = []
     res: list[bool | None] = []
     for side, ifc in (("in", q["in_if"]), ("out", q["out_if"])):
@@ -311,7 +312,7 @@ def _walk(rules: list[dict], chain: str, q: dict, ctx: firewall.Ctx, maybe: list
 
 
 def trace(inv: dict, src: Any, dst: Any, proto: Any, port: Any) -> dict:
-    """Prošlo by NOVÉ spojení src → dst (protokol, cílový port) firewallem brány?"""
+    """Would a NEW connection src → dst (protocol, destination port) pass the gateway firewall?"""
     if "fw_filter" not in inv:
         raise TraceError("brána zatím nemá firewall v inventuře")
     a, b = _ip(src, True), _ip(dst, False)
@@ -338,7 +339,7 @@ def trace(inv: dict, src: Any, dst: Any, proto: Any, port: Any) -> dict:
     q = {"src": a, "dst": b, "proto": proto, "port": p, "in_if": in_if, "out_if": out_if, "dstnat": False,
          "dst_local": dst_local, "chain": "input" if dst_local else "forward"}
     if dst_local:
-        # cíl je adresa routeru: nejdřív přesměrování portů, jinak jde o provoz na router samotný
+        # the destination is the router's address: port forwards first, otherwise it is traffic to the router itself
         for i, r in enumerate(_rows(inv, "fw_nat")):
             if _true(r.get("disabled")) or r.get("chain") != "dstnat" or r.get("action") not in ("dst-nat", "netmap"):
                 continue

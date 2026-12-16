@@ -1,11 +1,11 @@
-"""Změny portů (jako Port Manager v UniFi): zapnutí, popis, PoE, PVID,
-tagované VLAN, STP edge, PoE hlídač (power-cycle při ztrátě pingu) a zamknutí portu na MAC. Ke každé změně se generuje i návratový skript
-z aktuální inventury – plán se aplikuje s automatickým návratem (commit-confirm).
+"""Port changes (like the UniFi Port Manager): enable, description, PoE, PVID, tagged VLANs, STP edge, PoE watchdog
+(power cycle when ping is lost) and locking a port to a MAC. For every change a revert script is generated from the
+current inventory too – the plan is applied with automatic revert (commit-confirm).
 
-Omezení (záměrná):
-- tagované VLAN jen v řádcích bridge VLAN s jediným ID; řádky typu "10,20"
-  nebo "100-200" controller neupravuje (změna by zasáhla i ostatní VLAN),
-- PVID/VLAN/edge jen u portu v bridgi; PoE jen u portu s PoE.
+Limits (deliberate):
+- tagged VLANs only in bridge VLAN rows with a single ID; rows like "10,20" or "100-200" are not edited by the
+  controller (the change would affect the other VLANs too),
+- PVID/VLAN/edge only for a port in a bridge; PoE only for a port with PoE.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ LOOP_MODES = ("default", "on", "off")
 _COMMENT = re.compile(r"^[\x20-\x7e]{0,80}$")
 _MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 LOCK = "mtc-lock"
-# switche s ACL v čipu (Marvell Prestera – CRS3xx/5xx): zámek portu jde do pravidel switche
+# switches with a switch-chip ACL (Marvell Prestera – CRS3xx/5xx): the port lock goes into the switch rules
 _PRESTERA = re.compile(r"98DX|98PX|prestera", re.I)
 
 
@@ -34,13 +34,14 @@ class PortError(ValueError):
 
 
 class LockoutError(PortError):
-    """Změna by podle současného stavu zařízení přerušila cestu ke správě (jde vynutit: force)."""
+    """By the current device state the change would break the management path (can be forced: force)."""
 
 
 def lockout_risk(inv: dict, port: str, changes: list[dict]) -> str | None:
-    """Předpověď odříznutí: přeruší změna portu cestu, kterou zařízení dnes dosahuje brány (a controlleru)?
+    """Cut-off prediction: does the port change break the path the device uses to reach the gateway (and the controller)
+    today?
 
-    Vychází z `switchcfg.mgmt_path` (uplink a zda je správa na uplinku tagovaná). Vrací popis rizika nebo None."""
+    Based on `switchcfg.mgmt_path` (uplink and whether management on the uplink is tagged). Returns a risk description or None."""
     from .switchcfg import _members as members
     from .switchcfg import mgmt_path
 
@@ -84,7 +85,7 @@ def _members(v: Any) -> list[str]:
 
 
 def config_basis(inv: dict) -> str:
-    """Otisk konfigurace portů (bez stavů a čítačů) – plán propadne, změní-li se."""
+    """Fingerprint of the port configuration (without states and counters) – the plan lapses if it changes."""
     data = {
         "if": sorted((str(i.get("name")), str(i.get("disabled")), str(i.get("comment") or ""))
                      for i in _rows(inv, "interfaces") if i.get("type") == "ether"),
@@ -96,7 +97,7 @@ def config_basis(inv: dict) -> str:
                       ",".join(_members(v.get("untagged")))) for v in _rows(inv, "bridge_vlans")
                      if not _true(v.get("dynamic"))),
     }
-    # novější části (PoE hlídač, zámek, bonding) jen když je inventura má – starý otisk zůstane platný
+    # newer parts (PoE watchdog, lock, bonding) only when the inventory has them – the old fingerprint stays valid
     extra = {
         "poe": sorted((str(e.get("name")), str(e.get("power-cycle-ping-enabled") or ""),
                        str(e.get("power-cycle-ping-address") or ""), str(e.get("power-cycle-ping-timeout") or ""))
@@ -118,8 +119,8 @@ def config_basis(inv: dict) -> str:
 
 
 def port_state(inv: dict, port: str) -> dict:
-    """Aktuální nastavení portu tak, jak ho edituje UI."""
-    # fyzický port nebo LACP bond (bond se v bridgi nastavuje stejně: PVID, tagované VLAN, edge)
+    """Current port settings as the UI edits them."""
+    # physical port or LACP bond (a bond is set the same way in the bridge: PVID, tagged VLANs, edge)
     iface = next((i for i in _rows(inv, "interfaces") if i.get("name") == port and i.get("type") in ("ether", "bond")), None)
     if not iface:
         raise PortError(f"port {port} na zařízení není")
@@ -164,7 +165,7 @@ def _lock_rule_exists(inv: dict, port: str) -> bool:
 
 
 def duration_s(v: Any) -> int | None:
-    """RouterOS čas ("5s", "1m30s", "00:01:00", "1h") → sekundy."""
+    """RouterOS time ("5s", "1m30s", "00:01:00", "1h") → seconds."""
     t = str(v or "").strip()
     if not t:
         return None
@@ -181,7 +182,7 @@ def duration_s(v: Any) -> int | None:
 
 
 def watchdog_target(v: Any) -> str:
-    """Cíl PoE hlídače: IPv4/IPv6 adresa nebo MAC (MAC-ping jen přímo z portu)."""
+    """PoE watchdog target: IPv4/IPv6 address or MAC (MAC-ping only directly from the port)."""
     t = str(v or "").strip()
     if _MAC.match(t.upper()):
         return t.upper()
@@ -202,7 +203,7 @@ def _vid(v: Any) -> int:
 
 
 def plan(inv: dict, port: str, desired: dict, uplinks: set[str] | None = None) -> dict:
-    """Vrátí {changes, apply, revert, warnings, summary}. Nic nemění."""
+    """Returns {changes, apply, revert, warnings, summary}. Changes nothing."""
     cur = port_state(inv, port)
     qp = q(port)
     changes, apply, revert, warn = [], [], [], []
@@ -257,7 +258,7 @@ def plan(inv: dict, port: str, desired: dict, uplinks: set[str] | None = None) -
         if on:
             new["address"] = watchdog_target(w.get("address"))
             try:
-                # výchozí 5 s RouterOS je na restart AP moc krátké – bez zadání 60 s
+                # the RouterOS default 5 s is too short for an AP restart – 60 s when not given
                 new["timeout"] = int(w.get("timeout") or (old["timeout"] if old["enabled"] else 60))
             except (TypeError, ValueError):
                 raise PortError("PoE hlídač: neplatný čas") from None
@@ -292,7 +293,7 @@ def plan(inv: dict, port: str, desired: dict, uplinks: set[str] | None = None) -
         br = q(cur["bridge"])
         rows = {str(v.get("vlan-ids")): v for v in _rows(inv, "bridge_vlans")
                 if v.get("bridge") == cur["bridge"] and not _true(v.get("dynamic"))}
-        # VLAN obsažené v řádcích s více ID nebo rozsahem (na celém bridgi, nejen u tohoto portu)
+        # VLANs contained in rows with more IDs or a range (on the whole bridge, not only for this port)
         multi: dict[str, str] = {}
         for ids in rows:
             if ids.isdigit():
@@ -343,7 +344,7 @@ def plan(inv: dict, port: str, desired: dict, uplinks: set[str] | None = None) -
               "tagged": "tagované VLAN", "loop_protect": "loop protect", "poe_watchdog": "PoE hlídač",
               "lock": "zámek portu"}
     summary = f"{port}: " + ", ".join(f"{labels[c['field']]} {fmt(c['before'])} → {fmt(c['after'])}" for c in changes)
-    # návrat v opačném pořadí
+    # revert in reverse order
     return {"changes": changes, "apply": "\n".join(apply) + "\n", "revert": "\n".join(reversed(revert)) + "\n",
             "warnings": warn, "summary": summary}
 
@@ -357,8 +358,8 @@ def _watchdog_cmd(qp: str, w: dict) -> str:
 
 
 def _lock_plan(inv: dict, cur: dict, mac: str, change, apply: list, revert: list, warn: list) -> None:
-    """Zamknutí portu na jednu MAC: MAC pevně na port (statický host, bez učení) a ostatní MAC na portu
-    zahodit – v ACL čipu (CRS3xx/5xx), jinak bridge filtrem (jen provoz přes CPU)."""
+    """Locking a port to one MAC: the MAC fixed to the port (static host, no learning) and other MACs on the port
+    dropped – in the switch-chip ACL (CRS3xx/5xx), otherwise by a bridge filter (only traffic through the CPU)."""
     port, qp = cur["port"], q(cur["port"])
     if not cur["bridge"]:
         raise PortError(f"port {port} není v bridgi – zamknout nejde")
@@ -392,7 +393,7 @@ def _lock_plan(inv: dict, cur: dict, mac: str, change, apply: list, revert: list
               f"/interface bridge port set [find interface={qp} dynamic=no] learn={cur['learn'] or 'auto'}"]
     unlock_auto = unlock[:3] + [f"/interface bridge port set [find interface={qp} dynamic=no] learn=auto"]
     change("lock", old or None, mac or None)
-    # revert se na konci plánu celý otočí: sem jde v pořadí aplikace
+    # the revert is reversed entirely at the end of the plan: here it goes in apply order
     if old:
         apply.extend(unlock_auto)
         revert.extend(reversed(lock_cmds(old)))
@@ -405,10 +406,10 @@ def _lock_plan(inv: dict, cur: dict, mac: str, change, apply: list, revert: list
 
 
 def plan_many(inv: dict, items: dict[str, dict], uplinks: set[str] | None = None) -> dict:
-    """Plán pro víc portů jednoho zařízení (hromadná úprava, profil na víc portů).
+    """Plan for several ports of one device (bulk edit, profile on several ports).
 
-    Porty se plánují postupně nad kopií inventury, do které se promítají změny tagovaných VLAN –
-    jinak by druhý port přepsal členství ve VLAN, které nastavil první."""
+    Ports are planned one after another over a copy of the inventory into which tagged VLAN changes are projected –
+    otherwise the second port would overwrite the VLAN membership set by the first."""
     work = copy.deepcopy(inv)
     changes, apply, reverts, warns, summary = [], [], [], [], []
     for port in sorted(items, key=_port_key):
@@ -475,7 +476,7 @@ def poe_cycle_body(inv: dict, port: str, seconds: int = 5) -> str:
 
 
 def bounce_body(inv: dict, port: str, seconds: int = 5) -> str:
-    """Restart linky portu (vypnout, počkat, zapnout) – běží na zařízení celé, i když jde o uplink."""
+    """Port link restart (disable, wait, enable) – runs entirely on the device, even when it is the uplink."""
     iface = next((i for i in _rows(inv, "interfaces") if i.get("name") == port and i.get("type") == "ether"), None)
     if not iface:
         raise PortError(f"port {port} na zařízení není")

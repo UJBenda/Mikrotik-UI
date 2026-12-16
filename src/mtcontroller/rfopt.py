@@ -1,15 +1,15 @@
-"""Optimalizace kanálů a výkonu Wi-Fi podle měření (sken okolí každým AP).
+"""Wi-Fi channel and power optimization by measurement (each AP scans its surroundings).
 
-`channels.plan` rozkládá AP na kanály jen podle počtu AP (bez měření). Tady se pracuje s tím,
-co AP skutečně slyší (rogue.scan_device → pozorování po AP v site_policy `wifi_scan`):
+`channels.plan` spreads APs over channels only by the number of APs (without measurement). Here we work with what the
+APs really hear (rogue.scan_device → observations per AP in site_policy `wifi_scan`):
 
-- cizí sítě (sousedé) na kanálu a v jeho okolí, vážené silou signálu,
-- vlastní AP, která se navzájem slyší (silně slyšitelná dvojice nemá sdílet kanál).
+- foreign networks (neighbours) on the channel and around it, weighted by signal strength,
+- own APs that hear each other (a strongly audible pair should not share a channel).
 
-Pro každé rádio se hledá kanál (v 5 GHz i šířka) s nejmenším rušením; stávající kanál má
-přednost, když není znatelně horší (zbytečné přelaďování odpojuje klienty). Volitelně se
-sníží výkon rádií, která se na stejném kanálu slyší příliš silně. Výsledek se uloží jako
-připnutí (site_policy `wifi_rf`) a CAPsMAN ho použije místo plánu podle počtu AP.
+For each radio the channel (in 5 GHz also the width) with the least interference is searched; the existing channel
+wins when it is not noticeably worse (needless retuning disconnects clients). Optionally the power of radios that
+hear each other too strongly on the same channel is lowered. The result is stored as a pin (site_policy `wifi_rf`)
+and CAPsMAN uses it instead of the plan by AP count.
 """
 
 from __future__ import annotations
@@ -25,19 +25,19 @@ from .services import ServiceError, audit
 
 SCAN_MODULE = "wifi_scan"
 RF_MODULE = "wifi_rf"
-KEEP_BSS = 80           # nejsilnějších sítí na AP
-STALE_DAYS = 7          # starší měření se nepoužije
-HYSTERESIS = 0.3        # o kolik musí být nový kanál lepší, aby se přelaďovalo
-WIDTH_STEP = 0.6        # „cena“ zúžení kanálu o jeden stupeň (80 → 40 → 20)
-UNKNOWN_PAIR = 1.5      # dvojice vlastních AP bez měření: počítat se středním rušením
-CO_CHANNEL_LIMIT = -70  # dBm: silněji slyšitelné vlastní AP na stejném kanálu → snížit výkon
+KEEP_BSS = 80           # strongest networks per AP
+STALE_DAYS = 7          # an older measurement is not used
+HYSTERESIS = 0.3        # how much better a new channel must be to retune
+WIDTH_STEP = 0.6        # "cost" of narrowing a channel by one step (80 → 40 → 20)
+UNKNOWN_PAIR = 1.5      # a pair of own APs without a measurement: count with medium interference
+CO_CHANNEL_LIMIT = -70  # dBm: own APs heard more strongly on the same channel → lower the power
 MAX_DROP = 6
 
 
-# --- měření ---------------------------------------------------------------------------------------
+# --- measurement ---------------------------------------------------------------------------------------
 
 def save_scan(tx: Tx, tenant_id: Any, site_id: Any, device_id: Any, rows: list[dict]) -> None:
-    """Pozorování jednoho AP (rows: [{bssid, ssid, frequency, signal, kind}]) – nahradí předchozí."""
+    """Observation of one AP (rows: [{bssid, ssid, frequency, signal, kind}]) – replaces the previous one."""
     best = sorted((r for r in rows if r.get("frequency")), key=lambda r: -(r.get("signal") or -100))[:KEEP_BSS]
     cur = tx.fetchone("SELECT data FROM site_policy WHERE site_id = %(s)s AND module = %(m)s FOR UPDATE",
                       {"s": str(site_id), "m": SCAN_MODULE})
@@ -51,7 +51,7 @@ def save_scan(tx: Tx, tenant_id: Any, site_id: Any, device_id: Any, rows: list[d
 
 
 def load_scan(tx: Tx, site_id: Any, now: dt.datetime | None = None) -> dict[str, dict]:
-    """{device_id: {at, bss: [{bssid, frequency, signal, kind, ssid}]}} – jen čerstvá měření."""
+    """{device_id: {at, bss: [{bssid, frequency, signal, kind, ssid}]}} – only fresh measurements."""
     r = tx.fetchone("SELECT data FROM site_policy WHERE site_id = %(s)s AND module = %(m)s",
                     {"s": str(site_id), "m": SCAN_MODULE})
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -68,7 +68,7 @@ def load_scan(tx: Tx, site_id: Any, now: dt.datetime | None = None) -> dict[str,
     return out
 
 
-# --- model rušení ---------------------------------------------------------------------------------
+# --- interference model ---------------------------------------------------------------------------------
 
 def _band(freq: Any) -> str | None:
     try:
@@ -79,14 +79,14 @@ def _band(freq: Any) -> str | None:
 
 
 def _weight(sig: Any) -> float:
-    """Síla signálu → váha rušení (−92 dBm a slabší skoro nic, −44 dBm a silnější maximum)."""
+    """Signal strength → interference weight (−92 dBm and weaker almost nothing, −44 dBm and stronger maximum)."""
     if not isinstance(sig, (int, float)):
         return 1.0
     return max(0.1, min(4.0, (sig + 92) / 12))
 
 
 def _overlap(band: str, fa: int, wa: int, fb: int, wb: int = 20) -> float:
-    """Podíl překryvu dvou kanálů (0–1)."""
+    """Overlap share of two channels (0–1)."""
     if band == "2.4":
         d = abs(fa - fb)
         return max(0.0, 1 - d / 25)
@@ -113,7 +113,7 @@ def _suffix(mac: Any) -> str:
 
 def plan(radios: list[dict], obs: dict[str, dict], *, max_width: int = 80, dfs: bool = True,
          lower_tx: bool = True, tx_mode: str = "balanced") -> dict:
-    """radios: wificfg.site_radios; obs: load_scan. Vrací {items, before, after, changes, missing, notes}."""
+    """radios: wificfg.site_radios; obs: load_scan. Returns {items, before, after, changes, missing, notes}."""
     max_width = max_width if max_width in channels.CH5 else 80
     own = {_suffix(r.get("mac")): r["device_id"] for r in radios if r.get("mac")}
     names = {r["device_id"]: r.get("device") or r["device_id"] for r in radios}
@@ -133,7 +133,7 @@ def plan(radios: list[dict], obs: dict[str, dict], *, max_width: int = 80, dfs: 
                 foreign.setdefault((did, band), []).append(b)
 
     def pair(a: str, b: str, band: str) -> float:
-        """Váha rušení mezi dvěma vlastními AP v pásmu."""
+        """Interference weight between two own APs in a band."""
         s = max(hear.get((a, band), {}).get(b, -200), hear.get((b, band), {}).get(a, -200))
         if s > -200:
             return _weight(s) * 1.5
@@ -171,8 +171,8 @@ def plan(radios: list[dict], obs: dict[str, dict], *, max_width: int = 80, dfs: 
             return WIDTH_STEP * math.log2(max_width / w) if band == "5" else 0.0
 
         def search(cap: int) -> tuple[float, dict[int, tuple[int, int]]]:
-            """Přiřazení s kanály nejvýš `cap` MHz. Začíná od současného stavu (když je kanál v plánu),
-            nejzatíženější rádia první; stávající kanál má přednost, není-li znatelně horší."""
+            """Assignment with channels at most `cap` MHz. Starts from the current state (when the channel is in the plan),
+            the most loaded radios first; the existing channel wins unless it is noticeably worse."""
             cs = [c for c in cands if c[1] <= cap]
             assign: dict[int, tuple[int, int]] = {}
             for k, (f, w) in now.items():
@@ -202,7 +202,7 @@ def plan(radios: list[dict], obs: dict[str, dict], *, max_width: int = 80, dfs: 
                     break
             return sum(cost(group[k], band, *assign[k], assign, group) + pen(assign[k][1]) for k in assign), assign
 
-        # jedno rádio samo zúžením nepomůže, když sousední zůstane široké → zkusit i užší strop pro celé pásmo
+        # one radio narrowing alone does not help when the neighbour stays wide → also try a narrower cap for the whole band
         total, assign = math.inf, {}
         for cap in ([20] if band == "2.4" else [w for w in channels.WIDTHS if w <= max_width]):
             t, a = search(cap)
@@ -216,7 +216,7 @@ def plan(radios: list[dict], obs: dict[str, dict], *, max_width: int = 80, dfs: 
             same = f_now is not None and w_now == w_new and (
                 f_now == f_new if band == "2.4" else channels._block(f_now, w_new) == f_new)
             if same and band == "5":
-                f_new = f_now  # řídicí kanál uvnitř bloku neměnit
+                f_new = f_now  # do not change the control channel inside the block
             fr = foreign.get((r["device_id"], band), [])
             worst = max(fr, key=lambda b: b["signal"] if isinstance(b["signal"], (int, float)) else -200, default=None)
             key = (r["device_id"], r["interface"])
@@ -297,7 +297,7 @@ def preview(db: Database, tenant_id: Any, site_id: Any, lower_tx: bool = True) -
 
 def apply(db: Database, tenant_id: Any, site_id: Any, lower_tx: bool = True, user_id: Any = None,
           ip: str | None = None) -> dict:
-    """Spočítá plán a připne ho (CAPsMAN ho použije při dalším nasazení Wi-Fi)."""
+    """Computes the plan and pins it (CAPsMAN uses it at the next Wi-Fi deployment)."""
     with tenant_scope(db, tenant_id) as tx:
         p, _aps = _site(tx, site_id, lower_tx)
         if len(p["missing"]) == len(p["aps"]):
@@ -320,7 +320,7 @@ def apply(db: Database, tenant_id: Any, site_id: Any, lower_tx: bool = True, use
 
 
 def reset(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: str | None = None) -> bool:
-    """Zruší připnutí – kanály se vrátí k plánu podle počtu AP."""
+    """Removes the pin – channels return to the plan by AP count."""
     with tenant_scope(db, tenant_id) as tx:
         old = get_pins(tx, site_id)
         if not old:
@@ -332,7 +332,7 @@ def reset(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: s
 
 
 def pin_for(rf: dict | None, device_id: Any, interface: str, band: str, policy: dict) -> dict | None:
-    """Připnutý kanál rádia, pokud pořád vyhovuje politice lokality (šířka, DFS)."""
+    """The radio's pinned channel, if it still fits the site policy (width, DFS)."""
     p = ((rf or {}).get("radios") or {}).get(f"{device_id}/{interface}")
     if not isinstance(p, dict):
         return None

@@ -1,4 +1,4 @@
-"""Řízený režim F5b: Wi-Fi přes CAPsMAN – SSID, rádia, plán kanálů, CAP na AP, hesla jen šifrovaně."""
+"""Managed mode F5b: Wi-Fi via CAPsMAN – SSIDs, radios, channel plan, CAP on the AP, passphrases only encrypted."""
 
 import copy
 import re
@@ -54,18 +54,18 @@ def test_manager_script():
     assert m["blockers"] == [] and len(m["radios"]) == 4
     s.encode("ascii")
     assert _balanced(s)
-    # hesla jen jako token, FT/over-DS jen kde je zapnuté, hosté izolovaní
+    # passphrases only as a token, FT/over-DS only where enabled, guests isolated
     assert "passphrase=MTCPSK0b9a3c1e000040008000000000000001 ft=yes ft-over-ds=yes" in s
     assert "passphrase=MTCPSK0b9a3c1e000040008000000000000003 ft=no" in s
-    # VLAN neřeší datapath (ac ji neumí) – jen izolace; do VLAN dá rozhraní skript na AP
+    # VLAN is not handled by the datapath (ac cannot do it) – only isolation; the script on the AP puts the interface into the VLAN
     assert 'name="mtc-dp2" client-isolation=yes' in s and "vlan-id" not in s
     assert m["config_map"]["mtc-s2"] == SSIDS[1]["id"] and m["config_map"]["mtc-r-48a98a000001"] == SSIDS[0]["id"]
-    # každé rádio: kanál + master konfigurace + provisioning; 5 GHz bez IoT, 2,4 GHz se třemi SSID
+    # every radio: channel + master configuration + provisioning; 5 GHz without IoT, 2.4 GHz with three SSIDs
     assert s.count("/interface wifi provisioning add") == 4
     assert 'radio-mac=48:A9:8A:00:00:01 action=create-dynamic-enabled master-configuration="mtc-r-48a98a000001" slave-configurations="mtc-s2"' in s
     assert 'master-configuration="mtc-r-48a98a000002" slave-configurations="mtc-s2,mtc-s3"' in s
     assert 'band=5ghz-ax width=20/40/80mhz frequency=' in s and "band=2ghz-ax width=20mhz frequency=" in s
-    # dvě AP v 5 GHz nedostanou stejný kanál
+    # two APs in 5 GHz do not get the same channel
     f5 = re.findall(r"band=5ghz-ax width=\S+ frequency=(\d+)", s)
     assert len(set(f5)) == 2
     assert s.index("remove [find comment=\"mtc\"]") < s.index("steering add") < s.index("steering=\"mtc-steer\"")
@@ -85,7 +85,7 @@ def test_manager_limits_and_dfs():
     m = wificfg.manager(SSIDS, wificfg.site_radios(aps, invs), dict(POLICY, dfs=False), host_has_radios=True)
     assert "skip-dfs-channels=all" in m["script"] and "caps-man-addresses=127.0.0.1" in m["script"]
     for f in re.findall(r"band=5ghz-ax width=\S+ frequency=(\d+)", m["script"]):
-        assert int(f) < 5250  # bez DFS jen 36–48
+        assert int(f) < 5250  # without DFS only 36–48
     m = wificfg.manager(SSIDS, wificfg.site_radios(aps, invs), dict(POLICY, max_width=20), host_has_radios=False)
     assert "width=20/40/80mhz" not in m["script"]
 
@@ -132,7 +132,7 @@ def test_reconcile_cap():
     assert r["changes"] == ["CAP → CAPsMAN SW-core"] and r["additive"] is False
     assert 'caps-man-names="SW-core"' in r["apply"] and "enabled=no" in r["revert"]
     inv["wifi_cap"] = {"enabled": "true", "discovery-interfaces": "bridge", "caps-man-names": "SW-core", "lock-to-caps-man": "true"}
-    # rádia po resetu řídí „local“ → CAPsMAN by je nepřevzal
+    # after a reset the radios are run by "local" → CAPsMAN would not take them over
     assert switchcfg.reconcile(inv, switchcfg.build(inv, INTENT, {}, role="ap", cap_manager="SW-core"))["changes"] == [
         "CAP → CAPsMAN SW-core"]
     for w in inv["wifi"]:
@@ -145,7 +145,7 @@ def test_reconcile_cap():
         x.encode("ascii")
 
 
-# --- tok přes API a check-in -------------------------------------------------------------------------
+# --- flow via the API and check-in -------------------------------------------------------------------------
 
 def _wifi_env():
     from test_modules import _adopted, _env
@@ -172,21 +172,21 @@ def test_wifi_flow():
         base = f"/api/admin/tenants/{tid}"
         S = base + f"/sites/{sid}"
         assert c.put(S + "/intent", json_body=INTENT_RAW).status_code == 200
-        # AP bez CAPsMANu v záměru: role AP má překážku
+        # an AP without CAPsMAN in the intent: the AP role has a blocker
         assert c.put(base + f"/devices/{ap}/intent", json_body={"role": "ap"}).status_code == 200
         pv = c.get(base + f"/devices/{ap}/takeover").json()
         assert pv["model"]["role"] == "ap" and any("CAPsMAN" in b for b in pv["blockers"]) and pv["wifi"] is True
-        # CAPsMAN jen na řízeném zařízení
+        # CAPsMAN only on a managed device
         r = c.put(S + "/intent", json_body=dict(INTENT_RAW, wifi={"capsman_device_id": host}))
         assert r.status_code == 400 and "řízeném" in r.json()["detail"]
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET managed_at = now(), role = 'switch' WHERE id = %(h)s", {"h": host})
         assert c.put(S + "/intent", json_body=dict(INTENT_RAW, wifi={"capsman_device_id": host})).status_code == 200
-        # uložení sítí bez wifi nesmí CAPsMAN zapomenout
+        # saving networks without wifi must not forget CAPsMAN
         assert c.put(S + "/intent", json_body=INTENT_RAW).json()["intent"]["wifi"]["capsman_device_id"] == host
         pv = c.get(base + f"/devices/{ap}/takeover").json()
         assert pv["blockers"] == [] and pv["model"]["cap"] == {"manager": "SW-sklad"} and pv["capsman"] == "SW-sklad", pv.get("blockers")
-        # SSID: heslo povinné, jen šifrovaně, výpis bez hesla
+        # SSID: passphrase mandatory, only encrypted, listing without the passphrase
         assert c.post(S + "/ssids", json_body={"ssid": "Firma", "vlan_id": 10}).status_code == 400
         r = c.post(S + "/ssids", json_body={"ssid": "Firma", "vlan_id": 10, "psk": "Tajne-heslo-123"})
         assert r.status_code == 201, r.text
@@ -201,10 +201,10 @@ def test_wifi_flow():
             raw = tx.fetchone("SELECT psk_ciphertext FROM site_ssid WHERE id = %(i)s", {"i": fid})["psk_ciphertext"]
             audit = str(tx.fetchall("SELECT before, after FROM audit_log WHERE action LIKE 'site.ssid%%'"))
         assert b"Tajne-heslo-123" not in bytes(raw) and "Tajne-heslo-123" not in audit
-        # síť používaná SSID nejde ze záměru odebrat
+        # a network used by an SSID cannot be removed from the intent
         less = dict(INTENT_RAW, networks=[n for n in INTENT_RAW["networks"] if n["vlan_id"] != 20])
         assert "Wi-Fi" in c.put(S + "/intent", json_body=less).json()["detail"]
-        # AP převzaté jako AP + switch
+        # AP taken over as AP + switch
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET managed_at = now(), role = 'ap' WHERE id = %(a)s", {"a": ap})
         w = c.get(S + "/wifi/preview").json()
@@ -217,8 +217,8 @@ def test_wifi_flow():
         assert "Tajne-heslo-123" not in script and "MTCPSK" in script
         r = c.post(base + f"/plans/{pid}/approve", json_body={})
         assert r.status_code == 200, r.text
-        # doručení na zařízení s CAPsMANem: hesla dosazená, bez tokenů a bez návratu
-        # (před ním ve frontě čekají plány nasazené rovnou po uložení sítí a SSID)
+        # delivery to the device with CAPsMAN: passphrases substituted, without tokens and without revert
+        # (before it plans deployed right after saving networks and SSIDs wait in the queue)
         s = _drain_until(app, "key-SW1", f"id={r.json()['command_id']}&status")
         assert 'passphrase="Tajne-heslo-123" ft=no' in s and 'passphrase="hoste-2026" ft=yes' in s
         assert "MTCPSK" not in s and "mtc-revert" not in s
@@ -226,7 +226,7 @@ def test_wifi_flow():
         _device_post(app, f"/api/checkin/ack?id={cid}&status=done", "key-SW1")
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT status::text AS s FROM config_plan WHERE id = %(i)s", {"i": pid})["s"] == "applied"
-        # optimalizace kanálů: bez měření nejde, po skenu se připne a nasadí přes CAPsMAN
+        # channel optimization: not possible without a measurement, after a scan it is pinned and deployed via CAPsMAN
         from mtcontroller import rogue
 
         o = c.get(S + "/wifi/optimize").json()
@@ -259,7 +259,7 @@ def test_wifi_flow():
 
 
 def test_ssid_isolated_between_tenants():
-    """Heslo SSID jiného tenanta nejde dosadit (RLS) ani přesunout (kontext šifrování)."""
+    """The SSID passphrase of another tenant cannot be substituted (RLS) nor moved (encryption context)."""
     from helpers import drop_db
 
     from mtcontroller import services, takeover
@@ -287,13 +287,13 @@ def test_cap_script_ascii():
     s.encode("ascii")
 
 
-# --- skupiny AP, více hesel, VLAN rádií na AP podle MAC ------------------------------------------------
+# --- AP groups, multiple passphrases, VLAN of radios on the AP by MAC ------------------------------------------------
 
 def _grouped():
     aps, invs = _aps()
     rad = wificfg.site_radios(aps, invs)
     for r in rad:
-        # d1 = cAP ax ve skupině sklad, d2 = cAP ac bez skupiny
+        # d1 = cAP ax in the warehouse group, d2 = cAP ac without a group
         r["group"], r["chip"] = ("g-sklad", "ax") if r["device_id"] == "d1" else (None, "ac")
     ssids = [dict(SSIDS[0], groups=[]),
              dict(SSIDS[1], groups=["g-sklad"]),
@@ -309,18 +309,18 @@ def test_groups_and_ppsk():
     s.encode("ascii")
     assert _balanced(s) and m["blockers"] == []
     rows = {(r["device_id"], r["band"]): r for r in m["radios"]}
-    # Hoste jen ve skupině sklad; více hesel jen na ax, ac ho vynechá s poznámkou
+    # Hoste only in the warehouse group; multiple passphrases only on ax, ac skips it with a note
     assert rows[("d1", "5")]["ssids"] == ["Firma", "Hoste"]
     assert rows[("d1", "2.4")]["ssids"] == ["Firma", "Hoste", "Zamestnanci"]
     assert rows[("d2", "2.4")]["ssids"] == ["Firma"] and rows[("d2", "2.4")]["skipped"] == ["Zamestnanci"]
     assert any("umí jen ax" in n for n in m["notes"])
-    # multi-passphrase: jen WPA2, každé heslo token a svou VLAN; mazání před security
+    # multi-passphrase: WPA2 only, every passphrase a token and its own VLAN; deletion before security
     assert 'multi-passphrase-group="mtc-mp3"' in s and "authentication-types=wpa2-psk passphrase=MTCPSK" in s
     assert 'passphrase=MTCMP0b9a3c1e000040008000000000000004X1 vlan-id=40' in s
     assert s.index("multi-passphrase remove") < s.index("security remove")
     filled = wificfg.fill_secrets(s, lambda h: "hlavni-heslo", lambda h, i: ["ucetni-heslo", "MTCPSK" + "0" * 32][i])
     assert '"ucetni-heslo" vlan-id=30' in filled and "MTCMP" not in filled
-    # heslo, které vypadá jako token, se nepřepisuje znovu
+    # a passphrase that looks like a token is not rewritten again
     assert 'passphrase="MTCPSK' + "0" * 32 + '" vlan-id=40' in filled
     with pytest.raises(ValueError):
         wificfg.fill_secrets(s, lambda h: "hlavni-heslo")
@@ -332,7 +332,7 @@ def test_ssid_validation_groups_ppsk():
     assert v["groups"] == ["g-a"] and v["ppsk"] == [{"name": "Ucetni", "vlan_id": 20, "psk": "ucetni-1"}]
     assert intent.validate_ssid(base, {10}, True, {"g-a"})["ppsk"] is None
     for bad in (dict(base, groups=["g-x"]),
-                dict(base, ppsk=[{"name": "A", "vlan_id": 20, "psk": "heslo123"}]),  # = hlavní heslo
+                dict(base, ppsk=[{"name": "A", "vlan_id": 20, "psk": "heslo123"}]),  # = the main passphrase
                 dict(base, ppsk=[{"name": "A", "vlan_id": 20, "psk": "ucetni-1"}, {"name": "a", "vlan_id": 20, "psk": "ucetni-2"}]),
                 dict(base, ppsk=[{"name": "A", "vlan_id": 99, "psk": "ucetni-1"}])):
         with pytest.raises(intent.IntentError):
@@ -344,7 +344,7 @@ def test_ssid_validation_groups_ppsk():
 
 
 HOST_INV = {"wifi": [
-    # rozhraní CAP na CAPsMANu: konfigurace → SSID, MAC jako na AP
+    # CAP interfaces on CAPsMAN: configuration → SSID, MAC as on the AP
     {"name": "cap-wifi1", "mac-address": "08:55:31:53:B9:2E", "configuration": "mtc-r-085531" "53b92e"},
     {"name": "cap-wifi3", "mac-address": "0a:55:31:53:b9:2e", "configuration": "mtc-s3"},
     {"name": "cap-wifi9", "mac-address": "AA:AA:AA:AA:AA:AA", "configuration": "mtc-s2"},
@@ -359,7 +359,7 @@ def test_cap_table_by_mac():
     by_id = {s["id"]: s for s in ssids}
     cmap = {"mtc-r-08553153b92e": ssids[0]["id"], "mtc-s2": ssids[1]["id"], "mtc-s3": ssids[2]["id"]}
     t = wificfg.cap_table(HOST_INV, CAP_AC, cmap, by_id)
-    # jméno slave rozhraní (wifi3/wifi4) nehraje roli, jen MAC; cizí AP se ignoruje
+    # the slave interface name (wifi3/wifi4) does not matter, only the MAC; a foreign AP is ignored
     assert t == [{"mac": "08:55:31:53:B9:2E", "ssid": "Firma", "pvid": 10, "tagged": []},
                  {"mac": "0A:55:31:53:B9:2E", "ssid": "Zamestnanci", "pvid": 10, "tagged": [30, 40]}]
     src = wificfg.cap_vlan_source(t)
@@ -372,7 +372,7 @@ def test_cap_table_by_mac():
 
 
 def test_groups_ppsk_flow():
-    """Skupiny AP, více hesel (šifrovaně, odhalení s auditem), plán CAPsMAN s hesly, tabulka VLAN na AP."""
+    """AP groups, multiple passphrases (encrypted, reveal with audit), CAPsMAN plan with passphrases, VLAN table on the AP."""
     from helpers import drop_db
     from test_flow import _device_post, _drain_until, _login
     from test_switchcfg import INTENT_RAW
@@ -403,14 +403,14 @@ def test_groups_ppsk_flow():
         lst = c.get(S + "/ssids").json()["ssids"]
         assert lst[0]["ppsk"] == [{"name": "Hoste", "vlan_id": 20}] and lst[0]["groups"] == ["g-sklad"]
         assert "hoste-heslo-1" not in str(lst)
-        # úprava bez hesla položky ponechá uložené; nová položka heslo potřebuje
+        # editing without an item passphrase keeps the stored one; a new item needs a passphrase
         r = c.put(S + f"/ssids/{fid}", json_body={"ssid": "Firma", "vlan_id": 10, "groups": ["g-sklad"],
                                                   "ppsk": [{"name": "hoste", "vlan_id": 20}, {"name": "Novy", "vlan_id": 20}]})
         assert r.status_code == 400 and "Novy" in r.json()["detail"]
         r = c.put(S + f"/ssids/{fid}", json_body={"ssid": "Firma", "vlan_id": 10, "groups": ["g-sklad"],
                                                   "ppsk": [{"name": "Hoste", "vlan_id": 20}]})
         assert r.status_code == 200, r.text
-        # stejné jako hlavní heslo nejde ani u ponechaného hlavního hesla
+        # the same as the main passphrase is not allowed even with the main passphrase kept
         r = c.put(S + f"/ssids/{fid}", json_body={"ssid": "Firma", "vlan_id": 10,
                                                   "ppsk": [{"name": "X", "vlan_id": 20, "psk": "Tajne-heslo-123"}]})
         assert r.status_code == 400
@@ -421,10 +421,10 @@ def test_groups_ppsk_flow():
             aud = str(tx.fetchall("SELECT action, after FROM audit_log WHERE action LIKE 'site.ssid%%'"))
         assert b"hoste-heslo-1" not in bytes(row["ppsk_ciphertext"]) and "hoste-heslo-1" not in aud
         assert "site.ssid_ppsk_reveal" in aud
-        # VLAN použitá heslem nejde ze záměru odebrat
+        # a VLAN used by a passphrase cannot be removed from the intent
         less = dict(INTENT_RAW, wifi=wifi, networks=[n for n in INTENT_RAW["networks"] if n["vlan_id"] != 20])
         assert c.put(S + "/intent", json_body=less).status_code == 400
-        # AP bez skupiny: SSID skupiny Sklad se na něm nevysílá
+        # AP without a group: the SSID of the Sklad group is not broadcast on it
         w = c.get(S + "/wifi/preview").json()
         assert all(r["ssids"] == [] for r in w["radios"]) or not w["radios"]
         assert c.post(S + "/ap-groups", json_body={"devices": [ap], "group": "g-nic"}).status_code == 400
@@ -440,7 +440,7 @@ def test_groups_ppsk_flow():
         assert '"hoste-heslo-1" vlan-id=20' in s and "MTCMP" not in s
         cid = int(re.search(r"ack\\\?id=(\d+)", s).group(1))
         _device_post(app, f"/api/checkin/ack?id={cid}&status=done", "key-SW1")
-        # CAPsMAN vidí rozhraní AP (MAC) a jeho konfiguraci → tabulka VLAN na AP
+        # CAPsMAN sees the AP interface (MAC) and its configuration → VLAN table on the AP
         with operator_scope(db) as tx:
             cmap = tx.fetchone("SELECT changes FROM config_plan WHERE id = %(i)s", {"i": pid})["changes"]["config_map"]
         cfg = next(k for k, v in cmap.items() if k.startswith("mtc-r-") and v == fid)
@@ -448,20 +448,20 @@ def test_groups_ppsk_flow():
         hinv["wifi"] = [{"name": "cap-wifi1", "mac-address": "48:A9:8A:00:00:01", "configuration": cfg}]
         inventory.store(db, tid, host, hinv, [])
         assert takeover.sync_wifi_tables(db, settings, tid, sid) == 1
-        assert takeover.sync_wifi_tables(db, settings, tid, sid) == 0  # už čeká ve frontě
+        assert takeover.sync_wifi_tables(db, settings, tid, sid) == 0  # already waiting in the queue
         with operator_scope(db) as tx:
             p = tx.fetchone("""SELECT status::text AS st, script, changes FROM config_plan WHERE device_id = %(a)s
                                AND module = 'wifitable'""", {"a": ap})
         assert p["st"] == "queued" and p["changes"]["table"] == [
             {"mac": "48:A9:8A:00:00:01", "ssid": "Firma", "pvid": 10, "tagged": [20]}]
         assert '"48:A9:8A:00:00:01"="10|20"' in p["script"].replace('\\"', '"')
-        # doručení na AP; po úspěchu se stejná tabulka znovu neplánuje, dokud ji inventura neuvidí
+        # delivery to the AP; after success the same table is not planned again until the inventory sees it
         s = _drain_until(app, "key-AP1", "mtc-wifi-vlan")
         cid = int(re.search(r"ack\\\?id=(\d+)", s).group(1))
         _device_post(app, f"/api/checkin/ack?id={cid}&status=done", "key-AP1")
         assert takeover.sync_wifi_tables(db, settings, tid, sid) == 0
-        # zrušení skupiny: AP i SSID se vrátí na „všechna AP“
-        # nastavení Wi-Fi bez klíče groups skupiny nemaže
+        # deleting the group: AP and SSID return to "all APs"
+        # Wi-Fi settings without the groups key do not delete groups
         assert c.put(S + "/intent", json_body=dict(INTENT_RAW, wifi={"capsman_device_id": host})).json()["intent"]["wifi"]["groups"]
         assert c.put(S + "/intent", json_body=dict(INTENT_RAW, wifi={"capsman_device_id": host, "groups": []})).status_code == 200
         lst = c.get(S + "/ssids").json()["ssids"]
@@ -475,7 +475,7 @@ def test_groups_ppsk_flow():
 
 
 def test_manager_tx_power_and_steering_toggle():
-    """Vyvážený výkon: 2 AP → 5 GHz 20 dBm, 2,4 GHz o 6 dB níž; auto = bez tx-power; steering jde vypnout."""
+    """Balanced power: 2 APs → 5 GHz 20 dBm, 2.4 GHz 6 dB lower; auto = without tx-power; steering can be turned off."""
     aps, invs = _aps()
     rad = wificfg.site_radios(aps, invs)
     m = wificfg.manager(SSIDS, rad, POLICY, host_has_radios=False)
@@ -484,5 +484,5 @@ def test_manager_tx_power_and_steering_toggle():
     assert all(r["tx_power"] in (14, 20) and r["tx_reason"] for r in m["radios"])
     m = wificfg.manager(SSIDS, rad, dict(POLICY, tx_power="auto", steering=False), host_has_radios=False)
     assert "tx-power=" not in m["script"] and "steering add" not in m["script"]
-    assert 'steering remove [find comment="mtc"]' in m["script"]  # starý steering pryč
+    assert 'steering remove [find comment="mtc"]' in m["script"]  # old steering gone
     assert _balanced(m["script"])

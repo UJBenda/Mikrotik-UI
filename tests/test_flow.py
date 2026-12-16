@@ -1,6 +1,5 @@
-"""End-to-end: přihlášení s MFA → tenant, lokalita → adopční token →
-zařízení se zaregistruje → schválení → provisioning přes check-in → ack →
-worker ověří REST → adopted → reboot / deprovision. Plus izolace tenantů."""
+"""End-to-end: login with MFA → tenant, site → adoption token → the device registers → approval → provisioning via
+check-in → ack → the worker verifies REST → adopted → reboot / deprovision. Plus tenant isolation."""
 
 import re
 import tempfile
@@ -52,15 +51,15 @@ def _device_post(app, path, key=None, body=None):
     d = AsgiClient(app, "checkin.test", client_ip="203.0.113.5")
     headers = {"authorization": f"Bearer {key}"} if key else {}
     if path == "/api/checkin" and isinstance(body, dict) and "sv" not in body:
-        # aktuální skript check-inu (bez `sv` by controller poslal jeho přeinstalaci)
+        # current check-in script (without `sv` the controller would send its reinstall)
         from mtcontroller.routeros import CHECKIN_REV
         body = {**body, "sv": CHECKIN_REV}
     return d.post(path, json_body=body or {}, headers=headers)
 
 
 def _drain_until(app, key, needle, limit=12):
-    """Check-iny s potvrzením (ack done), dokud zařízení nedostane skript s `needle`.
-    Změny záměru se nasazují hned po uložení, takže ve frontě bývá víc příkazů."""
+    """Check-ins with confirmation (ack done) until the device gets a script with `needle`.
+    Intent changes are deployed right after saving, so there are often more commands in the queue."""
     for _ in range(limit):
         s = _device_post(app, "/api/checkin", key, {"sstp": "up"}).text
         if needle in s:
@@ -73,8 +72,8 @@ def _drain_until(app, key, needle, limit=12):
 
 
 def test_old_checkin_script_gets_reinstalled():
-    """Zařízení se starším skriptem check-inu (bez `sv`) dostane jednou jeho přeinstalaci:
-    nový skript při chybě TLS sám dosadí CA controlleru (stejný otisk)."""
+    """A device with an older check-in script (without `sv`) gets its reinstall once:
+    the new script fills in the controller CA by itself on a TLS error (the same fingerprint)."""
     from test_portcfg import _setup as ports_setup
 
     db, name, settings, box, app, tid, sw = ports_setup()
@@ -83,7 +82,7 @@ def test_old_checkin_script_gets_reinstalled():
         assert 'scheduler add name="mtc-checkin"' in s and "sv" in s
         cid = int(re.search(r"ack\\\?id=(\d+)", s).group(1))
         _device_post(app, f"/api/checkin/ack?id={cid}&status=done", "key-SW1")
-        # podruhé už ne (ani se starým skriptem – nejvýš jednou za den)
+        # not the second time (not even with the old script – at most once a day)
         assert "nic k provedeni" in _device_post(app, "/api/checkin", "key-SW1", {"sstp": "up", "sv": 0}).text
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'device.checkin_update'")["n"] == 1
@@ -95,7 +94,7 @@ def test_full_adoption_flow():
     db, name, settings, box, providers, app = _setup()
     try:
         c = _login(app)
-        # bez MFA/CSRF nic
+        # nothing without MFA/CSRF
         assert AsgiClient(app, "admin.test").get("/api/admin/tenants").status_code == 401
 
         t = c.post("/api/admin/tenants", json_body={"name": "Firma A"})
@@ -111,7 +110,7 @@ def test_full_adoption_flow():
         assert f"https://checkin.test/adopt/{token}" in cmd
         assert "check-certificate=yes-without-crl" in cmd
 
-        # check-in endpointy nejsou na admin hostname a naopak
+        # check-in endpoints are not on the admin hostname and vice versa
         assert c.get(f"/adopt/{token}").status_code == 404
         assert AsgiClient(app, "checkin.test").get("/api/admin/me").status_code == 404
 
@@ -127,14 +126,14 @@ def test_full_adoption_flow():
         key = re.search(r"Authorization: Bearer ([A-Za-z0-9_-]+)", r.text).group(1)
         assert 'name="mtc-checkin"' in r.text and "interval=1m" in r.text
 
-        # token je jednorázový
-        # odmítnutí vrací 200 se skriptem, který na zařízení vypíše důvod (fetch při 4xx jen „Bad Request“)
+        # the token is single-use
+        # a refusal returns 200 with a script that prints the reason on the device (fetch on 4xx only "Bad Request")
         r = dev.post(f"/adopt/{token}/register", json_body=reg)
         assert r.status_code == 200 and ':error "mtc: adopcni token je neplatny' in r.text and "Bearer" not in r.text
         r = dev.get(f"/adopt/{token}")
         assert r.status_code == 200 and ':error "mtc: adopcni token je neplatny' in r.text and "/register" not in r.text
 
-        # check-in ve stavu pending: nic k provedení
+        # check-in in the pending state: nothing to do
         r = _device_post(app, "/api/checkin", key, {"version": "7.20.1 (stable)", "sstp": "none", "cpu": 3})
         assert r.status_code == 200 and "nic k provedeni" in r.text
         assert _device_post(app, "/api/checkin", "spatny-klic").status_code == 401
@@ -143,7 +142,7 @@ def test_full_adoption_flow():
         assert len(devs) == 1 and devs[0]["state"] == "pending"
         did = devs[0]["id"]
 
-        # schválení bez CSRF neprojde
+        # approval without CSRF does not pass
         csrf, c.csrf = c.csrf, None
         assert c.post(f"/api/admin/tenants/{tid}/devices/{did}/approve", json_body={"site_id": sid}).status_code == 403
         c.csrf = csrf
@@ -152,29 +151,29 @@ def test_full_adoption_flow():
         acct = providers[0].accounts["mtc-HG409ABC123"]
         assert acct.remote_address == "10.200.1.1"
 
-        # hesla nejsou v DB v čitelné podobě
+        # passwords are not in readable form in the DB
         with operator_scope(db) as tx:
             blobs = tx.fetchall("SELECT ciphertext FROM device_secret")
         assert all(acct.password.encode() not in bytes(b["ciphertext"]) for b in blobs)
 
-        # další check-in doručí provisioning
+        # the next check-in delivers the provisioning
         r = _device_post(app, "/api/checkin", key, {"version": "7.20.1 (stable)", "sstp": "none", "cpu": 3})
         assert "provisioning zacina" in r.text
         assert f'password="{acct.password}"' in r.text
         assert 'connect-to="vpn1.test"' in r.text
         assert 'address="10.200.0.1/32"' in r.text
         cid = int(re.search(r"/api/checkin/ack\\?\?id=(\d+)", r.text).group(1))
-        # stejný příkaz se nedoručí dvakrát
+        # the same command is not delivered twice
         r2 = _device_post(app, "/api/checkin", key, {"sstp": "down"})
         assert "nic k provedeni" in r2.text
 
-        # ack + nahlášený otisk certifikátu
+        # ack + reported certificate fingerprint
         r = _device_post(app, f"/api/checkin/ack?id={cid}&status=done", key)
         assert r.text == "ok\n"
         fp = "cd" * 32
         _device_post(app, "/api/checkin", key, {"sstp": "up", "fp": fp})
 
-        # worker: REST přes tunel – podvrhneme RosApi
+        # worker: REST over the tunnel – we fake RosApi
         calls = []
 
         class FakeApi:
@@ -194,23 +193,23 @@ def test_full_adoption_flow():
         dev_row = c.get(f"/api/admin/tenants/{tid}/devices").json()[0]
         assert dev_row["state"] == "adopted" and dev_row["identity"] == "router-praha"
 
-        # offline a zpět online
+        # offline and back online
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET last_checkin_at = now() - interval '10 minutes'")
         assert worker.mark_offline(db) == 1
         _device_post(app, "/api/checkin", key, {"sstp": "up", "fp": fp})
         assert c.get(f"/api/admin/tenants/{tid}/devices").json()[0]["state"] == "adopted"
 
-        # reboot: ack proběhne před restartem
+        # reboot: the ack happens before the restart
         r = c.post(f"/api/admin/tenants/{tid}/devices/{did}/commands", json_body={"kind": "reboot"})
         assert r.status_code == 201
         r = _device_post(app, "/api/checkin", key, {"sstp": "up", "fp": fp})
         assert r.text.index("/api/checkin/ack") < r.text.index("/system reboot")
 
-        # neznámý příkaz odmítnut
+        # unknown command refused
         assert c.post(f"/api/admin/tenants/{tid}/devices/{did}/commands", json_body={"kind": "rm -rf"}).status_code == 400
 
-        # deprovision → removed, klíč zneplatněn, účet na koncentrátoru zakázán workerem
+        # deprovision → removed, key invalidated, the account on the concentrator disabled by the worker
         r = c.post(f"/api/admin/tenants/{tid}/devices/{did}/commands", json_body={"kind": "deprovision"})
         rb_id = None
         with tenant_scope(db, tid) as tx:
@@ -224,7 +223,7 @@ def test_full_adoption_flow():
         worker.reconcile_tunnels(db, box, providers)
         assert "mtc-HG409ABC123" in providers[0].disabled
 
-        # audit zachytil celý průběh
+        # the audit captured the whole flow
         actions = [a["action"] for a in c.get(f"/api/admin/tenants/{tid}/audit").json()]
         for a in ("device.register", "device.approve", "device.adopted", "device.removed"):
             assert a in actions, (a, actions)
@@ -247,10 +246,10 @@ def test_tenant_isolation_via_api():
         assert [t["id"] for t in tech.get("/api/admin/tenants").json()] == [ta]
         assert tech.get(f"/api/admin/tenants/{tb}/devices").status_code == 404
         assert tech.post(f"/api/admin/tenants/{tb}/adoption-tokens", json_body={"site_id": sb}).status_code == 404
-        # technik nesmí zakládat lokality ani tenanty
+        # a technician may not create sites or tenants
         assert tech.post(f"/api/admin/tenants/{ta}/sites", json_body={"name": "X"}).status_code == 403
         assert tech.post("/api/admin/tenants", json_body={"name": "C"}).status_code == 403
-        # lokalitu cizího tenanta nejde použít ani přes vlastního tenanta
+        # a foreign tenant's site cannot be used even via one's own tenant
         assert tech.post(f"/api/admin/tenants/{ta}/adoption-tokens", json_body={"site_id": sb}).status_code == 404
     finally:
         drop_db(name)
@@ -272,11 +271,11 @@ def test_device_cannot_be_stolen_by_other_tenant():
         rej = c.get(f"/api/admin/tenants/{tb}/adoption-rejections?since={since}").json()
         assert [(x["serial"], x["reason"], x["device_id"]) for x in rej] == [("SER1234", "already managed", None)]
         assert c.get(f"/api/admin/tenants/{ta}/adoption-rejections?since={since}").json() == []
-        # RouterOS v6 odmítnut s důvodem na zařízení
+        # RouterOS v6 refused with a reason on the device
         t3 = c.post(f"/api/admin/tenants/{ta}/adoption-tokens", json_body={}).json()["token"]
         r = _device_post(app, f"/adopt/{t3}/register", body=dict(reg, serial="OLD1", version="6.49.10"))
         assert r.status_code == 200 and "jen RouterOS v7" in r.text and "Bearer" not in r.text
-        # už spravované ve stejném zákazníkovi: dialog Přidat dostane odkaz na zařízení
+        # already managed in the same customer: the Add dialog gets a link to the device
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET state = 'offline', identity = 'AP02-MICH' WHERE serial = 'SER1234'")
             did = str(tx.fetchone("SELECT id FROM device WHERE serial = 'SER1234'")["id"])
@@ -295,22 +294,22 @@ def test_login_lockout_and_totp_replay():
         c = AsgiClient(app, "admin.test", client_ip="192.0.2.50")
         for _ in range(5):
             assert c.post("/api/admin/login", json_body={"email": "admin@example.cz", "password": "spatne-heslo-xx"}).status_code == 401
-        # účet zamčený i se správným heslem
+        # account locked even with the correct password
         assert c.post("/api/admin/login", json_body={"email": "admin@example.cz", "password": PASSWORD}).status_code == 401
         with operator_scope(db) as tx:
             tx.execute("UPDATE app_user SET locked_until = NULL, failed_logins = 0")
         c2 = _login(app)
         code = totp.totp(c2.totp_secret)
-        # nové přihlášení stejným kódem (replay) neprojde
+        # a new login with the same code (replay) does not pass
         c3 = AsgiClient(app, "admin.test", client_ip="192.0.2.51")
         r = c3.post("/api/admin/login", json_body={"email": "admin@example.cz", "password": PASSWORD})
         c3.csrf = r.json()["csrf"]
         assert r.json()["mfa"] == "verify"
         assert c3.post("/api/admin/mfa/verify", json_body={"code": code}).status_code == 401
-        # bez dokončeného MFA nejsou data
+        # no data without completed MFA
         assert c3.get("/api/admin/tenants").status_code == 401
 
-        # hádání kódu MFA: chybné kódy se počítají jako chybná hesla a správné heslo počítadlo nenuluje
+        # MFA code guessing: wrong codes count as wrong passwords and a correct password does not reset the counter
         from mtcontroller.web import admin as web_admin
 
         def half_login(ip):
@@ -326,7 +325,7 @@ def test_login_lockout_and_totp_replay():
         a = half_login("192.0.2.60")
         for _ in range(2):
             assert a.post("/api/admin/mfa/verify", json_body={"code": "000000"}).status_code == 401
-        b = half_login("192.0.2.61")                                        # nové heslo OK počítadlo nevynuluje
+        b = half_login("192.0.2.61")                                        # a correct new password does not reset the counter
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT failed_logins AS n FROM app_user")["n"] == 2
         for _ in range(3):
@@ -334,14 +333,14 @@ def test_login_lockout_and_totp_replay():
         with operator_scope(db) as tx:
             u = tx.fetchone("SELECT failed_logins AS n, locked_until > now() AS locked FROM app_user")
             assert u["n"] == 5 and u["locked"]
-            # rozdělané relace (bez MFA) skončily, dokončené zůstávají
+            # unfinished sessions (without MFA) ended, completed ones stay
             assert tx.fetchone("SELECT count(*) AS n FROM app_session WHERE NOT mfa_ok")["n"] == 0
             assert tx.fetchone("SELECT count(*) AS n FROM app_session WHERE mfa_ok")["n"] >= 1
             assert tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'auth.mfa_failed'")["n"] >= 5
-        assert b.post("/api/admin/mfa/verify", json_body={"code": "000000"}).status_code == 401   # relace je pryč
+        assert b.post("/api/admin/mfa/verify", json_body={"code": "000000"}).status_code == 401   # the session is gone
         assert c.post("/api/admin/login", json_body={"email": "admin@example.cz", "password": PASSWORD}).status_code == 401
-        assert c2.get("/api/admin/tenants").status_code == 200              # přihlášený správce pracuje dál
-        # zamčený účet nepustí ani správný kód na relaci založené před zámkem
+        assert c2.get("/api/admin/tenants").status_code == 200              # the logged-in admin keeps working
+        # a locked account does not let even a correct code into a session created before the lock
         with operator_scope(db) as tx:
             tx.execute("UPDATE app_user SET locked_until = NULL")
         d = half_login("192.0.2.62")
@@ -352,12 +351,12 @@ def test_login_lockout_and_totp_replay():
             tx.execute("UPDATE app_user SET locked_until = NULL")
         assert d.post("/api/admin/mfa/verify", json_body={"code": totp.totp(c2.totp_secret)}).status_code == 200
         with operator_scope(db) as tx:
-            assert tx.fetchone("SELECT failed_logins AS n FROM app_user")["n"] == 0   # dokončené přihlášení nuluje
-        # omezení rychlosti: víc než 10 pokusů o kód za minutu
+            assert tx.fetchone("SELECT failed_logins AS n FROM app_user")["n"] == 0   # a completed login resets
+        # rate limit: more than 10 code attempts per minute
         web_admin._attempts.clear()
         e = half_login("192.0.2.63")
         codes = [e.post("/api/admin/mfa/verify", json_body={"code": "000000"}).status_code for _ in range(12)]
-        assert 429 in codes or codes.count(401) == 12 and codes[-1] == 401  # po zámku relace mizí dřív než limit
+        assert 429 in codes or codes.count(401) == 12 and codes[-1] == 401  # after the lock sessions vanish before the limit
     finally:
         web_admin._attempts.clear() if "web_admin" in dir() else None
         drop_db(name)
@@ -406,7 +405,7 @@ def test_approve_survives_concentrator_outage():
 
 
 def test_local_mode_manages_devices_directly():
-    """Lokální režim: žádné koncentrátory ani tunely, správa jde na adresu, ze které se zařízení hlásí."""
+    """Local mode: no concentrators or tunnels, management goes to the address the device reports from."""
     db, name, settings, box, providers, app = _setup(local=True)
     try:
         c = _login(app)
@@ -419,7 +418,7 @@ def test_local_mode_manages_devices_directly():
         assert r.status_code == 200, r.text
         key = re.search(r"Bearer ([A-Za-z0-9_-]+)", r.text).group(1)
         did = c.get(f"/api/admin/tenants/{tid}/devices").json()[0]["id"]
-        # adresa správy ještě není známá (zatím žádný check-in)
+        # the management address is not known yet (no check-in so far)
         r = c.post(f"/api/admin/tenants/{tid}/devices/{did}/approve", json_body={"site_id": sid})
         assert r.status_code == 400 and "check-in" in r.text
 
@@ -442,7 +441,7 @@ def test_local_mode_manages_devices_directly():
         with operator_scope(db) as tx:
             assert not tx.fetchall("SELECT 1 FROM device_secret WHERE kind = 'sstp_password'")
 
-        # DHCP změnila adresu → správa jde na novou; tunel „none“ nespouští failover ani alarm
+        # DHCP changed the address → management goes to the new one; tunnel "none" triggers neither failover nor an alarm
         for _ in range(services.SSTP_FAILOVER_AFTER + 1):
             ci({"sstp": "none"}, ip="192.168.88.7")
         dev = c.get(f"/api/admin/tenants/{tid}/devices").json()[0]
@@ -453,7 +452,7 @@ def test_local_mode_manages_devices_directly():
             acts = [r["action"] for r in tx.fetchall("SELECT action FROM audit_log")]
         assert "switch_concentrator" not in kinds
         assert "device.address" in acts
-        # cizí adresu (už ji má jiné zařízení) nepřebírá
+        # it does not take over a foreign address (another device already has it)
         with operator_scope(db) as tx:
             tx.execute("""INSERT INTO device (tenant_id, serial, model, ros_version, state, tunnel_ip)
                           VALUES (%(t)s, 'OTHER1', 'x', '7.20', 'pending', '192.168.88.9')""", {"t": tid})

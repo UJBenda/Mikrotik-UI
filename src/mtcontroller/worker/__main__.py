@@ -1,13 +1,13 @@
 """Worker: `python3 -m mtcontroller.worker` (systemd: mtc-worker.service).
 
-Každých 30 s:
-- zařízení bez check-inu > 5 min → offline,
-- odeslané příkazy bez potvrzení > 10 min → znovu do fronty (max 3 pokusy),
-- zařízení v provisioningu se známým otiskem certifikátu → ověření REST přes
-  tunel (s pinningem) → adopted,
-Každých 10 min:
-- dorovnání účtů na koncentrátorech (založit chybějící, zakázat odebrané),
-- úklid prošlých relací.
+Every 30 s:
+- devices without a check-in > 5 min → offline,
+- sent commands without confirmation > 10 min → back into the queue (max 3 attempts),
+- devices in provisioning with a known certificate fingerprint → REST verification over the tunnel (with pinning)
+  → adopted,
+Every 10 min:
+- reconciling accounts on the concentrators (create missing ones, disable removed ones),
+- cleaning expired sessions.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from ..tunnel import TunnelAccount, TunnelProvider, build_providers
 log = logging.getLogger("mtc.worker")
 
 TICK = 30
-FAST_EVERY = 5  # s – rychlá inventura po změně konfigurace
+FAST_EVERY = 5  # s – quick inventory after a configuration change
 RELEASES_EVERY = 24 * 3600  # changelogy RouterOS (download.mikrotik.com)
 RECONCILE_EVERY = 600
 OFFLINE_AFTER_MIN = 5
@@ -75,8 +75,8 @@ def requeue_stale(db: Database) -> int:
 
 
 def verify_provisioning(db: Database, box: SecretBox, timeout: float = 8.0) -> int:
-    """Zařízení v provisioningu: ověř, že REST přes tunel odpovídá s pinnutým
-    certifikátem a servisním účtem. Teprve pak je zařízení adopted."""
+    """Device in provisioning: verify that REST over the tunnel answers with the pinned certificate and the service
+    account. Only then is the device adopted."""
     with operator_scope(db) as tx:
         devs = tx.fetchall(
             """SELECT id, tenant_id, serial, host(tunnel_ip) AS ip, api_cert_fingerprint AS fp
@@ -109,14 +109,14 @@ def verify_provisioning(db: Database, box: SecretBox, timeout: float = 8.0) -> i
 
 
 INVENTORY_EVERY_MIN = 5
-SLOW_EVERY_MIN = 60   # plná inventura (i sekce inventory.SLOW); musí odpovídat inventory.SLOW_EVERY_MIN
+SLOW_EVERY_MIN = 60   # full inventory (including the inventory.SLOW sections); must match inventory.SLOW_EVERY_MIN
 BACKUP_EVERY_HOURS = 24
 POOL_SIZE = 8
 BACKUPS_PER_TICK = 4
 
 
 def _due(db: Database, box: SecretBox, where: str, limit: int) -> list[tuple[dict, object]]:
-    """Zařízení k obsloužení + jejich REST klient (hesla se dešifrují v jedné transakci)."""
+    """Devices to serve + their REST client (passwords are decrypted in one transaction)."""
     from ..services import device_api
 
     with operator_scope(db) as tx:
@@ -131,8 +131,8 @@ def _due(db: Database, box: SecretBox, where: str, limit: int) -> list[tuple[dic
 
 
 def poll_traffic(db: Database, box: SecretBox, limit: int = 200) -> int:
-    """Samostatné čtení provozu portů tam, kde má lokalita kratší interval provozu než inventury (polling.py).
-    Jeden lehký dotaz na počítadla rozhraní; vytížené nebo pomalé zařízení se z častějšího čtení samo vyřadí."""
+    """Separate port traffic reading where the site has a shorter traffic interval than the inventory (polling.py).
+    One light query for interface counters; a busy or slow device drops itself out of the more frequent reading."""
     from concurrent.futures import ThreadPoolExecutor
 
     from .. import polling
@@ -163,7 +163,7 @@ def poll_traffic(db: Database, box: SecretBox, limit: int = 200) -> int:
 
 
 def poll_dns_names(db: Database, box: SecretBox, limit: int = 50) -> int:
-    """Jména cílů provozu: DNS paměť bran se zapnutým sběrem provozu (flow.names_from_cache) → tabulka dns_seen."""
+    """Traffic destination names: DNS cache of gateways with traffic collection on (flow.names_from_cache) → table dns_seen."""
     from concurrent.futures import ThreadPoolExecutor
 
     from .. import flow
@@ -184,7 +184,7 @@ def poll_dns_names(db: Database, box: SecretBox, limit: int = 50) -> int:
             with operator_scope(db) as tx:
                 r = tx.fetchone("SELECT site_id FROM device WHERE id = %(d)s", {"d": str(d["id"])})
                 site = r["site_id"] if r else None
-            flow.store_names(db, d["tenant_id"], site, d["id"], names)   # i po chybě: další pokus až za interval
+            flow.store_names(db, d["tenant_id"], site, d["id"], names)   # even after an error: the next attempt only after the interval
         except Exception:
             log.exception("zápis jmen z DNS paměti selhal")
             return False
@@ -197,12 +197,12 @@ def poll_dns_names(db: Database, box: SecretBox, limit: int = 50) -> int:
 
 
 def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool = False, settings=None) -> int:
-    """urgent = jen zařízení, kterým se právě změnila konfigurace (inventory_at NULL po ack)."""
+    """urgent = only devices whose configuration just changed (inventory_at NULL after the ack)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from .. import inventory, polling
 
-    # interval inventury je nastavení lokality (výchozí INVENTORY_EVERY_MIN); zařízení bez lokality výchozí
+    # the inventory interval is a site setting (default INVENTORY_EVERY_MIN); devices without a site use the default
     where = ("inventory_at IS NULL" if urgent else
              f"""inventory_at IS NULL OR inventory_at < now() - make_interval(mins => coalesce(
                      (SELECT s.poll_inventory_min FROM site s WHERE s.id = device.site_id), {INVENTORY_EVERY_MIN}))""")
@@ -211,7 +211,7 @@ def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool 
     def one(item) -> bool:
         d, api = item
         try:
-            # plná inventura jednou za hodinu a hned po změně konfigurace (inventory_at NULL); jinak jen rychlé sekce
+            # a full inventory once an hour and right after a configuration change (inventory_at NULL); otherwise only fast sections
             full = bool(d["full_inventory"])
             t0 = time.monotonic()
             data, errors = inventory.collect(api, full=full)
@@ -219,12 +219,12 @@ def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool 
             if settings is not None:
                 from .. import pkgmirror
 
-                pkgmirror.fill_update(db, settings, d["id"], data)  # izolované: dostupná verze od controlleru
+                pkgmirror.fill_update(db, settings, d["id"], data)  # isolated: the available version from the controller
             inventory.store(db, d["tenant_id"], d["id"], data, errors, full=full)
-            if not full:                                 # doba běžné inventury; hodinová plná by obraz zkreslila
+            if not full:                                 # duration of an ordinary inventory; the hourly full one would distort the picture
                 polling.note_inventory(db, d["tenant_id"], d["id"], took)
             return True
-        except Exception as e:  # zařízení nedostupné, pin nesedí apod.
+        except Exception as e:  # device unreachable, pin does not match etc.
             log.info("inventura %s selhala: %s", d["serial"], e)
             from ..rosapi import RosApiError
 
@@ -244,8 +244,8 @@ def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool 
 
 
 def run_backups(db: Database, box: SecretBox, limit: int = BACKUPS_PER_TICK, keep_default: int = 14) -> int:
-    """Zálohy konfigurace zařízení podle pravidel zákazníka (devbackup): jen vybraná zařízení, interval nebo
-    termín plánu controlleru, retence verzí. Vyžádaná záloha (backup_at NULL) jde hned."""
+    """Device configuration backups by the customer rules (devbackup): only selected devices, interval or the controller
+    schedule deadline, version retention. A requested backup (backup_at NULL) goes at once."""
     from .. import backup, devbackup
 
     cuts, pols = devbackup.cutoffs(db, keep_default)
@@ -269,7 +269,7 @@ def run_backups(db: Database, box: SecretBox, limit: int = BACKUPS_PER_TICK, kee
             done += 1
         except Exception as e:
             log.warning("záloha %s selhala: %s", d["serial"], e)
-            # zkusit znovu až za hodinu, ne v každém ticku; chybu ukázat v přehledu záloh
+            # retry only in an hour, not on every tick; show the error in the backup overview
             with operator_scope(db) as tx:
                 tx.execute("""UPDATE device SET backup_error = %(e)s, backup_retry_at = now() + interval '1 hour'
                               WHERE id = %(d)s""", {"d": str(d["id"]), "e": str(e)[:300]})
@@ -280,8 +280,8 @@ UPDATE_CHECK_HOURS = 24
 
 
 def check_updates(db: Database, box: SecretBox, limit: int = 20) -> int:
-    """Nechá zařízení zjistit dostupnou verzi v jeho kanálu (zařízení se ptá
-    upgrade.mikrotik.com samo). Výsledek přinese další inventura."""
+    """Lets the device find the available version in its channel (the device asks upgrade.mikrotik.com itself).
+    The result comes with the next inventory."""
     due = _due(db, box, f"update_checked_at IS NULL OR update_checked_at < now() - interval '{UPDATE_CHECK_HOURS} hours'",
                limit)
     n = 0
@@ -327,13 +327,13 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
     from .. import (autoupdate, adoptflow, alerts, baseline, extdev, wlink, wanprobe, timemachine, clients, cloudbackup, heartbeat, incidents, inventory, notify, releases, rogue, routes,
                     pkgmirror, planverify, sysalerts, takeover, upgrades, vpnwatch)
 
-    # -inf: monotonic() počítá od startu systému, 0.0 by po čerstvém bootu oddálilo první běh
+    # -inf: monotonic() counts from system boot, 0.0 would delay the first run after a fresh boot
     last_reconcile = last_rollup = last_releases = float("-inf")
     steps: dict[str, dict] = {}
     tick, started = 0, time.time()
     log.info("worker běží (%d koncentrátorů)", len(providers))
     while not stop.is_set():
-        # každý krok zvlášť: chyba jednoho (např. nedostupný koncentrátor) nesmí zastavit ostatní
+        # each step separately: an error of one (e.g. an unreachable concentrator) must not stop the others
         for name, step in (("offline", lambda: mark_offline(db)),
                            ("requeue", lambda: requeue_stale(db)),
                            ("verify", lambda: verify_provisioning(db, box)),
@@ -408,7 +408,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
             except Exception:
                 log.exception("údržba selhala")
             last_reconcile = now
-        # mezi koly každých pár sekund načíst zařízení po změně – UI vidí výsledek hned
+        # between rounds every few seconds load devices after a change – the UI sees the result at once
         for _ in range(TICK // FAST_EVERY):
             if stop.wait(FAST_EVERY):
                 break

@@ -1,21 +1,22 @@
-"""Agregace portů: LACP (802.3ad) z vybraných portů jednoho switche a MLAG mezi dvěma switchi.
+"""Port aggregation: LACP (802.3ad) from selected ports of one switch and MLAG between two switches.
 
-Vše jako běžný plán portů (commit-confirm): když se zařízení po změně neozve, vrátí ji samo.
+Everything as an ordinary port plan (commit-confirm): when the device does not report after the change, it reverts
+it by itself.
 
-LACP (jen 802.3ad, porty libovolné – nemusí být vedle sebe, jen ve stejném bridgi): podle dokumentace
-MikroTiku (CRS3xx VLANs with Bonds) – porty se z bridge vyjmou (člen bondu nesmí být port bridge),
-vznikne bonding `bond-mtcN`, ten se do bridge vloží jako port a VLAN se nastaví na bondu. Bez zadání
-převezme bond nastavení prvního portu (PVID, edge…) a členství ve VLAN z portů; s `vlan` (PVID,
-tagované VLAN, edge – ručně nebo z profilu) se rovnou nastaví jako trunk. Bond se pak upravuje
-stejně jako port (portcfg: PVID, tagované VLAN, edge, profil).
+LACP (802.3ad only, any ports – they need not be adjacent, only in the same bridge): following the MikroTik
+documentation (CRS3xx VLANs with Bonds) – the ports are taken out of the bridge (a bond member must not be a bridge
+port), a bonding `bond-mtcN` is created, it is put into the bridge as a port and the VLANs are set on the bond.
+Without input the bond takes over the settings of the first port (PVID, edge…) and the VLAN membership from the
+ports; with `vlan` (PVID, tagged VLANs, edge – manually or from a profile) it is set up as a trunk right away. The
+bond is then edited the same way as a port (portcfg: PVID, tagged VLANs, edge, profile).
 
-MLAG (dva switche, každý se svým plánem): peer port musí být tagovaný ve všech VLAN bridge,
-bondy ke klientům mají na obou switchích stejné `mlag-id`. RouterOS 7.22+ nastavuje MLAG
-vlastnostmi bridge (`mlag-peer-port`, `mlag-priority`), starší přes `/interface bridge mlag`.
-Zdroj: https://help.mikrotik.com/docs/spaces/ROS/pages/67633179/Multi-chassis+Link+Aggregation+Group
+MLAG (two switches, each with its own plan): the peer port must be tagged in all bridge VLANs, bonds to clients
+have the same `mlag-id` on both switches. RouterOS 7.22+ sets MLAG with bridge properties (`mlag-peer-port`,
+`mlag-priority`), older ones via `/interface bridge mlag`.
+Source: https://help.mikrotik.com/docs/spaces/ROS/pages/67633179/Multi-chassis+Link+Aggregation+Group
 
-Omezení (záměrná, stejná jako u portů): řádky bridge VLAN s víc ID nebo rozsahem controller
-neupravuje – port v takovém řádku do bondu nepůjde.
+Limits (deliberate, the same as for ports): bridge VLAN rows with more IDs or a range are not edited by the
+controller – a port in such a row cannot go into a bond.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ PREFIX = "bond-mtc"
 LACP_RATES = ("30secs", "1sec")
 HASHES = ("layer-2", "layer-2-and-3", "layer-3-and-4")
 _SAFE = re.compile(r"^[A-Za-z0-9_.:/-]{0,64}$")
-MLAG_NEW = "7.22"  # od této verze MLAG ve vlastnostech bridge
+MLAG_NEW = "7.22"  # from this version MLAG is in the bridge properties
 
 
 def _bp(inv: dict, port: str) -> dict | None:
@@ -65,7 +66,7 @@ def _set_row(bridge: str, vid: str, tagged: list[str], untagged: list[str]) -> s
 
 
 def _port_props(bp: dict) -> str:
-    """Vlastnosti bridge portu pro jeho obnovení (jen hodnoty z inventury, které umíme bezpečně zopakovat)."""
+    """Bridge port properties for restoring it (only inventory values we can safely repeat)."""
     out = []
     for key in ("pvid", "edge", "frame-types", "ingress-filtering", "trusted", "learn"):
         v = str(bp.get(key) or "")
@@ -80,12 +81,12 @@ def _port_props(bp: dict) -> str:
 class _Script:
     def __init__(self) -> None:
         self.apply: list[str] = []
-        self.revert: list[str] = []  # v pořadí provedení (už otočené)
+        self.revert: list[str] = []  # in execution order (already reversed)
 
 
 def _lacp_into(work: dict, sc: _Script, ports: list[str], *, name: str, mlag_id: int | None,
                lacp_rate: str, hash_policy: str, warn: list[str]) -> dict:
-    """Přidá do skriptu vytvoření bondu a promítne ho do pracovní kopie inventury."""
+    """Adds the bond creation to the script and projects it into the working copy of the inventory."""
     if len(set(ports)) != len(ports) or not ports:
         raise PortError("vyber porty bez opakování")
     if mlag_id is None and len(ports) < 2:
@@ -123,7 +124,7 @@ def _lacp_into(work: dict, sc: _Script, ports: list[str], *, name: str, mlag_id:
     slaves = ",".join(ports)
     mid = f" mlag-id={int(mlag_id)}" if mlag_id is not None else ""
     first = bps[0]
-    # 1) členství ve VLAN bez portů, 2) porty z bridge pryč, 3) bond do bridge, 4) VLAN s bondem
+    # 1) VLAN membership without the ports, 2) ports out of the bridge, 3) bond into the bridge, 4) VLANs with the bond
     for v, vid, tg, ut in rows:
         sc.apply.append(_set_row(bridge, vid, [m for m in tg if m not in ports], [m for m in ut if m not in ports]))
     for p in ports:
@@ -139,7 +140,7 @@ def _lacp_into(work: dict, sc: _Script, ports: list[str], *, name: str, mlag_id:
         nut = [m for m in ut if m not in ports] + ([name] if any(p in ut for p in ports) else [])
         sc.apply.append(_set_row(bridge, vid, ntg, nut))
         new_rows.append((v, vid, tg, ut, ntg, nut))
-    # návrat v pořadí provedení
+    # revert in execution order
     rv = []
     for v, vid, tg, ut, ntg, nut in new_rows:
         rv.append(_set_row(bridge, vid, [m for m in tg if m not in ports], [m for m in ut if m not in ports]))
@@ -150,7 +151,7 @@ def _lacp_into(work: dict, sc: _Script, ports: list[str], *, name: str, mlag_id:
     for v, vid, tg, ut, ntg, nut in new_rows:
         rv.append(_set_row(bridge, vid, tg, ut))
     sc.revert = rv + sc.revert
-    # pracovní kopie: bond místo portů
+    # working copy: the bond instead of the ports
     for v, vid, tg, ut, ntg, nut in new_rows:
         v["tagged"], v["untagged"] = ntg, nut
     work["bridge_ports"] = [b for b in _rows(work, "bridge_ports") if b.get("interface") not in ports] + [
@@ -162,7 +163,7 @@ def _lacp_into(work: dict, sc: _Script, ports: list[str], *, name: str, mlag_id:
 
 def lacp_plan(inv: dict, ports: list[str], *, name: str | None = None, lacp_rate: str = "30secs",
               hash_policy: str = "layer-2-and-3", uplinks: set[str] | None = None, vlan: dict | None = None) -> dict:
-    """LACP bond z vybraných portů jednoho switche; `vlan` = {pvid, tagged, edge} pro bond (trunk)."""
+    """LACP bond from selected ports of one switch; `vlan` = {pvid, tagged, edge} for the bond (trunk)."""
     ports = sorted({str(p) for p in ports}, key=_port_key)
     work, sc, warn = copy.deepcopy(inv), _Script(), []
     name = name or free_name(inv)
@@ -178,7 +179,7 @@ def lacp_plan(inv: dict, ports: list[str], *, name: str | None = None, lacp_rate
             want["tagged"] = list(vlan["tagged"])
         vp = portcfg.plan(work, name, want)
         if vp["changes"]:
-            # VLAN na bondu až po jeho vložení do bridge; návrat nejdřív VLAN, pak bond
+            # VLANs on the bond only after it is put into the bridge; revert first the VLANs, then the bond
             sc.apply += [ln for ln in vp["apply"].splitlines() if ln]
             sc.revert = [ln for ln in vp["revert"].splitlines() if ln] + sc.revert
             warn += [w for w in vp["warnings"] if w not in warn]
@@ -218,7 +219,7 @@ def _mlag_state(inv: dict, new_syntax: bool) -> dict:
 
 
 def mlag_plan(inv: dict, version: str, peer_port: str, members: list[dict], *, primary: bool) -> dict:
-    """Plán MLAG pro jeden switch dvojice. members: [{ports: [...], mlag_id: N}]."""
+    """MLAG plan for one switch of the pair. members: [{ports: [...], mlag_id: N}]."""
     ver = ros_versions.parse(str(version or "").split(" ")[0])
     if ver < ros_versions.parse("7.10"):
         raise PortError(f"MLAG potřebuje RouterOS 7.10 nebo novější (zařízení má {version or '?'})")
@@ -241,7 +242,7 @@ def mlag_plan(inv: dict, version: str, peer_port: str, members: list[dict], *, p
     member_ports = [str(p) for m in members for p in m.get("ports") or []]
     if peer_port in member_ports:
         raise PortError("peer port nemůže být zároveň v MLAG bondu")
-    # 1) peer port tagovaný ve všech VLAN bridge (statické řádky + PVID portů bez řádku)
+    # 1) peer port tagged in all bridge VLANs (static rows + PVIDs of ports without a row)
     used = {str(b.get("pvid") or "1") for b in _rows(inv, "bridge_ports")
             if b.get("bridge") == bridge and not _true(b.get("dynamic")) and b.get("interface") != peer_port}
     rows = _static_rows(work, bridge)
@@ -262,11 +263,11 @@ def mlag_plan(inv: dict, version: str, peer_port: str, members: list[dict], *, p
         v["tagged"] = tg + [peer_port]
     for vid in sorted(used, key=int):
         if vid == "1":
-            continue  # výchozí VLAN 1 – peer port ji má jako PVID (netagovaně) a tak to nechat
+            continue  # default VLAN 1 – the peer port has it as PVID (untagged) and it stays so
         sc.apply.append(f"/interface bridge vlan add bridge={q(bridge)} vlan-ids={vid} tagged={q(peer_port)} comment=\"mtc\"")
         sc.revert.insert(0, f"/interface bridge vlan remove [find bridge={q(bridge)} vlan-ids={vid} comment=\"mtc\"]")
         rows.append({"bridge": bridge, "vlan-ids": vid, "tagged": [peer_port], "untagged": []})
-    # 2) MLAG na bridgi
+    # 2) MLAG on the bridge
     prio = 50 if primary else 128
     if new_syntax:
         old_peer = str(br.get("mlag-peer-port") or "none")
@@ -279,7 +280,7 @@ def mlag_plan(inv: dict, version: str, peer_port: str, members: list[dict], *, p
         sc.apply.append(f"/interface bridge mlag set bridge={q(bridge)} peer-port={q(peer_port)} priority={prio}")
         sc.revert.insert(0, f"/interface bridge mlag set bridge={q(str(m.get('bridge') or 'none'))} "
                             f"peer-port={q(str(m.get('peer-port') or 'none'))}")
-    # 3) bondy ke klientům se stejným mlag-id na obou switchích
+    # 3) bonds to clients with the same mlag-id on both switches
     names = []
     for mem, mid in zip(members, ids):
         ports = sorted({str(p) for p in mem.get("ports") or []}, key=_port_key)
@@ -303,7 +304,7 @@ def mlag_plan(inv: dict, version: str, peer_port: str, members: list[dict], *, p
 
 
 def pair_checks(inv_a: dict, peer_a: str, inv_b: dict, peer_b: str, ident_a: str, ident_b: str) -> list[str]:
-    """Kontroly dvojice: peer porty spojené spolu (sousedé), stejná priorita bridge."""
+    """Pair checks: peer ports connected to each other (neighbours), the same bridge priority."""
     out = []
 
     def sees(inv: dict, port: str, other: str) -> bool:
@@ -321,14 +322,14 @@ def pair_checks(inv_a: dict, peer_a: str, inv_b: dict, peer_b: str, ident_a: str
 
 
 def summarize_bonds(inv: dict) -> list[dict]:
-    """Bondy zařízení pro UI."""
+    """Device bonds for the UI."""
     return [{"name": str(b.get("name")), "slaves": _members(b.get("slaves")), "mode": b.get("mode"),
              "mlag_id": b.get("mlag-id"), "running": _true(b.get("running")), "mtc": b.get("comment") == "mtc"}
             for b in _rows(inv, "bonds")]
 
 
 def remove_plan(inv: dict, name: str) -> dict:
-    """Zrušení bondu controlleru: porty zpět do bridge s nastavením bondu, VLAN zpět na porty."""
+    """Removing a controller bond: ports back into the bridge with the bond settings, VLANs back on the ports."""
     b = next((x for x in _rows(inv, "bonds") if x.get("name") == name), None)
     if not b or b.get("comment") != "mtc":
         raise PortError("rušit jde jen bond vytvořený controllerem")

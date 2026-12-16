@@ -1,20 +1,21 @@
-"""Adopce na jeden krok (UniFi „Adopt & forget“).
+"""One-step adoption (UniFi "Adopt & forget").
 
-Po „Schválit a nastavit“ vede worker zařízení až do cílového stavu; stav je v `device.adopt_flow`:
+After "Approve and set up" the worker leads the device all the way to the target state; the state is in
+`device.adopt_flow`:
 
-    provision → inventory → [wifi_pkg] → takeover → [takeover_wait] → wifi → done
+provision → inventory → [wifi_pkg] → takeover → [takeover_wait] → wifi → done
 
-- provision: F0 (tunel, účet, check-in) – čeká na stav `adopted`,
-- inventory: čerstvá inventura po schválení,
-- wifi_pkg: role AP + switch a špatný ovladač Wi-Fi → příkaz `wifi_package` (restart), čeká na nový,
-- takeover: podle třídy konfigurace (switchcfg.classify):
-  * factory / simple → převzetí načisto (reset s návratem ze zálohy), bez ptaní,
-  * conforming (jeden bridge `bridge` s vlan-filtering) → rovnou řízené + sladění (bez resetu),
-  * custom → `needs_confirm`: uživatel zvolí „Přepsat načisto“ nebo „Ponechat ke sledování“,
-- wifi: CAPsMAN lokality (vybere se sám – první řízený switch) a nasazení Wi-Fi na nové AP.
+- provision: F0 (tunnel, account, check-in) – waits for the `adopted` state,
+- inventory: a fresh inventory after approval,
+- wifi_pkg: role AP + switch and a wrong Wi-Fi driver → command `wifi_package` (restart), waits for the new one,
+- takeover: by the configuration class (switchcfg.classify):
+  * factory / simple → clean takeover (reset with revert from a backup), without asking,
+  * conforming (one bridge `bridge` with vlan-filtering) → managed right away + reconcile (without a reset),
+  * custom → `needs_confirm`: the user chooses "Overwrite cleanly" or "Keep for monitoring",
+- wifi: the site CAPsMAN (picked by itself – the first managed switch) and deploying Wi-Fi to the new AP.
 
-Čekání (bez sítí v lokalitě, AP bez řízeného switche s CAPsMANem) drží krok s vysvětlením
-v `msg` a zkouší se znovu. Převzetí jde stejnou cestou jako ručně (plán, commit-confirm, audit).
+Waiting (no networks in the site, an AP without a managed switch with CAPsMAN) holds the step with an explanation
+in `msg` and retries. The takeover goes the same way as manually (plan, commit-confirm, audit).
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ _ROUTER_MODEL = re.compile(r"^(CCR|RB5009|RB4011|RB3011|RB1100|hEX|RB750|RB760|L
 
 
 def suggest_target(model: str | None, has_networks: bool) -> str:
-    """Výchozí role podle modelu (stejně jako dialog adopce): AP řady → AP + switch, routery → jen sledovat."""
+    """Default role by model (same as the adoption dialog): AP series → AP + switch, routers → monitor only."""
     m = str(model or "")
     if _AP_MODEL.match(m):
         return "ap" if has_networks else "switch"
@@ -57,7 +58,7 @@ def suggest_target(model: str | None, has_networks: bool) -> str:
 
 def start(tx: Tx, tenant_id: Any, device_id: Any, target: str, ap_group: str | None, user_id: Any,
           can_apply: bool, auto: bool = False) -> dict | None:
-    """Při schválení adopce: cílová role a skupina AP do záměru zařízení, řetězec od provisioningu."""
+    """On adoption approval: target role and AP group into the device intent, chain from provisioning."""
     if target not in TARGETS:
         raise ServiceError("role: switch, AP + switch, nebo jen sledovat")
     if target == "monitor":
@@ -73,7 +74,7 @@ def start(tx: Tx, tenant_id: Any, device_id: Any, target: str, ap_group: str | N
     flow = {"target": target, "step": "provision", "msg": "zakládám správu (tunel, účet, check-in)",
             "user": _s(user_id), "can_apply": bool(can_apply), "started": _now(), "at": _now()}
     if auto:
-        flow["auto"] = True  # schváleno bez člověka: bez ptaní se převezme jen tovární konfigurace
+        flow["auto"] = True  # approved without a human: without asking, only a factory configuration is taken over
     _save(tx, device_id, flow)
     return flow
 
@@ -99,7 +100,7 @@ def _age(flow: dict) -> dt.timedelta:
 
 
 def decide(tx: Tx, tenant_id: Any, device_id: Any, action: str, user_id: Any = None, ip: str | None = None) -> dict | None:
-    """Rozhodnutí uživatele u vlastní konfigurace (custom): přepsat načisto / jen sledovat / zkusit znovu."""
+    """The user's decision on a custom configuration: overwrite cleanly / monitor only / try again."""
     d = tx.fetchone("SELECT adopt_flow, managed_at FROM device WHERE id = %(d)s", {"d": str(device_id)})
     if not d or not d["adopt_flow"]:
         raise ServiceError("zařízení nemá rozběhnutou adopci")
@@ -120,7 +121,7 @@ def decide(tx: Tx, tenant_id: Any, device_id: Any, action: str, user_id: Any = N
 # --- jeden krok ----------------------------------------------------------------------------------------------
 
 def _pick_capsman(tx: Tx, site_id: Any) -> str | None:
-    """CAPsMAN lokality: první řízený switch (nejvíc portů = páteř)."""
+    """Site CAPsMAN: the first managed switch (most ports = backbone)."""
     best = None
     for d in takeover._site_devices(tx, site_id):
         if d["managed_at"] is None or d["role"] != "switch" or d["state"] != "adopted":
@@ -140,11 +141,11 @@ def _set_capsman(tx: Tx, tenant_id: Any, site_id: Any, host: str) -> None:
 
 
 def step(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, device_id: Any) -> str | None:
-    """Posune řetězec jednoho zařízení o krok. Vrací nový krok (nebo None, když se nic nedělo)."""
+    """Moves the chain of one device by a step. Returns the new step (or None when nothing happened)."""
     from . import autoapply
     from .netsvc import device_view
 
-    after: list = []   # akce mimo transakci (schválení plánu, nasazení, probuzení)
+    after: list = []   # actions outside the transaction (plan approval, deployment, wake-up)
     ctl = device_view(db, settings)
     with tenant_scope(db, tenant_id) as tx:
         d = tx.fetchone(
@@ -217,7 +218,7 @@ def step(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
                 after.append(("wifi",))
             _go(tx, tenant_id, device_id, flow, "done", "hotovo – zařízení je řízené")
         site_id = d["site_id"]
-    # mimo transakci zámku zařízení
+    # outside the device lock transaction
     for a in after:
         try:
             if a[0] == "kick":
@@ -262,16 +263,16 @@ def _takeover(tx: Tx, settings: Settings, box: SecretBox, tenant_id: Any, d: dic
             classification=cls["class"], removed=cls["removed"][:30])
         return "needs_confirm"
     if model["blockers"]:
-        # např. AP bez řízeného switche s CAPsMANem – počká, zkusí znovu
+        # e.g. an AP without a managed switch with CAPsMAN – waits, retries
         if model["role"] == "ap" and any("CAPsMAN" in b for b in model["blockers"]):
             host = _pick_capsman(tx, d["site_id"])
             if host:
                 _set_capsman(tx, tenant_id, d["site_id"], host)
-                return None  # příští krok už s CAPsMANem
+                return None  # the next step already with CAPsMAN
         _go(tx, tenant_id, did, flow, "takeover", "čekám: " + "; ".join(model["blockers"]))
         return None
     if cls["class"] == "conforming" and any(str(b.get("name")) == switchcfg.BRIDGE for b in inv.get("bridges") or []):
-        # VLAN už běží na jednom bridgi: bez resetu – řízené hned, rozdíl doladí sladění (s návratem)
+        # VLANs already run on one bridge: without a reset – managed right away, the reconcile fixes the difference (with revert)
         tx.execute("UPDATE device SET managed_at = now(), role = %(r)s WHERE id = %(d)s",
                    {"r": model["role"], "d": str(did)})
         audit(tx, "device.takeover_done", tenant_id=tenant_id, target=f"device:{did}", after={"class": "conforming"})
@@ -279,11 +280,11 @@ def _takeover(tx: Tx, settings: Settings, box: SecretBox, tenant_id: Any, d: dic
         _go(tx, tenant_id, did, flow, "wifi", "řízené bez resetu – dolaďuji porty a VLAN podle sítí lokality",
             classification="conforming")
         return "wifi"
-    return "plan"  # převzetí načisto: plán se vytvoří mimo zámek (vlastní transakce)
+    return "plan"  # clean takeover: the plan is created outside the lock (its own transaction)
 
 
 def run_all(db: Database, settings: Settings, box: SecretBox, limit: int = 50) -> int:
-    """Krok workeru: posune rozběhnuté adopce (zařízení všech tenantů)."""
+    """Worker step: moves running adoptions on (devices of all tenants)."""
     with operator_scope(db) as tx:
         rows = tx.fetchall(
             """SELECT tenant_id, id FROM device WHERE adopt_flow IS NOT NULL
@@ -293,13 +294,13 @@ def run_all(db: Database, settings: Settings, box: SecretBox, limit: int = 50) -
     for r in rows:
         try:
             n += 1 if step(db, settings, box, r["tenant_id"], r["id"]) else 0
-        except Exception as e:  # noqa: BLE001 – jedno zařízení nesmí zastavit ostatní
+        except Exception as e:  # noqa: BLE001 – one device must not stop the others
             log.warning("adopce %s: %s", r["id"], e)
     return n
 
 
 def _plan(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, device_id: Any) -> None:
-    """Převzetí načisto (factory / simple / potvrzené custom): plán, schválení, probuzení."""
+    """Clean takeover (factory / simple / confirmed custom): plan, approval, wake-up."""
     from .plans import approve_plan
 
     with tenant_scope(db, tenant_id) as tx:

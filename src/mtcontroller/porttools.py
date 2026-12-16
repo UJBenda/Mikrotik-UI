@@ -1,11 +1,11 @@
-"""Nástroje na portu a zařízení (jako Live Tools v Meraki) a hromadné operace s porty.
+"""Port and device tools (like Live Tools in Meraki) and bulk port operations.
 
-Živé nástroje jdou přímo přes REST v tunelu (výsledek hned): ping a traceroute ze zařízení,
-Wake-on-LAN, test kabelu, blikání LED portu. Restart PoE a restart portu jdou frontou příkazů
-(běží na zařízení celé, i na uplinku). Vše se zapisuje do auditu.
+Live tools go directly over REST in the tunnel (immediate result): ping and traceroute from the device,
+Wake-on-LAN, cable test, port LED blink. PoE restart and port restart go via the command queue (run entirely on the
+device, even on the uplink). Everything is written to the audit.
 
-Hromadné operace: profil nebo nastavení na víc portů víc switchů – jeden plán s návratem
-na každé zařízení; LACP a MLAG přes bondcfg.
+Bulk operations: a profile or settings on several ports of several switches – one plan with revert per device;
+LACP and MLAG via bondcfg.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def _ms(v: Any) -> float | None:
 
 def run_tool(db: Database, box, tenant_id: Any, device_id: Any, tool: str, params: dict,
              user_id: Any = None, ip: str | None = None) -> dict:
-    """Spustí živý nástroj na zařízení a vrátí výsledek."""
+    """Runs a live tool on the device and returns the result."""
     if tool not in TOOLS:
         raise ServiceError("neznámý nástroj")
     with tenant_scope(db, tenant_id) as tx:
@@ -77,7 +77,7 @@ def run_tool(db: Database, box, tenant_id: Any, device_id: Any, tool: str, param
     try:
         try:
             raw = api.post(*body)
-        except Exception as e:  # noqa: BLE001 – chybu zařízení předat uživateli
+        except Exception as e:  # noqa: BLE001 – pass the device error to the user
             alt = TOOLS[tool][2]
             if alt is None:
                 raise
@@ -93,7 +93,7 @@ def run_tool(db: Database, box, tenant_id: Any, device_id: Any, tool: str, param
             close()
 
 
-# --- jednotlivé nástroje: (příprava → (path, body), timeout, audit) / zpracování / záložní volání ---
+# --- individual tools: (preparation → (path, body), timeout, audit) / processing / fallback call ---
 
 
 def _prep_ping(inv: dict, p: dict):
@@ -168,7 +168,7 @@ def _prep_cable(inv: dict, p: dict):
 
 
 def _alt_cable(p: dict, err: Exception):
-    # starší RouterOS: bez "duration" – jednorázově
+    # older RouterOS: without "duration" – one-shot
     return ("/interface/ethernet/cable-test", {"numbers": str(p.get("port")), "once": ""})
 
 
@@ -202,12 +202,12 @@ TOOL_LABEL = {"ping": "Ping", "traceroute": "Traceroute", "wol": "Wake-on-LAN", 
               "blink": "Blikání LED"}
 
 
-# --- cíl PoE hlídače ------------------------------------------------------------------------
+# --- PoE watchdog target ------------------------------------------------------------------------
 
 
 def watchdog_target(tx: Tx, inv: dict, device_id: Any, port: str) -> str | None:
-    """Co na portu hlídat pingem: IP souseda (MNDP/LLDP), jinak IP klienta z korelace,
-    jinak MAC MikroTiku za portem (MAC-ping funguje jen u MikroTiku)."""
+    """What to watch on a port by ping: the neighbour's IP (MNDP/LLDP), otherwise the client's IP from correlation,
+    otherwise the MAC of a MikroTik behind the port (MAC-ping works only for MikroTik)."""
     neigh = [n for n in inv.get("neighbors") or [] if isinstance(n, dict)
              and str(n.get("interface") or "").split(",")[0] == port]
     for n in neigh:
@@ -230,7 +230,7 @@ def watchdog_target(tx: Tx, inv: dict, device_id: Any, port: str) -> str | None:
     return None
 
 
-# --- hromadné operace -------------------------------------------------------------------------
+# --- bulk operations -------------------------------------------------------------------------
 
 
 def _uplinks(tx: Tx, inv: dict) -> set[str]:
@@ -242,8 +242,8 @@ def _uplinks(tx: Tx, inv: dict) -> set[str]:
 def bulk(db: Database, settings, tenant_id: Any, targets: list[dict], *, desired: dict | None = None,
          profile_id: int | None = None, apply: bool = False, can_manage: bool = False,
          user_id: Any = None, ip: str | None = None, box=None) -> list[dict]:
-    """Stejné nastavení nebo profil na vybrané porty víc zařízení: jeden plán na zařízení.
-    targets: [{device_id, ports: [...]}]. Vrací výsledek po zařízeních (plán / chyba)."""
+    """The same settings or profile on selected ports of several devices: one plan per device.
+    targets: [{device_id, ports: [...]}]. Returns the result per device (plan / error)."""
     if not targets or not isinstance(targets, list) or len(targets) > 100:
         raise ServiceError("vyber porty (nejvýš 100 zařízení)")
     if (desired is None) == (profile_id is None):
@@ -273,7 +273,7 @@ def bulk(db: Database, settings, tenant_id: Any, targets: list[dict], *, desired
                         d, w = profiles.desired(prof, tgt, profiles.site_vlans(tx, did))
                         if w:
                             warn.append(f"{port}: {w}")
-                        # profil s PoE na portu bez PoE: PoE vynechat, zbytek použít
+                        # a profile with PoE on a port without PoE: skip PoE, use the rest
                         st = portcfg.port_state(inv, port) if any(i.get("name") == port for i in inv.get("interfaces") or []) else None
                         if st and st["poe"] is None:
                             d.pop("poe", None)
@@ -292,7 +292,7 @@ def bulk(db: Database, settings, tenant_id: Any, targets: list[dict], *, desired
             from . import autoapply
 
             if autoapply.is_managed(db, tenant_id, did):
-                # řízené zařízení: VLAN do záměru zařízení (sladění), zbytek plánem portů – vždy hned (správce)
+                # managed device: VLAN into the device intent (reconcile), the rest via a port plan – always at once (admin)
                 vl = {p: autoapply.split(d)[0] for p, d in items.items()}
                 rest = {p: r for p, r in ((p, autoapply.split(d)[1]) for p, d in items.items()) if r}
                 ap = autoapply.port_vlans(db, settings, box, tenant_id, did, {p: v for p, v in vl.items() if v}, user_id, ip,
@@ -327,7 +327,7 @@ def bulk(db: Database, settings, tenant_id: Any, targets: list[dict], *, desired
 
 
 def site_ports(tx: Tx, site_id: Any) -> list[dict]:
-    """Všechny fyzické porty spravovaných switchů lokality pro hromadnou úpravu (stav z inventury)."""
+    """All physical ports of the site's managed switches for bulk editing (state from the inventory)."""
     devs = tx.fetchall("""SELECT id, identity, serial, model, state FROM device WHERE site_id = %(s)s
                           AND state IN ('adopted', 'offline') ORDER BY identity, serial""", {"s": str(site_id)})
     profs = profiles.list_profiles(tx)
@@ -335,7 +335,7 @@ def site_ports(tx: Tx, site_id: Any) -> list[dict]:
     from . import ports as portinfo
 
     by_name = {str(d["identity"] or d["serial"]).lower(): str(d["id"]) for d in devs}
-    # klienti na portech (viděni v posledních 20 minutách): {(device_id, port): [{mac, name, ip}]}
+    # clients on ports (seen in the last 20 minutes): {(device_id, port): [{mac, name, ip}]}
     on_port: dict[tuple[str, str], list[dict]] = {}
     for c in tx.fetchall(
             """SELECT c.mac, c.ip, c.hostname, c.device_id, c.port, c.vlan, n.note, ss.started_at AS since FROM client c
@@ -347,7 +347,7 @@ def site_ports(tx: Tx, site_id: Any) -> list[dict]:
         on_port.setdefault((str(c["device_id"]), str(c["port"])), []).append(
             {"mac": c["mac"], "ip": c["ip"], "name": c["note"] or c["hostname"] or None, "hostname": c["hostname"],
              "vlan": c["vlan"], "since": c["since"]})
-    # výrobce, popisek, ikona a logo klienta – schéma portů u něj ukazuje ikonku a vede na jeho kartu
+    # vendor, label, icon and logo of the client – the port diagram shows its icon and links to its card
     from . import clientmeta
 
     clientmeta.annotate(tx, [c for cl in on_port.values() for c in cl])
@@ -372,7 +372,7 @@ def site_ports(tx: Tx, site_id: Any) -> list[dict]:
                 neigh.setdefault(pn, n.get("identity") or n.get("address") or "")
                 pid = by_name.get(str(n.get("identity") or "").lower())
                 if pid and pid != str(d["id"]):
-                    # spravovaný soused: odkaz na zařízení a jeho port (jméno vzdáleného rozhraní z LLDP/MNDP)
+                    # managed neighbour: link to the device and its port (remote interface name from LLDP/MNDP)
                     peer.setdefault(pn, {"device_id": pid, "device": n.get("identity"),
                                          "port": str(n.get("interface-name") or "").split("/")[0] or None})
         info = portinfo.port_info(inv)
@@ -391,11 +391,11 @@ def site_ports(tx: Tx, site_id: Any) -> list[dict]:
             if up and pi.get("full_duplex") is False:
                 hl["why"].append("half")
                 hl["level"] = "warning" if hl["level"] in ("ok", "note") else hl["level"]
-            # 100 Mb/s na metalickém portu = typicky vadný pár v kabelu (nebo jen staré zařízení) → jen poznámka
+            # 100 Mb/s on a copper port = typically a faulty pair in the cable (or just an old device) → only a note
             if up and str(pi.get("rate") or "").startswith("100M") and st["port"].startswith("ether"):
                 hl["why"].append("slow")
                 hl["level"] = "note" if hl["level"] == "ok" else hl["level"]
-            # jeden soused na portu = přímý spoj; víc sousedů (přes VLAN vidí celou síť) → jen první jako popisek
+            # one neighbour on a port = a direct link; more neighbours (over VLAN it sees the whole network) → only the first as a label
             ports.append({"port": st["port"], "comment": st["comment"], "disabled": st["disabled"], "running": running.get(st["port"]),
                           "poe": st["poe"], "pvid": st["pvid"], "tagged": st["tagged"], "bond": st["bond"],
                           "lock": st["lock"], "watchdog": (st["poe_watchdog"] or {}).get("enabled"),
@@ -420,7 +420,7 @@ def _num(v: Any) -> float | None:
 
 
 def mlag_pair(db: Database, tenant_id: Any, a: dict, b: dict, user_id: Any = None, ip: str | None = None) -> list[dict]:
-    """Plány MLAG pro oba switche dvojice (A primární). a/b: {device_id, peer_port, members:[{ports, mlag_id}]}."""
+    """MLAG plans for both switches of the pair (A primary). a/b: {device_id, peer_port, members:[{ports, mlag_id}]}."""
     ida, idb = str(a.get("device_id") or ""), str(b.get("device_id") or "")
     if not ida or ida == idb:
         raise ServiceError("vyber dva různé switche")
