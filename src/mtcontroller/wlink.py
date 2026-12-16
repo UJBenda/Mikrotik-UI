@@ -1,16 +1,16 @@
-"""Bezdrátové spoje mezi spravovanými zařízeními: nalezení, měření kvality, hodnocení a odchylky.
+"""Wireless links between managed devices: discovery, quality measurement, rating and deviations.
 
-**Co je spoj:** registrace v tabulce bezdrátových klientů, jejíž protistrana (MAC) je bezdrátové rozhraní
-jiného spravovaného zařízení téže lokality. Strana A je AP/bridge, strana B klient (station).
+**What a link is:** a registration in the wireless client table whose peer (MAC) is a wireless interface of another
+managed device of the same site. Side A is the AP/bridge, side B the client (station).
 
-**Měření (worker, ~po 5 minutách):** z obou stran čerstvý řádek registrace (signál, vyjednaná rychlost,
-SNR a CCQ u starého ovladače), šum z monitoru rozhraní, a z A krátký ping na adresu B – ztrátovost a odezva.
-Ping je jediný údaj, který řekne, že spoj zahazuje, i když signál vypadá dobře.
+**Measurement (worker, ~every 5 minutes):** from both sides a fresh registration row (signal, negotiated rate, SNR and
+CCQ for the old driver), noise from the interface monitor, and from A a short ping to B's address – loss and latency.
+The ping is the only value that tells the link drops packets even when the signal looks good.
 
-**Hodnocení:** proti vlastnímu normálu spoje (medián za 7 dní) – propad signálu, pád rychlosti, ztrátovost,
-nesouměrnost stran, časté přepojování. Prahy jsou odhad a na skutečném zařízení zatím neověřené.
-U 60 GHz (ovladač w60g) se místo registrace čte monitor rozhraní: RSSI, rychlost PHY a chybovost přenosu
-(uložená jako „kvalita“ = 100 − chybovost do sloupců ccq).
+**Rating:** against the link's own normal (median over 7 days) – signal drop, rate drop, loss, asymmetry of the sides,
+frequent reconnects. The thresholds are an estimate and not yet verified on a real device.
+For 60 GHz (w60g driver) the interface monitor is read instead of the registration: RSSI, PHY rate and transmission
+error rate (stored as "quality" = 100 − error rate in the ccq columns).
 """
 
 from __future__ import annotations
@@ -28,19 +28,19 @@ log = logging.getLogger("mtc.wlink")
 SAMPLE_EVERY_MIN = 5
 DISCOVER_EVERY_S = 600
 PING_COUNT = 10
-SAMPLE_DAYS = 45                  # jak dlouho se drží měření
-USUAL_DAYS, USUAL_MIN = 7, 36     # normál = medián za týden, aspoň ~3 hodiny měření
-SIGNAL_DROP_DB = 6                # propad signálu proti normálu
-RATE_DROP = 0.5                   # rychlost spoje pod polovinou normálu
-LOSS_WARN, LOSS_CRIT = 2.0, 10.0  # % ztracených pingů
-ASYM_DB = 10                      # rozdíl signálu stran
-WEAK_DBM = -78                    # slabý signál i bez známého normálu
+SAMPLE_DAYS = 45                  # how long measurements are kept
+USUAL_DAYS, USUAL_MIN = 7, 36     # normal = median over a week, at least ~3 hours of measurements
+SIGNAL_DROP_DB = 6                # signal drop against the normal
+RATE_DROP = 0.5                   # link rate below half of the normal
+LOSS_WARN, LOSS_CRIT = 2.0, 10.0  # % of lost pings
+ASYM_DB = 10                      # signal difference between the sides
+WEAK_DBM = -78                    # weak signal even without a known normal
 FLAPS_24H = 3
 NOISE_RISE_DB = 6
 REG = {"wifi": "/interface/wifi/registration-table", "wireless": "/interface/wireless/registration-table"}
 MONITOR = {"wifi": "/interface/wifi/monitor", "wireless": "/interface/wireless/monitor"}
 SECTIONS = ["interfaces", "wifi", "wireless", "wgig", "wgig_monitor", "wifi_clients", "wireless_clients", "addresses"]
-# co navíc potřebuje strom topologie (infra.site_infra) pro hledání cizích úseků
+# what else the topology tree (infra.site_infra) needs for finding foreign segments
 FOREIGN_SECTIONS = ["neighbors", "ethernet_monitor", "stp_bridges", "stp_ports", "bridges", "bridge_ports", "routes_default",
                     "dhcp_client", "bridge_hosts"]
 
@@ -48,7 +48,7 @@ _UNITS = {"": 1, "k": 1e3, "m": 1e6, "g": 1e9}
 _last_discover = 0.0
 
 
-# --- čtení hodnot RouterOS -----------------------------------------------------------------------------------
+# --- reading RouterOS values -----------------------------------------------------------------------------------
 
 def _rows(inv: dict, key: str) -> list[dict]:
     v = inv.get(key)
@@ -60,13 +60,13 @@ def _mac(v: Any) -> str:
 
 
 def _num(v: Any) -> int | None:
-    """První celé číslo v hodnotě: '-58', '-58dBm@6Mbps', '87%' → -58, -58, 87."""
+    """The first integer in a value: '-58', '-58dBm@6Mbps', '87%' → -58, -58, 87."""
     m = re.search(r"-?\d+", str(v if v is not None else ""))
     return int(m.group(0)) if m else None
 
 
 def parse_rate(v: Any) -> int | None:
-    """Vyjednaná rychlost v bit/s: '433300000', '433.3Mbps', '130Mbps-20MHz/2S' → bit/s."""
+    """Negotiated rate in bit/s: '433300000', '433.3Mbps', '130Mbps-20MHz/2S' → bit/s."""
     m = re.match(r"\s*([\d.]+)\s*([kKmMgG]?)(?:bps|b/s)?", str(v if v is not None else ""))
     if not m or not m.group(1).strip("."):
         return None
@@ -74,7 +74,7 @@ def parse_rate(v: Any) -> int | None:
 
 
 def parse_duration(v: Any) -> int | None:
-    """Doba RouterOS na sekundy: '1d2h3m4s', '00:11:42', '11h42m' → s."""
+    """RouterOS duration to seconds: '1d2h3m4s', '00:11:42', '11h42m' → s."""
     s = str(v or "").strip()
     if not s:
         return None
@@ -89,7 +89,7 @@ def parse_duration(v: Any) -> int | None:
 
 
 def side(row: dict | None) -> dict:
-    """Řádek registrace (wifi i wireless) → {signal, snr, rate_tx, rate_rx, ccq, uptime_s}."""
+    """Registration row (wifi and wireless) → {signal, snr, rate_tx, rate_rx, ccq, uptime_s}."""
     if not row:
         return {}
     sig = _num(row.get("signal")) if row.get("signal") not in (None, "") else _num(row.get("signal-strength"))
@@ -100,7 +100,7 @@ def side(row: dict | None) -> dict:
 
 
 def ping_summary(rows: Any) -> dict:
-    """Výstup pingu (řádek na paket, souhrn v posledním) → {loss, rtt_avg, rtt_min, rtt_max}."""
+    """Ping output (a line per packet, summary in the last) → {loss, rtt_avg, rtt_min, rtt_max}."""
     from .porttools import _res_ping
 
     r = _res_ping(rows)
@@ -110,10 +110,10 @@ def ping_summary(rows: Any) -> dict:
             "rtt_min": r["min_ms"], "rtt_max": r["max_ms"]}
 
 
-# --- nalezení spojů --------------------------------------------------------------------------------------------
+# --- finding links --------------------------------------------------------------------------------------------
 
 def _radio_macs(inv: dict) -> dict[str, tuple[str, str, bool]]:
-    """{MAC: (rozhraní, ovladač, je_AP)} bezdrátových rozhraní zařízení."""
+    """{MAC: (interface, driver, is_AP)} of the device's wireless interfaces."""
     out: dict[str, tuple[str, str, bool]] = {}
     for kind, sec in (("wifi", "wifi"), ("wireless", "wireless"), ("w60g", "wgig")):
         for w in _rows(inv, sec):
@@ -129,7 +129,7 @@ def _radio_macs(inv: dict) -> dict[str, tuple[str, str, bool]]:
 
 
 def _ping_ip(inv_a: dict, inv_b: dict) -> str | None:
-    """Adresa B ve stejné síti, jakou má A (ping tak jde přes spoj). Tunel controlleru se nepočítá."""
+    """B's address in the same network as A has (so the ping goes over the link). The controller tunnel does not count."""
     def nets(inv: dict) -> list:
         out = []
         for a in _rows(inv, "addresses"):
@@ -151,7 +151,7 @@ def _ping_ip(inv_a: dict, inv_b: dict) -> str | None:
 
 
 def find_links(devices: list[dict], invs: dict[str, dict]) -> list[dict]:
-    """Spoje mezi zařízeními jedné lokality. devices: [{id, …}], invs: {id: inventura}."""
+    """Links between devices of one site. devices: [{id, …}], invs: {id: inventory}."""
     owner: dict[str, tuple[str, str, str, bool]] = {}
     for d in devices:
         for mac, (iface, kind, ap) in _radio_macs(invs.get(str(d["id"])) or {}).items():
@@ -161,7 +161,7 @@ def find_links(devices: list[dict], invs: dict[str, dict]) -> list[dict]:
         me, inv = str(d["id"]), invs.get(str(d["id"])) or {}
         mine = _radio_macs(inv)
         by_iface = {v[0]: (mac, v[1], v[2]) for mac, v in mine.items()}
-        # 60 GHz: protistranu hlásí monitor rozhraní (remote-address), ne registrační tabulka
+        # 60 GHz: the peer is reported by the interface monitor (remote-address), not the registration table
         w60 = [{"mac-address": m.get("remote-address"), "interface": m.get("name")} for m in _rows(inv, "wgig_monitor")
                if str(m.get("connected")).lower() in ("true", "yes")]
         for kind, regs in (("wifi", _rows(inv, "wifi_clients")), ("wireless", _rows(inv, "wireless_clients")), ("w60g", w60)):
@@ -185,12 +185,12 @@ def find_links(devices: list[dict], invs: dict[str, dict]) -> list[dict]:
 
 def find_foreign(devices: list[dict], invs: dict[str, dict], shared: set[tuple[str, str]],
                  wireless: set[tuple[str, str]]) -> list[dict]:
-    """Cizí úseky: dvě spravovaná zařízení, mezi kterými je něco nespravovaného (switch, cizí bezdrátový spoj).
-    Pozná se to tak, že na portu rodiče směrem k potomkovi visí i klienti (`shared` z evidence nespravovaných
-    portů), že za jedním portem je víc spravovaných zařízení, nebo že se zařízení vidí jen přes společnou síť.
-    Signál cizího rádia neznáme – měří se jen ping přes úsek.
-    Pozor: samo se to nepoužívá. Na skutečné síti to z obyčejných switchů dělalo desítky planých dvojic,
-    proto úseky zakládá správce ručně (`watch`); funkce zůstává jako pomůcka pro nabídku kandidátů."""
+    """Foreign segments: two managed devices with something unmanaged between them (a switch, a foreign wireless link).
+    It is recognized by clients also hanging on the parent's port towards the child (`shared` from the records of
+    unmanaged ports), by several managed devices behind one port, or by devices seeing each other only via a shared network.
+    We do not know the foreign radio's signal – only the ping over the segment is measured.
+    Note: this is not used automatically. On a real network ordinary switches produced dozens of false pairs, so segments
+    are created by the admin manually (`watch`); the function stays as a helper for offering candidates."""
     from . import infra
 
     nodes = infra.site_infra(devices, invs).get("nodes") or []
@@ -203,7 +203,7 @@ def find_foreign(devices: list[dict], invs: dict[str, dict], shared: set[tuple[s
             continue
         par = by_id.get(n.get("parent") or "")
         port = n.get("parent_port")
-        if par is not None and par.get("kind") == "hub":   # společná síť: úsek vede od zařízení nad ní
+        if par is not None and par.get("kind") == "hub":   # shared network: the segment leads from the device above it
             par, port = by_id.get(par.get("parent") or ""), par.get("parent_port")
             if real(par) and par["id"] != n["id"]:
                 sure.add((par["id"], str(port or "?")))
@@ -222,7 +222,7 @@ def find_foreign(devices: list[dict], invs: dict[str, dict], shared: set[tuple[s
 
 def watch(tx: Tx, tenant_id: Any, site_id: Any, a_device: Any, a_iface: str, b_device: Any, user_id: Any = None,
           ip: str | None = None) -> str:
-    """Ručně založený hlídaný úsek: ping z A (port a_iface) na B přes nespravované zařízení. Vrací id."""
+    """A manually created watched segment: ping from A (port a_iface) to B over an unmanaged device. Returns the id."""
     from . import inventory
     from .services import ServiceError, audit
 
@@ -247,7 +247,7 @@ def watch(tx: Tx, tenant_id: Any, site_id: Any, a_device: Any, a_iface: str, b_d
 
 
 def unwatch(tx: Tx, tenant_id: Any, link_id: Any, user_id: Any = None, ip: str | None = None) -> bool:
-    """Zruší ručně založený úsek i s měřeními. Bezdrátový spoj (nalezený z rádií) takhle smazat nejde."""
+    """Removes a manually created segment including its measurements. A wireless link (found from radios) cannot be deleted this way."""
     from .services import audit
 
     ln = tx.fetchone("SELECT id, a_device, a_iface, b_device FROM wlink WHERE id = %(l)s AND kind = 'foreign'",
@@ -261,7 +261,7 @@ def unwatch(tx: Tx, tenant_id: Any, link_id: Any, user_id: Any = None, ip: str |
 
 
 def discover(db: Database) -> int:
-    """Projde inventury a založí/obnoví spoje. Zmizelý spoj se nemaže (historie a alert „spoj je dole“)."""
+    """Goes through the inventories and creates/refreshes links. A vanished link is not deleted (history and the "link is down" alert)."""
     from . import inventory
 
     n = 0
@@ -276,7 +276,7 @@ def discover(db: Database) -> int:
             if len(members) < 2:
                 continue
             invs = {str(m["id"]): inventory.load(tx, m["id"], SECTIONS) for m in members}
-            # jen skutečná rádia; úseky přes nespravované zařízení zakládá správce ručně (watch)
+            # only real radios; segments over an unmanaged device are created by the admin manually (watch)
             for ln in find_links(members, invs):
                 tx.execute(
                     """INSERT INTO wlink (tenant_id, site_id, kind, a_device, a_iface, a_mac, b_device, b_iface, b_mac, ping_ip)
@@ -288,13 +288,13 @@ def discover(db: Database) -> int:
                      "ai": ln["a"]["iface"][:100], "am": ln["a"]["mac"][:17], "bd": ln["b"]["device"],
                      "bi": ln["b"]["iface"][:100], "bm": ln["b"]["mac"][:17], "ip": ln["ping_ip"]})
                 n += 1
-            # ručně hlídané úseky: protistraně se mohla změnit adresa (DHCP) – pingat na tu současnou
+            # manually watched segments: the peer's address may have changed (DHCP) – ping the current one
             for ln in tx.fetchall("""SELECT id, a_device, b_device, host(ping_ip) AS ping_ip FROM wlink
                                      WHERE site_id = %(s)s AND kind = 'foreign'""", {"s": sid}):
                 ip = _ping_ip(invs.get(str(ln["a_device"])) or {}, invs.get(str(ln["b_device"])) or {})
                 if ip and ip != ln["ping_ip"]:
                     tx.execute("UPDATE wlink SET ping_ip = %(ip)s WHERE id = %(l)s", {"ip": ip, "l": str(ln["id"])})
-        # klienti vysílačů MikroTiků (PtMP) do evidence – i lokality s jedním MikroTikem a zvoleným režimem rádia
+        # clients of MikroTik transmitters (PtMP) into the records – sites with one MikroTik and a chosen radio mode too
         from . import ptmp
 
         for r in tx.fetchall("""SELECT DISTINCT site_id, tenant_id FROM wlink WHERE kind <> 'foreign'
@@ -303,7 +303,7 @@ def discover(db: Database) -> int:
     return n
 
 
-# --- měření ----------------------------------------------------------------------------------------------------
+# --- measurement ----------------------------------------------------------------------------------------------------
 
 def _reg_row(api: Any, kind: str, iface: str, peer_mac: str) -> dict | None:
     rows = api.request("GET", REG.get(kind, REG["wifi"]))
@@ -319,7 +319,7 @@ def _monitor(api: Any, path: str, iface: str) -> dict:
 
 
 def side_w60g(m: dict | None, peer_mac: str) -> dict | None:
-    """Monitor 60GHz rozhraní → strana spoje; None = není spojeno s touto protistranou."""
+    """60GHz interface monitor → a link side; None = not connected to this peer."""
     if not m or str(m.get("connected")).lower() not in ("true", "yes") or _mac(m.get("remote-address")) != peer_mac:
         return None
     rssi, per = _num(m.get("rssi")), _num(m.get("tx-packet-error-rate"))
@@ -329,7 +329,7 @@ def side_w60g(m: dict | None, peer_mac: str) -> dict | None:
 
 
 def _side_now(api: Any, kind: str, iface: str, peer_mac: str) -> dict | None:
-    """Čerstvý stav jedné strany; None = protistrana není připojená."""
+    """Fresh state of one side; None = the peer is not connected."""
     if kind == "w60g":
         return side_w60g(_monitor(api, "/interface/w60g/monitor", iface), peer_mac)
     row = _reg_row(api, kind, iface, peer_mac)
@@ -337,12 +337,12 @@ def _side_now(api: Any, kind: str, iface: str, peer_mac: str) -> dict | None:
 
 
 def measure(api_a: Any, api_b: Any, link: dict) -> dict | None:
-    """Jedno měření spoje. None = strana A nedostupná (to řeší alert offline, ne spoj)."""
+    """One link measurement. None = side A unreachable (handled by the offline alert, not the link)."""
     from .rosapi import RosApiError
 
     kind = link["kind"]
     if kind == "foreign":
-        # cizí úsek: rádia nevidíme, zbývá ping přes něj. Bez adresy ve společné síti není co měřit.
+        # foreign segment: we do not see the radios, only the ping over it remains. Without an address in a shared network there is nothing to measure.
         if not link.get("ping_ip"):
             return None
         out = {c: None for c in _SAMPLE_COLS}
@@ -395,7 +395,7 @@ _SAMPLE_COLS = ("up", "signal_a", "signal_b", "snr_a", "snr_b", "rate_ab", "rate
 def store_sample(tx: Tx, link: dict, s: dict) -> None:
     prev = tx.fetchone("SELECT up, uptime_s FROM wlink_sample WHERE link_id = %(l)s ORDER BY at DESC LIMIT 1",
                        {"l": str(link["id"])})
-    # přepojení: spoj byl nahoře a doba spojení klesla, nebo se vrátil po výpadku
+    # reconnect: the link was up and the connection time dropped, or it came back after an outage
     rec = bool(prev and s["up"] and ((prev["up"] and prev["uptime_s"] is not None and s.get("uptime_s") is not None
                                       and s["uptime_s"] < prev["uptime_s"]) or not prev["up"]))
     tx.execute(
@@ -407,7 +407,7 @@ def store_sample(tx: Tx, link: dict, s: dict) -> None:
 
 
 def sample(db: Database, box: Any, limit: int = 100, force: bool = False) -> int:
-    """Krok workeru: občas znovu najde spoje a změří ty, které jsou na řadě."""
+    """Worker step: occasionally re-finds links and measures those whose turn it is."""
     from concurrent.futures import ThreadPoolExecutor
 
     from .services import device_api
@@ -460,10 +460,10 @@ def retention(tx: Tx) -> None:
     tx.execute("DELETE FROM wlink_sample WHERE at < now() - make_interval(days => %(d)s)", {"d": SAMPLE_DAYS})
 
 
-# --- hodnocení -------------------------------------------------------------------------------------------------
+# --- rating -------------------------------------------------------------------------------------------------
 
 def usual(tx: Tx, link_id: Any) -> dict:
-    """Normál spoje: medián za posledních 7 dní (bez posledních 30 minut, ať se právě běžící propad nepočítá)."""
+    """Link normal: median over the last 7 days (without the last 30 minutes so an ongoing drop does not count)."""
     r = tx.fetchone(
         """SELECT count(*) AS n,
                   percentile_cont(0.5) WITHIN GROUP (ORDER BY signal_a) AS signal_a,
@@ -480,7 +480,7 @@ def usual(tx: Tx, link_id: Any) -> dict:
 
 
 def deviations(s: dict, us: dict) -> list[dict]:
-    """Čím jeden vzorek (nebo průměr několika) vybočuje. [{code, now, usual}], code: down|signal|rate|loss|asym|weak|noise."""
+    """How one sample (or an average of several) deviates. [{code, now, usual}], code: down|signal|rate|loss|asym|weak|noise."""
     if not s.get("up", True):
         return [{"code": "down"}]
     out = []
@@ -505,7 +505,7 @@ def deviations(s: dict, us: dict) -> list[dict]:
 
 
 def score(s: dict, us: dict, flaps: int = 0) -> int:
-    """0–100. Odhadnuté váhy: ztrátovost bolí nejvíc, pak propad signálu a rychlosti, přepojování."""
+    """0–100. Estimated weights: loss hurts most, then signal and rate drops, reconnects."""
     if not s.get("up", True):
         return 0
     pts = 100.0
@@ -544,7 +544,7 @@ def _avg(rows: list[dict], key: str) -> float | None:
 
 
 def current(tx: Tx, link_id: Any) -> dict | None:
-    """Stav teď: průměr posledních 3 měření (jeden špatný ping nemá spustit alert), poslední rozhoduje o výpadku."""
+    """State now: the average of the last 3 measurements (one bad ping must not trigger an alert), the last decides about an outage."""
     rows = tx.fetchall("""SELECT * FROM wlink_sample WHERE link_id = %(l)s AND at > now() - interval '40 minutes'
                           ORDER BY at DESC LIMIT 3""", {"l": str(link_id)})
     if not rows:
@@ -632,7 +632,7 @@ def alerts(tx: Tx) -> list[dict]:
                         "message": f"úsek přes nespravované zařízení {ln['a_name']} ↔ {ln['b_name']} je dole "
                                    f"(protistrana neodpovídá na ping)"})
             continue
-        # stejná protistrana neodpovídá více zařízením: jedna příčina, jeden alert (u protistrany)
+        # the same peer does not answer several devices: one cause, one alert (at the peer)
         names = sorted({x["a_name"] for x in lns})
         out.append({"tenant_id": ln["tenant_id"], "device_id": ln["b_device"], "kind": "link_down", "subject": "ping",
                     "severity": "critical",
@@ -641,7 +641,7 @@ def alerts(tx: Tx) -> list[dict]:
     return out
 
 
-# --- čtení pro rozhraní ----------------------------------------------------------------------------------------
+# --- reading for the UI ----------------------------------------------------------------------------------------
 
 _LINK_SQL = """SELECT l.id, l.kind, l.a_device, l.a_iface, l.b_device, l.b_iface, host(l.ping_ip) AS ping_ip, l.muted,
                       l.first_seen, l.last_seen, l.sampled_at,
@@ -664,7 +664,7 @@ def site_links(tx: Tx, site_id: Any) -> list[dict]:
 
 
 def episodes(points: list[dict], us: dict) -> list[dict]:
-    """Souvislé úseky, kdy spoj vybočil: [{from, to, codes, worst: {signal, loss, rate}}]. Mezera 1 bodu se spojí."""
+    """Continuous periods when the link deviated: [{from, to, codes, worst: {signal, loss, rate}}]. A 1-point gap is merged."""
     out: list[dict] = []
     cur: dict | None = None
     gap = 0
@@ -696,7 +696,7 @@ def episodes(points: list[dict], us: dict) -> list[dict]:
 
 
 def detail(tx: Tx, link_id: Any, hours: int = 24) -> dict | None:
-    """Karta spoje: stav + průběh (nejvýš ~300 bodů, delší období se průměruje po úsecích) + úseky odchylek."""
+    """Link card: state + course (at most ~300 points, longer periods are averaged in segments) + deviation periods."""
     ln = tx.fetchone(_LINK_SQL + " WHERE l.id = %(l)s", {"l": str(link_id)})
     if not ln:
         return None

@@ -1,18 +1,19 @@
-"""Řízená brána (gateway mode, krok 1): WAN, L3 sítí lokality, DHCP, NAT a základní zónový firewall.
+"""Managed gateway (gateway mode, step 1): WAN, L3 of the site networks, DHCP, NAT and a basic zone firewall.
 
-Brána je řízené zařízení jako switch (stejné převzetí se zálohou a návratem, stejný bridge
-s VLAN filtrováním), jen navíc:
+The gateway is a managed device like a switch (the same takeover with backup and revert, the same bridge with VLAN
+filtering), only additionally:
 
-- WAN port není v bridgi; internet přes DHCP, statickou adresu nebo PPPoE (volitelně ve VLAN),
-- každá síť lokality s podsítí má na bráně adresu (síť managementu přímo na bridgi, ostatní
-  na rozhraní `vlan<id>`), DHCP server a DNS,
-- zóny podle účelu sítě (MGMT, LAN, GUEST, IOT, CAM, VOIP, OTHER) + WAN; výchozí politiky:
-  každá zóna do internetu, MGMT a LAN i do ostatních sítí, zbytek mezi sebou ne (fwmatrix),
-- maškaráda na WAN.
+- the WAN port is not in the bridge; internet via DHCP, a static address or PPPoE (optionally in a VLAN),
+- every site network with a subnet has an address on the gateway (the management network directly on the bridge,
+  the others on the `vlan<id>` interface), a DHCP server and DNS,
+- zones by network purpose (MGMT, LAN, GUEST, IOT, CAM, VOIP, OTHER) + WAN; default policies: every zone to the
+  internet, MGMT and LAN also to the other networks, the rest not between each other (fwmatrix),
+- masquerade on WAN.
 
-Heslo PPPoE model nenese (model se ukládá do plánu) – doplní se až při vydání bootstrapu.
-Pojmenování: adresa/pool/DHCP server sítě `mtc-v<id>`, rozhraní `vlan<id>`, WAN objekty
-`mtc WAN` / `wan-vlan` / `pppoe-wan`.
+The model does not carry the PPPoE password (the model is stored in the plan) – it is filled in only when the bootstrap
+is issued.
+Naming: network address/pool/DHCP server `mtc-v<id>`, interface `vlan<id>`, WAN objects `mtc WAN` / `wan-vlan` /
+`pppoe-wan`.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ WAN_VLAN_IF = "wan-vlan"
 PPPOE_IF = "pppoe-wan"
 SECRET_MASK = "********"
 ZONE_OF = {"mgmt": "MGMT", "lan": "LAN", "hoste": "GUEST", "iot": "IOT", "kamery": "CAM", "voip": "VOIP", "jine": "OTHER"}
-# zóny, které smějí do všech ostatních vnitřních sítí
+# zones that may go to all other internal networks
 TRUSTED = ("MGMT", "LAN")
 LEASE_RE = re.compile(r"^\d{1,3}[mhd]$")
 LEASE_DEFAULT = {"GUEST": "2h"}
@@ -52,7 +53,7 @@ def _ip(v: Any, what: str) -> str:
 
 
 def validate(data: dict, old: dict | None = None) -> dict:
-    """Nastavení brány z UI → uložená podoba (bez hesla; to jde do tajemství zařízení)."""
+    """Gateway settings from the UI → stored form (without the password; that goes into the device secret)."""
     old = old or {}
     w = data.get("wan") or {}
     mode = str(w.get("mode") or "dhcp")
@@ -88,7 +89,7 @@ def validate(data: dict, old: dict | None = None) -> dict:
             continue
         item: dict[str, Any] = {"enabled": bool(o.get("enabled", True))}
         if o.get("ipv6") is False:
-            item["ipv6"] = False          # síť bez IPv6 (výchozí: IPv6 ze sítě brány, když je zapnuté)
+            item["ipv6"] = False          # a network without IPv6 (default: IPv6 from the gateway network when it is on)
         if o.get("start") or o.get("end"):
             a, b = ipaddress.IPv4Address(_ip(o.get("start"), f"DHCP VLAN {vid} od")), \
                 ipaddress.IPv4Address(_ip(o.get("end"), f"DHCP VLAN {vid} do"))
@@ -100,9 +101,9 @@ def validate(data: dict, old: dict | None = None) -> dict:
                 raise GatewayError(f"DHCP VLAN {vid}: doba zápůjčky např. 30m, 8h, 1d")
             item["lease"] = str(o["lease"])
         dhcp[str(int(vid))] = item
-    # politiky zón se ukládají zvlášť (set_policy) – formulář WAN/DHCP je nesmí smazat
+    # zone policies are stored separately (set_policy) – the WAN/DHCP form must not delete them
     out = {"device_id": old.get("device_id"), "wan": wan, "dhcp": dhcp, "policy": dict(old.get("policy") or {})}
-    # IPv6 (ipv6gw.py): z formuláře, jinak beze změny; bez klíče = IPv6 controller na bráně nespravuje
+    # IPv6 (ipv6gw.py): from the form, otherwise unchanged; without the key = the controller does not manage IPv6 on the gateway
     from . import ipv6gw
 
     v6 = data.get("ipv6") if "ipv6" in data else old.get("ipv6")
@@ -119,7 +120,7 @@ def policy_key(src: str, dst: str) -> str:
 
 
 def default_policies(zones: dict[str, list[str]]) -> dict[tuple[str, str], str]:
-    """Výchozí matice brány: každá zóna do internetu, MGMT a LAN i do ostatních vnitřních zón, zbytek zakázáno."""
+    """Default gateway matrix: every zone to the internet, MGMT and LAN also to the other internal zones, the rest denied."""
     inner = [z for z in zones if z != WAN_ZONE]
     out = {}
     for s in inner:
@@ -131,8 +132,8 @@ def default_policies(zones: dict[str, list[str]]) -> dict[tuple[str, str], str]:
 
 
 def set_cell(gw: dict, src: str, dst: str, cell: dict | None) -> dict:
-    """Nastavení brány s upravenou buňkou matice (None = vrátit na výchozí). Buňky z WAN se tu nenastavují –
-    spojení zvenku jdou jen přes přesměrování portů."""
+    """Gateway settings with an edited matrix cell (None = reset to default). Cells from WAN are not set here –
+    connections from outside go only via port forwarding."""
     if not fwmatrix.ZONE_RE.match(src) or not fwmatrix.ZONE_RE.match(dst) or src == dst:
         raise GatewayError("neplatná dvojice zón")
     if src == WAN_ZONE:
@@ -149,7 +150,7 @@ def set_cell(gw: dict, src: str, dst: str, cell: dict | None) -> dict:
 
 
 def _ranges(net: ipaddress.IPv4Network, gw: ipaddress.IPv4Address, o: dict) -> str | None:
-    """Rozsah DHCP: zadaný, jinak horní část sítě (u /24 od .100); adresa brány se vynechá."""
+    """DHCP range: the entered one, otherwise the upper part of the network (for a /24 from .100); the gateway address is skipped."""
     hosts = net.num_addresses - 2
     if hosts < 4:
         return None
@@ -170,7 +171,7 @@ def _ranges(net: ipaddress.IPv4Network, gw: ipaddress.IPv4Address, o: dict) -> s
 
 def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
          extra_admin: list[str] | None = None) -> tuple[dict, list[str], list[str]]:
-    """Část modelu `gw` + překážky + varování."""
+    """The `gw` part of the model + blockers + warnings."""
     gw = gw or {}
     blockers: list[str] = []
     warnings: list[str] = []
@@ -230,11 +231,11 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
         nets.append({"vid": vid, "name": n["name"], "iface": iface, "address": f"{addr}/{net.prefixlen}",
                      "network": str(net), "gateway": str(addr), "zone": zone, "dhcp": dhcp})
         zones.setdefault(zone, []).append(iface)
-    # VPN servery (vpn.py): každý server je vlastní zóna VPN-… s rozhraním wg-…
+    # VPN servers (vpn.py): each server is its own zone VPN-… with the interface wg-…
     vpn = [dict(v) for v in gw.get("vpn") or []]
     for v in vpn:
         zones[v["zone"]] = [v["iface"]]
-    # spoje mezi lokalitami (s2s.py): zóna S2S-… s tunely spoje; None = model bez nich – sladění je nechá být
+    # links between sites (s2s.py): zone S2S-… with the link tunnels; None = the model without them – the reconcile leaves them alone
     s2s = [dict(e) for e in gw["s2s"]] if isinstance(gw.get("s2s"), list) else None
     for e in s2s or []:
         zones[e["zone"]] = [p["iface"] for p in e["paths"]]
@@ -250,7 +251,7 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
             warnings.append(f"úprava firewallu {src} → {dst} se nepoužije – zóna na bráně není")
             continue
         cells[(src, dst)] = {"action": o["action"], "exceptions": list(o.get("exceptions") or []), "custom": True}
-    # do konfigurace jen dvojice, které něco povolují nebo mají výjimky; zakázané bez výjimek drží výchozí zákaz
+    # into the configuration only pairs that allow something or have exceptions; denied ones without exceptions keep the default deny
     policies = [{"src": s, "dst": d, "action": c["action"], "exceptions": c["exceptions"]}
                 for (s, d), c in cells.items() if c["action"] == "accept" or c["exceptions"]]
     admin_zone = next((z for z in TRUSTED if z in zones), None)
@@ -266,13 +267,13 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
                 blockers.append(f"WAN adresa {w['address']} leží v některé síti lokality")
         except (KeyError, ValueError):
             blockers.append("WAN: chybí statická adresa")
-    # IPv6 (ipv6gw.py); None = nastavení brány IPv6 nezná – sladění ho nechá být
+    # IPv6 (ipv6gw.py); None = the gateway settings do not know IPv6 – the reconcile leaves it alone
     from . import ipv6gw
 
     ipv6 = ipv6gw.model(gw, w, nets, zones, policies)
     if ipv6 and ipv6.get("capacity") is not None and len(ipv6["nets"]) > ipv6["capacity"]:
         blockers.append(f"IPv6: přidělený prefix má jen {ipv6['capacity']} sítí /64, sítí s IPv6 je {len(ipv6['nets'])}")
-    # statické záznamy DNS (dnsrec.py); None = model bez nich – sladění je pak nechá být
+    # static DNS records (dnsrec.py); None = the model without them – the reconcile then leaves them alone
     dns_records = [dict(r) for r in gw["dns_records"]] if isinstance(gw.get("dns_records"), list) else None
     return ({"wan": w, "nets": nets, "zones": zones, "policies": policies, "admin": admin, "vpn": vpn,
              "admin_zone": admin_zone, "dns_records": dns_records, "s2s": s2s, "ipv6": ipv6,
@@ -281,10 +282,10 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
                        for (s, d), c in cells.items()}}, blockers, warnings)
 
 
-# --- čistá konfigurace (bootstrap při převzetí) -----------------------------------------------------
+# --- clean configuration (bootstrap at takeover) -----------------------------------------------------
 
 def _net_lines(n: dict) -> list[str]:
-    """L3 jedné sítě: rozhraní, adresa, DHCP. (Členství v zóně řeší firewall / sladění.)"""
+    """L3 of one network: interface, address, DHCP. (Zone membership is handled by the firewall / reconcile.)"""
     L: list[str] = []
     vid = int(n["vid"])
     if n["iface"] != BRIDGE:
@@ -330,7 +331,7 @@ def wan_lines(w: dict, secrets: dict | None = None, peer_dns: bool = True) -> li
 
 
 def config_lines(model: dict, secrets: dict | None = None) -> list[str]:
-    """Část bootstrapu za bridgem a VLAN tabulkou: WAN, sítě, DNS, firewall."""
+    """The part of the bootstrap after the bridge and the VLAN table: WAN, networks, DNS, firewall."""
     g = model["gw"]
     dns = model.get("dns_servers")
     L = ["# --- brana: WAN ---"] + wan_lines(g["wan"], secrets, peer_dns=not dns)
@@ -354,13 +355,13 @@ def config_lines(model: dict, secrets: dict | None = None) -> list[str]:
             for grp in _vpn_fw_pairs(v).values():
                 L += [ln for ln, _r in grp]
         L += [ln for ln, _r in _vpn_watch_pairs({}, g["vpn"])[0]]
-    # MAC Winbox jen ze sítě správy, sousedy (LLDP/MNDP) neohlašovat do internetu
+    # MAC Winbox only from the management network, do not announce neighbours (LLDP/MNDP) to the internet
     L.append(f'/tool mac-server mac-winbox set allowed-interface-list={q(g["admin_zone"]) if g.get("admin_zone") else "none"}')
     L.append(f":do {{ /ip neighbor discovery-settings set discover-interface-list=!{WAN_ZONE} }} on-error={{}}")
     return L
 
 
-# --- sladění řízené brány se záměrem ----------------------------------------------------------------
+# --- reconciling the managed gateway with the intent ----------------------------------------------------------------
 
 def _rows(inv: dict, key: str) -> list[dict]:
     v = inv.get(key)
@@ -372,13 +373,13 @@ def _fw_place(chain: str) -> str:
 
 
 def _zone_rules(zone: str) -> list[str]:
-    """Pravidla nové vnitřní zóny (služby routeru, provoz uvnitř zóny) – před výchozí zákaz.
-    Zóna VPN nemá provoz uvnitř zóny: klienti VPN na sebe navzájem nevidí."""
+    """Rules of a new internal zone (router services, traffic inside the zone) – before the default deny.
+    A VPN zone has no traffic inside the zone: VPN clients do not see each other."""
     f = "/ip firewall filter add"
     L = [f'{f} chain=input action=accept in-interface-list={q(zone)} protocol={proto} dst-port={ports} '
          f'comment="{FW_PREFIX}input sluzby {zone}" {_fw_place("input")}' for proto, ports in fwmatrix.SERVICES]
     if zone.startswith(fwmatrix.VPN_ZONE_PREFIX):
-        return []           # služby brány pro VPN zónu řídí server (vpn: DNS, ping) – _vpn_reconcile
+        return []           # gateway services for the VPN zone are controlled by the server (vpn: DNS, ping) – _vpn_reconcile
     L.append(f'{f} chain=forward action=accept in-interface-list={q(zone)} out-interface-list={q(zone)} '
              f'comment="{FW_PREFIX}{zone} -> {zone}" {_fw_place("forward")}')
     return L
@@ -388,7 +389,7 @@ VPN_COMMENT = "mtc-vpn"
 
 
 def _vpn_server_pairs(v: dict) -> list[tuple[str, str]]:
-    """Nový VPN server na bráně: rozhraní (klíč vznikne na bráně), adresa, pravidlo vstupu, MSS. (krok, návrat)"""
+    """A new VPN server on the gateway: interface (the key is created on the gateway), address, input rule, MSS. (step, revert)"""
     i, port = v["iface"], int(v["port"])
     return [
         (f'/interface wireguard add name={q(i)} listen-port={port} mtu={int(v["mtu"])} comment="{VPN_COMMENT}"',
@@ -399,8 +400,8 @@ def _vpn_server_pairs(v: dict) -> list[tuple[str, str]]:
 
 
 def _vpn_fw_pairs(v: dict) -> dict[str, list[tuple[str, str]]]:
-    """Pravidla jednoho VPN serveru po skupinách (klíč = komentář): vstup na port, MSS, výjimka z FastTracku
-    (limit rychlosti klienta jde přes frontu, kterou FastTrack obchází), DNS/NTP brány, zákaz pingu brány."""
+    """Rules of one VPN server by group (key = comment): input to the port, MSS, FastTrack exception (the client rate limit
+    goes through a queue that FastTrack bypasses), gateway DNS/NTP, denying ping of the gateway."""
     i, port, z = v["iface"], int(v["port"]), v["zone"]
     f, m = "/ip firewall filter", "/ip firewall mangle"
     c_in, c_mss, c_ft = f"{FW_PREFIX}wireguard {i}", f"{FW_PREFIX}mss {i}", f"{FW_PREFIX}bez fasttrack {i}"
@@ -432,9 +433,9 @@ VPN_WATCH = "mtc-vpn-watch"
 
 
 def vpn_watch_script(auto_ifaces: list[str]) -> str:
-    """Skript brány (každých 30 s): změna adresy klienta do logu; klíč, který se během 10 minut aspoň 6× přetáhne mezi
-    adresami (originál a kopie konfigurace se přetahují o spojení), hlásí „dve mista“ a u serverů s reakcí „vypnout“
-    klíč vypne – i bez controlleru."""
+    """Gateway script (every 30 s): a client address change into the log; a key that moves between addresses at least 6×
+    within 10 minutes (the original and a copy of the configuration fight over the connection) reports "dve mista" and
+    for servers with the reaction "disable" turns the key off – even without the controller."""
     auto = "{" + ";".join(f"{q(i)}=true" for i in sorted(auto_ifaces)) + "}" if auto_ifaces else '[:toarray ""]'
     return f"""# mtc-vpn-watch: klienti VPN - zmena adresy, dve mista najednou (generuje controller)
 :global mtcVpnEp
@@ -496,7 +497,7 @@ def _vpn_watch_pairs(inv: dict, vpn: list[dict]) -> tuple[list[tuple[str, str]],
 
 
 def cloud_of(inv: dict) -> dict | None:
-    """Stav IP Cloud z inventury (jeden záznam); None = brána ho zatím nenahlásila."""
+    """IP Cloud state from the inventory (one record); None = the gateway has not reported it yet."""
     c = inv.get("cloud")
     if isinstance(c, list):
         c = c[0] if c else None
@@ -508,7 +509,7 @@ def cloud_on(c: dict | None) -> bool:
 
 
 def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, str]], list[str]]:
-    """VPN servery: rozhraní, adresa, člen zóny, pravidlo vstupu, MSS; zrušené servery pryč (i s klienty)."""
+    """VPN servers: interface, address, zone member, input rule, MSS; removed servers gone (with their clients)."""
     pairs: list[tuple[str, str]] = []
     changes: list[str] = []
     wg = {str(w.get("name")): w for w in _rows(inv, "wg")}
@@ -551,7 +552,7 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
                 continue
             if c not in fw and c not in mangle:
                 pairs += grp
-        # vypnuté služby: DNS/NTP brány, ping
+        # disabled services: gateway DNS/NTP, ping
         for c in (f"{FW_PREFIX}input sluzby {v['zone']}", f"{FW_PREFIX}bez ping {v['zone']}"):
             if c in fw and c not in groups:
                 pairs.append((f"/ip firewall filter remove [find comment={q(c)}]", ""))
@@ -564,8 +565,8 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
         a = addrs.get(i)
         c_in, c_mss, c_ft = f"{FW_PREFIX}wireguard {i}", f"{FW_PREFIX}mss {i}", f"{FW_PREFIX}bez fasttrack {i}"
         zl = next((lst for lst, m in members if m == i), None)
-        # zrušený server: klienti, seznamy adres, pravidla, adresa, rozhraní (nový klíč by stejně nikdo neznal –
-        # návrat vrátí rozhraní s novým klíčem, klienti by potřebovali novou konfiguraci)
+        # a removed server: clients, address lists, rules, address, interface (nobody would know the new key anyway –
+        # the revert restores the interface with a new key, clients would need a new configuration)
         pairs.append((f"/interface wireguard peers remove [find interface={q(i)}]", ""))
         pairs.append((f'/ip firewall address-list remove [find list~"^{i}(-|$)"]', ""))
         if c_in in fw:
@@ -587,8 +588,8 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
         pairs.append((f"/interface wireguard remove [find name={q(i)}]",
                       f'/interface wireguard add name={q(i)} listen-port={cur.get("listen-port")} comment="{VPN_COMMENT}"'))
         changes.append(f"VPN server {i}: zrušit (i s klienty)")
-    # DDNS přes IP Cloud: zapnout, když ho některý server používá jako adresu pro připojení (vypíná jen správce –
-    # cloud mohl na bráně běžet už předtím)
+    # DDNS via IP Cloud: enable when some server uses it as the connect address (only the admin disables it –
+    # the cloud may have been running on the gateway before)
     cloud = cloud_of(inv)
     if (any(v.get("ddns") for v in want.values()) or any(e.get("ddns") for e in g.get("s2s") or [])) \
             and cloud is not None and not cloud_on(cloud):
@@ -609,10 +610,10 @@ def _policy_line(p: dict) -> str:
 
 
 def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
-    """Rozdíl L3 části brány proti inventuře: (kroky, návrat v pořadí kroků, popis změn).
+    """Difference of the gateway L3 part against the inventory: (steps, revert in step order, description of changes).
 
-    Řeší sítě (rozhraní, adresa, DHCP), členství v zónách, nové/zaniklé zóny a politiky mezi
-    zónami. WAN se po převzetí nemění (změna WAN = nové převzetí; přijde s dual-WAN)."""
+    Handles networks (interface, address, DHCP), zone membership, new/removed zones and policies between zones. WAN does
+    not change after the takeover (a WAN change = a new takeover; comes with dual-WAN)."""
     g = model["gw"]
     pairs: list[tuple[str, str]] = []
     changes: list[str] = []
@@ -625,7 +626,7 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
     members = {(str(m.get("list")), str(m.get("interface"))) for m in _rows(inv, "if_list_members")}
     fw = [r for r in _rows(inv, "fw_filter") if str(r.get("comment") or "").startswith(FW_PREFIX)]
     if not any(str(r.get("comment")) == f"{FW_PREFIX}forward vychozi zakaz" for r in fw):
-        # firewall brány na zařízení není (nebylo převzato jako brána) – nic neslaďovat naslepo
+        # the gateway firewall is not on the device (it was not taken over as a gateway) – do not reconcile anything blindly
         return [], [], []
     wan_ifs = set(g["zones"].get(WAN_ZONE) or [])
     want_ifaces = {n["iface"] for n in g["nets"]}
@@ -658,8 +659,8 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
         dp, dc = dnsrec.reconcile(inv, g["dns_records"])
         pairs += dp
         changes += dc
-    # DHCP servery, které už být nemají (zrušená síť, vypnuté DHCP, `mtc-lan` z výchozí konfigurace) –
-    # dřív než nové: na jednom rozhraní smí být jen jeden server
+    # DHCP servers that should no longer be (removed network, DHCP turned off, `mtc-lan` from the default configuration) –
+    # before the new ones: only one server may be on an interface
     want_srv = {f"mtc-v{int(n['vid'])}": n for n in g["nets"] if n.get("dhcp")}
     for name, srv in sorted(servers.items()):
         if not re.fullmatch(r"mtc-v\d+|mtc-lan", name) or name in want_srv:
@@ -740,7 +741,7 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
                           f"/interface list member remove [find list={q(n['zone'])} interface={q(iface)}]"))
             if not fresh:
                 changes.append(f"síť {n['name']}: zóna {n['zone']}")
-    # sítě, které ze záměru zmizely (naše rozhraní vlan<id> nad bridgem)
+    # networks that disappeared from the intent (our vlan<id> interfaces above the bridge)
     for iface in sorted(vlan_if):
         if not re.fullmatch(r"vlan\d+", iface) or iface in want_ifaces or iface in wan_ifs:
             continue
@@ -758,9 +759,9 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
                       f'/interface vlan add name={q(iface)} interface={BRIDGE} '
                       f'vlan-id={q(str(vlan_if[iface].get("vlan-id")))} comment="mtc"'))
         changes.append(f"zrušit síť na {iface}")
-    # politiky mezi zónami (různé zóny; pravidla uvnitř zóny a služby drží _zone_rules). Dvojice s výjimkami
-    # má vlastní řetězec mtc-ZDROJ-CÍL; při změně se celá dvojice vymění (pravidlo ve forward + řetězec) a návrat
-    # vrátí původní pravidla z inventury.
+    # policies between zones (different zones; rules inside a zone and services are kept by _zone_rules). A pair with exceptions
+    # has its own chain mtc-SRC-DST; on a change the whole pair is replaced (the rule in forward + the chain) and the revert
+    # restores the original rules from the inventory.
     fwd_cur: dict[tuple[str, str], dict] = {}
     for r in fw:
         m = re.fullmatch(re.escape(FW_PREFIX) + r"([A-Z][A-Z0-9_-]*) -> ([A-Z][A-Z0-9_-]*)", str(r.get("comment")))
@@ -795,7 +796,7 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
             changes.append(said(s_, d_, want))
             continue
         old_ch = str((cur or {}).get("jump-target") or ch)
-        # pryč staré (řetězec až po pravidle, které do něj skáče), návrat je vrátí v původním pořadí
+        # remove the old ones (the chain only after the rule that jumps into it), the revert restores them in the original order
         if cur is not None:
             pairs.append((f"/ip firewall filter remove [find comment={q(c)}]", ""))
         if cur_chain:
@@ -805,8 +806,8 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
             for ln in lines:
                 pairs.append((ln, ""))
             pairs.append((fwd, ""))
-        # návrat se provádí v opačném pořadí, než je tu zapsaný: nové pravidlo a řetězec pryč, pak staré
-        # pravidla řetězce v původním pořadí a nakonec skok do něj
+        # the revert runs in the opposite order to how it is written here: the new rule and chain gone, then the old
+        # chain rules in the original order and finally the jump into it
         if cur is not None:
             old = dict(cur)
             old.setdefault("in-interface-list", s_)
@@ -819,7 +820,7 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
                 pairs.append(("", f"/ip firewall filter remove [find chain={q(ch)}]"))
             pairs.append(("", f"/ip firewall filter remove [find comment={q(c)}]"))
         changes.append(said(s_, d_, want) if want else f"firewall: zrušit pravidlo {s_} → {d_}")
-    # kdo smí spravovat router (address-list mtc-admin); bez sekce v inventuře (starší data) neřešit
+    # who may manage the router (address-list mtc-admin); without the section in the inventory (older data) leave it
     if isinstance(inv.get("fw_admin"), list):
         cur_adm = {str(x.get("address")) for x in _rows(inv, "fw_admin") if str(x.get("dynamic")) not in ("true", "True")}
         for a in g["admin"]:
@@ -843,7 +844,7 @@ def _drop_dhcp(name: str, srv: dict, pool: dict | None, net_key: str | None, net
             f'/ip dhcp-server add name={name} interface={q(str(srv.get("interface")))} address-pool={name} '
             f'lease-time={srv.get("lease-time") or "12h"} comment="mtc" disabled=no')]
     if pool:
-        # návrat jde v opačném pořadí: pool se musí vrátit dřív než server, proto je uveden až za ním
+        # the revert goes in the opposite order: the pool must come back before the server, hence it is listed after it
         out.append((f"/ip pool remove [find name={name}]",
                     f'/ip pool add name={name} ranges={q(str(pool.get("ranges") or ""))} comment="mtc"'))
     if net_key:
@@ -855,7 +856,7 @@ def _drop_dhcp(name: str, srv: dict, pool: dict | None, net_key: str | None, net
 
 
 def _secs(v: str) -> int:
-    """Doba RouterOS (`12h`, `1d`, `00:30:00`, `1d2h`) na sekundy – pro porovnání."""
+    """RouterOS duration (`12h`, `1d`, `00:30:00`, `1d2h`) to seconds – for comparison."""
     v = str(v)
     if ":" in v:
         days = 0

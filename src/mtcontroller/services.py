@@ -1,9 +1,8 @@
-"""Doménová logika: tenanti, lokality, adopce, schválení, check-in, příkazy.
+"""Domain logic: tenants, sites, adoption, approval, check-in, commands.
 
-Funkce berou `db` (rozhraní z db.py) a řídí si transakce samy. Každá akce
-měnící stav zapisuje audit_log. Přístup k datům tenanta jde přes tenant_scope;
-operator_scope jen tam, kde tenant ještě není známý (vyhledání podle tokenu
-nebo klíče) nebo jde o operaci provozovatele.
+Functions take `db` (the interface from db.py) and manage transactions themselves. Every state-changing action writes
+audit_log. Access to tenant data goes through tenant_scope; operator_scope only where the tenant is not known yet
+(lookup by token or key) or for an operator operation.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ log = logging.getLogger("mtc.services")
 
 
 class ServiceError(Exception):
-    """Chyba, kterou lze ukázat uživateli (400/409)."""
+    """An error that can be shown to the user (400/409)."""
 
 
 class NotFound(ServiceError):
@@ -52,7 +51,7 @@ def _s(v: Any) -> str | None:
     return None if v is None else str(v)
 
 
-# --- tajemství -----------------------------------------------------------------
+# --- secrets -----------------------------------------------------------------
 
 
 def _ctx(device_id: Any, kind: str) -> bytes:
@@ -188,7 +187,7 @@ class Registration:
 
 
 def _claim(tx: Tx, token: str, enroll_key: str | None) -> dict | None:
-    """Oprávnění k registraci: jednorázový adopční token, nebo klíč lokality (výchozí konfigurace)."""
+    """Registration authorization: a one-time adoption token, or the site key (default configuration)."""
     if enroll_key is not None:
         r = tx.fetchone("""SELECT tenant_id, site_id FROM site_policy WHERE module = 'enroll'
                            AND data->>'key_hash' = %(h)s""", {"h": token_hash(enroll_key)})
@@ -225,7 +224,7 @@ def register_device(db: Database, box: SecretBox, token: str, payload: dict,
         tenant_id = tok["tenant_id"]
         existing = tx.fetchone("SELECT id, tenant_id, state FROM device WHERE serial = %(s)s", {"s": serial})
         if existing and (existing["tenant_id"] != tenant_id or existing["state"] not in ("pending", "removed")):
-            # odmítnutí se zapíše (commit), token zůstává nepoužitý
+            # the rejection is recorded (commit), the token stays unused
             audit(tx, "device.register_rejected", tenant_id=tenant_id, target=f"serial:{serial}",
                   after={"reason": "already managed", "state": existing["state"],
                          "device_id": str(existing["id"]) if existing["tenant_id"] == tenant_id else None}, ip=ip)
@@ -271,12 +270,12 @@ def register_device(db: Database, box: SecretBox, token: str, payload: dict,
                 {"d": str(device_id), "id": str(tok["id"])},
             )
         if profile in ("switch", "ap", "switch_ap", "switch_capsman"):
-            # role řízeného režimu podle výchozí konfigurace (AP / switch)
+            # managed mode role by the default configuration (AP / switch)
             tx.execute(
                 """INSERT INTO device_intent (tenant_id, device_id, role) VALUES (%(t)s, %(d)s, %(r)s)
                    ON CONFLICT (device_id) DO UPDATE SET role = EXCLUDED.role""",
                 {"t": str(tenant_id), "d": str(device_id), "r": DEVICE_ROLE[profile]})
-        # předem připravené zařízení (prep.py): spárovat s návrhem, ať je v čekajících vidět, co to je
+        # a prepared device (prep.py): pair it with the design so the pending list shows what it is
         from . import prep
 
         paired = prep.pair(tx, tok["site_id"], device_id, serial, model)
@@ -288,8 +287,8 @@ def register_device(db: Database, box: SecretBox, token: str, payload: dict,
 
 def auto_adopt(db: Database, settings: Settings, box: SecretBox, providers: list, reg: Registration,
                ip: str | None = None) -> bool:
-    """Automatická adopce (lokalita ji má zapnutou): čerstvě ohlášené zařízení se schválí samo s rolí
-    podle modelu. Bez ptaní se pak převezme jen tovární konfigurace – jinou řetězec adopce zastaví."""
+    """Automatic adoption (the site has it on): a freshly reported device is approved by itself with a role by model.
+    Without asking only a factory configuration is then taken over – another one stops the adoption chain."""
     from .adoptflow import suggest_target
 
     with tenant_scope(db, reg.tenant_id) as tx:
@@ -303,7 +302,7 @@ def auto_adopt(db: Database, settings: Settings, box: SecretBox, providers: list
             return False
         allowed = [str(x).upper() for x in (d["auto_adopt_serials"] or [])]
         if allowed and str(d["serial"]).upper() not in allowed:
-            # mimo seznam: počká na ruční schválení; zapíše se, ať je vidět, že se o to něco pokusilo
+            # not on the list: waits for manual approval; recorded so it is visible that something tried
             audit(tx, "device.auto_adopt_skipped", tenant_id=reg.tenant_id, target=f"device:{reg.device_id}",
                   after={"reason": "serial not listed", "serial": d["serial"]}, ip=ip)
             return False
@@ -321,8 +320,8 @@ _SERIAL_LIST = re.compile(r"^[A-Za-z0-9]{6,20}$")
 
 def set_site_auto_adopt(db: Database, tenant_id: Any, site_id: Any, enabled: bool, user_id: Any = None,
                         ip: str | None = None, hours: Any = 24, serials: Any = None) -> dict:
-    """Automatická adopce jen na omezenou dobu (1–168 h) a volitelně jen pro vyjmenovaná sériová čísla.
-    Kdo zná klíč lokality (je ve výchozí konfiguraci připravených zařízení), dostane jinak své zařízení do správy."""
+    """Automatic adoption only for a limited time (1–168 h) and optionally only for listed serial numbers.
+    Otherwise whoever knows the site key (it is in the default configuration of prepared devices) gets their device into management."""
     until, ser = None, []
     if enabled:
         try:
@@ -356,12 +355,12 @@ def set_site_auto_adopt(db: Database, tenant_id: Any, site_id: Any, enabled: boo
     return {"enabled": bool(enabled), "until": row["auto_adopt_until"], "serials": ser}
 
 
-# --- klíč lokality pro výchozí konfiguraci (ohlášení bez jednorázového tokenu) ----------------
+# --- site key for the default configuration (reporting without a one-time token) ----------------
 
 def site_enroll_key(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, rotate: bool = False,
                     user_id: Any = None, ip: str | None = None) -> str:
-    """Klíč lokality vložený do výchozí konfigurace. V DB jen hash (vyhledání) a šifrovaná
-    podoba (aby šel znovu zobrazit v UI). Rotace = staré skripty přestanou fungovat."""
+    """Site key embedded in the default configuration. In the DB only a hash (lookup) and an encrypted form (so it can be
+    shown again in the UI). Rotation = old scripts stop working."""
     import base64
 
     ctx = f"enroll:{site_id}".encode()
@@ -394,7 +393,7 @@ def enroll_key_valid(db: Database, key: str) -> bool:
                            {"h": token_hash(key)}) is not None
 
 
-# --- schválení -------------------------------------------------------------------
+# --- approval -------------------------------------------------------------------
 
 
 def sstp_username(serial: str) -> str:
@@ -403,15 +402,15 @@ def sstp_username(serial: str) -> str:
 
 _SWITCH_MODEL = re.compile(r"^(CRS|CSS|netPower|netFiber|FiberBox)", re.I)
 _AP_ONLY_MODEL = re.compile(r"^(?:RB)?(cAP|wAP|Audience|wsAP|mAP|NetMetal|OmniTIK|BaseBox)", re.I)
-# domácí routery s Wi-Fi – i podle kódu modelu z /system routerboard (hAP ax2 = C52iG…, hAP ac2 = RBD52G…)
+# home routers with Wi-Fi – also by the model code from /system routerboard (hAP ax2 = C52iG…, hAP ac2 = RBD52G…)
 _HOME_ROUTER_MODEL = re.compile(r"^(hAP|Chateau|C52i|C53Ui|RBD5[23]|RB9[456][12]|L41G|L11UG|D53G|S53UG)", re.I)
 _PTP_MODEL = re.compile(r"^(?:RB)?(LHG|SXT|DISC|LDF|Wireless Wire|Cube|wAP 60G|nRAY|DynaDish|QRT|Groove|Metal)", re.I)
 _ROUTER_MODEL = re.compile(r"^(CCR|RB\d|hEX|L009|CHR|x86)", re.I)
 
 
 def role_for_model(model: str | None, site_has_gateway: bool) -> str:
-    """Role sledovaného zařízení podle modelu. Brána je v lokalitě jedna: další routery se berou jako switch,
-    domácí routery s Wi-Fi (hAP, Chateau) jako AP."""
+    """Role of a monitored device by model. There is one gateway in a site: further routers are taken as switches,
+    home routers with Wi-Fi (hAP, Chateau) as APs."""
     m = str(model or "").strip()
     if _PTP_MODEL.match(m):
         return "ptp"
@@ -431,16 +430,15 @@ def approve_device(db: Database, settings: Settings, box: SecretBox, providers: 
                    user_id: Any = None, ip: str | None = None, identity: str | None = None,
                    target: str | None = None, ap_group: str | None = None, can_apply: bool = True,
                    auto: bool = False) -> list[str]:
-    """Přidělí tunelovou IP, vygeneruje hesla, naplánuje provisioning a založí
-    účty na koncentrátorech. Vrací seznam chyb koncentrátorů (worker je později
-    dorovná), schválení samotné tím neselže.
-    `target` (switch / ap / monitor) = adopce na jeden krok: worker zařízení dovede do řízení."""
+    """Assigns a tunnel IP, generates passwords, schedules provisioning and creates accounts on the concentrators. Returns
+    a list of concentrator errors (the worker evens them out later), the approval itself does not fail because of them.
+    `target` (switch / ap / monitor) = one-step adoption: the worker brings the device into management."""
     if target is not None:
         from .adoptflow import TARGETS
 
         if target not in TARGETS:
             raise ServiceError("role: switch, AP + switch, nebo jen sledovat")
-        # „jen sledovat“: roli určí model a to, jestli lokalita už bránu má (níže), ne paušálně brána
+        # "monitor only": the role is determined by the model and whether the site already has a gateway (below), not gateway across the board
         role = {"switch": "switch", "ap": "ap"}.get(target, role if role in ("gateway", "ptp") else "auto")
     local = settings.tunnel.local
     if not local and not settings.tunnel.concentrators:
@@ -464,7 +462,7 @@ def approve_device(db: Database, settings: Settings, box: SecretBox, providers: 
                                  {"s": str(site_id)}) is not None
             role = role_for_model(dev["model"], has_gw)
         if local:
-            # lokální režim: správa na adresu, ze které se zařízení hlásí (check-in ji aktualizuje)
+            # local mode: management to the address the device reports from (the check-in updates it)
             tunnel_ip = dev["tunnel_ip"]
             if not tunnel_ip:
                 raise ServiceError("adresa zařízení zatím není známá – počkej na jeho další check-in")
@@ -498,7 +496,7 @@ def approve_device(db: Database, settings: Settings, box: SecretBox, providers: 
             adoptflow.start(tx, tenant_id, device_id, target, ap_group, user_id, can_apply, auto)
         if identity and identity != dev["identity"]:
             _identity_unique(tx, site_id, device_id, identity)
-            # jméno až po provisioningu (fronta jde po pořadí)
+            # the name only after provisioning (the queue goes in order)
             enqueue(tx, tenant_id, device_id, "set_identity", {"name": identity, "old": dev["identity"]}, user_id)
         audit(tx, "device.approve", tenant_id=tenant_id, user_id=user_id, target=f"device:{device_id}",
               after={"site_id": str(site_id), "role": role, "tunnel_ip": tunnel_ip, "identity": identity,
@@ -512,7 +510,7 @@ def approve_device(db: Database, settings: Settings, box: SecretBox, providers: 
     for p in providers:
         try:
             p.ensure_account(account)
-        except Exception as e:  # koncentrátor nedostupný – dorovná worker
+        except Exception as e:  # concentrator unreachable – the worker evens it out
             log.warning("koncentrátor %s: ensure_account selhal: %s", p.name, e)
             errors.append(f"{p.name}: {e}")
     return errors
@@ -528,8 +526,8 @@ def _site_intent(tx: Tx, site_id: Any) -> dict | None:
 
 def update_device(db: Database, tenant_id: Any, device_id: Any, changes: dict,
                   user_id: Any = None, ip: str | None = None) -> dict:
-    """Úprava schváleného zařízení v controlleru (lokalita, role, poznámka).
-    Na zařízení nic nemění."""
+    """Editing an approved device in the controller (site, role, note).
+    Changes nothing on the device."""
     allowed = {"site_id", "role", "note"}
     unknown = set(changes) - allowed
     if unknown or not changes:
@@ -572,10 +570,10 @@ def update_device(db: Database, tenant_id: Any, device_id: Any, changes: dict,
 
 
 def forget_device(db: Database, tenant_id: Any, device_id: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """Odebrání jen v controlleru – pro zařízení, které nemůže provést úklid samo
-    (nedostupné, zaseknuté v provisioningu, rozbité). Zneplatní klíče, zruší frontu
-    a plány; účet na koncentrátoru vypne worker. Zařízení pak jde adoptovat znovu.
-    Na zařízení zůstanou objekty mtc – adopce je přepíše, nebo je smaž ručně."""
+    """Removal only in the controller – for a device that cannot clean up itself (unreachable, stuck in provisioning,
+    broken). Invalidates keys, cancels the queue and plans; the worker disables the account on the concentrator. The
+    device can then be adopted again.
+    The mtc objects stay on the device – the adoption overwrites them, or delete them manually."""
     with tenant_scope(db, tenant_id) as tx:
         dev = tx.fetchone("SELECT serial, state FROM device WHERE id = %(d)s FOR UPDATE", {"d": str(device_id)})
         if not dev:
@@ -598,14 +596,14 @@ def forget_device(db: Database, tenant_id: Any, device_id: Any, user_id: Any = N
     return {"serial": dev["serial"], "previous_state": dev["state"]}
 
 
-# --- identita (jméno zařízení v RouterOS) ------------------------------------------
+# --- identity (device name in RouterOS) ------------------------------------------
 
 IDENTITY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 
 
 def check_identity(name: Any) -> str:
-    """Jméno zařízení: ASCII písmena, číslice, tečka, pomlčka, podtržítko (skripty jsou čisté ASCII,
-    jméno se používá v CAPsMANu a v DNS/LLDP), 1–63 znaků."""
+    """Device name: ASCII letters, digits, dot, dash, underscore (scripts are pure ASCII, the name is used in CAPsMAN and in
+    DNS/LLDP), 1–63 characters."""
     name = str(name or "").strip()
     if not IDENTITY_RE.fullmatch(name):
         raise ServiceError("jméno zařízení: 1–63 znaků, písmena bez diakritiky, číslice, . - _ (bez mezer)")
@@ -617,7 +615,7 @@ def identity_body(name: Any) -> str:
 
 
 def cap_names_body(names: list) -> str:
-    """CAP se drží CAPsMANu podle jména – při přejmenování hostitele dočasně obě jména."""
+    """A CAP sticks to CAPsMAN by name – when the host is renamed, temporarily both names."""
     names = [check_identity(n) for n in names]
     if not names:
         raise ServiceError("cap_names bez jmen")
@@ -631,7 +629,7 @@ def _identity_unique(tx: Tx, site_id: Any, device_id: Any, name: str) -> None:
 
 
 def _capsman_aps(tx: Tx, device_id: Any) -> list[str]:
-    """Řízená AP lokality, jejichž CAPsMAN běží na tomto zařízení (CAP se drží jeho jména)."""
+    """The site's managed APs whose CAPsMAN runs on this device (the CAP sticks to its name)."""
     r = tx.fetchone("""SELECT p.site_id FROM site_policy p JOIN device d ON d.site_id = p.site_id
                        WHERE d.id = %(d)s AND p.module = 'intent'
                          AND p.data->'wifi'->>'capsman_device_id' = %(ds)s::text""",
@@ -645,9 +643,9 @@ def _capsman_aps(tx: Tx, device_id: Any) -> list[str]:
 
 def set_identity(db: Database, tenant_id: Any, device_id: Any, name: Any, user_id: Any = None,
                  ip: str | None = None) -> dict:
-    """Přejmenování zařízení v RouterOS (/system identity). V DB se jméno změní až po potvrzení
-    zařízením. Běží-li na něm CAPsMAN, AP nejdřív dostanou staré i nové jméno (bez výpadku Wi-Fi)
-    a po přejmenování už jen nové."""
+    """Renaming the device in RouterOS (/system identity). In the DB the name changes only after the device confirms. If
+    CAPsMAN runs on it, the APs first get both the old and the new name (without a Wi-Fi outage) and after the rename
+    only the new one."""
     name = check_identity(name)
     with tenant_scope(db, tenant_id) as tx:
         dev = tx.fetchone("SELECT state, identity, site_id FROM device WHERE id = %(d)s", {"d": str(device_id)})
@@ -659,7 +657,7 @@ def set_identity(db: Database, tenant_id: Any, device_id: Any, name: Any, user_i
             _identity_unique(tx, dev["site_id"], device_id, name)
         if name == dev["identity"]:
             return {"name": name, "unchanged": True}
-        # starší čekající přejmenování nahradit
+        # replace an older pending rename
         tx.execute("""UPDATE device_command SET status = 'cancelled', finished_at = now() WHERE device_id = %(d)s
                       AND kind = 'set_identity' AND status = 'queued'""", {"d": str(device_id)})
         aps = _capsman_aps(tx, device_id)
@@ -672,7 +670,7 @@ def set_identity(db: Database, tenant_id: Any, device_id: Any, name: Any, user_i
 
 
 def _identity_done(tx: Tx, tenant_id: Any, device_id: Any, command_id: int) -> None:
-    """Zařízení se přejmenovalo: jméno do DB, AP s CAPsMANem na něm už jen na nové jméno."""
+    """The device was renamed: the name into the DB, APs with CAPsMAN on it only to the new name."""
     c = tx.fetchone("SELECT params FROM device_command WHERE id = %(c)s", {"c": command_id})
     name = ((c or {}).get("params") or {}).get("name")
     if not name:
@@ -683,7 +681,7 @@ def _identity_done(tx: Tx, tenant_id: Any, device_id: Any, command_id: int) -> N
         enqueue(tx, tenant_id, ap, "cap_names", {"names": [name]})
 
 
-# --- příkazy -----------------------------------------------------------------------
+# --- commands -----------------------------------------------------------------------
 
 COMMAND_KINDS = {"provision", "switch_concentrator", "reboot", "deprovision", "apply_plan", "upgrade", "firmware",
                  "confirm_plan", "poe_cycle", "wifi_package", "set_identity", "cap_names", "syslog", "flow", "port_bounce",
@@ -704,9 +702,9 @@ def enqueue(tx: Tx, tenant_id: Any, device_id: Any, kind: str, params: dict,
 
 
 def _firmware_follow(tx: Tx, tenant_id: Any, dev: dict, version: str | None, state: str) -> None:
-    """RouterBOOT hned po aktualizaci RouterOS: jakmile zařízení po aktualizaci vyžádané controllerem
-    ohlásí novou verzi, dostane příkaz `firmware`. Ten si na zařízení sám ověří, jestli je co aktualizovat
-    (a jen tehdy restartuje), takže se sem nemusí čekat na inventuru."""
+    """RouterBOOT right after the RouterOS update: as soon as the device reports the new version after an update requested
+    by the controller, it gets the `firmware` command. That verifies on the device itself whether there is anything to
+    update (and only then restarts), so there is no need to wait for an inventory here."""
     if not version or not dev["ros_version"] or version == dev["ros_version"] or state != "adopted":
         return
     up = tx.fetchone("""SELECT id FROM device_command WHERE device_id = %(d)s AND kind = 'upgrade' AND status = 'done'
@@ -723,8 +721,8 @@ def _firmware_follow(tx: Tx, tenant_id: Any, dev: dict, version: str | None, sta
 
 def request_command(db: Database, tenant_id: Any, device_id: Any, kind: str,
                     user_id: Any = None, ip: str | None = None, params: dict | None = None) -> int:
-    """Příkaz vyžádaný uživatelem (reboot, deprovision, opakovaný provision,
-    aktualizace RouterOS a firmwaru)."""
+    """A command requested by the user (reboot, deprovision, repeated provision,
+    RouterOS and firmware update)."""
     if kind not in USER_COMMANDS:
         raise ServiceError("tento příkaz nelze vyžádat ručně")
     with tenant_scope(db, tenant_id) as tx:
@@ -772,9 +770,8 @@ def request_command(db: Database, tenant_id: Any, device_id: Any, kind: str,
 
 
 def _upgrade_params(tx: Tx, device_id: Any, current: str, requested: str) -> dict:
-    """Cílová verze musí být ta, kterou zařízení samo nahlásilo jako dostupnou
-    ve svém kanálu (uživatel potvrzuje přesně to, co viděl), novější než
-    stávající a bez kritického známého problému."""
+    """The target version must be the one the device itself reported as available in its channel (the user confirms exactly
+    what they saw), newer than the current one and without a known critical issue."""
     from . import ros_versions
 
     row = tx.fetchone("""SELECT data->>'latest-version' AS v, data->>'channel' AS ch FROM device_inventory
@@ -821,7 +818,7 @@ def render_command(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: d
         from . import inventory, pkgmirror
 
         if pkgmirror.isolated(tx, settings, dev["id"]):
-            # zařízení bez internetu: balíčky z controlleru (worker je stáhl dřív, než se příkaz doručil)
+            # a device without internet: packages from the controller (the worker downloaded them before the command was delivered)
             base = f"https://{settings.web.checkin_host}"
             inv = inventory.load(tx, dev["id"], ["packages", "resource", "wifi", "wireless", "wifi_radios"])
             if kind == "upgrade":
@@ -850,13 +847,13 @@ def render_command(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: d
             return takeover.render_takeover(tx, settings, box, cmd, dev, ack_url, key)
         body = pl["script"]
         if pl["module"] == "capsman":
-            # hesla SSID jen při doručení (v DB je skript s tokeny)
+            # SSID passwords only on delivery (the DB has the script with tokens)
             from . import takeover, wificfg
 
             cache: dict[str, list] = {}
 
             def ppsk(h: str, i: int) -> str | None:
-                # jedno dešifrování na SSID, ne na každé heslo
+                # one decryption per SSID, not per password
                 if h not in cache:
                     sid = takeover._sid_from_hex(h)
                     cache[h] = takeover.ppsk_load(tx, box, sid) if sid else []
@@ -865,7 +862,7 @@ def render_command(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: d
             body = wificfg.fill_secrets(body, lambda h: takeover.ssid_psk(tx, box, h), ppsk)
         revert = pl["revert_script"]
         if pl["module"] == "vpn":
-            # PSK klientů VPN jen při doručení (v DB je skript s tokeny)
+            # VPN client PSKs only on delivery (the DB has the script with tokens)
             from . import vpn
 
             body = vpn.fill_secrets(tx, box, body)
@@ -913,9 +910,9 @@ def render_command(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: d
 
 
 def set_local_address(tx: Tx, tenant_id: Any, dev: dict, ip: str | None) -> None:
-    """Lokální režim: zapamatuje adresu, ze které se zařízení hlásí – na ni pak jde
-    správa (REST). Sloupec tunnel_ip tu znamená „adresa správy“. Adresu, kterou už
-    drží jiné zařízení (NAT, souběh DHCP), nepřebírá – to by přesměrovalo správu."""
+    """Local mode: remembers the address the device reports from – management (REST) then goes to it. The tunnel_ip column
+    means "management address" here. An address already held by another device (NAT, DHCP race) is not taken over – that
+    would redirect management."""
     if not ip or ip == dev.get("tunnel_ip"):
         return
     try:
@@ -936,8 +933,8 @@ def set_local_address(tx: Tx, tenant_id: Any, dev: dict, ip: str | None) -> None
 
 def mgmt_params(settings: Settings, serial: str, concentrator: str | None, sstp_pw: str,
                 api_pw: str) -> routeros.ProvisionParams:
-    """Parametry správy zařízení: přes tunel (koncentrátor src-natuje controller
-    na svou tunelovou adresu), nebo v lokálním režimu přímo z adresy controlleru."""
+    """Device management parameters: through the tunnel (the concentrator src-nats the controller to its tunnel address),
+    or in local mode directly from the controller address."""
     if settings.tunnel.local:
         return routeros.ProvisionParams(mgmt_source=settings.tunnel.controller_ip, connect_host="",
                                         sstp_user=sstp_username(serial), sstp_password="",
@@ -958,7 +955,7 @@ def _concentrator(settings: Settings, name: str | None):
 # --- check-in ----------------------------------------------------------------------
 
 _FP = re.compile(r"^[0-9a-f]{64}$")
-SSTP_FAILOVER_AFTER = 5  # počet check-inů po sobě s neběžícím tunelem
+SSTP_FAILOVER_AFTER = 5  # number of consecutive check-ins with the tunnel not running
 
 
 def lookup_device_by_key(db: Database, key: str) -> dict | None:
@@ -984,16 +981,16 @@ def _parse_status(body: dict) -> dict:
         "cpu": cpu if isinstance(cpu, int) and 0 <= cpu <= 100 else None,
         "sstp": body.get("sstp") if body.get("sstp") in ("up", "down", "none") else "unknown",
         "fp": fp if _FP.match(fp) else "",
-        # 1 = na zařízení běží bootstrap převzetí (čeká na potvrzení)
+        # 1 = the takeover bootstrap runs on the device (waiting for confirmation)
         "tk": body.get("tk") == 1,
-        # verze skriptu check-inu (starší ji neposílají = 0)
+        # check-in script version (older ones do not send it = 0)
         "sv": body.get("sv") if isinstance(body.get("sv"), int) and 0 <= body.get("sv") < 1000 else 0,
     }
 
 
 def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, body: dict,
             ip: str | None = None) -> str:
-    """Zpracuje check-in a vrátí RouterOS skript k provedení (nebo prázdný)."""
+    """Processes a check-in and returns a RouterOS script to run (or an empty one)."""
     st = _parse_status(body)
     with tenant_scope(db, device_ref["tenant_id"]) as tx:
         dev = tx.fetchone(
@@ -1007,7 +1004,7 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
         prev = dev["last_status"] or {}
         down = prev.get("sstp_down", 0) + 1 if st["sstp"] != "up" and dev["state"] in ("adopted", "offline", "provisioning") else 0
         if settings.tunnel.local:
-            down = 0  # bez tunelu; správa jde na adresu z check-inu
+            down = 0  # no tunnel; management goes to the address from the check-in
             set_local_address(tx, device_ref["tenant_id"], dev, ip)
         st["sstp_down"] = down
         st["ip"] = ip
@@ -1018,7 +1015,7 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
         in_takeover = st["tk"] and takeover.takeover_active(tx, dev["id"])
         if st["fp"]:
             if dev["state"] == "provisioning" or (in_takeover and st["fp"] != dev["api_cert_fingerprint"]):
-                # po resetu (převzetí) má zařízení nový certifikát REST – nahlásilo ho autentizovaně
+                # after a reset (takeover) the device has a new REST certificate – it reported it authenticated
                 fp_update = st["fp"]
                 if dev["state"] != "provisioning":
                     audit(tx, "device.cert_renewed", tenant_id=device_ref["tenant_id"], target=f"device:{dev['id']}",
@@ -1038,7 +1035,7 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
             audit(tx, "device.online", tenant_id=device_ref["tenant_id"], target=f"device:{dev['id']}", ip=ip)
         _firmware_follow(tx, device_ref["tenant_id"], dev, st["version"], new_state)
 
-        # automatické přepnutí koncentrátoru, když tunel dlouho neběží
+        # automatic concentrator switch when the tunnel has not run for a long time
         if not settings.tunnel.local and down >= SSTP_FAILOVER_AFTER and len(settings.tunnel.concentrators) > 1 and dev["state"] != "provisioning":
             names = [c.name for c in settings.tunnel.concentrators]
             cur = dev["concentrator"] if dev["concentrator"] in names else names[0]
@@ -1053,7 +1050,7 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
                 audit(tx, "device.concentrator_failover", tenant_id=device_ref["tenant_id"],
                       target=f"device:{dev['id']}", before={"concentrator": cur}, after={"concentrator": nxt})
 
-        # starší skript check-inu (např. bez samoopravy CA controlleru) → jednou přeinstalovat
+        # an older check-in script (e.g. without self-repair of the controller CA) → reinstall once
         if st["sv"] < routeros.CHECKIN_REV and new_state == "adopted" and not tx.fetchone(
                 """SELECT 1 FROM device_command WHERE device_id = %(d)s AND kind = 'checkin_update'
                    AND (status IN ('queued', 'sent') OR created_at > now() - interval '1 day')""", {"d": str(dev["id"])}):
@@ -1061,16 +1058,16 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
             audit(tx, "device.checkin_update", tenant_id=device_ref["tenant_id"], target=f"device:{dev['id']}",
                   before={"sv": st["sv"]}, after={"sv": routeros.CHECKIN_REV}, ip=ip)
 
-        # zařízení se po aplikaci změny ozvalo → cesta ke správě funguje → potvrdit (zrušit návrat)
+        # the device reported after applying the change → the management path works → confirm (cancel the revert)
         from .plans import pending_confirm
 
         pc = pending_confirm(tx, dev["id"])
-        # převzetí: potvrdit až když běží bootstrap (tk) i tunel – jinak by se potvrdilo
-        # ozvání ze staré konfigurace nebo zařízení bez správy přes tunel
+        # takeover: confirm only when the bootstrap (tk) and the tunnel both run – otherwise it would be confirmed by
+        # a report from the old configuration or a device without management through the tunnel
         mgmt_up = st["sstp"] == "up" or settings.tunnel.local
         if pc and pc["module"] == "takeover" and not (st["tk"] and mgmt_up):
             if pc["overdue"] and not st["tk"]:
-                # po termínu se zařízení ozvalo bez běžícího bootstrapu = vrátilo se ze zálohy
+                # after the deadline the device reported without a running bootstrap = it returned from the backup
                 takeover.finished(tx, device_ref["tenant_id"], pc["id"], False)
             pc = None
         if pc:
@@ -1098,7 +1095,7 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
 
 
 def _deliverable(tx: Tx, settings: Settings, device_id: Any, cmd: dict) -> bool:
-    """Aktualizace / ovladač Wi-Fi izolovaného zařízení až s balíčky u controlleru (stáhne je worker)."""
+    """Update / Wi-Fi driver of an isolated device only once the controller has the packages (the worker downloads them)."""
     if cmd["kind"] not in ("upgrade", "wifi_package"):
         return True
     from . import inventory, pkgmirror
@@ -1109,7 +1106,7 @@ def _deliverable(tx: Tx, settings: Settings, device_id: Any, cmd: dict) -> bool:
     try:
         return pkgmirror.ready(settings.paths.data_dir, pkgmirror.files_for(inv, cmd))
     except ValueError:
-        return True  # skript sám nahlásí chybu (neznámá architektura apod.)
+        return True  # the script reports the error itself (unknown architecture etc.)
 
 
 def packages_switch_tail() -> str:
@@ -1123,7 +1120,7 @@ def ack(db: Database, device_ref: dict, command_id: int, status: str, ip: str | 
         raise ServiceError("neplatný stav")
     tenant_id = device_ref["tenant_id"]
     if status == "reverted":
-        # zařízení samo vrátilo nepotvrzenou změnu (commit-confirm)
+        # the device reverted an unconfirmed change by itself (commit-confirm)
         from .plans import rolled_back
 
         with tenant_scope(db, tenant_id) as tx:
@@ -1159,7 +1156,7 @@ def ack(db: Database, device_ref: dict, command_id: int, status: str, ip: str | 
             from .plans import finish_plan
 
             finish_plan(tx, command_id, status == "done")
-            # konfigurace se změnila – inventuru načíst co nejdřív znovu
+            # the configuration changed – reload the inventory as soon as possible
             tx.execute("UPDATE device SET inventory_at = NULL WHERE id = %(d)s", {"d": str(device_ref["id"])})
         if row["kind"] == "set_identity" and status == "done":
             _identity_done(tx, tenant_id, device_ref["id"], command_id)
@@ -1194,16 +1191,16 @@ def valid_ip(v: str | None) -> str | None:
         return None
 
 
-# --- okamžité doručení (kick) ---------------------------------------------------------------------
+# --- immediate delivery (kick) ---------------------------------------------------------------------
 
-KICK_ENABLED = True       # testy vypínají (zařízení neexistují)
+KICK_ENABLED = True       # tests turn it off (devices do not exist)
 KICK_FILE = "mtc-kick.rsc"
-# provision mění heslo vlastního účtu mtc-ctl (chce politiku password) – ten jen schedulerem
+# provision changes the password of its own account mtc-ctl (wants the password policy) – that only via the scheduler
 _NO_KICK = {"provision"}
 
 
 def kick_needed(tx: Tx, device_id: Any) -> bool:
-    """Čeká na zařízení něco, co si vyzvedne check-inem? (příkaz ve frontě nebo potvrzení změny)"""
+    """Is something waiting for the device that it picks up with a check-in? (a command in the queue or a change confirmation)"""
     nxt = tx.fetchone(
         """SELECT kind FROM device_command WHERE device_id = %(d)s AND status = 'queued'
            ORDER BY (kind = 'confirm_plan') DESC, id LIMIT 1""", {"d": str(device_id)})
@@ -1216,9 +1213,9 @@ def kick_needed(tx: Tx, device_id: Any) -> bool:
 
 
 def kick(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, device_id: Any, delay: float = 0.0) -> None:
-    """Okamžitý check-in přes REST v tunelu: zařízení si příkaz vyzvedne hned a nečeká
-    na scheduler (1 min). Spustí kód check-inu přes /execute (na pozadí zařízení)
-    s vlastním souborem příkazu. Best-effort: při chybě doručí scheduler jako dřív."""
+    """Immediate check-in via REST in the tunnel: the device picks up the command right away without waiting for the
+    scheduler (1 min). Runs the check-in code via /execute (in the device background) with its own command file.
+    Best-effort: on an error the scheduler delivers as before."""
     if not KICK_ENABLED:
         return
     import threading
@@ -1241,7 +1238,7 @@ def kick(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
             src = routeros.checkin_source(f"https://{settings.web.checkin_host}/api/checkin", key, opts, cmd_file=KICK_FILE)
             api.request("POST", "/execute", {"script": src})
             log.info("kick %s: check-in vyvolán", device_id)
-        except Exception as e:  # zařízení nedostupné – doručí scheduler
+        except Exception as e:  # device unreachable – the scheduler delivers
             log.info("kick %s se nepovedl: %s", device_id, e)
         finally:
             close = getattr(api, "close", None)
@@ -1261,8 +1258,8 @@ def kick_for_command(db: Database, settings: Settings, box: SecretBox, tenant_id
 
 
 def device_api(tx: Tx, box: SecretBox, dev: dict, timeout: float = 10.0):
-    """REST klient na zařízení přes tunel: servisní účet + pinning certifikátu,
-    který zařízení nahlásilo během provisioningu."""
+    """REST client to the device through the tunnel: the service account + pinning of the certificate the device reported
+    during provisioning."""
     from .rosapi import RosApi
 
     if not dev.get("tunnel_ip") or not dev.get("fp"):

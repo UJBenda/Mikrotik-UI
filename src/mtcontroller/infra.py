@@ -1,9 +1,8 @@
-"""Infrastruktura lokality (jako „Infrastructure Topology“ v UniFi Network 10):
-strom WAN → gateway → switche → AP s porty na spojích, zátěží, PoE a STP.
+"""Site infrastructure (like "Infrastructure Topology" in UniFi Network 10):
+a tree WAN → gateway → switches → APs with ports on links, load, PoE and STP.
 
-Zdroj: inventury spravovaných zařízení – sousedé (MNDP/LLDP) pro spoje,
-/ip/route 0.0.0.0/0 a /ip/dhcp-client pro WAN, /interface/bridge/monitor pro
-STP root, /system/resource pro CPU a paměť, ethernet/PoE monitor pro porty.
+Source: inventories of managed devices – neighbours (MNDP/LLDP) for links, /ip/route 0.0.0.0/0 and /ip/dhcp-client
+for WAN, /interface/bridge/monitor for the STP root, /system/resource for CPU and memory, the ethernet/PoE monitor for ports.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ def _true(v: Any) -> bool:
 
 
 def _port_of(iface: Any) -> str:
-    """'bridge/ether3', 'ether3,bridge' → 'ether3' (fyzický port má přednost)."""
+    """'bridge/ether3', 'ether3,bridge' → 'ether3' (the physical port takes precedence)."""
     parts = [p for p in re.split(r"[,/]", str(iface or "")) if p]
     for p in parts:
         if PORT_RE.match(p):
@@ -100,7 +99,7 @@ def _wans(inv: dict) -> list[dict]:
                     str(d.get("address") or "").split("/")[0] or None,
                     "distance": r.get("distance"), "active": _true(r.get("active")),
                     "dhcp": d.get("status"), "comment": r.get("comment")})
-    # DHCP klient bez výchozí routy v inventuře (např. add-default-route=no) – i tak WAN kandidát
+    # a DHCP client without a default route in the inventory (e.g. add-default-route=no) – still a WAN candidate
     for iface, d in dhcp.items():
         if iface not in seen and _true(d.get("add-default-route", "yes")) and d.get("status") == "bound":
             out.append({"interface": iface, "port": _port_of(iface), "gateway": d.get("gateway"),
@@ -109,19 +108,19 @@ def _wans(inv: dict) -> list[dict]:
     return out
 
 
-HOLD = 3            # tolikrát po sobě musí vyjít jiný rodič, než se zařízení v mapě přesune (kroky po 5 min)
-HOLD_SURE = 2       # stačí, když původní rodič má čerstvý pohled a zařízení za starým portem už nevidí
-MEMORY_H = 24       # jak starý pohled na sousedy se ještě použije, když zařízení teď žádný nevrátilo
+HOLD = 3            # this many times in a row a different parent must come out before the device moves in the map (steps every 5 min)
+HOLD_SURE = 2       # it is enough when the original parent has a fresh view and no longer sees the device behind the old port
+MEMORY_H = 24       # how old a neighbour view is still used when the device returned none now
 
 
 def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = None) -> dict:
-    """Strom lokality. `state` = paměť mapy (`load_state`): {device_id: {seen, parent, parent_port, uplink_port}}.
+    """Site tree. `state` = the map memory (`load_state`): {device_id: {seen, parent, parent_port, uplink_port}}.
 
-    Bez paměti se strom počítá jen z toho, co zařízení právě hlásí – a když jedno z nich při inventuře nevrátí
-    sousedy, jeho potomci „přeskočí“ o patro výš, ačkoli se žádný kabel nepohnul. S pamětí:
-    - zařízení, které teď nevidí nikoho, přispěje posledním známým pohledem (chybějící data = nevím, ne „nikdo“);
-    - rodič se mění až poté, co jiný vyjde HOLD× po sobě (`learn`); do té doby drží ustálený.
-    Výsledek nese `_learn` (syrový pohled a syrový strom) pro `learn()`; volající ho před odesláním odstraní."""
+    Without memory the tree is computed only from what the devices report right now – and when one of them returns no
+    neighbours in an inventory, its descendants "jump" one level up although no cable moved. With memory:
+    - a device that sees nobody now contributes its last known view (missing data = don't know, not "nobody");
+    - the parent changes only after another one comes out HOLD× in a row (`learn`); until then the settled one holds.
+    The result carries `_learn` (the raw view and the raw tree) for `learn()`; the caller removes it before sending."""
     state = state or {}
     ids = [str(d["id"]) for d in devices]
     dev = {str(d["id"]): d for d in devices}
@@ -138,9 +137,9 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
         if dev[did].get("identity"):
             by_ident[str(dev[did]["identity"])] = did
 
-    # spoje mezi spravovanými zařízeními. MNDP (broadcast) projde bridgi, takže zařízení na portu „vidí“
-    # všechna zařízení za ním, ne jen přímého souseda. Přímý spoj A–B: B je vidět z A na portu P, A z B na
-    # portu Q a množiny za P a za Q se nepřekrývají. LLDP/CDP jsou vždy jen přímí sousedé.
+    # links between managed devices. MNDP (broadcast) passes through bridges, so a device on a port "sees"
+    # all devices behind it, not just the direct neighbour. A direct link A–B: B is seen from A on port P, A from B on
+    # port Q and the sets behind P and behind Q do not overlap. LLDP/CDP are always only direct neighbours.
     seen: dict[tuple[str, str], set[str]] = {}
     lldp: set[tuple[str, str, str]] = set()
     externals: list[dict] = []
@@ -162,13 +161,13 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                     externals.append({"parent": a, "port": port, "label": n.get("identity") or n.get("mac-address"),
                                       "platform": n.get("board") or n.get("platform"), "address": n.get("address"),
                                       "version": n.get("version"), "_mac": str(n.get("mac-address") or "").upper()})
-    # tabulka MAC adres bridge (FDB): na kterém portu zařízení vidí MAC ostatních spravovaných zařízení.
-    # Je spolehlivější než sousedé – zná každé zařízení, přes které jde provoz, i když discovery hlásí
-    # jen rozhraní VLAN nebo je vypnuté. Sousedé hlášení bez portu (jen VLAN / bridge) se nepočítají.
+    # the bridge MAC address table (FDB): on which port a device sees the MACs of the other managed devices.
+    # It is more reliable than neighbours – it knows every device traffic goes through, even when discovery reports
+    # only VLAN interfaces or is turned off. Neighbours reported without a port (only VLAN / bridge) do not count.
     virtual: dict[str, set[str]] = {}
     for a in ids:
         inv = invs.get(a, {})
-        # rozhraní, která nejsou port (VLAN, bridge, tunely…) – podle typu, ne podle jména
+        # interfaces that are not ports (VLAN, bridge, tunnels…) – by type, not by name
         virtual[a] = {str(i.get("name")) for i in _rows(inv, "interfaces")
                        if str(i.get("type") or "").startswith(("vlan", "bridge", "vrrp", "veth", "loopback", "wg", "gre",
                                                                "eoip", "ipip", "vxlan", "pppoe", "sstp", "l2tp", "ovpn"))}
@@ -184,12 +183,12 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
             if b and b != a and port:
                 seen.setdefault((a, port), set()).add(b)
                 has_nb.add(a)
-        # Soused mimo správu hlášený jen na rozhraní VLAN nebo bridge (discovery běží jen v síti správy): skutečný
-        # port říká tabulka MAC adres. Kde v ní není, port neznáme – a neznámý port se nesmí kreslit jako port.
+        # An unmanaged neighbour reported only on a VLAN or bridge interface (discovery runs only in the management network): the real
+        # port is told by the MAC address table. Where it is not in it, we do not know the port – and an unknown port must not be drawn as a port.
         for e in externals:
             if e["parent"] == a and (not e["port"] or e["port"] in virtual[a]):
                 e["port"] = fdb.get(e["_mac"], "")
-    # syrový pohled každého zařízení (pro paměť) a doplnění z paměti tam, kde zařízení teď nevidí nikoho
+    # the raw view of each device (for the memory) and filling in from memory where the device sees nobody now
     contrib: dict[str, dict[str, list[str]]] = {}
     for (a, p), bs in seen.items():
         contrib.setdefault(a, {})[p] = sorted(bs)
@@ -206,13 +205,13 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
             stale.add(a)
             has_nb.add(a)
     for (a, p) in [k for k in seen if k[1] in virtual[k[0]]]:
-        # „port“ je rozhraní VLAN nebo bridge: pokud totéž zařízení známe i na fyzickém portu, záznam zahodit
+        # the "port" is a VLAN or bridge interface: if we know the same device on a physical port too, drop the record
         rest = {b for b in seen[(a, p)] if not any(b in bs for (a2, p2), bs in seen.items() if a2 == a and p2 not in virtual[a])}
         if rest:
             seen[(a, p)] = rest
         else:
             del seen[(a, p)]
-    ports: dict[tuple[str, str], str] = {}   # (a, b) → port na a
+    ports: dict[tuple[str, str], str] = {}   # (a, b) → port on a
     for (a, p), bs in seen.items():
         for b in bs:
             if (a, p, b) in lldp:
@@ -222,9 +221,9 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                 if b2 == b and a in back and not (bs & back):
                     ports[(a, b)] = p
                     ports.setdefault((b, a), q)
-    # strom od brány: uplink zařízení = port, kde vidí bránu; rodič = nejbližší zařízení, které ho vidí
-    # na jiném než svém uplink portu (to s nejmenší množinou zařízení za tím portem). Nepotřebuje, aby se
-    # zařízení viděla navzájem úplně, a dá správně i kaskádu switch → spoj → switch → AP.
+    # tree from the gateway: a device's uplink = the port where it sees the gateway; parent = the nearest device that sees it
+    # on a port other than its uplink port (the one with the smallest set of devices behind that port). It does not need
+    # the devices to see each other completely, and gets a cascade switch → link → switch → AP right too.
     root0 = next((d for d in ids if dev[d].get("role") == "gateway" and any(a == d for a, _p in seen)), None)
     raw_tree: dict[str, list | None] = {}
     held: set[str] = set()
@@ -241,7 +240,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                          if b in bs and a != b and (a == root0 or (a in uplink and uplink[a] != p)))
             if anc:
                 tree[b] = (anc[0][2], anc[0][3])
-        def uncycle() -> None:                   # pojistka proti kruhu při nekonzistentních tabulkách
+        def uncycle() -> None:                   # safeguard against a loop with inconsistent tables
             for b in list(tree):
                 x, hops = b, 0
                 while x in tree and hops <= len(ids):
@@ -250,8 +249,8 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                     del tree[b]
 
         uncycle()
-        # syrový výsledek (co vyšlo z dnešních dat) – z něj se učí paměť; ustálený rodič ho přebíjí, dokud
-        # jiný nevyjde HOLD× po sobě
+        # the raw result (what came out of today's data) – the memory learns from it; the settled parent beats it until
+        # another one comes out HOLD× in a row
         for b in ids:
             if b != root0:
                 raw_tree[b] = [tree[b][0], tree[b][1], uplink.get(b)] if b in tree else None
@@ -274,14 +273,14 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                 ports[(a, b)] = p
                 if b in uplink:
                     ports[(b, a)] = uplink[b]
-    # zařízení bez dat o sousedech (offline): k pozorovateli, který ho vidí jako jediného za portem
+    # a device without neighbour data (offline): to the observer that sees it as the only one behind a port
     for b in ids:
         if b in has_nb or any(x == b for _a, x in ports):
             continue
         obs = sorted(((len(bs), a, p) for (a, p), bs in seen.items() if b in bs))
         if obs and obs[0][0] == 1:
             ports[(obs[0][1], b)] = obs[0][2]
-    # porty, za kterými je víc zařízení a žádné přímo: nespravovaný switch („hub“) mezi nimi
+    # ports behind which there are several devices and none directly: an unmanaged switch ("hub") between them
     hub_of: dict[str, str] = {}
     hubs: dict[str, dict] = {}
     parent_uf: dict[str, str] = {}
@@ -312,7 +311,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
     adj: dict[str, set[str]] = {d: set() for d in list(ids) + list(hubs)}
     for a, b in ports:
         if hub_of.get(a) and hub_of.get(a) == hub_of.get(b) and ports.get((a, b)) == hub_port.get(a):
-            continue   # spojení přes hub, ne přímé
+            continue   # a connection via a hub, not direct
         adj[a].add(b)
         adj[b].add(a)
     for hid, h in hubs.items():
@@ -328,7 +327,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
         infos[did] = {
             "id": did, "label": dev[did].get("identity") or dev[did].get("serial"), "model": dev[did].get("model"),
             "role": dev[did].get("role"), "state": dev[did].get("state"), "version": dev[did].get("ros_version"),
-            "controlled": bool(dev[did].get("controlled")),   # řízené (controller nastavuje) – puntík v mapě
+            "controlled": bool(dev[did].get("controlled")),   # managed (the controller configures it) – a dot in the map
             "cpu": int(res["cpu-load"]) if str(res.get("cpu-load", "")).isdigit() else None,
             "mem": _pct(res.get("free-memory"), res.get("total-memory")),
             "poe_w": round(sum(float(p.get("poe-out-power") or 0) for p in _rows(inv, "poe_monitor")), 1),
@@ -338,8 +337,8 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
             "parent": None, "level": 0, "uplink_port": None, "parent_port": None,
         }
 
-    # vlastní WAN jen u brány (role gateway) nebo na routovaném fyzickém portu; DHCP klient / výchozí
-    # routa na bridgi či VLAN u switche a AP je jen adresa správy – brána lokality je pak mimo správu
+    # own WAN only for the gateway (role gateway) or on a routed physical port; a DHCP client / default
+    # route on a bridge or VLAN of a switch and AP is only a management address – the site gateway is then unmanaged
     bridged = {did: {str(b.get("name")) for b in _rows(invs.get(did, {}), "bridges")} for did in ids}
     upstream: list[dict] = []
     for did in ids:
@@ -354,7 +353,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                            if m.get("root-port") and str(m.get("name")) == iface), None)
                 upstream.append(dict(w, port=rp or w.get("port"), device_id=did))
         infos[did]["wans"] = own
-    # STP root: korunka jen tomu, koho jako root vidí i ostatní (nebo je zařízení v lokalitě samo)
+    # STP root: the crown only for the one the others see as root too (or the device is alone in the site)
     st = stp.site_stp(devices, invs)
     followers: dict[str, int] = {}
     for b in st["bridges"]:
@@ -371,7 +370,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                       "stp_root": False, "stp_priority": None, "ports": [], "wans": [], "members": h["members"],
                       "parent": None, "level": 0, "uplink_port": None, "parent_port": None}
 
-    # kořen: gateway → zařízení s WAN → hub (síť nad zařízeními) → STP root → první
+    # root: gateway → device with WAN → hub (network above the devices) → STP root → first
     def rank(did: str) -> tuple:
         i = infos[did]
         return (i["role"] != "gateway", not i["wans"], i.get("kind") != "hub", not i["stp_root"], i["state"] != "adopted",
@@ -382,7 +381,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
             return None, hub_port.get(b)
         if infos[b].get("kind") == "hub":
             return hub_port.get(a), None
-        # jméno VLAN rozhraní nebo bridge není port – raději „neznámý“ než zavádějící popisek
+        # a VLAN interface or bridge name is not a port – rather "unknown" than a misleading label
         pa, pb = ports.get((a, b)), ports.get((b, a))
         return (None if pa in virtual.get(a, ()) else pa, None if pb in virtual.get(b, ()) else pb)
 
@@ -410,7 +409,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
             for w in infos[did]["wans"]:
                 wans.append(dict(w, device_id=did))
     if not wans and upstream:
-        # brána mimo správu (např. router zákazníka): karta nad kořenem stromu
+        # an unmanaged gateway (e.g. the customer's router): a card above the tree root
         root = order[0] if order else None
         gws = sorted({u["gateway"] for u in upstream if u.get("gateway")})
         u0 = next((u for u in upstream if hub_of.get(u["device_id"]) == root or u["device_id"] == root), upstream[0])
@@ -436,7 +435,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
     externals = dedupe_externals(externals, infos)
     for e in externals:
         e.pop("_mac", None)
-    # nespravovaní sousedé vidění přes hub jen jednou (pod hubem)
+    # unmanaged neighbours seen via a hub only once (under the hub)
     ext_out, ext_keys = [], set()
     for e in externals:
         par = hub_of.get(e["parent"]) if hub_port.get(e["parent"]) == e["port"] else None
@@ -452,7 +451,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
                              "mapa u něj drží poslední známé zapojení"})
         elif did in held:
             infos[did]["uncertain"] = "held"
-            # co vychází z dnešních dat: mapa to ukáže jako možné nové zapojení, dokud se nepotvrdí
+            # what comes out of today's data: the map shows it as a possible new connection until it is confirmed
             raw = raw_tree.get(did)
             if raw and raw[0] in infos:
                 infos[did]["pending"] = {"parent": raw[0], "parent_port": raw[1], "uplink_port": raw[2]}
@@ -461,7 +460,7 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
 
 
 def load_state(tx: Any, site_id: Any) -> dict:
-    """Paměť mapy lokality pro `site_infra`: poslední známý pohled (ne starší než MEMORY_H) a ustálený rodič."""
+    """Site map memory for `site_infra`: the last known view (not older than MEMORY_H) and the settled parent."""
     out: dict[str, dict] = {}
     for r in tx.fetchall(
             """SELECT s.device_id, s.seen, s.pinned, s.parent, s.parent_port, s.uplink_port,
@@ -476,8 +475,8 @@ def load_state(tx: Any, site_id: Any) -> dict:
 
 
 def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
-    """Krok paměti (volá se z pravidelného snímku mapy, ne při čtení): uloží neprázdné pohledy na sousedy a posune
-    ustáleného rodiče tam, kde jiný vyšel HOLD× po sobě. Vrací počet zařízení, která se v mapě přesunula."""
+    """Memory step (called from the regular map snapshot, not when reading): stores non-empty neighbour views and moves the
+    settled parent where another one came out HOLD× in a row. Returns the number of devices that moved in the map."""
     lr = result.get("_learn") or {}
     moved = 0
     cur = {str(r["device_id"]): r for r in tx.fetchall(
@@ -492,13 +491,13 @@ def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
                           ON CONFLICT (device_id) DO UPDATE SET seen = EXCLUDED.seen, seen_at = now(), updated_at = now()""",
                        {**p, "seen": seen})
         if not lr.get("rooted") or did not in lr.get("tree", {}):
-            continue                                   # bez stromu od brány (nebo kořen) není co ustalovat
-        raw = lr["tree"][did]                          # [rodič, port rodiče, uplink] nebo None
+            continue                                   # without a tree from the gateway (or the root) there is nothing to settle
+        raw = lr["tree"][did]                          # [parent, parent port, uplink] or None
         old = cur.get(did)
         stored = [str(old["parent"]) if old["parent"] else None, old["parent_port"], old["uplink_port"]] if old and old["pinned"] else None
         same = stored is not None and ((raw is None and stored[0] is None) or (raw is not None and raw[0] == stored[0] and raw[1] == stored[1]))
         if stored is None or same:
-            # první umístění, nebo beze změny (jen případně doplní port uplinku) → kandidát se nuluje
+            # first placement, or unchanged (only possibly fills in the uplink port) → the candidate is reset
             tx.execute("""INSERT INTO infra_state (device_id, tenant_id, pinned, parent, parent_port, uplink_port, cand, cand_count)
                           VALUES (%(d)s, %(t)s, true, %(par)s, %(pp)s, %(up)s, NULL, 0)
                           ON CONFLICT (device_id) DO UPDATE SET pinned = true, parent = EXCLUDED.parent,
@@ -508,8 +507,8 @@ def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
             continue
         cand = old["cand"] if isinstance(old["cand"], (list, type(None))) else json.loads(old["cand"])
         n = (old["cand_count"] + 1) if cand == raw else 1
-        # jistější změna: původní rodič poslal čerstvý pohled a zařízení za starým portem už nemá (kabel je opravdu
-        # jinde) a nový rodič má pohled taky čerstvý. Slepý rodič (bez pohledu) tohle nesplní – tam se dál čeká HOLD.
+        # a more certain change: the original parent sent a fresh view and no longer has the device behind the old port (the cable really is
+        # elsewhere) and the new parent has a fresh view too. A blind parent (without a view) does not meet this – there it keeps waiting HOLD.
         fresh = lr.get("contrib", {})
         sure = (stored[0] in fresh and did not in (fresh[stored[0]].get(stored[1] or "") or [])
                 and (raw is None or raw[0] in fresh))
@@ -528,10 +527,10 @@ ROLE_ORDER = {"gateway": 0, "switch": 1, "ptp": 2, "ap": 3, "unknown": 4}
 
 
 def cable_pairs(devs: list[dict], invs: dict[str, dict]) -> set[tuple[str, str]]:
-    """Porty spojené přímo kabelem: dvě spravovaná zařízení se navzájem vidí v discovery (LLDP/MNDP) na fyzickém
-    portu a na žádném z těch dvou portů není vidět nikdo jiný. Hloupý switch mezi nimi by přenesl discovery
-    i dalších zařízení (MNDP je broadcast), proto vzájemný a jediný soused = kabel, ne nespravovaný switch.
-    Vrací {(zařízení, port)} pro obě strany."""
+    """Ports connected directly by a cable: two managed devices see each other in discovery (LLDP/MNDP) on a physical port and
+    nobody else is seen on either of those two ports. A dumb switch between them would carry the discovery of other
+    devices too (MNDP is broadcast), so a mutual and only neighbour = a cable, not an unmanaged switch.
+    Returns {(device, port)} for both sides."""
     owner: dict[str, str] = {}
     by_name: dict[str, str] = {}
     for d in devs:
@@ -564,18 +563,18 @@ def cable_pairs(devs: list[dict], invs: dict[str, dict]) -> set[tuple[str, str]]
     return out
 
 
-SHARED_RUNS = 3   # kolik inventur klientů po sobě musí klient „mezi“ zařízeními vydržet, než je to důkaz switche
+SHARED_RUNS = 3   # how many client inventories in a row a client must stay "between" devices before it is proof of a switch
 
 
 def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None, cables: set[tuple[str, str]] | None = None) -> int:
-    """Nespravovaný switch mezi zařízeními: když na portu, kterým rodič vede ke spravovanému potomkovi, visí
-    zároveň drátoví klienti, musí mezi nimi být něco, co větví (hloupý switch, cizí bezdrátový spoj…).
-    Do stromu se vloží uzel „hub“ s příznakem `guess`; potomci i klienti z toho portu se přesunou pod něj.
-    Volá se až po doplnění klientů k uzlům. Vrací počet vložených uzlů.
-    `wireless` = (zařízení, rozhraní) bezdrátových spojů mezi spravovanými zařízeními – ve vzduchu switch není,
-    tam se uzel nevkládá (ani u AP s více spravovanými stanicemi).
-    `cables` = porty prokazatelně spojené kabelem (`cable_pairs`): mezi jediným potomkem a rodičem na takovém portu
-    switch není – klienti, kteří tam „visí“, jsou jen za potomkem, jehož MAC tabulka je zrovna nemá."""
+    """Unmanaged switch between devices: when wired clients also hang on the port through which the parent leads to a
+    managed child, there must be something that branches between them (a dumb switch, a foreign wireless link…).
+    A "hub" node with the `guess` flag is inserted into the tree; children and clients from that port move under it.
+    Called only after clients are added to the nodes. Returns the number of inserted nodes.
+    `wireless` = (device, interface) of wireless links between managed devices – there is no switch in the air, no node
+    is inserted there (not even for an AP with several managed stations).
+    `cables` = ports provably connected by a cable (`cable_pairs`): between the only child and the parent on such a port
+    there is no switch – clients that "hang" there are only behind the child whose MAC table does not have them right now."""
     nodes = out.get("nodes") or []
     by_id = {n["id"]: n for n in nodes}
     groups: dict[tuple[str, str], list[dict]] = {}
@@ -591,10 +590,10 @@ def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None, ca
             continue
         parent = by_id[a]
         wired = [c for c in parent.get("clients") or [] if c.get("port") == p and not c.get("ssid")]
-        # důkaz větvení: klient, kterého vidí rodič na tomhle portu a zároveň potomek na svém portu nahoru
-        # (loc = shared), a to několik inventur po sobě. Klient jen „visící“ na portu (potomek ho v tabulce
-        # zrovna nemá, roaming, stará položka) důkaz není – patří za potomka. Bez údaje o jistotě (starší data)
-        # se bere každý drátový klient jako dřív.
+        # proof of branching: a client the parent sees on this port and at the same time the child on its upward port
+        # (loc = shared), and that for several inventories in a row. A client only "hanging" on the port (the child does not
+        # have it in its table right now, roaming, a stale entry) is no proof – it belongs behind the child. Without the certainty data (older data)
+        # every wired client is taken as before.
         proof = [c for c in wired if "loc" not in c or (c.get("loc") == "shared" and (c.get("loc_runs") or 0) >= SHARED_RUNS)]
         if not proof and len(kids) < 2:
             continue
@@ -612,7 +611,7 @@ def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None, ca
         nodes.insert(nodes.index(parent) + 1, hub)
         by_id[hid] = hub
 
-        def bump(nid: str, seen: set[str]) -> None:   # potomci jsou o patro níž
+        def bump(nid: str, seen: set[str]) -> None:   # children are one level lower
             for x in nodes:
                 if x.get("parent") == nid and x["id"] not in seen:
                     seen.add(x["id"])
@@ -624,14 +623,15 @@ def insert_unmanaged(out: dict, wireless: set[tuple[str, str]] | None = None, ca
 
 
 def dedupe_externals(externals: list[dict], infos: dict[str, dict]) -> list[dict]:
-    """Souseda mimo správu nechá v mapě jen tam, kde opravdu je.
+    """Leaves an unmanaged neighbour in the map only where it really is.
 
-    Discovery (MNDP, CDP, LLDP přeposlané mostem, discovery Ubiquiti) se šíří celou sítí, takže stejné zařízení
-    „vidí“ každý switch – na svém uplinku nebo na portu k dalšímu switchi. Kreslit ho všude je šum. Pravidlo:
-    je-li vidět na koncovém portu (ani uplink, ani port k dalšímu spravovanému zařízení), platí jen ta místa;
-    jinak leží na spoji mezi dvěma zařízeními a patří k nejhlubšímu portu směrem dolů; a je-li vidět jen přes
-    uplinky, k zařízení nejblíž kořeni (odtud ho případně převezme uzel nespravovaného switche). Místa, kde port
-    neznáme (prázdný – soused hlášený jen na rozhraní VLAN a MAC není v tabulce), ustupují těm, kde ho známe."""
+    Discovery (MNDP, CDP, LLDP forwarded by a bridge, Ubiquiti discovery) spreads through the whole network, so every
+    switch "sees" the same device – on its uplink or on a port to another switch. Drawing it everywhere is noise. Rule: if
+    it is seen on an edge port (neither uplink nor a port to another managed device), only those places apply; otherwise
+    it lies on a link between two devices and belongs to the deepest port going down; and if it is seen only via
+    uplinks, to the device closest to the root (from where a node of an unmanaged switch may take it over). Places where
+    we do not know the port (empty – a neighbour reported only on a VLAN interface and the MAC not in the table) give way
+    to those where we know it."""
     down = {(n["parent"], n["parent_port"]) for n in infos.values() if n.get("parent") and n.get("parent_port")}
     groups: dict[str, list[dict]] = {}
     for e in externals:
@@ -641,7 +641,7 @@ def dedupe_externals(externals: list[dict], infos: dict[str, dict]) -> list[dict
         lvl = lambda e: (infos.get(e["parent"]) or {}).get("level") or 0
         known = [e for e in es if e["port"]]
         if not known:
-            # nikde neznáme port (discovery jen v síti správy a MAC není v žádné tabulce): jednou, u zařízení nejblíž kořeni
+            # nowhere do we know the port (discovery only in the management network and the MAC in no table): once, at the device closest to the root
             keep.add(id(min(es, key=lvl)))
             continue
         es = known
@@ -662,22 +662,22 @@ def dedupe_externals(externals: list[dict], infos: dict[str, dict]) -> list[dict
 
 
 def _xt(kind: str, x: dict) -> dict:
-    """Co o cizím zařízení nebo spoji potřebuje mapa vědět (uzel dostane tohle jako `xt`)."""
+    """What the map needs to know about a foreign device or link (the node gets this as `xt`)."""
     out = {"type": kind, "label": x["label"], "sub": x["sub"], "bad": bool(x.get("bad"))}
-    for k in ("key", "id", "signal", "cap", "distance", "ports", "ports_up", "ptmp"):   # `down` a `uplink` doplní place_ext
+    for k in ("key", "id", "signal", "cap", "distance", "ports", "ports_up", "ptmp"):   # `down` and `uplink` are filled in by place_ext
         if x.get(k) is not None:
             out[k] = x[k]
     return out
 
 
 def _link_below(x: dict, root: str | None, by_id: dict) -> set[str] | None:
-    """Spravovaná zařízení za spojem (na straně od kořene mapy), podle tabulek MAC adres jeho rádií.
+    """Managed devices behind the link (on the side away from the map root), by the MAC tables of its radios.
 
-    Rádio zná u každé MAC adresy stranu: kabel, nebo vzduch. Strana, na které je kořen, je „nahoře“; zařízení na
-    druhé straně jsou za spojem. Bez kořene v tabulce se bere menší strana. Známe-li tabulky obou konců, platí
-    průnik. None = žádná tabulka (spoj se pak umístí jen podle polohy MAC rádia)."""
+    The radio knows the side of each MAC address: cable or air. The side with the root is "up"; devices on the other side
+    are behind the link. Without the root in the table the smaller side is taken. If we know the tables of both ends, the
+    intersection applies. None = no table (the link is then placed only by the radio MAC location)."""
     cands = []
-    union = bool(x.get("union"))          # PtMP bez tabulky vysílače: za spojem je to, co je za kterýmkoli klientem
+    union = bool(x.get("union"))          # PtMP without the transmitter table: behind the link is what is behind any client
     for sd in x.get("sides") or []:
         w = {i for i in sd.get("wire") or [] if i in by_id}
         a = {i for i in sd.get("air") or [] if i in by_id}
@@ -693,7 +693,7 @@ def _link_below(x: dict, root: str | None, by_id: dict) -> set[str] | None:
 
 
 def _station_below(st: dict, root: str | None, by_id: dict) -> set[str]:
-    """Spravovaná zařízení za klientem PtMP (jeho tabulka MAC adres: kabelová strana, pokud tam není kořen)."""
+    """Managed devices behind a PtMP client (its MAC address table: the cable side, unless the root is there)."""
     sd = st.get("side") or {}
     w = {i for i in sd.get("wire") or [] if i in by_id}
     a = {i for i in sd.get("air") or [] if i in by_id}
@@ -701,7 +701,7 @@ def _station_below(st: dict, root: str | None, by_id: dict) -> set[str]:
 
 
 def ptmp_stations(nodes: list[dict], by_id: dict, ap: dict, stations: list[dict], root: str | None) -> None:
-    """Pod uzel vysílače PtMP přidá jeho klienty; spravovaná zařízení za klientem přesune pod něj."""
+    """Adds its clients under the PtMP transmitter node; moves managed devices behind a client under it."""
     for st in stations:
         sid = f"xt-sta-{st['mac'] or st['label']}"
         if sid in by_id:
@@ -722,22 +722,23 @@ def ptmp_stations(nodes: list[dict], by_id: dict, ap: dict, stations: list[dict]
 
 
 def place_ext(out: dict, pl: dict) -> int:
-    """Zakreslí do stromu mapy cizí zařízení (extdev.placements): bezdrátové spoje a zařízení čtená přes SNMP.
+    """Draws foreign devices into the map tree (extdev.placements): wireless links and devices read via SNMP.
 
-    Cizí rádia a switche jsou mosty – ve stromu spravovaných zařízení jsou vidět jen jako port, za kterým je další
-    zařízení a „nějací drátoví klienti“, tedy přesně to, z čeho `insert_unmanaged` odhaduje nespravovaný switch.
-    Proto se volá až po něm a dává jméno tomu, co ve stromu už je.
+    Foreign radios and switches are bridges – in the tree of managed devices they are seen only as a port behind which
+    there is another device and "some wired clients", i.e. exactly what `insert_unmanaged` estimates an unmanaged switch
+    from. So it is called only after it and gives a name to what is already in the tree.
 
-    Kam cizí zařízení patří, říká nejlíp jeho vlastní tabulka MAC adres: která spravovaná zařízení má pod sebou
-    (switch: za porty jinými než uplink; spoj: na straně od kořene). Uzel pak přijde nad ně – odhadnutý switch,
-    který má právě tyhle potomky, se v něj promění, jinak se vloží mezi rodiče a potomky. Vnější zařízení se
-    umisťují dřív než vnitřní, takže dva spoje za sebou vyjdou za sebou. Bez tabulky zbývá poloha vlastní MAC
-    (`where`): odhad na tom portu, vložení mezi rodiče a potomka, nebo list. Uzel je druhu `hub` (rozhraní
-    i ostatní kód ho tak umí kreslit) a nese `xt` s údaji. Vrací počet zakreslených."""
+    Where a foreign device belongs is best told by its own MAC address table: which managed devices it has below it
+    (switch: behind ports other than the uplink; link: on the side away from the root). The node then goes above them – an
+    estimated switch that has exactly these children turns into it, otherwise it is inserted between the parent and the
+    children. Outer devices are placed before inner ones, so two links in a row come out in a row. Without a table the
+    location of its own MAC remains (`where`): the estimate on that port, insertion between parent and child, or a leaf.
+    The node is of the `hub` kind (the UI and other code can draw it that way) and carries `xt` with the data. Returns the
+    number drawn."""
     nodes = out.get("nodes") or []
     by_id = {n["id"]: n for n in nodes}
     done = 0
-    # cizí zařízení, které známe a kreslíme jako spoj nebo uzel, se nesmí ukázat ještě jako „další zařízení“ na portu
+    # a foreign device we know and draw as a link or a node must not also show as "another device" on the port
     names = {n for x in (pl.get("links") or []) + (pl.get("devs") or []) for n in x.get("names") or []}
     ips = {i for x in (pl.get("links") or []) + (pl.get("devs") or []) for i in x.get("ips") or []}
     if out.get("externals"):
@@ -767,7 +768,7 @@ def place_ext(out: dict, pl: dict) -> int:
         hub["clients"] = [c for c in hub.get("clients") or [] if c.get("mac") not in macs]
 
     def above(top: list[str], nid: str, x: dict, xt: dict, macs: set[str]) -> bool:
-        """Umístí uzel přímo nad zařízení `top` (ta mají společného rodiče)."""
+        """Places a node directly above the devices `top` (they have a common parent)."""
         parents = {by_id[i].get("parent") for i in top}
         par = by_id.get(next(iter(parents))) if len(parents) == 1 else None
         if par is None:
@@ -775,9 +776,9 @@ def place_ext(out: dict, pl: dict) -> int:
         if par.get("kind") == "hub":
             kids = {n["id"] for n in nodes if n.get("parent") == par["id"]}
             if not par.get("xt") and kids == set(top):
-                take_hub(par, x, xt, macs)                      # odhad nad právě těmihle zařízeními je tohle zařízení
+                take_hub(par, x, xt, macs)                      # the estimate above exactly these devices is this device
             else:
-                new_node(nid, x, xt, par, None, [by_id[i] for i in top])   # pod jiným (už pojmenovaným) uzlem: za sebou
+                new_node(nid, x, xt, par, None, [by_id[i] for i in top])   # under another (already named) node: in a row
             return True
         ports = {by_id[i].get("parent_port") for i in top}
         if len(ports) != 1:
@@ -804,7 +805,7 @@ def place_ext(out: dict, pl: dict) -> int:
                     xt["uplink"] = up
                     xt["down"] = sorted(f"{by_id[i].get('label') or i}: {via[i]}" for i in via if by_id[i].get("parent") not in via)
             jobs.append((kind, x, xt, below))
-    # vnější dřív (víc zařízení pod sebou), ať se vnitřní vloží pod ně; při shodě spoje před switchi
+    # outer ones first (more devices below them), so the inner ones are inserted under them; on a tie links before switches
     jobs.sort(key=lambda j: (-(len(j[3]) if j[3] else 0), j[0] != "link"))
     def stations_of(x: dict, xt: dict) -> None:
         if x.get("ptmp"):
@@ -834,8 +835,8 @@ def place_ext(out: dict, pl: dict) -> int:
             done += 1
             stations_of(x, xt)
             continue
-        # Tabulka říká, že pod ním nic spravovaného není (below == set()), nebo je port už obsazený: list na portu.
-        # Bez tabulky a bez odhadu: mezi rodiče a potomka na tom portu.
+        # The table says nothing managed is below it (below == set()), or the port is already taken: a leaf on the port.
+        # Without a table and without an estimate: between the parent and the child on that port.
         kids = [] if (hub is not None or below is not None) else [n for n in nodes if n.get("parent") == a
                                                                      and n.get("parent_port") == p and n.get("kind") != "hub"]
         parent["clients"] = [c for c in parent.get("clients") or [] if not (c.get("port") == p and c.get("mac") in macs)]
@@ -844,7 +845,7 @@ def place_ext(out: dict, pl: dict) -> int:
         new_node(nid, x, xt, parent, p, kids)
         done += 1
         stations_of(x, xt)
-    # MAC adresy zakreslených cizích zařízení nejsou „klienti“ nikde ve stromu (vnitřní spoj je vidět i z vnějšího uzlu)
+    # MAC addresses of drawn foreign devices are not "clients" anywhere in the tree (the inner link is seen from the outer node too)
     placed = {m for _k, x, xt, _b in jobs for m in (x.get("macs") or []) if any(n.get("xt") is xt for n in nodes)}
     if placed:
         for n in nodes:
@@ -854,8 +855,8 @@ def place_ext(out: dict, pl: dict) -> int:
 
 
 def overlay_topology(nodes: list[dict], edges: list[dict], pl: dict) -> None:
-    """Totéž pro Topologii: spoj nebo zařízení SNMP jako uzel na hraně z portu, kde visí. Soused, kterého zařízení
-    ohlásilo samo (LLDP/MNDP) a je to tentýž kus, se nekreslí podruhé."""
+    """The same for the Topology: a link or an SNMP device as a node on an edge from the port where it hangs. A neighbour the
+    device reported itself (LLDP/MNDP) that is the same unit is not drawn a second time."""
     names = {n for x in (pl.get("links") or []) + (pl.get("devs") or []) for n in x.get("names") or []}
     ips = {i for x in (pl.get("links") or []) + (pl.get("devs") or []) for i in x.get("ips") or []}
     gone = {n["id"] for n in nodes if str(n["id"]).startswith("ext:") and (n.get("label") in names or (n.get("address") and n["address"] in ips))}
@@ -890,15 +891,15 @@ def overlay_topology(nodes: list[dict], edges: list[dict], pl: dict) -> None:
             edges.append({"a": sts.get(b, nid), "b": b, "ports": {b: pb}})
 
 
-# sekce inventury, ze kterých se mapa lokality skládá
+# inventory sections the site map is composed from
 SECTIONS = ["interfaces", "neighbors", "resource", "ethernet_monitor", "poe_monitor", "stp_bridges",
             "stp_ports", "bridges", "bridge_ports", "routes_default", "dhcp_client", "addresses", "bridge_hosts"]
 
 
 def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
-    """Mapa lokality tak, jak ji ukazuje rozhraní: strom zařízení, připojení klienti u svých zařízení
-    a odhadnuté nespravované switche. Společné pro API i pro snímky topologie (cestování v čase).
-    `learn_tenant` (jen pravidelný snímek): po výpočtu posune paměť mapy – čtení z API paměť nemění."""
+    """The site map as the UI shows it: the device tree, connected clients at their devices and estimated unmanaged
+    switches. Shared by the API and the topology snapshots (time travel).
+    `learn_tenant` (only the regular snapshot): after computing it moves the map memory – reading from the API does not change the memory."""
     from . import clientmeta, inventory
 
     sid = str(site_id)
@@ -907,7 +908,7 @@ def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
                           FROM device WHERE site_id = %(s)s AND state IN ('adopted', 'offline', 'provisioning')""",
                        {"s": sid})
     invs = {str(d["id"]): inventory.load(tx, d["id"], SECTIONS) for d in devs}
-    # připojení klienti (poslední inventura klientů do 10 min) s MAC, popiskem a logem
+    # connected clients (the last client inventory within 10 min) with MAC, label and logo
     cl = [dict(r) for r in tx.fetchall(
         """SELECT mac, ip, hostname, device_id, port, vlan, ssid, signal, loc, loc_runs FROM client
            WHERE site_id = %(s)s AND last_seen > now() - interval '10 minutes' AND device_id IS NOT NULL
@@ -934,14 +935,15 @@ def site_view(tx: Any, site_id: Any, *, learn_tenant: Any = None) -> dict:
 
 
 def topology_view(tx: Any, site_id: Any) -> dict:
-    """Topologie lokality ze stejného ustáleného stromu jako Mapa lokality.
+    """Site topology from the same settled tree as the Site map.
 
-    Dřív se kreslil každý záznam sousedů jako hrana: MNDP projde bridgi, takže každé zařízení „sousedilo“ s každým,
-    kostra se stavěla od uzlu s nejvíc hranami a při každé tenčí inventuře se celý obrázek přeskupil. Teď:
-    hrany mezi spravovanými zařízeními jsou jen přímé spoje ze stromu (rodič–potomek, s porty), kořen je daný
-    (`root`), a co vychází z dnešních dat jinak než ustálené zapojení, jde jako `pending` hrana (čárkovaně) –
-    změna je vidět hned, ale obrázek se nepřeskupí, dokud se nepotvrdí. Nespravovaný soused visí na jediném
-    zařízení: na tom, které ho vidí na portu, jenž nevede k rodiči ani k potomkovi (nejhlouběji ve stromu)."""
+    Previously every neighbour record was drawn as an edge: MNDP passes through bridges, so every device was a
+    "neighbour" of every other, the skeleton was built from the node with the most edges and the whole picture rearranged
+    with every thinner inventory. Now: edges between managed devices are only the direct links from the tree
+    (parent–child, with ports), the root is given (`root`), and what comes out of today's data differently from the
+    settled connection goes as a `pending` edge (dashed) – the change is visible right away, but the picture does not
+    rearrange until it is confirmed. An unmanaged neighbour hangs on a single device: the one that sees it on a port that
+    leads neither to the parent nor to a child (the deepest in the tree)."""
     from . import inventory
 
     sid = str(site_id)
@@ -963,7 +965,7 @@ def topology_view(tx: Any, site_id: Any) -> dict:
         if pend and pend["parent"] != n["parent"]:
             edges.append({"a": pend["parent"], "b": n["id"], "pending": True,
                           "ports": {pend["parent"]: pend["parent_port"], n["id"]: pend["uplink_port"]}})
-    # porty, které vedou k jinému spravovanému zařízení (nahoru nebo dolů) – soused viděný jen přes ně je „někde dál“
+    # ports that lead to another managed device (up or down) – a neighbour seen only through them is "somewhere further"
     busy: dict[str, set] = {}
     for n in tree["nodes"]:
         if n.get("uplink_port"):

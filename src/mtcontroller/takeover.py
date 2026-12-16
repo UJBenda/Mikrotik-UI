@@ -1,14 +1,14 @@
-"""Řízený režim (F5a): záměr lokality, převzetí zařízení načisto a sladění se záměrem.
+"""Managed mode (F5a): site intent, clean takeover of devices and reconciling with the intent.
 
-Převzetí jde jako plán (module 'takeover') stejnou cestou jako ostatní změny:
-draft → schválení → příkaz apply_plan. Rozdíly:
-- příkaz udělá zálohu, stáhne bootstrap (/api/checkin/bootstrap) a po ack resetuje
-  konfiguraci s run-after-reset=bootstrap;
-- bootstrap nastaví návrat ze zálohy, konfiguraci a znovu správu controllerem;
-- potvrzení přijde, až se zařízení ozve s běžícím bootstrapem (značka tk=1)
-  a s běžícím tunelem; po potvrzení je zařízení řízené (device.managed_at).
-Sladění (module 'switch') počítá rozdíl modelu proti inventuře řízeného zařízení
-a jde přes commit-confirm jako změna portů.
+The takeover goes as a plan (module 'takeover') the same way as other changes:
+draft → approval → apply_plan command. Differences:
+- the command makes a backup, downloads the bootstrap (/api/checkin/bootstrap) and after ack resets the configuration
+  with run-after-reset=bootstrap;
+- the bootstrap sets up the revert from the backup, the configuration and management by the controller again;
+- the confirmation comes when the device reports with the bootstrap running (mark tk=1) and with the tunnel running;
+  after confirmation the device is managed (device.managed_at).
+The reconcile (module 'switch') computes the difference of the model against the inventory of the managed device and
+goes through commit-confirm like a port change.
 """
 
 from __future__ import annotations
@@ -26,13 +26,13 @@ from .services import NotFound, ServiceError, _s, audit, get_secret, put_secret
 INTENT_MODULE = "intent"
 TAKEOVER = "takeover"
 SWITCH = "switch"
-FRESH_MINUTES = 15  # převzetí jen z čerstvé inventury
+FRESH_MINUTES = 15  # takeover only from a fresh inventory
 BASIS_SECTIONS = ["ethernet", "bridges", "bridge_ports", "bridge_vlans", "vlans", "addresses", "dhcp_client",
                   "dhcp_servers", "fw_filter", "fw_nat"]
 PLACEHOLDER = "********"
 
 
-# --- záměr lokality ----------------------------------------------------------------------------
+# --- site intent ----------------------------------------------------------------------------
 
 def load_intent(tx: Tx, site_id: Any) -> dict | None:
     r = tx.fetchone("SELECT data FROM site_policy WHERE site_id = %(s)s AND module = %(m)s",
@@ -81,9 +81,9 @@ def set_site_intent(db: Database, tenant_id: Any, site_id: Any, data: dict, user
             raise NotFound("lokalita neexistuje")
         old = load_intent(tx, site_id)
         if "wifi" not in data and old and old.get("wifi"):
-            data = dict(data, wifi=old["wifi"])  # uložení sítí nesmí smazat nastavení Wi-Fi
+            data = dict(data, wifi=old["wifi"])  # saving networks must not delete the Wi-Fi settings
         elif isinstance(data.get("wifi"), dict) and "groups" not in data["wifi"] and old and old.get("wifi"):
-            # nastavení Wi-Fi bez skupin AP skupiny nemaže
+            # Wi-Fi settings without AP groups do not delete the groups
             data = dict(data, wifi=dict(data["wifi"], groups=old["wifi"].get("groups") or []))
         try:
             new = intent.validate(data)
@@ -99,7 +99,7 @@ def set_site_intent(db: Database, tenant_id: Any, site_id: Any, data: dict, user
         if used - vids:
             raise ServiceError(f"síť VLAN {', '.join(map(str, sorted(used - vids)))} používá Wi-Fi (SSID) – nejdřív ho uprav")
         if old:
-            # management VLAN řízených zařízení se nesmí změnit (zařízení by se neozvala)
+            # the management VLAN of managed devices must not change (the devices would not report)
             managed = tx.fetchone("SELECT count(*) AS n FROM device WHERE site_id = %(s)s AND managed_at IS NOT NULL",
                                   {"s": str(site_id)})["n"]
             if managed and (old["mgmt_vlan"] != new["mgmt_vlan"] or old["mgmt_native"] != new["mgmt_native"]):
@@ -107,7 +107,7 @@ def set_site_intent(db: Database, tenant_id: Any, site_id: Any, data: dict, user
         gone = ({g["id"] for g in ((old or {}).get("wifi") or {}).get("groups") or []}
                 - {g["id"] for g in new["wifi"]["groups"]})
         for g in sorted(gone):
-            # zrušená skupina AP: SSID ji přestanou uvádět, AP v ní jsou „bez skupiny“
+            # a removed AP group: SSIDs stop listing it, its APs are "without a group"
             tx.execute("UPDATE site_ssid SET groups = groups - %(g)s WHERE site_id = %(s)s AND groups ? %(g)s",
                        {"g": g, "s": str(site_id)})
             tx.execute("""UPDATE device_intent SET ap_group = NULL WHERE ap_group = %(g)s
@@ -123,7 +123,7 @@ def set_site_intent(db: Database, tenant_id: Any, site_id: Any, data: dict, user
     return new
 
 
-# --- výjimky zařízení -------------------------------------------------------------------------------
+# --- device exceptions -------------------------------------------------------------------------------
 
 def load_device_intent(tx: Tx, device_id: Any) -> dict:
     r = tx.fetchone("SELECT ports, mgmt, role, internet, bonds FROM device_intent WHERE device_id = %(d)s",
@@ -155,7 +155,7 @@ def set_device_intent(db: Database, tenant_id: Any, device_id: Any, data: dict, 
         names = {p["name"] for p in switchcfg.physical_ports(inv)}
         old = load_device_intent(tx, device_id)
         if "bonds" not in data:
-            # formulář výjimek bondy neposílá – zůstávají
+            # the exceptions form does not send bonds – they stay
             data = {**data, "bonds": old["bonds"]}
         try:
             new = intent.validate_device(data, site_intent, names or None)
@@ -169,13 +169,13 @@ def set_device_intent(db: Database, tenant_id: Any, device_id: Any, data: dict, 
     return new
 
 
-# --- řízená brána: nastavení WAN a DHCP -------------------------------------------------------------------
+# --- managed gateway: WAN and DHCP settings -------------------------------------------------------------------
 
 GATEWAY = "gateway"
 
 
 def load_gateway(tx: Tx, site_id: Any, device_id: Any = None) -> dict | None:
-    """Nastavení brány lokality (site_policy `gateway`); s `device_id` jen když patří tomuto zařízení."""
+    """Site gateway settings (site_policy `gateway`); with `device_id` only when they belong to this device."""
     r = tx.fetchone("SELECT data FROM site_policy WHERE site_id = %(s)s AND module = %(m)s",
                     {"s": str(site_id), "m": GATEWAY})
     data = (r or {}).get("data")
@@ -193,7 +193,7 @@ def _save_gateway(tx: Tx, tenant_id: Any, site_id: Any, data: dict, user_id: Any
 
 
 def gateway_view(db: Database, box: SecretBox, tenant_id: Any, device_id: Any) -> dict:
-    """Nastavení brány pro formulář: WAN, DHCP po sítích, porty zařízení, navržené zóny."""
+    """Gateway settings for the form: WAN, DHCP per network, device ports, proposed zones."""
     with tenant_scope(db, tenant_id) as tx:
         d = _device(tx, device_id)
         if not d["site_id"]:
@@ -234,7 +234,7 @@ def gateway_view(db: Database, box: SecretBox, tenant_id: Any, device_id: Any) -
 
 def set_gateway(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, data: dict, user_id: Any = None,
                 ip: str | None = None) -> dict:
-    """Uloží nastavení brány (WAN, DHCP). Heslo PPPoE jde do tajemství zařízení, ne do nastavení."""
+    """Stores the gateway settings (WAN, DHCP). The PPPoE password goes into the device secret, not into the settings."""
     from . import gwcfg
 
     with tenant_scope(db, tenant_id) as tx:
@@ -279,10 +279,10 @@ def set_gateway(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, da
     return new
 
 
-# --- firewall: matice zón řízené brány ------------------------------------------------------------------
+# --- firewall: zone matrix of the managed gateway ------------------------------------------------------------------
 
 def _zone_gateway(tx: Tx, site_id: Any) -> tuple[dict | None, dict | None, str | None]:
-    """(nastavení brány, zařízení, proč nejde upravovat)."""
+    """(gateway settings, device, why it cannot be edited)."""
     gw = load_gateway(tx, site_id)
     if not gw or not gw.get("device_id"):
         return None, None, "Úpravy jdou jen na bráně, kterou controller řídí (převzetí zařízení v roli Brána)."
@@ -296,7 +296,7 @@ def _zone_gateway(tx: Tx, site_id: Any) -> tuple[dict | None, dict | None, str |
 
 
 def zone_policy_view(db: Database, tenant_id: Any, site_id: Any) -> dict:
-    """Matice zón řízené brány pro úpravy: buňky (akce, výjimky, výchozí stav), zóny, služby."""
+    """Zone matrix of the managed gateway for editing: cells (action, exceptions, default state), zones, services."""
     from . import fwmatrix, gwcfg
 
     with tenant_scope(db, tenant_id) as tx:
@@ -320,8 +320,8 @@ def zone_policy_view(db: Database, tenant_id: Any, site_id: Any) -> dict:
 
 def set_zone_cell(db: Database, settings: Settings, tenant_id: Any, site_id: Any, src: str, dst: str,
                   cell: dict | None, *, preview: bool = False, user_id: Any = None, ip: str | None = None) -> dict:
-    """Úprava jedné buňky matice (cell None = vrátit na výchozí). preview = jen spočítat příkazy (nic neuloží);
-    jinak uloží do nastavení brány a zapíše audit – nasazení (plán s automatickým návratem) spustí volající."""
+    """Edit of one matrix cell (cell None = reset to default). preview = only compute the commands (stores nothing);
+    otherwise stores into the gateway settings and writes an audit – the deployment (a plan with automatic revert) is started by the caller."""
     from . import gwcfg
     from .netsvc import device_view
 
@@ -357,7 +357,7 @@ def set_zone_cell(db: Database, settings: Settings, tenant_id: Any, site_id: Any
         return {"device_id": str(d["id"]), "cell": model["gw"]["cells"].get(key)}
 
 
-# --- model a náhled převzetí ---------------------------------------------------------------------------
+# --- takeover model and preview ---------------------------------------------------------------------------
 
 def _device(tx: Tx, device_id: Any) -> dict:
     d = tx.fetchone(
@@ -371,8 +371,8 @@ def _device(tx: Tx, device_id: Any) -> dict:
 
 def _model(tx: Tx, d: dict, inv: dict, dev_intent: dict | None = None, ctl: dict | None = None,
            gateway: dict | None = None) -> tuple[dict | None, dict]:
-    """Model cílové konfigurace řízeného zařízení. `ctl` = netsvc.device_view: NTP vždy z controlleru,
-    DNS z administrace (bez `ctl` – náhled bez nastavení – zůstává NTP politika lokality)."""
+    """Model of the target configuration of a managed device. `ctl` = netsvc.device_view: NTP always from the controller,
+    DNS from the administration (without `ctl` – a preview without settings – the site NTP policy stays)."""
     site_intent = load_intent(tx, d["site_id"]) if d["site_id"] else None
     if not site_intent:
         return None, {}
@@ -400,7 +400,7 @@ def _model(tx: Tx, d: dict, inv: dict, dev_intent: dict | None = None, ctl: dict
 
 
 def capsman_identity(tx: Tx, site_intent: dict) -> str | None:
-    """Identita zařízení s CAPsMANem lokality (CAP se drží jen jeho)."""
+    """Device identity with the site CAPsMAN (the CAP sticks only to it)."""
     host = ((site_intent or {}).get("wifi") or {}).get("capsman_device_id")
     if not host:
         return None
@@ -410,7 +410,7 @@ def capsman_identity(tx: Tx, site_intent: dict) -> str | None:
 
 
 def preview(db: Database, tenant_id: Any, device_id: Any, ctl: dict | None = None) -> dict:
-    """Co převzetí udělá: třída konfigurace, co zanikne, role portů, VLAN, překážky."""
+    """What the takeover will do: configuration class, what goes away, port roles, VLANs, obstacles."""
     with tenant_scope(db, tenant_id) as tx:
         d = _device(tx, device_id)
         inv = inventory.load(tx, device_id)
@@ -490,7 +490,7 @@ def create_takeover_plan(db: Database, settings: Settings, box: SecretBox, tenan
             w = model["gw"]["wan"]
             if w["mode"] == "pppoe" and get_secret(tx, box, device_id, "wan_password") is None:
                 raise ServiceError("brána: chybí heslo PPPoE (Nastavení brány)")
-            # WAN port zapsat do nastavení brány – po převzetí už se neodvozuje z dnešní výchozí routy
+            # write the WAN port into the gateway settings – after the takeover it is no longer derived from today's default route
             cur_gw = load_gateway(tx, d["site_id"], device_id) or {"wan": {"mode": "dhcp", "vlan": None}, "dhcp": {}}
             _save_gateway(tx, tenant_id, d["site_id"],
                           {**cur_gw, "device_id": str(device_id), "wan": {**cur_gw["wan"], "port": w["port"]}}, user_id)
@@ -514,7 +514,7 @@ def create_takeover_plan(db: Database, settings: Settings, box: SecretBox, tenan
     return {"plan_id": row["id"], "summary": summary, "warnings": model["warnings"], "removed": cls["removed"]}
 
 
-# --- doručení na zařízení ----------------------------------------------------------------------------------
+# --- delivery to the device ----------------------------------------------------------------------------------
 
 def _urls(settings: Settings, command_id: int) -> dict:
     base = f"https://{settings.web.checkin_host}"
@@ -529,10 +529,10 @@ def _bootstrap(settings: Settings, model: dict, sstp_pw: str, api_pw: str, key: 
     opts = routeros.fetch_opts(settings)
     adopt = routeros.provision_body(mgmt_params(settings, serial, None, sstp_pw, api_pw), opts)
     u = _urls(settings, command_id)
-    # po resetu zařízení nemá CA controlleru (lokální režim) – doinstalovat před check-inem
+    # after a reset the device does not have the controller CA (local mode) – install it before the check-in
     install = routeros.trust_ca_body(opts) + routeros.checkin_install(u["checkin"], key, opts)
     if preview:
-        # v náhledu (DB, UI) bez tajemství a bez dlouhých vložených skriptů
+        # in the preview (DB, UI) without secrets and without long embedded scripts
         adopt = "# sprava controllerem: SSTP tunel, ucet mtc-ctl, certifikat REST, firewall mtc (jako pri adopci)"
         install = "# skript a scheduler mtc-checkin (jako pri adopci)"
     return switchcfg.bootstrap(model, adopt, install, reverted_url=u["ack"] + "&status=reverted",
@@ -541,7 +541,7 @@ def _bootstrap(settings: Settings, model: dict, sstp_pw: str, api_pw: str, key: 
 
 
 def render_takeover(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: dict, ack_url: str, key: str) -> str:
-    """Příkaz před resetem: záloha + stažení bootstrapu; reset až po ack (tail)."""
+    """Command before the reset: backup + download the bootstrap; the reset only after ack (tail)."""
     opts = routeros.fetch_opts(settings)
     u = _urls(settings, cmd["id"])
     body = switchcfg.takeover_body(u["bootstrap"], "Authorization: Bearer " + key, opts.check_certificate,
@@ -551,7 +551,7 @@ def render_takeover(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: 
 
 def bootstrap_script(db: Database, settings: Settings, box: SecretBox, device_ref: dict, command_id: int,
                      ip: str | None = None) -> str:
-    """Bootstrap pro zařízení, které právě provádí schválené převzetí (příkaz ve stavu sent)."""
+    """Bootstrap for a device that is just carrying out an approved takeover (command in the sent state)."""
     with tenant_scope(db, device_ref["tenant_id"]) as tx:
         row = tx.fetchone(
             """SELECT c.id, p.changes, d.serial FROM device_command c
@@ -578,7 +578,7 @@ def takeover_active(tx: Tx, device_id: Any) -> bool:
 
 
 def finished(tx: Tx, tenant_id: Any, plan_id: int, ok: bool) -> None:
-    """Výsledek potvrzení převzetí: ok → zařízení je řízené; jinak návrat (záloha)."""
+    """Result of the takeover confirmation: ok → the device is managed; otherwise revert (backup)."""
     p = tx.fetchone("SELECT device_id, changes FROM config_plan WHERE id = %(i)s", {"i": plan_id})
     if not p:
         return
@@ -595,7 +595,7 @@ def finished(tx: Tx, tenant_id: Any, plan_id: int, ok: bool) -> None:
 
 
 def rolled_back(tx: Tx, tenant_id: Any, plan_id: int) -> None:
-    """Zařízení je zpět v původní konfiguraci (záloha) – i s původním certifikátem REST."""
+    """The device is back in its original configuration (backup) – with the original REST certificate too."""
     p = tx.fetchone("SELECT device_id, changes FROM config_plan WHERE id = %(i)s AND module = 'takeover'", {"i": plan_id})
     if not p:
         return
@@ -607,12 +607,12 @@ def rolled_back(tx: Tx, tenant_id: Any, plan_id: int) -> None:
           after={"plan_id": plan_id})
 
 
-# --- sladění řízených zařízení ------------------------------------------------------------------------------
+# --- reconciling managed devices ------------------------------------------------------------------------------
 
 def generate_switch_plans(db: Database, settings: Settings, tenant_id: Any, site_id: Any, user_id: Any = None,
                           ip: str | None = None, auto: bool = True, only: set[str] | None = None) -> list[dict]:
-    """Plány sladění pro řízená zařízení lokality (`only` = jen tato zařízení). Při auto_trunk v záměru
-    se plány, které jen přidávají tagované VLAN, rovnou schválí (nemohou přerušit provoz)."""
+    """Reconcile plans for the site's managed devices (`only` = only these devices). With auto_trunk in the intent, plans
+    that only add tagged VLANs are approved right away (they cannot interrupt traffic)."""
     from .plans import CONFIRM_MINUTES, approve_plan
 
     from .netsvc import device_view
@@ -671,7 +671,7 @@ def generate_switch_plans(db: Database, settings: Settings, tenant_id: Any, site
 
 
 
-# --- Wi-Fi: SSID, skupiny AP, více hesel, CAPsMAN -------------------------------------------------------------
+# --- Wi-Fi: SSIDs, AP groups, multiple passwords, CAPsMAN -------------------------------------------------------------
 
 def _ssid_ctx(ssid_id: Any) -> bytes:
     return f"ssid:{ssid_id}".encode()
@@ -688,7 +688,7 @@ def _open(box: SecretBox, w: Any, c: Any, kv: int, ctx: bytes) -> bytes:
 
 
 def ppsk_load(tx: Tx, box: SecretBox, ssid_id: Any) -> list[dict]:
-    """Více hesel SSID [{name, vlan_id, psk}] – dešifrované, jen pro doručení a zobrazení s auditem."""
+    """Multiple SSID passwords [{name, vlan_id, psk}] – decrypted, only for delivery and display with an audit."""
     import json as _json
 
     r = tx.fetchone("SELECT ppsk_wrapped_key, ppsk_ciphertext, ppsk_key_version FROM site_ssid WHERE id = %(i)s",
@@ -700,7 +700,7 @@ def ppsk_load(tx: Tx, box: SecretBox, ssid_id: Any) -> list[dict]:
 
 
 def list_ssids(tx: Tx, site_id: Any) -> list[dict]:
-    """SSID lokality bez hesel (u více hesel jen jména a VLAN)."""
+    """Site SSIDs without passwords (for multiple passwords only names and VLANs)."""
     return [dict(r, id=str(r["id"]), has_psk=True, groups=list(r["groups"] or []), ppsk=list(r["ppsk_meta"] or []))
             for r in tx.fetchall(
                 """SELECT id, ssid, vlan_id, bands, isolation, ft, enabled, groups, ppsk_meta FROM site_ssid
@@ -708,7 +708,7 @@ def list_ssids(tx: Tx, site_id: Any) -> list[dict]:
 
 
 def ssid_vlans(tx: Tx, site_id: Any) -> set[int]:
-    """VLAN používané Wi-Fi (hlavní VLAN SSID i VLAN více hesel)."""
+    """VLANs used by Wi-Fi (the main SSID VLAN and the VLANs of multiple passwords)."""
     out = set()
     for s in list_ssids(tx, site_id):
         out.add(int(s["vlan_id"]))
@@ -717,7 +717,7 @@ def ssid_vlans(tx: Tx, site_id: Any) -> set[int]:
 
 
 def _radio_counts(ssids: list[dict], groups: list[str]) -> dict[tuple[str, str], int]:
-    """Počet SSID na rádiu podle skupiny AP a pásma (skupina None = AP bez skupiny)."""
+    """Number of SSIDs on a radio by AP group and band (group None = APs without a group)."""
     out = {}
     for g in [None] + groups:
         for band in ("2.4", "5"):
@@ -764,7 +764,7 @@ def save_ssid(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, data: 
             if n > intent.MAX_SSIDS_PER_BAND:
                 warnings.append(f"{where}: {n} SSID v pásmu {band} GHz – nad {intent.MAX_SSIDS_PER_BAND} klesá propustnost")
         sid = str(old["id"]) if old else str(_uuid.uuid4())
-        # více hesel: prázdné heslo položky = ponechat uložené (podle jména)
+        # multiple passwords: an empty item password = keep the stored one (by name)
         ppsk_blob = None
         if v["ppsk"] is not None:
             prev = {e["name"].lower(): e for e in (ppsk_load(tx, box, sid) if old else [])}
@@ -849,7 +849,7 @@ def _sid_from_hex(ssid_hex: str) -> str | None:
 
 
 def ssid_psk(tx: Tx, box: SecretBox, ssid_hex: str) -> str | None:
-    """Heslo SSID podle id bez pomlček (token v plánu) – jen v rámci tenanta (RLS)."""
+    """SSID password by id without dashes (token in the plan) – only within the tenant (RLS)."""
     sid = _sid_from_hex(ssid_hex)
     if not sid:
         return None
@@ -867,7 +867,7 @@ def ssid_ppsk(tx: Tx, box: SecretBox, ssid_hex: str, idx: int) -> str | None:
 
 def set_ap_group(db: Database, tenant_id: Any, site_id: Any, device_ids: list[str], group: str | None,
                  user_id: Any = None, ip: str | None = None) -> dict:
-    """Přesun AP do skupiny (None = bez skupiny). Na AP se projeví dalším nasazením Wi-Fi."""
+    """Moves an AP into a group (None = without a group). Takes effect on the AP with the next Wi-Fi deployment."""
     if not isinstance(device_ids, list) or not 1 <= len(device_ids) <= 500:
         raise ServiceError("vyber zařízení")
     with tenant_scope(db, tenant_id) as tx:
@@ -891,7 +891,7 @@ def set_ap_group(db: Database, tenant_id: Any, site_id: Any, device_ids: list[st
 
 
 def _aps(tx: Tx, site_id: Any) -> list[dict]:
-    """Řízená AP lokality s jejich skupinou."""
+    """The site's managed APs with their group."""
     rows = [d for d in _site_devices(tx, site_id) if d["managed_at"] is not None and d["role"] == "ap"]
     for d in rows:
         di = tx.fetchone("SELECT ap_group FROM device_intent WHERE device_id = %(d)s", {"d": str(d["id"])})
@@ -900,7 +900,7 @@ def _aps(tx: Tx, site_id: Any) -> list[dict]:
 
 
 def wifi_preview(tx: Tx, site_id: Any) -> dict:
-    """Co by se nasadilo na CAPsMAN: hostitel, rádia AP (skupina, čip), plán kanálů, skript (s tokeny)."""
+    """What would be deployed to CAPsMAN: host, AP radios (group, chip), channel plan, script (with tokens)."""
     from . import packages, wificfg
 
     cur = load_intent(tx, site_id)
@@ -935,7 +935,7 @@ def wifi_preview(tx: Tx, site_id: Any) -> dict:
 
 def create_wifi_plan(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, user_id: Any = None,
                      ip: str | None = None) -> dict:
-    """Plán 'capsman' pro zařízení s CAPsMANem. Bez návratu: Wi-Fi nemůže přerušit správu (AP jsou na drátě)."""
+    """The 'capsman' plan for the device with CAPsMAN. No revert: Wi-Fi cannot interrupt management (APs are wired)."""
     from . import wificfg
 
     with tenant_scope(db, tenant_id) as tx:
@@ -956,10 +956,10 @@ def create_wifi_plan(db: Database, box: SecretBox, tenant_id: Any, site_id: Any,
     return {"plan_id": row["id"], "summary": w["summary"], "radios": w["radios"], "notes": w["notes"]}
 
 
-# --- VLAN rádií na AP (skript mtc-wifi-vlan, tabulka MAC → VLAN) ------------------------------------------
+# --- radio VLANs on APs (script mtc-wifi-vlan, table MAC → VLAN) ------------------------------------------
 
 def wifi_tables(tx: Tx, site_id: Any) -> list[dict]:
-    """Pro každé řízené AP: požadovaná tabulka MAC → VLAN a otisk té nainstalované."""
+    """For each managed AP: the required MAC → VLAN table and the fingerprint of the installed one."""
     from . import wificfg
 
     cur = load_intent(tx, site_id) or {}
@@ -984,18 +984,18 @@ def wifi_tables(tx: Tx, site_id: Any) -> list[dict]:
 
 
 def sync_wifi_tables(db: Database, settings: Settings, tenant_id: Any, site_id: Any) -> int:
-    """Kde se tabulka na AP liší od požadované, vytvoří a hned schválí plán 'wifitable'
-    (jen porty rádií v bridgi – správu přerušit nemůže). Vrací počet plánů."""
+    """Where the table on an AP differs from the required one, creates and immediately approves a 'wifitable' plan
+    (only radio ports in the bridge – it cannot interrupt management). Returns the number of plans."""
     from . import wificfg
     from .plans import approve_plan
 
     ids = []
     with tenant_scope(db, tenant_id) as tx:
         for t in wifi_tables(tx, site_id):
-            # prázdná tabulka a nic nenainstalováno = AP bez Wi-Fi od nás; jinak sladit (i vyčistit)
+            # an empty table and nothing installed = an AP without Wi-Fi from us; otherwise reconcile (clean up too)
             if t["sha"] == t["installed"] or (not t["table"] and t["installed"] is None):
                 continue
-            # rozpracovaný plán, nebo stejná tabulka právě nasazená (inventura ji ještě nevidí)
+            # a plan in progress, or the same table just deployed (the inventory does not see it yet)
             if tx.fetchone("""SELECT 1 FROM config_plan WHERE device_id = %(d)s AND module = 'wifitable'
                               AND (status IN ('draft', 'queued')
                                    OR (status = 'applied' AND changes->>'sha' = %(sha)s
@@ -1019,7 +1019,7 @@ def sync_wifi_tables(db: Database, settings: Settings, tenant_id: Any, site_id: 
 
 
 def sync_all_wifi_tables(db: Database, settings: Settings) -> int:
-    """Worker: lokality s CAPsMANem (seznam lokalit přes provozovatele, data už jen v rozsahu tenanta)."""
+    """Worker: sites with CAPsMAN (the list of sites via the operator, data only within the tenant scope)."""
     from .db import operator_scope
 
     with operator_scope(db) as tx:

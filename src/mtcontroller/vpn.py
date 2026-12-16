@@ -1,14 +1,16 @@
-"""VPN pro klienty – WireGuard na řízené bráně lokality (maketa 44).
+"""VPN for clients – WireGuard on the site's managed gateway (mockup 44).
 
-- Server = rozhraní `wg-<slug>` s vlastním portem a poolem adres; jeho jméno je zóna firewallu `VPN-<SLUG>`
-  (seznam rozhraní). Rozhraní, adresu, zónu, pravidlo vstupu a úpravu MSS spravuje sladění brány (gwcfg).
-- Klient = peer s veřejným klíčem, PSK a pevnou adresou /32; automaticky je v seznamech adres
-  `wg-<server>-<klient>` a `wg-<server>` – v matici zón jde pravidlo pro jednoho klienta i celý server.
-- Soukromý klíč klienta vzniká v prohlížeči a controller ho nikdy nemá. PSK je v DB jen zašifrovaný
-  (SecretBox, kontext vázaný na klienta) a do skriptu se dosadí až při doručení na bránu (token).
-- Klient má v konfiguraci přesně sítě, kam smí (podle matice zón). Když se pravidla nebo sítě změní, je
-  konfigurace „zastaralá“ – nová konfigurace = nový klíč (controller soukromý klíč nemá).
-- Platnost: brána klienta k datu vypne sama (plánovač), i bez controlleru.
+- Server = interface `wg-<slug>` with its own port and address pool; its name is the firewall zone `VPN-<SLUG>`
+  (interface list). The interface, address, zone, input rule and MSS adjustment are managed by the gateway reconcile
+  (gwcfg).
+- Client = a peer with a public key, PSK and a fixed /32 address; it is automatically in the address lists
+  `wg-<server>-<client>` and `wg-<server>` – in the zone matrix a rule can target one client or the whole server.
+- The client's private key is created in the browser and the controller never has it. The PSK is in the DB only
+  encrypted (SecretBox, context bound to the client) and is substituted into the script only on delivery to the
+  gateway (token).
+- The client configuration has exactly the networks it may reach (by the zone matrix). When rules or networks change,
+  the configuration is "outdated" – a new configuration = a new key (the controller does not have the private key).
+- Validity: the gateway disables the client at the date by itself (scheduler), even without the controller.
 """
 from __future__ import annotations
 
@@ -88,7 +90,7 @@ def _site_nets(tx: Tx, site_id: Any) -> list[ipaddress.IPv4Network]:
 
 
 def gateway_of(tx: Tx, site_id: Any) -> dict:
-    """Řízená brána lokality (VPN jde jen tam, kde controller spravuje firewall)."""
+    """The site's managed gateway (VPN only goes where the controller manages the firewall)."""
     from .takeover import _zone_gateway
 
     _gw, d, why = _zone_gateway(tx, site_id)
@@ -142,7 +144,7 @@ def validate_server(data: Any, tx: Tx, site_id: Any, server_id: Any = None) -> d
         raise ServiceError("adresa pro připojení: DDNS, jméno DNS nebo IP adresa")
     endpoint = str(data.get("endpoint") or "").strip()
     if emode == "ddns":
-        endpoint = ""          # jméno dosadí brána (IP Cloud) – controller ho čte z inventury
+        endpoint = ""          # the name is filled in by the gateway (IP Cloud) – the controller reads it from the inventory
     elif emode == "ip":
         try:
             a = ipaddress.IPv4Address(endpoint)
@@ -184,13 +186,13 @@ def _is_ipv4(s: str) -> bool:
 
 
 def pool_gateway(pool: str) -> str:
-    """Adresa brány v poolu (první použitelná) s prefixem – rozhraní wg-…"""
+    """The gateway address in the pool (the first usable) with a prefix – the wg-… interface"""
     n = ipaddress.IPv4Network(pool)
     return f"{n.network_address + 1}/{n.prefixlen}"
 
 
 def model_servers(tx: Tx, site_id: Any) -> list[dict]:
-    """Servery pro model brány (gwcfg): zóna, rozhraní, port, adresa, MTU, správa."""
+    """Servers for the gateway model (gwcfg): zone, interface, port, address, MTU, management."""
     return [{"name": r["name"], "slug": r["slug"], "zone": zone(r["slug"]), "iface": iface(r["slug"]), "port": r["port"],
              "address": pool_gateway(r["pool"]), "pool": r["pool"], "mtu": r["mtu"], "admin": r["admin"],
              "svc_dns": r["svc_dns"], "svc_ping": r["svc_ping"], "on_misuse": r["on_misuse"], "ddns": r["endpoint_mode"] == "ddns"}
@@ -201,7 +203,7 @@ def model_servers(tx: Tx, site_id: Any) -> list[dict]:
 
 def save_server(db: Database, tenant_id: Any, site_id: Any, data: Any, server_id: Any = None, user_id: Any = None,
                 ip: str | None = None) -> dict:
-    """Nový nebo upravený server. Nasazení (sladění brány) spouští volající."""
+    """A new or edited server. The deployment (gateway reconcile) is started by the caller."""
     with tenant_scope(db, tenant_id) as tx:
         d = gateway_of(tx, site_id)
         old = None
@@ -251,10 +253,10 @@ def delete_server(db: Database, tenant_id: Any, site_id: Any, server_id: Any, us
     return {"device_id": str(d["id"])}
 
 
-# --- kam smí klient (sítě do konfigurace) ------------------------------------------------------------------
+# --- where the client may go (networks into the configuration) ------------------------------------------------------------------
 
 def allowed_for(tx: Tx, site_id: Any, server: dict, client_slug: str) -> list[str]:
-    """Sítě, kam klient smí podle matice zón (výchozí stav + úpravy + výjimky pro klienta / server)."""
+    """Networks the client may reach by the zone matrix (default state + edits + exceptions for the client / server)."""
     from . import gwcfg
     from .takeover import load_gateway, load_intent
 
@@ -315,7 +317,7 @@ def _server(tx: Tx, site_id: Any, server_id: Any) -> dict:
 
 
 def endpoint_host(tx: Tx, server: dict, device_id: Any) -> str:
-    """Adresa pro připojení do konfigurace klienta: u DDNS jméno, které brána hlásí z IP Cloud."""
+    """Connect address for the client configuration: for DDNS the name the gateway reports from IP Cloud."""
     from . import gwcfg, inventory
 
     if server.get("endpoint_mode") != "ddns":
@@ -370,7 +372,7 @@ HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 
 def validate_hours(v: Any) -> dict | None:
-    """Obvyklá doba připojení: {days, from, to, enforce}. enforce = mimo dobu brána provoz klienta zahodí."""
+    """Usual connection time: {days, from, to, enforce}. enforce = outside the time the gateway drops the client's traffic."""
     if not v:
         return None
     if not isinstance(v, dict):
@@ -402,7 +404,7 @@ def _limit(v: Any) -> int | None:
 
 
 def _extra_lines(c: dict) -> list[str]:
-    """Doplňky klienta na bráně: platnost (plánovač), limit rychlosti (fronta), obvyklá doba (řetězec ve forward)."""
+    """Client extras on the gateway: validity (scheduler), rate limit (queue), usual time (chain in forward)."""
     cm = peer_comment(c["id"])
     hexid = str(c["id"]).replace("-", "")
     a = str(c["address"]).split("/")[0]
@@ -508,7 +510,7 @@ def _create_client(tx: Tx, box: SecretBox, tenant_id: Any, site_id: Any, d: dict
         slug, n = f"{base[:36]}-{n}", n + 1
     addr = _free_address(tx, server)
     allowed = allowed_for(tx, site_id, server, slug)
-    # slug zrušeného klienta se smí použít znovu (unikátní index je jen pro aktivní) – starý řádek přejmenovat
+    # the slug of a removed client may be reused (the unique index is only for active ones) – rename the old row
     tx.execute("""UPDATE vpn_client SET slug = left(slug, 30) || '-x' || left(replace(id::text, '-', ''), 6)
                   WHERE server_id = %(i)s AND slug = %(g)s AND state = 'revoked'""", {"i": str(server["id"]), "g": slug})
     c = tx.fetchone(
@@ -535,8 +537,8 @@ def _create_client(tx: Tx, box: SecretBox, tenant_id: Any, site_id: Any, d: dict
 
 def add_client(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, server_id: Any, data: Any,
                user_id: Any = None, ip: str | None = None) -> dict:
-    """Nový klient na místě: veřejný klíč a PSK z prohlížeče, adresa z poolu, plán na bránu (s pojistkou).
-    `replaces` = nová konfigurace místo staré – starý klient se zruší, až se nový poprvé připojí (nejdéle 7 dní)."""
+    """A new client on the spot: public key and PSK from the browser, an address from the pool, a plan for the gateway (with a safeguard).
+    `replaces` = a new configuration instead of the old one – the old client is removed when the new one first connects (at most 7 days)."""
     if not isinstance(data, dict):
         raise ServiceError("klient musí být objekt")
     person, device = _who(data)
@@ -557,7 +559,7 @@ def add_client(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, serve
 
 def update_client(db: Database, tenant_id: Any, site_id: Any, client_id: Any, data: Any, user_id: Any = None,
                   ip: str | None = None) -> dict:
-    """Změna platnosti, limitu rychlosti a obvyklé doby (doplňky na bráně se vymění, peer zůstává)."""
+    """Change of validity, rate limit and usual time (the extras on the gateway are replaced, the peer stays)."""
     if not isinstance(data, dict):
         raise ServiceError("úprava musí být objekt")
     with tenant_scope(db, tenant_id) as tx:
@@ -585,7 +587,7 @@ def update_client(db: Database, tenant_id: Any, site_id: Any, client_id: Any, da
                     "rd": new["rotate_days"], "i": str(client_id)})
         extra_same = all(new[k] == c[k] for k in ("expires_at", "limit_mbps", "hours"))
         if extra_same:
-            # jen e-mail nebo výměna klíče – na bráně se nic nemění
+            # only an e-mail or key rotation – nothing changes on the gateway
             audit(tx, "vpn.client_update", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
                   before={"email": c["email"], "rotate_days": c["rotate_days"]},
                   after={"client": str(client_id), "email": new["email"], "rotate_days": new["rotate_days"]}, ip=ip)
@@ -603,7 +605,7 @@ def update_client(db: Database, tenant_id: Any, site_id: Any, client_id: Any, da
 
 def set_enabled(db: Database, tenant_id: Any, site_id: Any, client_id: Any, enabled: bool, user_id: Any = None,
                 ip: str | None = None, reason: str = "") -> dict:
-    """Vypnout klíč (podezření) nebo znovu povolit. Klient zůstává, jen peer na bráně je vypnutý."""
+    """Disable the key (suspicion) or enable it again. The client stays, only the peer on the gateway is disabled."""
     with tenant_scope(db, tenant_id) as tx:
         d = gateway_of(tx, site_id)
         return _set_enabled(tx, tenant_id, site_id, d, client_id, enabled, user_id, ip, reason)
@@ -629,7 +631,7 @@ def _set_enabled(tx: Tx, tenant_id: Any, site_id: Any, d: dict, client_id: Any, 
 
 
 def clear_flag(db: Database, tenant_id: Any, site_id: Any, client_id: Any, user_id: Any = None, ip: str | None = None) -> None:
-    """Podezření prověřeno (správce potvrdil, že je v pořádku)."""
+    """Suspicion checked (the admin confirmed it is fine)."""
     with tenant_scope(db, tenant_id) as tx:
         c = tx.fetchone("""SELECT c.flag_kind, c.flag_text FROM vpn_client c JOIN vpn_server s ON s.id = c.server_id
                            WHERE c.id = %(i)s AND s.site_id = %(s)s""", {"i": str(client_id), "s": str(site_id)})
@@ -642,7 +644,7 @@ def clear_flag(db: Database, tenant_id: Any, site_id: Any, client_id: Any, user_
 
 def revoke(db: Database, tenant_id: Any, site_id: Any, client_ids: list[Any], user_id: Any = None,
            ip: str | None = None) -> dict:
-    """Zrušení jednoho klienta nebo všech zařízení člověka jedním plánem. Návrat (když se brána neozve) je vrátí."""
+    """Removing one client or all of a person's devices with one plan. The revert (when the gateway does not respond) restores them."""
     if not isinstance(client_ids, list) or not client_ids or len(client_ids) > 50:
         raise ServiceError("vyber klienty ke zrušení")
     with tenant_scope(db, tenant_id) as tx:
@@ -677,7 +679,7 @@ def _revoke(tx: Tx, tenant_id: Any, site_id: Any, d: dict, client_ids: list[Any]
     return {"plan_id": pid, "device_id": str(d["id"]), "revoked": len(rows)}
 
 
-# --- jednorázová pozvánka (předání konfigurace na dálku) ---------------------------------------------------
+# --- one-time invitation (handing over the configuration remotely) ---------------------------------------------------
 
 INVITE_HOURS = 24
 INVITE_ATTEMPTS = 5
@@ -689,7 +691,7 @@ def _code_hash(token: str, code: str) -> str:
     return hashlib.sha256(f"{token}:{code}".encode()).hexdigest()
 
 
-AUTO_INVITE_HOURS = 72        # automatická výměna klíče: odkaz čeká déle (kód říká správce)
+AUTO_INVITE_HOURS = 72        # automatic key rotation: the link waits longer (the code is told by the admin)
 
 
 def _invite_ctx(invite_id: Any) -> bytes:
@@ -699,8 +701,8 @@ def _invite_ctx(invite_id: Any) -> bytes:
 def _new_invite(tx: Tx, box: SecretBox | None, tenant_id: Any, server: dict, person: str, device: str, expires: Any,
                 limit: int | None, hours: dict | None, replaces: Any, email: str | None, rotate: int | None, user_id: Any,
                 auto: bool = False) -> tuple[str, str, str, dt.datetime]:
-    """Pozvánka v DB (otisky odkazu a kódu). U automatické výměny klíče se kód navíc zašifruje, aby ho správce
-    viděl v rozhraní – e-mailem se kód nikdy neposílá."""
+    """Invitation in the DB (hashes of the link and the code). For automatic key rotation the code is additionally encrypted so
+    the admin can see it in the UI – the code is never sent by e-mail."""
     import secrets
 
     from .security import token_hash
@@ -733,16 +735,16 @@ def invite_url(settings: Any, token: str) -> str:
 
 def create_invite(db: Database, settings: Any, tenant_id: Any, site_id: Any, data: Any, user_id: Any = None,
                   ip: str | None = None, box: SecretBox | None = None, smtp: Any = None) -> dict:
-    """Odkaz platný 24 h na jedno otevření + ověřovací kód (správce ho řekne jinou cestou). Klíč pak vznikne
-    v prohlížeči zaměstnance. Vrací odkaz a kód – jen teď, v DB jsou jen otisky. `mail` = odkaz poslat e-mailem
-    (kód nikdy)."""
+    """A link valid for 24 h for one opening + a verification code (the admin tells it by another channel). The key is then
+    created in the employee's browser. Returns the link and the code – only now, the DB has only hashes. `mail` = send
+    the link by e-mail (never the code)."""
     if not isinstance(data, dict):
         raise ServiceError("pozvánka musí být objekt")
     mail = bool(data.get("mail"))
     with tenant_scope(db, tenant_id) as tx:
         d = gateway_of(tx, site_id)
         server = _server(tx, site_id, data.get("server_id"))
-        endpoint_host(tx, server, d["id"])          # bez adresy pro připojení by odkaz nebyl k ničemu
+        endpoint_host(tx, server, d["id"])          # without a connect address the link would be useless
         old = _replaced(tx, server["id"], data.get("replaces"))
         if old:
             person, device = old["person"], old["device"]
@@ -772,14 +774,14 @@ def create_invite(db: Database, settings: Any, tenant_id: Any, site_id: Any, dat
 
 
 def mail_targets(db: Database, settings: Any, box: SecretBox | None) -> list[str]:
-    """Jména e-mailových cílů notifikací (přes ně jdou pozvánky)."""
+    """Names of the e-mail notification targets (invitations go through them)."""
     from . import notify
 
     return [t.name for t in notify.all_targets(db, settings, box) if t.kind == "email"]
 
 
 def invite_mail(t: Any, person: str, device: str, server: str, url: str, until: dt.datetime, auto: bool) -> tuple[str, str]:
-    """Předmět a text e-mailu s odkazem. Ověřovací kód v něm není – kdo e-mail zachytí, sám se nepřipojí."""
+    """Subject and text of the e-mail with the link. The verification code is not in it – whoever intercepts the e-mail cannot connect alone."""
     when = until.astimezone().strftime("%d. %m. %Y %H:%M")
     lines = [t("Dobrý den,"), "",
              t(f"správce sítě pro vás připravil přístup do VPN {server}.") if not auto else
@@ -797,8 +799,8 @@ def invite_mail(t: Any, person: str, device: str, server: str, url: str, until: 
 
 def send_invite_mail(db: Database, settings: Any, box: SecretBox | None, tenant_id: Any, invite_id: Any, url: str,
                      user_id: Any = None, ip: str | None = None, smtp: Any = None) -> str | None:
-    """Odešle odkaz e-mailem přes e-mailový cíl notifikací (server ho může určit). Vrací chybu nebo None.
-    Výsledek se zapíše k pozvánce a do auditu."""
+    """Sends the link by e-mail via an e-mail notification target (the server can choose it). Returns an error or None.
+    The result is recorded on the invitation and in the audit."""
     from email.message import EmailMessage
     from email.utils import formatdate, make_msgid
 
@@ -826,7 +828,7 @@ def send_invite_mail(db: Database, settings: Any, box: SecretBox | None, tenant_
         msg.set_content(body)
         try:
             (smtp or notify._smtp_send)(target, msg)
-        except Exception as e:  # noqa: BLE001 – chyba služby se ukáže správci
+        except Exception as e:  # noqa: BLE001 – the service error is shown to the admin
             err = (str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}")[:300]
     with tenant_scope(db, tenant_id) as tx:
         tx.execute("""UPDATE vpn_invite SET mailed_at = CASE WHEN %(e)s::text IS NULL THEN now() END, mail_error = %(e)s
@@ -838,7 +840,7 @@ def send_invite_mail(db: Database, settings: Any, box: SecretBox | None, tenant_
 
 def invite_code(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, invite_id: Any, user_id: Any = None,
                 ip: str | None = None) -> str:
-    """Ověřovací kód automatické výměny klíče – správce ho řekne klientovi. Každé zobrazení jde do auditu."""
+    """Verification code of automatic key rotation – the admin tells it to the client. Every display goes into the audit."""
     with tenant_scope(db, tenant_id) as tx:
         r = tx.fetchone("""SELECT i.id, i.code_enc, i.code_kv, i.person FROM vpn_invite i JOIN vpn_server s ON s.id = i.server_id
                            WHERE i.id = %(i)s AND s.site_id = %(s)s AND i.used_at IS NULL AND i.cancelled_at IS NULL
@@ -853,8 +855,8 @@ def invite_code(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, invi
 
 
 def rotate_due(db: Database, settings: Any, box: SecretBox, smtp: Any = None) -> int:
-    """Pravidelná výměna klíče (volba u klienta): po N dnech pozvánka e-mailem místo starého klíče. Nová nejdřív
-    7 dní po předchozí (nevyužitý odkaz se neposílá každý den). Vrací počet odeslaných."""
+    """Regular key rotation (a client option): after N days an invitation by e-mail instead of the old key. A new one at the
+    earliest 7 days after the previous (an unused link is not sent every day). Returns the number sent."""
     from .db import operator_scope
 
     with operator_scope(db) as tx:
@@ -922,7 +924,7 @@ def _invite_row(tx: Tx, token: str) -> dict:
 
 
 def invite_info(db: Database, token: str) -> dict:
-    """Pro stránku pozvánky: jen jméno a zařízení (nic dalšího bez kódu)."""
+    """For the invitation page: only the name and the device (nothing else without the code)."""
     from .db import operator_scope
 
     with operator_scope(db) as tx:
@@ -931,8 +933,8 @@ def invite_info(db: Database, token: str) -> dict:
 
 
 def claim_invite(db: Database, settings: Any, box: SecretBox, token: str, data: Any, ip: str | None = None) -> dict:
-    """Zaměstnanec: ověřovací kód + veřejný klíč a PSK z jeho prohlížeče → klient, plán na bránu (schválí ho
-    autor pozvánky – pozvánka je jeho souhlas). Špatný kód se počítá (5× = odkaz zneplatněn)."""
+    """Employee: verification code + public key and PSK from their browser → a client, a plan for the gateway (approved by
+    the invitation's author – the invitation is their consent). A wrong code is counted (5× = the link is invalidated)."""
     import hmac
 
     from .db import operator_scope
@@ -945,7 +947,7 @@ def claim_invite(db: Database, settings: Any, box: SecretBox, token: str, data: 
         tenant_id = r["tenant_id"]
     code = str(data.get("code") or "").strip()
     if not hmac.compare_digest(_code_hash(token, code), r["code_hash"]):
-        # pokus zapsat a potvrdit dřív, než se vyhodí chyba (rollback by ho smazal)
+        # record the attempt and commit before raising the error (a rollback would delete it)
         with tenant_scope(db, tenant_id) as tx:
             tx.execute("UPDATE vpn_invite SET attempts = attempts + 1 WHERE id = %(i)s", {"i": str(r["id"])})
             audit(tx, "vpn.invite_bad_code", tenant_id=tenant_id, target=f"site:{r['site_id']}",
@@ -973,7 +975,7 @@ def claim_invite(db: Database, settings: Any, box: SecretBox, token: str, data: 
 
         kick_for_command(db, settings, box, tenant_id, cid)
     except ServiceError:
-        pass        # schválí správce ve Změnách – klient se připojí, až plán projde
+        pass        # approved by the admin in Changes – the client connects once the plan goes through
     return {k: res[k] for k in ("address", "allowed", "dns", "endpoint", "mtu")} | {
         "server_public_key": pub_server, "name": r["person"] + (f" · {r['device']}" if r["device"] else ""), "slug": res["slug"]}
 
@@ -988,7 +990,7 @@ def _server_public_key(tx: Tx, device_id: Any, slug: str) -> str | None:
 
 
 def fill_secrets(tx: Tx, box: SecretBox, script: str) -> str:
-    """Dosadí PSK za tokeny (jen při doručení na bránu)."""
+    """Substitutes PSKs for tokens (only on delivery to the gateway)."""
     def rep(m: re.Match) -> str:
         hexid = m.group(1)
         cid = f"{hexid[:8]}-{hexid[8:12]}-{hexid[12:16]}-{hexid[16:20]}-{hexid[20:]}"
@@ -1002,15 +1004,15 @@ def fill_secrets(tx: Tx, box: SecretBox, script: str) -> str:
 
 
 def purge_old_psk(tx: Tx) -> None:
-    """PSK zrušených klientů se po dni smaže (do té doby je potřeba pro návrat zrušení)."""
+    """PSKs of removed clients are deleted after a day (until then they are needed for reverting the removal)."""
     tx.execute("""UPDATE vpn_client SET psk_enc = NULL, psk_kv = NULL
                   WHERE state = 'revoked' AND psk_enc IS NOT NULL AND revoked_at < now() - make_interval(days => 1)""")
 
 
-# --- přehled ------------------------------------------------------------------------------------------------
+# --- overview ------------------------------------------------------------------------------------------------
 
 def view(tx: Tx, site_id: Any) -> dict:
-    """Servery, klienti a jejich stav z brány (poslední handshake, odkud, přenos)."""
+    """Servers, clients and their state from the gateway (last handshake, from where, transfer)."""
     from . import inventory
     from .takeover import _zone_gateway
 
@@ -1079,8 +1081,8 @@ def view(tx: Tx, site_id: Any) -> dict:
 
 
 def cloud_view(inv: dict) -> dict | None:
-    """IP Cloud brány a adresy linek: veřejná adresa podle cloudu, která na bráně není = NAT před bránou (CGNAT
-    nebo router poskytovatele) – zvenku se na port nedostaneš."""
+    """Gateway IP Cloud and link addresses: a public address by the cloud that is not on the gateway = NAT in front of the
+    gateway (CGNAT or the provider's router) – the port cannot be reached from outside."""
     from . import gwcfg
 
     c = gwcfg.cloud_of(inv)
@@ -1109,8 +1111,8 @@ PORT_TEST_PACKETS = 3
 
 
 def port_targets(server: dict, inv: dict, resolve=None) -> list[dict]:
-    """Kam poslat zkušební pakety: adresa pro připojení (přeložená), veřejné adresy linek, veřejná adresa podle
-    cloudu. Linka za CGNAT se nezkouší – zvenku na ni nic nedojde."""
+    """Where to send test packets: the connect address (resolved), the links' public addresses, the public address by the
+    cloud. A link behind CGNAT is not tested – nothing from outside reaches it."""
     import socket
 
     out: list[dict] = []
@@ -1123,7 +1125,7 @@ def port_targets(server: dict, inv: dict, resolve=None) -> list[dict]:
         out.append({"address": addr, "label": label, "kind": kind, "note": note})
 
     cv = cloud_view(inv) or {"links": []}
-    # pakety jdou jen na adresy brány (linky, veřejná adresa podle IP Cloud) – controller nesmí posílat jinam
+    # packets go only to gateway addresses (links, public address by IP Cloud) – the controller must not send elsewhere
     own = {x["address"] for x in cv["links"] if x["kind"] == "public"} | ({cv["public"]} if cv.get("public") else set())
     host = server["endpoint"] if server.get("endpoint_mode") != "ddns" else (cv.get("dns_name") if cv.get("enabled") else None)
     if host:
@@ -1167,7 +1169,7 @@ def _rule_packets(api: Any, comment: str) -> int | None:
 
 
 def _source_for(addr: str, port: int) -> str | None:
-    """Odkud by controller paket poslal (bez odeslání) – kvůli poznání „controller je ve stejné síti“."""
+    """Where the controller would send a packet from (without sending) – to recognize "the controller is in the same network"."""
     import socket
 
     try:
@@ -1180,8 +1182,8 @@ def _source_for(addr: str, port: int) -> str | None:
 
 def port_test(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, server_id: Any, user_id: Any = None,
               ip: str | None = None, send=None, sleep=None, resolve=None, api=None) -> dict:
-    """Test portu zvenku (jen na tlačítko): controller pošle na každou adresu 3 pakety UDP na port serveru
-    a podle čítače pravidla „mtc-fw: wireguard wg-…“ na bráně pozná, kolik jich dorazilo."""
+    """Port test from outside (only on the button): the controller sends 3 UDP packets to the server port at each address
+    and by the counter of the rule "mtc-fw: wireguard wg-…" on the gateway it recognizes how many arrived."""
     import socket
     import time
 
@@ -1245,7 +1247,7 @@ def port_test(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, server
 
 
 def cloud_off(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """Vypnout IP Cloud (DDNS) na bráně – jen ručně a jen když ho žádný server nepoužívá."""
+    """Disable IP Cloud (DDNS) on the gateway – only manually and only when no server uses it."""
     from . import gwcfg, inventory
 
     with tenant_scope(db, tenant_id) as tx:
@@ -1260,13 +1262,13 @@ def cloud_off(db: Database, tenant_id: Any, site_id: Any, user_id: Any = None, i
     return {"plan_id": pid, "device_id": str(d["id"])}
 
 
-# --- Provoz → VPN: historie připojení a export ----------------------------------------------------------------
+# --- Traffic → VPN: connection history and export ----------------------------------------------------------------
 
 HISTORY_MAX_DAYS = 92
 
 
 def _range(since: Any, until: Any) -> tuple[dt.datetime, dt.datetime]:
-    """Období od–do (data RRRR-MM-DD, do včetně); výchozí posledních 30 dní."""
+    """Period from–to (dates YYYY-MM-DD, to inclusive); default the last 30 days."""
     today = dt.datetime.now(dt.timezone.utc).date()
     try:
         b = dt.date.fromisoformat(str(until)[:10]) if until else today
@@ -1283,7 +1285,7 @@ def _range(since: Any, until: Any) -> tuple[dt.datetime, dt.datetime]:
 
 def history(tx: Tx, site_id: Any, since: Any = None, until: Any = None, server_id: Any = None, client_id: Any = None,
             limit: int = 2000) -> dict:
-    """Připojení klientů VPN v období (s filtrem serveru / klienta) a seznamy pro filtry."""
+    """VPN client connections in the period (with a server / client filter) and lists for the filters."""
     a, b = _range(since, until)
     p = {"s": str(site_id), "a": a, "b": b, "srv": _s(server_id), "c": _s(client_id), "l": int(limit)}
     rows = tx.fetchall(
@@ -1304,7 +1306,7 @@ def history(tx: Tx, site_id: Any, since: Any = None, until: Any = None, server_i
 
 
 def audit_rows(tx: Tx, site_id: Any, since: Any = None, until: Any = None, client_id: Any = None, limit: int = 5000) -> list[dict]:
-    """Audit změn VPN lokality v období (kdo klienta přidal, změnil, zrušil, poslal odkaz, ukázal kód…)."""
+    """Audit of the site's VPN changes in the period (who added, changed, removed a client, sent a link, showed a code…)."""
     a, b = _range(since, until)
     return tx.fetchall(
         """SELECT x.at, u.email AS user, x.action, x.after, host(x.source_ip) AS ip
@@ -1316,7 +1318,7 @@ def audit_rows(tx: Tx, site_id: Any, since: Any = None, until: Any = None, clien
 
 
 def export(db: Database, tenant_id: Any, site_id: Any, data: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """Data pro CSV (historie připojení, audit nebo obojí). Export obsahuje údaje o poloze – zapíše se do auditu."""
+    """Data for CSV (connection history, audit or both). The export contains location data – it is recorded in the audit."""
     if not isinstance(data, dict):
         raise ServiceError("export musí být objekt")
     kind = data.get("kind") or "both"

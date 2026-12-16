@@ -1,13 +1,15 @@
-"""Provoz podle klientů: brána posílá NetFlow v9 / IPFIX (UDP) přes tunel, controller z toků skládá hodinové
-součty „místní klient × protistrana × protokol × port služby“.
+"""Traffic by client: the gateway sends NetFlow v9 / IPFIX (UDP) through the tunnel, the controller composes hourly sums
+"local client × peer × protocol × service port" from the flows.
 
-- Zapnutí po bráně (`device.flow_enabled`): na zařízení jen cíl v `/ip traffic-flow target` a `enabled=yes`.
-  Cizí cíle (vlastní kolektor správce) zůstávají; při vypnutí se traffic-flow vypne, jen když žádný jiný cíl není.
-- Zdroj = tunelová IP zařízení; datagramy odjinud se zahodí. Příjem běží ve službě mtc-syslog (viz devlog.serve).
-- Obsah provozu se nevidí – jen kdo s kým, kterým protokolem a portem a kolik. Jména protistran se nepřekládají.
-- Brána vidí jen provoz, který jde přes její CPU: provoz přepínaný čipem (v rámci jedné VLAN) v tocích není.
-- Paměť a disk: klíče se drží v paměti do zápisu (po 5 minutách), na bránu a hodinu zůstane nejvýš
-  `flow.max_rows_per_hour` řádků, zbytek se sečte do řádku „ostatní“ (peer 0.0.0.0, proto 0, port 0).
+- Enabled per gateway (`device.flow_enabled`): on the device only a target in `/ip traffic-flow target` and
+  `enabled=yes`. Foreign targets (the admin's own collector) stay; when disabling, traffic-flow is turned off only when
+  there is no other target.
+- Source = the device tunnel IP; datagrams from elsewhere are dropped. Receiving runs in the mtc-syslog service (see
+  devlog.serve).
+- The traffic content is not seen – only who with whom, which protocol and port and how much. Peer names are not resolved.
+- The gateway sees only traffic that goes through its CPU: traffic switched by the chip (within one VLAN) is not in the flows.
+- Memory and disk: keys are kept in memory until written (every 5 minutes), per gateway and hour at most
+  `flow.max_rows_per_hour` rows remain, the rest is summed into the "other" row (peer 0.0.0.0, proto 0, port 0).
 """
 
 from __future__ import annotations
@@ -29,13 +31,13 @@ from .services import NotFound, ServiceError, _s, audit, enqueue
 log = logging.getLogger("mtc.flow")
 
 FLUSH_SECONDS = 300
-FIVE_KEEP_HOURS = 48        # jak dlouho se drží pětiminutové součty (pak už jen hodinové)
-FIVE_MAX_CLIENTS = 2000     # strop klientů na bránu a pětiminutovku; zbytek do řádku 0.0.0.0
-OTHER = ("0.0.0.0", 0, 0)   # peer, proto, port řádku „ostatní“
+FIVE_KEEP_HOURS = 48        # how long five-minute sums are kept (then only hourly)
+FIVE_MAX_CLIENTS = 2000     # cap of clients per gateway and five-minute slot; the rest into the 0.0.0.0 row
+OTHER = ("0.0.0.0", 0, 0)   # peer, proto, port of the "other" row
 MAX_TEMPLATES = 4096
-MAX_KEYS = 200_000          # strop klíčů v paměti mezi zápisy (pak se nové klíče sčítají do „ostatní“)
+MAX_KEYS = 200_000          # cap of keys in memory between writes (then new keys are summed into "other")
 
-# pole NetFlow v9 / IPFIX, která čteme (ostatní se přeskočí podle délky ze šablony)
+# NetFlow v9 / IPFIX fields we read (others are skipped by the length from the template)
 F_BYTES, F_PKTS, F_PROTO, F_SPORT, F_SRC4, F_DPORT, F_DST4 = 1, 2, 4, 7, 8, 11, 12
 F_SRC6, F_DST6, F_NAT_SRC4, F_NAT_DST4 = 27, 28, 225, 226
 _WANT = {F_BYTES: "bytes", F_PKTS: "pkts", F_PROTO: "proto", F_SPORT: "sport", F_DPORT: "dport",
@@ -62,10 +64,10 @@ def service_name(proto: int, port: int) -> str:
     return name or (f"{p}/{port}" if port else p)
 
 
-# --- rozbor datagramů ------------------------------------------------------------------------------
+# --- datagram parsing ------------------------------------------------------------------------------
 
 class Parser:
-    """NetFlow v5, v9 a IPFIX → seznam toků. Šablony se pamatují po zdroji (adresa, source id / observation domain)."""
+    """NetFlow v5, v9 and IPFIX → list of flows. Templates are remembered per source (address, source id / observation domain)."""
 
     def __init__(self) -> None:
         self.templates: dict[tuple, list[tuple[int, int]] | None] = {}
@@ -101,7 +103,7 @@ class Parser:
 
     def _remember(self, key: tuple, fields: list[tuple[int, int]] | None) -> None:
         if len(self.templates) >= MAX_TEMPLATES and key not in self.templates:
-            self.templates.clear()   # obrana proti zahlcení paměti; šablony přijdou znovu
+            self.templates.clear()   # protection against memory flooding; templates come again
         self.templates[key] = fields
 
     def _v9(self, data: bytes, source: str) -> list[dict]:
@@ -126,7 +128,7 @@ class Parser:
                 p = 0
                 while p + 6 <= len(body):
                     tid, slen, olen = struct.unpack_from("!HHH", body, p)
-                    self._remember((source, sid, tid), None)   # data možností (statistiky exportéru) nečteme
+                    self._remember((source, sid, tid), None)   # we do not read options data (exporter statistics)
                     p += 6 + slen + olen
                     if slen + olen == 0:
                         break
@@ -151,7 +153,7 @@ class Parser:
                     tid, n = struct.unpack_from("!HH", body, p)
                     p += 4
                     if sid == 3:
-                        p += 2   # počet polí rozsahu
+                        p += 2   # number of scope fields
                     fields: list[tuple[int, int]] = []
                     ok = True
                     for _ in range(n):
@@ -161,7 +163,7 @@ class Parser:
                         fid, fl = struct.unpack_from("!HH", body, p)
                         p += 4
                         if fid & 0x8000:
-                            p += 4            # číslo výrobce; pole výrobců nečteme (id 0 = přeskočit)
+                            p += 4            # enterprise number; we do not read enterprise fields (id 0 = skip)
                             fid = 0
                         fields.append((fid, fl))
                     if not ok or n == 0:
@@ -179,11 +181,11 @@ class Parser:
         fixed = sum(fl for _f, fl in fields if fl != 0xFFFF)
         out: list[dict] = []
         p = 0
-        # zbytek kratší než nejmenší záznam je výplň
+        # a remainder shorter than the smallest record is padding
         while p + max(fixed, 1) <= len(body) and len(out) < 2000:
             rec: dict[str, Any] = {}
             for fid, fl in fields:
-                if fl == 0xFFFF:              # proměnná délka (IPFIX)
+                if fl == 0xFFFF:              # variable length (IPFIX)
                     fl = body[p]
                     p += 1
                     if fl == 255:
@@ -208,7 +210,7 @@ class Parser:
 
 
 def _local(ip: str | None) -> bool:
-    """Adresa z vnitřní sítě (neveřejná)? Nulová adresa (nevyplněné pole) se nepočítá."""
+    """An address from an internal (non-public) network? The zero address (an unfilled field) does not count."""
     if not ip:
         return False
     try:
@@ -219,18 +221,19 @@ def _local(ip: str | None) -> bool:
 
 
 def _reply(sport: int, dport: int) -> bool:
-    """Tok mezi dvěma vnitřními adresami je odpověď služby (ne nový pokus), když jde z nižšího portu služby
-    na vyšší port klienta. Dva vysoké porty (hovory, P2P) rozlišit nejde – berou se jako odchozí."""
+    """A flow between two internal addresses is a service reply (not a new attempt) when it goes from a lower service port to
+    a higher client port. Two high ports (calls, P2P) cannot be told apart – they are taken as outgoing."""
     return 0 < sport < dport and sport < EPHEMERAL and (sport < 1024 or dport >= EPHEMERAL)
 
 
 def classify(rec: dict) -> tuple[str, str, int, int, int, int] | None:
-    """Tok → (klient, protistrana, protokol, port služby, bajty ven, bajty dovnitř).
+    """Flow → (client, peer, protocol, service port, bytes out, bytes in).
 
-    Klient = strana ve vnitřní síti. Odchozí tok má místní zdroj; u příchozího je cílem veřejná adresa brány
-    a místní klient je v poli adresy po překladu (NAT). Když místní není žádná strana, bere se zdroj jako klient.
-    Mezi dvěma vnitřními adresami je klientem ten, kdo se ptá: odpověď serveru se přičte k jeho toku jako
-    stažená data, ne serveru jako pokus o nový port."""
+    Client = the side in the internal network. An outgoing flow has a local source; for an incoming one the destination
+    is the gateway's public address and the local client is in the post-translation (NAT) address field. When no side is
+    local, the source is taken as the client.
+    Between two internal addresses the client is the one asking: the server's reply is added to its flow as downloaded
+    data, not to the server as an attempt at a new port."""
     src, dst = rec.get("src"), rec.get("dst")
     if not src or not dst:
         return None
@@ -251,11 +254,11 @@ def classify(rec: dict) -> tuple[str, str, int, int, int, int] | None:
     return src, dst, proto, dport, nbytes, 0
 
 
-# --- zapnutí na zařízení ---------------------------------------------------------------------------
+# --- enabling on the device ---------------------------------------------------------------------------
 
 def config_body(enabled: bool, controller_ip: str, port: int, src_ip: str | None) -> str:
-    """Skript pro bránu: náš cíl toků (pozná se podle adresy a portu) a zapnutí traffic-flow.
-    Cizí cíle nechává být; při vypnutí vypne traffic-flow jen tehdy, když žádný jiný cíl nezbyl."""
+    """Script for the gateway: our flow target (recognized by address and port) and enabling traffic-flow.
+    Foreign targets are left alone; when disabling, traffic-flow is turned off only when no other target remains."""
     ipaddress.ip_address(controller_ip)
     find = f"[find dst-address={controller_ip} port={int(port)}]"
     lines = [f"/ip traffic-flow target remove {find}"]
@@ -265,7 +268,7 @@ def config_body(enabled: bool, controller_ip: str, port: int, src_ip: str | None
             ipaddress.ip_address(src_ip)
             src = f" src-address={src_ip}"
         lines.append(f"/ip traffic-flow target add dst-address={controller_ip} port={int(port)} version=9{src}")
-        # aktivní tok hlásit po minutě (výchozí je 30 minut – graf by se zpožďoval)
+        # report an active flow after a minute (the default is 30 minutes – the chart would lag)
         lines.append("/ip traffic-flow set enabled=yes active-flow-timeout=1m")
         lines.append(f":log info {q('mtc: netflow zapnut')}")
     else:
@@ -275,7 +278,7 @@ def config_body(enabled: bool, controller_ip: str, port: int, src_ip: str | None
 
 
 def render(settings: Settings, cmd: dict, dev: dict) -> str:
-    """Cíl = tunelová adresa koncentrátoru (dst-nat na controller, zdroj zůstane tunelová IP brány)."""
+    """Target = the concentrator's tunnel address (dst-nat to the controller, the source stays the gateway's tunnel IP)."""
     from .ipam import concentrator_address
 
     dst = settings.tunnel.controller_ip if settings.tunnel.local else str(concentrator_address(settings.tunnel.pool))
@@ -301,18 +304,18 @@ def set_enabled(db: Database, tenant_id: Any, device_id: Any, enabled: bool, use
     return {"enabled": bool(enabled), "command_id": cid}
 
 
-# --- příjem ----------------------------------------------------------------------------------------
+# --- receiving ----------------------------------------------------------------------------------------
 
 class Collector:
-    """Datagramy → toky → součty v paměti → zápis po tenantech. Zdroj se ověřuje proti tunelovým IP bran."""
+    """Datagrams → flows → sums in memory → write per tenant. The source is verified against the gateways' tunnel IPs."""
 
     def __init__(self, db: Database, settings: Settings) -> None:
         self.db, self.settings = db, settings
         self.parser = Parser()
         self.devices: dict[str, dict] = {}
         self.loaded = 0.0
-        self.agg: dict[tuple, list[int]] = {}       # (zařízení, hodina, klient, peer, proto, port) → [ven, dovnitř, pakety, toky]
-        self.agg5: dict[tuple, list[int]] = {}      # (zařízení, pětiminutovka, klient) → [ven, dovnitř, toky]
+        self.agg: dict[tuple, list[int]] = {}       # (device, hour, client, peer, proto, port) → [out, in, packets, flows]
+        self.agg5: dict[tuple, list[int]] = {}      # (device, five-minute slot, client) → [out, in, flows]
         self.rate: dict[str, list] = defaultdict(lambda: [0, 0])
         self.dropped = 0
         self.last_flush = time.monotonic()
@@ -333,7 +336,7 @@ class Collector:
         self.loaded = time.monotonic()
 
     def receive(self, data: bytes, addr: str, now: float | None = None) -> int:
-        """Vrátí počet započtených toků (0 = neznámý zdroj, limit nebo nic k přečtení)."""
+        """Returns the number of counted flows (0 = unknown source, limit or nothing to read)."""
         now = now or time.time()
         d = self.devices.get(addr)
         if not d:
@@ -356,14 +359,14 @@ class Collector:
             client, peer, proto, port, up, down = c
             mode = net_mode(d.get("nets") or [], client)
             if mode == "off":
-                continue                                 # síť, která se nesleduje vůbec (např. Wi-Fi pro hosty)
+                continue                                 # a network that is not monitored at all (e.g. guest Wi-Fi)
             if mode == "no_peers":
-                peer = "0.0.0.0"                         # jen objem a služba, ne kam
+                peer = "0.0.0.0"                         # only volume and service, not where
             key = (d["id"], hour, client, peer, proto, port)
             a = self.agg.get(key)
             if a is None:
                 if len(self.agg) >= MAX_KEYS:
-                    # nad stropem už ani po klientech (adresy klientů si odesílatel může vymýšlet)
+                    # above the cap not even per client (the sender can make up client addresses)
                     key = (d["id"], hour, "0.0.0.0", *OTHER)
                 a = self.agg.setdefault(key, [0, 0, 0, 0])
             a[0] += up
@@ -400,7 +403,7 @@ class Collector:
                         {"t": tenant, "s": dev[did]["site"], "d": did, "a": at, "c": client, "u": up, "dn": down, "f": flows})
 
     def _watch(self, agg: dict[tuple, list[int]], dev: dict[str, dict]) -> None:
-        """Skenování a hádání hesel z nezkrácené dávky (flowwatch.detect) – chyba tady nesmí zastavit zápis součtů."""
+        """Scanning and password guessing from the untrimmed batch (flowwatch.detect) – an error here must not stop writing the sums."""
         from . import flowwatch
 
         try:
@@ -419,8 +422,8 @@ class Collector:
         return time.monotonic() - self.last_flush >= FLUSH_SECONDS
 
     def flush(self) -> int:
-        """Zapíše součty. Na bránu a hodinu jde do DB nejvýš max_rows_per_hour největších řádků z této dávky,
-        zbytek se sečte po klientech do „ostatní“."""
+        """Writes the sums. Per gateway and hour at most max_rows_per_hour largest rows from this batch go into the DB,
+        the rest is summed per client into "other"."""
         agg, self.agg = self.agg, {}
         agg5, self.agg5 = self.agg5, {}
         self.last_flush = time.monotonic()
@@ -437,7 +440,7 @@ class Collector:
         for (did, _hour), items in groups.items():
             d = dev.get(did)
             if not d:
-                continue   # sběr mezitím vypnutý
+                continue   # collection turned off in the meantime
             items.sort(key=lambda kv: kv[1][0] + kv[1][1], reverse=True)
             out = rows[d["tenant"]]
             for i, (key, val) in enumerate(items):
@@ -470,7 +473,7 @@ class Collector:
 
 
 def _five_rows(agg5: dict[tuple, list[int]], limit: int = FIVE_MAX_CLIENTS) -> dict[tuple, list[int]]:
-    """Na bránu a pětiminutovku nejvýš `limit` největších klientů, zbytek do řádku 0.0.0.0."""
+    """Per gateway and five-minute slot at most `limit` largest clients, the rest into the 0.0.0.0 row."""
     groups: dict[tuple, list] = defaultdict(list)
     for key, val in agg5.items():
         groups[key[:2]].append((key, val))
@@ -490,7 +493,7 @@ def _five_rows(agg5: dict[tuple, list[int]], limit: int = FIVE_MAX_CLIENTS) -> d
 
 
 def compact(db: Database, keep: int) -> int:
-    """Uzavřené hodiny (poslední tři): nad `keep` největších řádků na bránu a hodinu se zbytek sečte do „ostatní“."""
+    """Closed hours (the last three): above the `keep` largest rows per gateway and hour the rest is summed into "other"."""
     with operator_scope(db) as tx:
         r = tx.fetchone(
             """WITH r AS (
@@ -518,7 +521,7 @@ def compact(db: Database, keep: int) -> int:
 
 
 def retention(db: Database, days: int) -> int:
-    """Úklid podle nastavení lokality (site.flow_conf); bez něj `days` dní hodinových a 48 hodin pětiminutových součtů."""
+    """Cleanup by the site settings (site.flow_conf); without them `days` days of hourly and 48 hours of five-minute sums."""
     with operator_scope(db) as tx:
         r = tx.fetchone(
             """WITH d AS (DELETE FROM flow_hourly f USING site s WHERE s.id = f.site_id
@@ -531,15 +534,15 @@ def retention(db: Database, days: int) -> int:
     return int(r["n"])
 
 
-# --- nastavení sběru lokality (site.flow_conf) -----------------------------------------------------------------
+# --- site collection settings (site.flow_conf) -----------------------------------------------------------------
 
-NET_MODES = ("no_peers", "off")     # síť se zvláštním režimem: neukládat cíle | nesledovat vůbec
+NET_MODES = ("no_peers", "off")     # a network with a special mode: do not store destinations | do not monitor at all
 CONF_LIMITS = {"keep_5min_hours": (6, 168), "keep_days": (1, 400)}
 MAX_NETS = 20
 
 
 def conf(raw: Any, default_days: int = 30) -> dict:
-    """Uložené nastavení sběru doplněné o výchozí hodnoty: {keep_5min_hours, keep_days, audit_views, nets}."""
+    """Stored collection settings completed with defaults: {keep_5min_hours, keep_days, audit_views, nets}."""
     raw = raw if isinstance(raw, dict) else {}
     out: dict[str, Any] = {"keep_5min_hours": FIVE_KEEP_HOURS, "keep_days": int(default_days), "audit_views": True, "nets": []}
     for k, (lo, hi) in CONF_LIMITS.items():
@@ -559,7 +562,7 @@ def conf(raw: Any, default_days: int = 30) -> dict:
 
 
 def clean_conf(data: Any) -> dict:
-    """Ověří nastavení sběru z formuláře."""
+    """Validates the collection settings from the form."""
     if not isinstance(data, dict):
         raise ServiceError("čekám objekt s nastavením")
     out: dict[str, Any] = {}
@@ -595,7 +598,7 @@ def clean_conf(data: Any) -> dict:
 
 
 def net_mode(nets: list[tuple[Any, str]], client: str) -> str | None:
-    """Režim sítě, do které klient patří (None = běžné sledování). Při překryvu vyhrává přísnější („nesledovat“)."""
+    """Mode of the network the client belongs to (None = normal monitoring). On overlap the stricter one wins ("do not monitor")."""
     if not nets:
         return None
     try:
@@ -611,19 +614,19 @@ def net_mode(nets: list[tuple[Any, str]], client: str) -> str | None:
     return found
 
 
-# --- jména cílů z DNS paměti brány -----------------------------------------------------------------------------
+# --- destination names from the gateway DNS cache -----------------------------------------------------------------------------
 
-DNS_EVERY_MIN = 5           # záznamy v paměti žijí krátce (TTL), proto se čte často
-DNS_MAX_ROWS = 20000        # strop zpracovaných záznamů na jedno čtení
+DNS_EVERY_MIN = 5           # cache entries live briefly (TTL), so it is read often
+DNS_MAX_ROWS = 20000        # cap of processed entries per read
 DNS_KEEP_DAYS = 30
 DNS_DUE = f"flow_enabled AND (dns_at IS NULL OR dns_at < now() - interval '{DNS_EVERY_MIN} minutes')"
 
 
 def names_from_cache(rows: Any) -> dict[str, str]:
-    """`/ip/dns/cache/all` → {adresa: jméno, na které se klient ptal}.
+    """`/ip/dns/cache/all` → {address: the name the client asked for}.
 
-    Záznam A/AAAA často nese až kanonické jméno z konce řetězu CNAME (e1234.akamaiedge.net); zpětně se proto
-    dohledá jméno, kterým řetěz začal (www.firma.cz). Jména končící tečkou se čistí, adresy se ověřují."""
+    An A/AAAA record often carries only the canonical name from the end of the CNAME chain (e1234.akamaiedge.net); so the
+    name the chain started with (www.firma.cz) is traced back. Names ending with a dot are cleaned, addresses are validated."""
     alias: dict[str, str] = {}
     addr: list[tuple[str, str]] = []
     for r in (rows if isinstance(rows, list) else [])[:DNS_MAX_ROWS]:
@@ -644,7 +647,7 @@ def names_from_cache(rows: Any) -> dict[str, str]:
             ip = str(ipaddress.ip_address(ip))
         except ValueError:
             continue
-        for _ in range(8):                               # proti zacyklenému řetězu
+        for _ in range(8):                               # against a looping chain
             if name not in alias:
                 break
             name = alias[name]
@@ -669,7 +672,7 @@ def store_names(db: Database, tenant_id: Any, site_id: Any, device_id: Any, name
 
 
 def registrable(name: str) -> str:
-    """Zkrácení jména pro přehled: poslední dvě části (tři u dvoudílných koncovek typu co.uk)."""
+    """Shortened name for the overview: the last two parts (three for two-part suffixes like co.uk)."""
     parts = name.split(".")
     if len(parts) <= 2:
         return name
@@ -677,7 +680,7 @@ def registrable(name: str) -> str:
     return ".".join(parts[-n:])
 
 
-# --- čtení pro UI ----------------------------------------------------------------------------------
+# --- reading for the UI ----------------------------------------------------------------------------------
 
 def _when(v: Any) -> datetime | None:
     if not v:
@@ -692,15 +695,16 @@ def _when(v: Any) -> datetime | None:
 def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = None, top: int = 15,
                  start: Any = None, end: Any = None, group: Any = None, names: bool = False,
                  devices: list[str] | None = None) -> dict:
-    """Provoz lokality za posledních `hours` hodin: brány a stav sběru, součty, časová řada, nejaktivnější klienti,
-    protistrany a služby. S `client` (IP) jen pro jednoho klienta, s `group` (id skupiny) jen pro její klienty.
+    """Site traffic over the last `hours` hours: gateways and collection state, sums, time series, the most active clients,
+    peers and services. With `client` (IP) only for one client, with `group` (group id) only for its clients.
 
-    Řada je po 5 minutách, dokud okno sahá jen do doby, kdy se pětiminutové součty drží (`FIVE_KEEP_HOURS`), jinak po
-    hodinách. `start`/`end` vybírají úsek: klienti se pak počítají přesně z pětiminutovek, protistrany a služby
-    z hodin, do kterých úsek zasahuje (jemněji se neukládají).
+    The series is per 5 minutes while the window reaches only into the time five-minute sums are kept
+    (`FIVE_KEEP_HOURS`), otherwise hourly. `start`/`end` select a range: clients are then counted exactly from the
+    five-minute sums, peers and services from the hours the range touches (they are not stored more finely).
 
-    `names`: doplnit protistranám jména z DNS paměti brány (`dns_seen`) – jen pro role, které je smějí vidět.
-    S `client` navíc `conversations` (s kým a jakou službou mluvil, nové cíle) a `baseline` (obvyklý den)."""
+    `names`: add names from the gateway DNS cache (`dns_seen`) to peers – only for roles allowed to see them.
+    With `client` additionally `conversations` (with whom and by which service it talked, new destinations) and
+    `baseline` (a usual day)."""
     if client:
         try:
             client = str(ipaddress.ip_address(client))
@@ -720,7 +724,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
              AND (d.role = 'gateway' OR d.flow_enabled) ORDER BY name""", {"s": str(site_id)})
     ips = None
     if group:
-        # klienti skupiny → jejich adresy v lokalitě (skupina vázaná na jinou lokalitu tu žádné nemá)
+        # group clients → their addresses in the site (a group bound to another site has none here)
         ips = [r["ip"] for r in tx.fetchall(
             """SELECT DISTINCT c.ip FROM grp g JOIN grp_member m ON m.grp_id = g.id AND m.kind = 'client'
                     JOIN client c ON c.mac = m.ref AND c.site_id = %(s)s AND c.ip IS NOT NULL
@@ -728,8 +732,8 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
     if devices and not tx.fetchone(
             """SELECT 1 FROM device WHERE site_id = %(s)s AND role = 'gateway'
                  AND id = ANY(string_to_array(%(ds)s, ',')::uuid[])""", {"s": str(site_id), "ds": ",".join(devices)}):
-        # klienti připojení k vybraným zařízením (sekce Provoz s výběrem zařízení); s bránou ve výběru
-        # jde přes ni všechno, tak se nefiltruje
+        # clients connected to the selected devices (the Traffic section with a device selection); with the gateway in the selection
+        # everything goes through it, so it is not filtered
         dev_ips = {r["ip"] for r in tx.fetchall(
             """SELECT DISTINCT ip FROM client WHERE site_id = %(s)s AND ip IS NOT NULL
                  AND device_id = ANY(string_to_array(%(ds)s, ',')::uuid[])""", {"s": str(site_id), "ds": ",".join(devices)})}
@@ -738,7 +742,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
          "ips": ",".join(ips) if ips is not None else None}
     scope = """f.site_id = %(s)s AND (%(c)s::text IS NULL OR f.client = %(c)s::inet)
                AND (%(ips)s::text IS NULL OR host(f.client) = ANY(string_to_array(%(ips)s::text, ',')))"""
-    # hodinové součty: okno, nebo hodiny, do kterých zasahuje vybraný úsek
+    # hourly sums: the window, or the hours the selected range touches
     where = scope + """ AND f.hour > now() - make_interval(hours => %(h)s::int)
                AND (%(a)s::timestamptz IS NULL OR f.hour >= date_trunc('hour', %(a)s::timestamptz))
                AND (%(b)s::timestamptz IS NULL OR f.hour < %(b)s::timestamptz)"""
@@ -747,7 +751,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
                AND (%(b)s::timestamptz IS NULL OR f.at < %(b)s::timestamptz)"""
     site_conf = conf((tx.fetchone("SELECT flow_conf FROM site WHERE id = %(s)s", {"s": str(site_id)}) or {}).get("flow_conf"))
     fine = int(hours) <= site_conf["keep_5min_hours"] and bool(tx.fetchone(f"SELECT 1 FROM flow_5min f WHERE {five} LIMIT 1", p))
-    exact = fine and bool(start or end)                  # úsek: klienti a součet přesně z pětiminutovek
+    exact = fine and bool(start or end)                  # range: clients and the sum exactly from the five-minute sums
     if exact:
         tot = tx.fetchone(f"""SELECT coalesce(sum(bytes_up), 0) AS up, coalesce(sum(bytes_down), 0) AS down,
                                      coalesce(sum(flows), 0) AS flows, count(DISTINCT client) AS clients
@@ -757,7 +761,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
                                      coalesce(sum(flows), 0) AS flows, count(DISTINCT client) AS clients
                               FROM flow_hourly f WHERE {where}""", p)
     if fine:
-        # řada vždy za celé okno (úsek se v grafu jen zvýrazní), ne jen za vybraný úsek
+        # the series always for the whole window (the range is only highlighted in the chart), not just for the selected range
         series = tx.fetchall(f"""SELECT f.at AS hour, sum(bytes_up) AS up, sum(bytes_down) AS down FROM flow_5min f
                                  WHERE {scope} AND f.at > now() - make_interval(hours => %(h)s::int)
                                  GROUP BY f.at ORDER BY f.at""", p)
@@ -800,7 +804,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
                 FROM flow_hourly f WHERE {where} AND peer <> '0.0.0.0'::inet
                 GROUP BY f.site_id, f.client, peer, proto, port
                 ORDER BY sum(bytes_up) + sum(bytes_down) DESC LIMIT 50""", p)
-        # obvyklý den: průměr za dny, kdy klient v předchozím týdnu vůbec něco přenesl
+        # usual day: the average over days the client transferred anything at all in the previous week
         b = tx.fetchone(
             """SELECT coalesce(sum(bytes_up), 0) AS up, coalesce(sum(bytes_down), 0) AS down,
                       count(DISTINCT date_trunc('day', hour)) AS days
@@ -829,7 +833,7 @@ def site_traffic(tx: Tx, site_id: Any, hours: int = 24, client: str | None = Non
     geo = geoip.lookup(tx, {r["ip"] for r in peers} | {r["ip"] for r in conv}) if (peers or conv) else {}
 
     def who(ip: str) -> dict:
-        """Popis protistrany: jméno z DNS, klient téže lokality (provoz mezi sítěmi), země a síť."""
+        """Peer description: name from DNS, a client of the same site (traffic between networks), country and network."""
         n, g = found.get(ip), geo.get(ip) or {}
         return {"name": n, "domain": registrable(n) if n else None, "local": local.get(ip), "cc": g.get("cc"), "asn": g.get("asn")}
 

@@ -1,21 +1,21 @@
-"""Cizí zařízení: zařízení jiných výrobců, kterých se controller jen ptá na stav.
+"""Foreign devices: devices of other vendors the controller only polls for state.
 
-Dva druhy:
-- `airos` – Ubiquiti airOS 8 přes jeho webové rozhraní (přihlášení na /api/auth, stav ze /status.cgi). Z jednoho
-  dotazu jsou vidět oba konce bezdrátového spoje, takže stačí přidat jeden z nich; protistrana se v seznamu
-  ukáže sama („přes …“).
-- `snmp` – cokoli, co umí SNMP v1 nebo v2c (switch se SwOS, UPS, rádio). Co se čte, říká šablona (snmptpl.py):
-  porty z IF-MIB a seznam hodnot s jednotkou a mezemi. Community je uložená stejně jako heslo.
+Two kinds:
+- `airos` – Ubiquiti airOS 8 via its web interface (login at /api/auth, state from /status.cgi). One query shows both
+  ends of the wireless link, so adding one of them is enough; the peer shows up in the list by itself ("via …").
+- `snmp` – anything that speaks SNMP v1 or v2c (a switch with SwOS, a UPS, a radio). What is read is said by the
+  template (snmptpl.py): ports from IF-MIB and a list of values with a unit and limits. The community is stored the
+  same way as a password.
 
-Zásady:
-- jen čtení: controller v cizím zařízení nic nenastavuje, nerestartuje ani neaktualizuje,
-- certifikát zařízení je vlastní (nepodepsaný), proto se při přidání připne jeho otisk; přihlašovací údaje
-  se pošlou jen spojením, jehož certifikát má přesně tenhle otisk (stejný postup jako u RouterOS REST),
-- heslo je v DB jen zabalené SecretBoxem s kontextem vázaným na záznam a nikam se neloguje,
-- controller se ptá přímo ze své sítě (místní režim nebo směrovaná síť zákazníka); adresa musí být IP.
+Principles:
+- read-only: the controller configures, restarts or updates nothing on a foreign device,
+- the device certificate is its own (unsigned), so its fingerprint is pinned when adding; the credentials are sent
+  only over a connection whose certificate has exactly this fingerprint (the same procedure as with RouterOS REST),
+- the password is in the DB only wrapped by SecretBox with a context bound to the record and is never logged,
+- the controller polls directly from its network (local mode or the customer's routed network); the address must be an IP.
 
-Upozornění se ukládají jako běžné alerty k MikroTiku, na jehož portu cizí zařízení visí (podle MAC adresy),
-jinak k bráně lokality – tabulka `alert` je vázaná na spravované zařízení.
+Alerts are stored as ordinary alerts on the MikroTik on whose port the foreign device hangs (by MAC address),
+otherwise on the site gateway – the `alert` table is bound to a managed device.
 """
 
 from __future__ import annotations
@@ -44,17 +44,17 @@ log = logging.getLogger("mtcontroller.extdev")
 KINDS = ("airos", "snmp")
 PORTS = {"airos": 443, "snmp": 161}
 MAX_IFS = 128
-MAX_FDB = 1024          # nejvýš tolik MAC adres z tabulky mostu cizího zařízení
+MAX_FDB = 1024          # at most this many MAC addresses from the foreign device's bridge table
 POLL_EVERY_S = 60
 SAMPLE_EVERY_MIN = 5
 SAMPLE_DAYS = 45
 TIMEOUT = 8.0
 MAX_BODY = 2 * 1024 * 1024
-FDB_KEEP_DAYS = 7           # jak dlouho si mapa pamatuje, za kterým portem cizího zařízení spravované zařízení bylo
-FAILS_DOWN = 3          # tolikrát po sobě bez odpovědi, než se ohlásí výpadek
-LINK_LOST_MIN = 2       # jak dlouho smí spoj být bez protistrany (restart, aktualizace)
-SIGNAL_GAP_DB = 6       # signál horší než očekávaný o tolik dB
-MEM_LOW_PCT = 15        # volná paměť pod tolik procent
+FDB_KEEP_DAYS = 7           # how long the map remembers behind which port of the foreign device a managed device was
+FAILS_DOWN = 3          # this many times in a row without an answer before an outage is reported
+LINK_LOST_MIN = 2       # how long a link may be without a peer (restart, update)
+SIGNAL_GAP_DB = 6       # signal worse than expected by this many dB
+MEM_LOW_PCT = 15        # free memory below this many percent
 _FP = re.compile(r"^[0-9a-f]{64}$")
 _KEY = re.compile(r"^[0-9A-F]{12}-[0-9A-F]{12}$")
 
@@ -68,14 +68,14 @@ class AuthFailed(ExtError):
 
 
 class NoAnswer(ExtError):
-    """Zařízení na dotaz vůbec neodpovědělo (u SNMP: špatná community, verze, nebo filtr)."""
+    """The device did not answer the query at all (for SNMP: wrong community, version, or a filter)."""
 
 
 # --- adresa a TLS ---------------------------------------------------------------------------------------------
 
 
 def parse_address(v: Any, default: int = 443) -> tuple[str, int]:
-    """'192.168.1.20', '192.168.1.20:8443' nebo '[fd00::1]:443' → (host, port). Jen IP adresy sítě zákazníka."""
+    """'192.168.1.20', '192.168.1.20:8443' or '[fd00::1]:443' → (host, port). Only IP addresses of the customer network."""
     s = str(v or "").strip()
     host, port = s, default
     m = re.match(r"^\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?$", s) or re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$", s)
@@ -93,8 +93,8 @@ def parse_address(v: Any, default: int = 443) -> tuple[str, int]:
 
 
 def site_networks(tx: Tx, site_id: Any) -> list:
-    """Vnitřní sítě lokality: podsítě ze záměru (Nastavení → Sítě) a připojené sítě, které hlásí zařízení lokality
-    v inventuře. Jen neveřejné rozsahy; adresy /31 a /32 (tunely, PPP) se nepočítají."""
+    """Internal networks of the site: subnets from the intent (Settings → Networks) and connected networks the site devices
+    report in the inventory. Only non-public ranges; /31 and /32 addresses (tunnels, PPP) do not count."""
     nets: set = set()
     r = tx.fetchone("SELECT data FROM site_policy WHERE site_id = %(s)s AND module = 'intent'", {"s": str(site_id)})
     for n in ((r or {}).get("data") or {}).get("networks") or []:
@@ -119,8 +119,8 @@ def site_networks(tx: Tx, site_id: Any) -> list:
 
 
 def check_site_address(host: str, nets: list, blocked: list | None = None) -> None:
-    """Controller se smí ptát jen zařízení ve vnitřní síti lokality – ne kamkoli, kam ukáže uživatel (průzkum sítě,
-    jiní zákazníci přes tunely, sám controller)."""
+    """The controller may poll only devices in the site's internal network – not anywhere the user points (network
+    scanning, other customers through tunnels, the controller itself)."""
     ip = ipaddress.ip_address(host)
     for b in blocked or []:
         if ip in b:
@@ -136,7 +136,7 @@ def check_site_address(host: str, nets: list, blocked: list | None = None) -> No
 
 
 def blocked_networks(settings: Any) -> list:
-    """Sítě, kam se cizí zařízení přidat nesmí: rozsah tunelů a adresa controlleru."""
+    """Networks where a foreign device must not be added: the tunnel range and the controller address."""
     out = []
     t = getattr(settings, "tunnel", None)
     for v in (getattr(t, "pool", None), getattr(t, "controller_ip", None)):
@@ -163,8 +163,9 @@ def format_address(host: str, port: int, default: int = 443) -> str:
 
 
 def fetch_fingerprint(host: str, port: int, timeout: float = TIMEOUT) -> str:
-    """SHA-256 otisk certifikátu, který zařízení nabízí. Jen navázání TLS – nic se neposílá, tím spíš ne heslo.
-    Řetěz se neověřuje (certifikát je vlastní); otisk potvrdí člověk a dál se vyžaduje přesná shoda."""
+    """SHA-256 fingerprint of the certificate the device offers. Only the TLS handshake – nothing is sent, least of all a password.
+    The chain is not verified (the certificate is self-made); a human confirms the fingerprint and an exact match is
+    required from then on."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -186,7 +187,7 @@ def pretty_fp(fp: str) -> str:
 
 # --- airOS 8 --------------------------------------------------------------------------------------------------
 
-_sessions: dict[str, dict] = {}      # {klíč: {cookie, csrf}} – ať se controller nepřihlašuje každou minutu znovu
+_sessions: dict[str, dict] = {}      # {key: {cookie, csrf}} – so the controller does not log in again every minute
 
 
 def _read(conn: http.client.HTTPConnection, method: str, path: str, body: str | None = None,
@@ -217,7 +218,7 @@ def _airos_login(conn: http.client.HTTPConnection, host: str, user: str, passwor
 
 def airos_status(host: str, port: int, user: str, password: str, fingerprint: str, *, cache_key: str | None = None,
                  timeout: float = TIMEOUT, connect: Any = None) -> dict:
-    """Přihlásí se a vrátí /status.cgi jako slovník. `connect` je pro testy (vrací hotové spojení)."""
+    """Logs in and returns /status.cgi as a dictionary. `connect` is for tests (returns a ready connection)."""
     conn = connect() if connect else _PinnedConnection(host, port, fingerprint, timeout)
     try:
         sess = _sessions.get(cache_key) if cache_key else None
@@ -233,7 +234,7 @@ def airos_status(host: str, port: int, user: str, password: str, fingerprint: st
                 break
             if fresh or attempt:
                 raise ExtError(f"airOS na dotaz na stav odpověděl {r.status}")
-            sess = None                    # relace z minula vypršela – přihlásit znovu
+            sess = None                    # the session from last time expired – log in again
         try:
             st = json.loads(data.decode("utf-8", "replace"))
         except ValueError:
@@ -242,8 +243,8 @@ def airos_status(host: str, port: int, user: str, password: str, fingerprint: st
             raise ExtError("odpověď nevypadá jako stav airOS")
         if cache_key:
             _sessions[cache_key] = sess
-        # Tabulka MAC adres mostu rádia: u každé adresy strana (kabel × vzduch). Podle ní mapa pozná, co je za
-        # spojem. Je to navíc – když ji zařízení nevrátí, stav platí i bez ní.
+        # The radio's bridge MAC address table: for each address the side (cable × air). By it the map recognizes what is behind
+        # the link. It is extra – when the device does not return it, the state applies without it.
         try:
             r2, d2 = _read(conn, "GET", "/brmacs.cgi?brmacs=y", headers=hdr)
             j = json.loads(d2.decode("utf-8", "replace")) if r2.status == 200 else None
@@ -293,10 +294,10 @@ def _eth(e: dict | None, st: dict | None = None) -> dict | None:
 
 
 def normalize(st: dict) -> dict:
-    """Stav airOS (/status.cgi) → naše podoba. Signály v dBm, kapacity v kb/s, časy v sekundách.
+    """airOS state (/status.cgi) → our form. Signals in dBm, capacities in kb/s, times in seconds.
 
-    `signal` je vždy to, co slyší dané zařízení; `signal_expect` hodnota, kterou airOS na tu vzdálenost a výkon
-    čeká. airOS očekávání udává po směrech (dl = AP → stanice, ul = stanice → AP), proto se podle role otáčí."""
+    `signal` is always what the given device hears; `signal_expect` the value airOS expects for that distance and power.
+    airOS gives the expectation per direction (dl = AP → station, ul = station → AP), so it is flipped by role."""
     host = st.get("host") if isinstance(st.get("host"), dict) else {}
     w = st.get("wireless") if isinstance(st.get("wireless"), dict) else {}
     raw_mode = str(w.get("mode") or "")
@@ -331,8 +332,8 @@ def normalize(st: dict) -> dict:
                      "uptime": _i(rem.get("uptime")), "power_time": _i(rem.get("power_time")),
                      "txpower": _i(rem.get("tx_power")), "antenna_gain": _i(rem.get("antenna_gain")),
                      "eth": _eth(re0)}})
-    # tabulka MAC adres: {MAC: [kolikrát na kabelu, kolikrát na vzduchu]} – stejná adresa může být v každém mostu
-    # (VLAN) jinde, o straně zařízení pak rozhodne většina (extdev.placements)
+    # MAC address table: {MAC: [times on the cable, times on the air]} – the same address can be elsewhere in each bridge
+    # (VLAN), the device's side is then decided by the majority (extdev.placements)
     fdb: dict[str, list[int]] = {}
     for e in st.get("_brmacs") or []:
         if not isinstance(e, dict):
@@ -360,20 +361,21 @@ def normalize(st: dict) -> dict:
 _SYS = "1.3.6.1.2.1.1"
 _IF = "1.3.6.1.2.1.2.2.1"
 _IFX = "1.3.6.1.2.1.31.1.1.1"
-_FDB_PORT = "1.3.6.1.2.1.17.4.3.1.2"        # BRIDGE-MIB dot1dTpFdbPort: MAC → číslo portu mostu
-_BASE_PORT_IF = "1.3.6.1.2.1.17.1.4.1.2"    # dot1dBasePortIfIndex: číslo portu mostu → ifIndex
+_FDB_PORT = "1.3.6.1.2.1.17.4.3.1.2"        # BRIDGE-MIB dot1dTpFdbPort: MAC → bridge port number
+_BASE_PORT_IF = "1.3.6.1.2.1.17.1.4.1.2"    # dot1dBasePortIfIndex: bridge port number → ifIndex
 _IF_COLS = {"descr": 2, "speed": 5, "mac": 6, "admin": 7, "oper": 8, "in": 10, "in_err": 14, "out": 16, "out_err": 20}
 _IFX_COLS = {"name": 1, "in_hc": 6, "out_hc": 10, "high_speed": 15, "alias": 18}
 
 
 def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | None, timeout: float = 2.0,
               budget: float = 45.0, retries: int = 3) -> dict:
-    """Přečte systémové údaje, podle šablony porty (IF-MIB) a hodnoty. Vrací syrová data pro `normalize_snmp`.
+    """Reads system data, by the template ports (IF-MIB) and values. Returns raw data for `normalize_snmp`.
 
-    Bez odpovědi na systémové údaje je zařízení nedostupné (výjimka). Další části (porty, tabulka MAC adres, hodnoty
-    šablony) se čtou každá zvlášť: když některá selže, ostatní platí a v `failed` je, která chybí – `normalize_snmp`
-    pak za ni vezme poslední známý stav. Zařízení kvůli jedné nepovedené tabulce nevypadne.
-    `retries`: pravidelné čtení je trpělivé (3 opakování), zkouška z formuláře jen jedno, ať člověk nečeká."""
+    Without an answer to the system data the device is unreachable (an exception). Further parts (ports, MAC address
+    table, template values) are read each separately: when one fails, the others apply and `failed` says which is
+    missing – `normalize_snmp` then takes the last known state for it. The device does not drop out because of one
+    failed table.
+    `retries`: regular polling is patient (3 retries), a test from the form only one, so the person does not wait."""
     c = snmp.Snmp(host, port, community, version, timeout=timeout, retries=retries, budget=budget)
     t0 = time.monotonic()
     try:
@@ -397,8 +399,8 @@ def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | No
                 log.info("SNMP %s: %s se nepodařilo přečíst: %s", host, name, e)
 
         def ports() -> None:
-            # ifXTable i přes v1: norma tam 64bitová počítadla nepřipouští, ale např. SwOS je vrací – kdo je nemá,
-            # odpoví prázdně a použijí se 32bitová
+            # ifXTable even over v1: the standard does not allow 64-bit counters there, but e.g. SwOS returns them – whoever lacks them
+            # answers empty and the 32-bit ones are used
             ifs: dict[str, dict] = {}
             for idx, row in c.table({k: f"{_IF}.{col}" for k, col in _IF_COLS.items()}, MAX_IFS).items():
                 ifs.setdefault(idx, {}).update(row)
@@ -406,11 +408,11 @@ def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | No
                 for idx, row in c.table({k: f"{_IFX}.{col}" for k, col in _IFX_COLS.items()}, MAX_IFS).items():
                     ifs.setdefault(idx, {}).update(row)
             except snmp.SnmpError:
-                pass                                    # rozšířená tabulka je navíc; bez ní stačí základní
+                pass                                    # the extended table is extra; the basic one is enough without it
             out["ifs"] = ifs
 
         def table_fdb() -> None:
-            # tabulka MAC adres switche (má ji i SwOS): co je za kterým portem – podle toho ho mapa umí zařadit
+            # the switch's MAC address table (SwOS has it too): what is behind which port – by it the map can place it
             base_if = {o.rsplit(".", 1)[1]: v for o, v in c.walk(_BASE_PORT_IF, MAX_IFS) if isinstance(v, int)}
             fdb: dict[str, int] = {}
             for o, v in c.walk(_FDB_PORT, MAX_FDB):
@@ -434,13 +436,13 @@ def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | No
 
 
 def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: float | None = None) -> dict:
-    """Syrová data ze SNMP → naše podoba. Rychlosti provozu se počítají z rozdílu počítadel proti minulému dotazu
-    (`prev`); přetočení 32bitového počítadla se dorovná, po restartu zařízení se rychlost jednou vynechá."""
+    """Raw SNMP data → our form. Traffic rates are computed from the counter difference against the previous poll (`prev`);
+    a wrapped 32-bit counter is compensated, after a device restart the rate is skipped once."""
     now = time.time() if now is None else now
     s = raw.get("sys") or {}
     up = _i(s.get("uptime"))
     partial = [str(x) for x in raw.get("failed") or []]
-    failed = partial if prev else []                             # bez minulého stavu není čím nahradit
+    failed = partial if prev else []                             # without a previous state there is nothing to replace it with
     old = {str(i.get("index")): i for i in ((prev or {}).get("ifs") or [])}
     dt = now - prev["at"] if prev and prev.get("at") is not None else None
     rebooted = prev is not None and up is not None and (prev.get("uptime") or 0) > up / 100
@@ -458,7 +460,7 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
         hs = _i(r.get("high_speed"))
         cap = hs * 1_000_000 if hs else _i(r.get("speed"))
         for key in ("rx_bps", "tx_bps"):
-            # víc, než port unese, je vadné počítadlo (některé firmwary vracejí v 64bitových hodnotách nesmysly) – raději nic
+            # more than the port can carry is a faulty counter (some firmwares return nonsense in 64-bit values) – rather nothing
             if rate[key] is not None and cap and rate[key] > cap * 1.5:
                 rate[key] = None
         ifs.append({"index": _i(idx), "name": (snmp.text(r.get("name")) or snmp.text(r.get("descr")) or str(idx))[:64],
@@ -467,7 +469,7 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
                     "in": cin if isinstance(cin, int) else None, "out": cout if isinstance(cout, int) else None, "hc": hc,
                     "in_err": _i(r.get("in_err")), "out_err": _i(r.get("out_err")), **rate})
     if "ports" in failed:
-        # porty se nepovedlo přečíst: platí poslední známé, bez počítadel (příští rychlost by z nich vyšla špatně)
+        # the ports could not be read: the last known ones apply, without counters (the next rate would come out wrong from them)
         ifs = [dict(i, **{"in": None, "out": None, "rx_bps": None, "tx_bps": None}) for i in prev.get("ifs") or []]
     values = []
     for it in (tpl or {}).get("items") or []:
@@ -502,7 +504,7 @@ def normalize_snmp(raw: dict, tpl: dict | None, prev: dict | None = None, now: f
             "template": {"id": tpl["id"], "vendor": tpl["vendor"], "model": tpl["model"], "version": tpl["version"]} if tpl else None}
 
 
-# --- uložení a správa -----------------------------------------------------------------------------------------
+# --- storage and management -----------------------------------------------------------------------------------------
 
 
 def _ctx(ext_id: Any) -> bytes:
@@ -553,7 +555,7 @@ def _snmp_summary(d: dict) -> dict:
 
 def probe_snmp(db: Database, address: Any, community: Any, version: Any, template_id: Any = None, *,
                tenant_id: Any, site_id: Any, settings: Any = None) -> dict:
-    """Zkouška SNMP před přidáním: co na adrese je, která šablona na to sedí a co by podle vybrané šablony vrátilo."""
+    """SNMP test before adding: what is at the address, which template fits it and what it would return by the selected template."""
     _, comm = _creds("snmp", "", community)
     ver = _snmp_version(version)
     host, port = parse_address(address, PORTS["snmp"])
@@ -563,7 +565,7 @@ def probe_snmp(db: Database, address: Any, community: Any, version: Any, templat
     try:
         bare = normalize_snmp(snmp_read(host, port, comm, ver, None, retries=1), None)
     except NoAnswer:
-        # Bez odpovědi bývá jen jiná verze: část zařízení (SwOS, airOS) umí jen v1, jiná jen v2c. Zkusit druhou.
+        # No answer is often just another version: some devices (SwOS, airOS) only do v1, others only v2c. Try the other one.
         other = 1 if ver == 2 else 2
         try:
             bare = normalize_snmp(snmp_read(host, port, comm, other, None, retries=1), None)
@@ -576,7 +578,7 @@ def probe_snmp(db: Database, address: Any, community: Any, version: Any, templat
         sug = snmptpl.suggest(tpls, bare["object_id"])
         tpl = next((t for t in tpls if t["id"] == sug), None)
         if tpl is None:
-            # na zařízení nesedí žádná šablona (Cisco, HP, …): obecná vestavěná – porty a systém z IF-MIB umí každý switch
+            # no template fits the device (Cisco, HP, …): the generic built-in one – every switch can do ports and system from IF-MIB
             tpl = next((t for t in tpls if t.get("builtin") and not t.get("match_oid") and t.get("ports")), None)
             generic = tpl is not None
     d = normalize_snmp(snmp_read(host, port, comm, ver, tpl, retries=1), tpl) if tpl else bare
@@ -585,8 +587,8 @@ def probe_snmp(db: Database, address: Any, community: Any, version: Any, templat
 
 def probe(kind: Any, address: Any, username: Any, password: Any, fingerprint: Any = None, *, db: Database,
           tenant_id: Any, site_id: Any, settings: Any = None) -> dict:
-    """Zkouška před přidáním. Bez otisku jen přečte certifikát a vrátí jeho otisk k potvrzení (heslo se neposílá);
-    s potvrzeným otiskem se přihlásí a vrátí, co na adrese je."""
+    """Test before adding. Without a fingerprint it only reads the certificate and returns its fingerprint for confirmation
+    (the password is not sent); with a confirmed fingerprint it logs in and returns what is at the address."""
     if kind == "snmp":
         raise ServiceError("zkouška SNMP jde přes probe_snmp")
     user, pw = _creds(kind, username, password)
@@ -609,8 +611,8 @@ def _summary(d: dict) -> dict:
 def add(db: Database, box: SecretBox, tenant_id: Any, site_id: Any, kind: Any, address: Any, username: Any,
         password: Any, fingerprint: Any, *, snmp_version: Any = None, template_id: Any = None, user_id: Any = None,
         ip: str | None = None, settings: Any = None) -> dict:
-    """Přidá cizí zařízení; musí právě teď odpovědět. airOS: otisk certifikátu musí být potvrzený (probe).
-    SNMP: `password` je community, k tomu verze a šablona."""
+    """Adds a foreign device; it must answer right now. airOS: the certificate fingerprint must be confirmed (probe).
+    SNMP: `password` is the community, plus the version and the template."""
     user, pw = _creds(kind, username, password)
     host, port = parse_address(address, PORTS[kind])
     addr = format_address(host, port, PORTS[kind])
@@ -672,8 +674,9 @@ def _update_snmp(db: Database, box: SecretBox, tenant_id: Any, row: dict, commun
 def update(db: Database, box: SecretBox, tenant_id: Any, ext_id: Any, *, username: Any = None, password: Any = None,
            fingerprint: Any = None, snmp_version: Any = None, template_id: Any = None, user_id: Any = None,
            ip: str | None = None, settings: Any = None) -> dict:
-    """Změna přístupu. airOS: nové jméno/heslo a/nebo přijetí nového certifikátu – bez `fingerprint` vrátí otisk,
-    který zařízení nabízí teď, k potvrzení; uloží se až s ním a po úspěšném přihlášení. SNMP: community, verze, šablona."""
+    """Access change. airOS: a new name/password and/or accepting a new certificate – without `fingerprint` it returns the
+    fingerprint the device offers now for confirmation; it is stored only with it and after a successful login. SNMP:
+    community, version, template."""
     with tenant_scope(db, tenant_id) as tx:
         row = tx.fetchone("""SELECT id, site_id, kind, address, username, wrapped_key, ciphertext, key_version, cert_fp,
                                     snmp_version, template_id FROM ext_device WHERE id = %(i)s""", {"i": str(ext_id)})
@@ -717,16 +720,16 @@ def remove(tx: Tx, tenant_id: Any, ext_id: Any, *, user_id: Any = None, ip: str 
           before={"name": r["name"], "address": r["address"], "kind": r["kind"]}, ip=ip)
 
 
-# --- pravidelné dotazy ----------------------------------------------------------------------------------------
+# --- regular polls ----------------------------------------------------------------------------------------
 
 _last_retention = float("-inf")
 
 
 def remember_fdb(prev: Any, d: dict, managed: set[str], now: float) -> dict:
-    """Paměť topologie: u MAC adres spravovaných zařízení si drží, kde je cizí zařízení naposledy vidělo
-    ({MAC: {"p": port | [kabel, vzduch], "t": čas}}), `FDB_KEEP_DAYS` dní. Tabulka MAC adres zapomíná po pár
-    minutách bez provozu a občas se nepřečte celá – mapa se podle toho nesmí přeskládávat. Nové pozorování starší
-    přepíše, takže přepojené zařízení se v mapě přesune hned."""
+    """Topology memory: for MAC addresses of managed devices it keeps where the foreign device last saw them
+    ({MAC: {"p": port | [cable, air], "t": time}}), for `FDB_KEEP_DAYS` days. The MAC address table forgets after a few
+    minutes without traffic and sometimes is not read whole – the map must not rearrange because of that. A new
+    observation overwrites an older one, so a reconnected device moves in the map right away."""
     keep = {m: v for m, v in (prev if isinstance(prev, dict) else {}).items()
             if isinstance(v, dict) and now - (v.get("t") or 0) <= FDB_KEEP_DAYS * 86400 and m in managed}
     fdb = d.get("fdb") or {}
@@ -743,7 +746,7 @@ def remember_fdb(prev: Any, d: dict, managed: set[str], now: float) -> dict:
 
 
 def _managed_macs(tx: Tx, site_id: Any) -> dict[str, str]:
-    """MAC adresy rozhraní spravovaných zařízení lokality → zařízení."""
+    """MAC addresses of the interfaces of the site's managed devices → device."""
     owner: dict[str, str] = {}
     for r in tx.fetchall(
             """SELECT d.id, i.data FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'interfaces'
@@ -767,7 +770,7 @@ def _store(tx: Tx, row: dict, d: dict | None, err: str | None) -> None:
                   seen_at = now(), link_lost = CASE WHEN %(lost)s THEN coalesce(link_lost, now()) ELSE NULL END
            WHERE id = %(i)s""", {"d": d, "n": d["name"] or row["address"], "lost": lost, "i": str(row["id"])})
     if d.get("mode") == "ap" and row.get("site_id"):
-        # klienti vysílače (PtMP): kdo je teď připojený – podklad pro „klient odpadl“
+        # transmitter clients (PtMP): who is connected now – the basis for "client dropped off"
         from . import ptmp
 
         ptmp.seen(tx, row["tenant_id"], row["site_id"], f"ext:{row['id']}",
@@ -788,7 +791,7 @@ def _store(tx: Tx, row: dict, d: dict | None, err: str | None) -> None:
 
 
 def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fetch: Any = None) -> int:
-    """Krok workeru: zeptá se zařízení, která jsou na řadě. `fetch(row, password)` je pro testy."""
+    """Worker step: polls the devices whose turn it is. `fetch(row, password)` is for tests."""
     from concurrent.futures import ThreadPoolExecutor
 
     global _last_retention
@@ -812,7 +815,7 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
         try:
             pw = _password(box, row)
             host, port = parse_address(row["address"], PORTS[row["kind"]])
-            # i dřív přidané zařízení se ptá jen uvnitř sítí lokality (oprava průzkumu sítě, revize 12/2026)
+            # even a previously added device is polled only inside the site networks (network scanning fix, revision 12/2026)
             check_site_address(host, site_nets[str(row["site_id"])])
             if row["kind"] == "snmp":
                 tpl = tpls.get(str(row["template_id"]))
@@ -824,7 +827,7 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
                 d = normalize(st)
         except ServiceError as e:
             err = str(e)
-        except Exception as e:                      # rozbitá odpověď nesmí shodit celý krok; bez podrobností do DB
+        except Exception as e:                      # a broken response must not break the whole step; no details into the DB
             log.info("cizí zařízení %s: %s", row["id"], type(e).__name__)
             err = "dotaz na zařízení selhal"
         with tenant_scope(db, row["tenant_id"]) as tx:
@@ -835,7 +838,7 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
         return sum(pool.map(one, rows))
 
 
-# --- čtení pro rozhraní a upozornění --------------------------------------------------------------------------
+# --- reading for the UI and alerts --------------------------------------------------------------------------
 
 
 def link_key(ap_mac: str, sta_mac: str) -> str:
@@ -851,7 +854,7 @@ def _mem_pct(free: Any, total: Any) -> int | None:
 
 
 def _where(tx: Tx, site_id: Any, macs: list[str]) -> dict | None:
-    """Port MikroTiku, na kterém je zařízení vidět (podle MAC adresy v přehledu klientů lokality)."""
+    """The MikroTik port on which the device is seen (by the MAC address in the site client overview)."""
     if not macs:
         return None
     r = tx.fetchone(
@@ -863,7 +866,7 @@ def _where(tx: Tx, site_id: Any, macs: list[str]) -> dict | None:
 
 
 def _end(d: dict, ln: dict, local: bool) -> dict:
-    """Jeden konec spoje z pohledu zařízení `d`: jeho vlastní (local), nebo protistrana."""
+    """One end of the link from the point of view of device `d`: its own (local), or the peer."""
     if local:
         return {"name": d["name"], "model": d["model"], "fw": d["fw"], "ip": d["ip"], "mac": d["mac"], "mode": d["mode"],
                 "signal": ln["signal"], "expect": ln["signal_expect"], "gap": _gap(ln["signal"], ln["signal_expect"]),
@@ -879,15 +882,15 @@ def _end(d: dict, ln: dict, local: bool) -> dict:
 
 
 def _usable(r: dict) -> bool:
-    """Poslední známý stav se používá i přes jeden dva nepovedené dotazy – spoj kvůli nim z přehledu nemizí."""
+    """The last known state is used even through one or two failed polls – the link does not disappear from the overview because of them."""
     return r["state"] == "ok" or (r["state"] == "error" and r["fails"] < FAILS_DOWN)
 
 
 def build(rows: list[dict]) -> dict:
-    """Z uložených stavů zařízení jedné lokality složí spoje a zjištění. Čisté (bez DB).
+    """Composes links and findings from the stored states of one site's devices. Pure (no DB).
 
     rows: [{id, kind, address, name, state, error, fails, data, seen_at, polled_at, link_lost_min, fresh}]
-    → {"links": [...], "findings": [...]}; spoj viděný z obou konců se bere od toho, kdo odpovídá."""
+    → {"links": [...], "findings": [...]}; a link seen from both ends is taken from the one that answers."""
     links: dict[str, dict] = {}
     for r in sorted(rows, key=lambda r: (r["state"] != "ok", (r.get("data") or {}).get("mode") != "ap", str(r["id"]))):
         d = r.get("data")
@@ -952,7 +955,7 @@ def build(rows: list[dict]) -> dict:
                     f"{e['name']}: málo volné paměti ({round(e['mem_free'] / 1048576)} MB z "
                     f"{round(e['mem_total'] / 1048576)} MB)", ln["key"])
     lst = sorted(links.values(), key=lambda x: x["key"])
-    # kanály se porovnávají po vysílačích: klienti jednoho AP (PtMP) jsou jeden kanál, ne dva spoje, co se ruší
+    # channels are compared per transmitter: the clients of one AP (PtMP) are one channel, not two interfering links
     radios: dict[str, dict] = {}
     for x in lst:
         radios.setdefault(x["ap"]["mac"] or x["key"], x)
@@ -977,7 +980,7 @@ _ROWS_SQL = """SELECT e.id, e.tenant_id, e.site_id, e.kind, e.address, e.usernam
 
 
 def site_view(tx: Tx, site_id: Any) -> dict:
-    """Seznam cizích zařízení lokality (i protistran, které známe jen z druhého konce), spoje a zjištění."""
+    """List of the site's foreign devices (including peers we know only from the other end), links and findings."""
     rows = tx.fetchall(_ROWS_SQL + " WHERE e.site_id = %(s)s ORDER BY e.name, e.address", {"s": str(site_id)})
     b = build(rows)
     known = {m for r in rows for m in ((r.get("data") or {}).get("macs") or [])}
@@ -1039,7 +1042,7 @@ def site_view(tx: Tx, site_id: Any) -> dict:
 
 
 def link_detail(tx: Tx, site_id: Any, key: str, hours: int = 24) -> dict | None:
-    """Karta spoje: stav obou konců, zjištění, ostatní spoje lokality (pro schéma) a průběh signálu."""
+    """Link card: state of both ends, findings, the site's other links (for the diagram) and the signal course."""
     if not _KEY.match(str(key)):
         return None
     v = site_view(tx, site_id)
@@ -1065,16 +1068,16 @@ def link_detail(tx: Tx, site_id: Any, key: str, hours: int = 24) -> dict | None:
 
 
 def placements(tx: Tx, site_id: Any) -> dict:
-    """Kam cizí zařízení patří v mapě: spoje a zařízení SNMP s portem MikroTiku, na kterém visí.
+    """Where foreign devices belong in the map: links and SNMP devices with the MikroTik port they hang on.
     → {"links": [{key, label, sub, where, macs, names, ips, signal, cap, bad}], "devs": [{id, label, sub, where, macs, …}]}.
-    Bez známého portu (MAC není na žádném portu vidět) se do mapy nedostane."""
+    Without a known port (the MAC is not seen on any port) it does not get into the map."""
     v = site_view(tx, site_id)
     links, devs = [], []
     rows = {str(r["id"]): r for r in tx.fetchall("SELECT id, kind, data FROM ext_device WHERE site_id = %(s)s", {"s": str(site_id)})}
-    owner = _managed_macs(tx, site_id) if rows else {}     # MAC rozhraní spravovaných zařízení lokality → zařízení
+    owner = _managed_macs(tx, site_id) if rows else {}     # MAC of the interfaces of the site's managed devices → device
 
     def seen(data: dict) -> dict:
-        """Kde zařízení vidí spravovaná zařízení: paměť topologie, pro starší záznamy bez ní přímo tabulka MAC adres."""
+        """Where the device sees managed devices: the topology memory, for older records without it directly the MAC address table."""
         keep = data.get("fdb_keep")
         if isinstance(keep, dict):
             return {m: v.get("p") for m, v in keep.items() if isinstance(v, dict)}
@@ -1084,7 +1087,7 @@ def placements(tx: Tx, site_id: Any) -> dict:
         return dict(fdb)
 
     def sides(ext_id: Any) -> dict | None:
-        """Spravovaná zařízení na kabelové a na bezdrátové straně rádia (většinou z jeho tabulky MAC adres)."""
+        """Managed devices on the cable and the wireless side of the radio (mostly from its MAC address table)."""
         fdb = seen((rows.get(str(ext_id)) or {}).get("data") or {})
         if not fdb:
             return None
@@ -1096,7 +1099,7 @@ def placements(tx: Tx, site_id: Any) -> dict:
                 t[1] += int(cnt[1])
         return {"wire": sorted(d for d, (w, a) in tally.items() if w > a), "air": sorted(d for d, (w, a) in tally.items() if a > w)}
 
-    # bod–více bodů: spoje se stejným vysílačem = jeden uzel (vysílač) a pod ním jeho klienti
+    # point-to-multipoint: links with the same transmitter = one node (the transmitter) and its clients under it
     from . import ptmp
 
     rl = ptmp.roles(tx, site_id)
@@ -1146,7 +1149,7 @@ def placements(tx: Tx, site_id: Any) -> dict:
             continue
         data = (rows.get(d["id"]) or {}).get("data") or {}
         macs = data.get("macs") or []
-        # spravovaná zařízení za jednotlivými porty cizího switche (z jeho tabulky MAC adres)
+        # managed devices behind individual ports of a foreign switch (from its MAC address table)
         names = {str(i.get("index")): i.get("name") for i in data.get("ifs") or []}
         behind: dict[str, list[str]] = {}
         for m, port in sorted(seen(data).items()):
@@ -1165,8 +1168,8 @@ def placements(tx: Tx, site_id: Any) -> dict:
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Zjištění všech lokalit jako alerty: [{tenant_id, device_id, kind, subject, severity, message}].
-    `device_id` je MikroTik, na jehož portu cizí zařízení visí, jinak brána (nebo jiné spravované zařízení) lokality."""
+    """Findings of all sites as alerts: [{tenant_id, device_id, kind, subject, severity, message}].
+    `device_id` is the MikroTik on whose port the foreign device hangs, otherwise the site gateway (or another managed device)."""
     out: list[dict] = []
     rows = tx.fetchall(_ROWS_SQL + " ORDER BY e.site_id, e.name, e.address")
     sites: dict[str, list[dict]] = {}

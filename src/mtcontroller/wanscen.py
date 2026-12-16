@@ -1,19 +1,20 @@
-"""Více linek k internetu podle scénáře (makety 41–43): A hlavní + záloha, B rozložení zátěže, C sítě podle linek,
-k tomu servery s pevnou linkou.
+"""Multiple internet links by scenario (mockups 41–43): A main + backup, B load balancing, C networks by link, plus
+servers with a fixed link.
 
-Controller ze scénáře vygeneruje konfiguraci brány; rozhoduje pak brána sama (přepnutí funguje i bez controlleru):
-- každá linka má vlastní routovací tabulku `mtc-wanN` s výchozí trasou přes linku a pod ní ostatní linky jako záloha;
-  v hlavní tabulce jsou linky podle pořadí (vzdálenost),
-- hlídání internetu: Netwatch (ICMP) na cíle vyhrazené pro linku; cíl má trasu /32 přes svou linku a pod ní
-  blackhole – sonda tak nikdy neměří jinou linkou (funguje i u PPPoE a DHCP bez pevné brány),
-- skript `mtc-wan` (plánovač každých 10 s) linku, jejíž všechny sondy jsou dole, vypne (trasy `mtc-wan wanN dflt`),
-  zruší spojení přeložená na její adresu a zapíše `mtc-wan: wanN down`; zpět ji zapne, až sondy vydrží odpovídat
-  nastavenou dobu (`mtc-wan: wanN up`). Stav je v konfiguraci (vypnuté trasy), přežije restart,
-- B: značky spojení PCC (podle adresy klienta nebo spojení) s vahami, C: routovací pravidla podle zdrojové sítě,
-  servery: značka podle vstupní linky (odpovědi stejnou linkou) a odchozí porty jen pevnou linkou.
-Vše, co controller vytvoří, má komentář začínající `mtc-wan`; DHCP/PPPoE klienti linek přestanou přidávat
-vlastní výchozí trasu, ruční výchozí trasy v hlavní tabulce se vypnou s komentářem `mtc-wan-off …` – návrat vše
-vrátí. Nic z toho se zatím neověřovalo na skutečné bráně s více linkami.
+The controller generates the gateway configuration from the scenario; the gateway then decides by itself (failover
+works even without the controller):
+- each link has its own routing table `mtc-wanN` with a default route via the link and the other links below it as
+  backup; in the main table the links are by order (distance),
+- internet monitoring: Netwatch (ICMP) to targets reserved for the link; the target has a /32 route via its link and a
+  blackhole below it – so the probe never measures via another link (works for PPPoE and DHCP without a fixed gateway too),
+- the `mtc-wan` script (scheduler every 10 s) disables a link whose probes are all down (routes `mtc-wan wanN dflt`),
+  drops connections translated to its address and logs `mtc-wan: wanN down`; it enables it again once the probes keep
+  answering for the set time (`mtc-wan: wanN up`). The state is in the configuration (disabled routes) and survives a restart,
+- B: PCC connection marks (by client address or connection) with weights, C: routing rules by source network,
+  servers: a mark by the incoming link (replies via the same link) and outgoing ports only via the fixed link.
+Everything the controller creates has a comment starting with `mtc-wan`; the links' DHCP/PPPoE clients stop adding
+their own default route, manual default routes in the main table are disabled with the comment `mtc-wan-off …` –
+revert restores everything. None of this has been verified on a real gateway with multiple links yet.
 """
 from __future__ import annotations
 
@@ -32,8 +33,8 @@ SCENARIOS = ("A", "B", "C")
 ROLES = ("main", "lb", "backup", "off")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@/:+-]{0,62}$")
 LABEL_RE = re.compile(r"^[^\x00-\x1f\"\\$?]{0,40}$")
-# veřejné cíle sond po linkách (sekundární adresy veřejných DNS – klienti je obvykle nepoužívají jako DNS;
-# trasa /32 přes linku platí pro všechen provoz k cíli)
+# public probe targets per link (secondary addresses of public DNS – clients usually do not use them as DNS;
+# the /32 route via the link applies to all traffic to the target)
 TARGETS = [["1.0.0.1", "8.8.4.4"], ["149.112.112.112", "208.67.220.220"], ["94.140.15.15", "1.0.0.2"],
            ["9.9.9.10", "208.67.222.220"], ["1.0.0.3", "94.140.14.15"]]
 PUBLIC_DNS = "1.1.1.1,9.9.9.9"
@@ -68,16 +69,16 @@ def _int(v: Any, lo: int, hi: int, what: str) -> int:
     return v
 
 
-MIN_VERSION = (7, 12)     # :timestamp ve skriptu, thr-loss-percent u ICMP sondy Netwatch
+MIN_VERSION = (7, 12)     # :timestamp in the script, thr-loss-percent for the Netwatch ICMP probe
 
 
 def detect(inv: dict, version: str | None = None) -> dict:
-    """Linky brány a vnitřní sítě (pro výběr ve formuláři a kontrolu scénáře)."""
+    """Gateway links and internal networks (for selection in the form and checking the scenario)."""
     a = analyze(inv) or {"wans": []}
     links = [{"iface": w["name"], "kind": w["kind"], "address": w["address"], "gateway": w["gateway"], "up": w["up"]}
              for w in a.get("wans", []) if w["kind"] != "tunnel"]
     have = {l["iface"] for l in links}
-    # linky, které teď nemají aktivní výchozí trasu (scénář je vypnul při výpadku, klient bez vlastní trasy)
+    # links that have no active default route now (the scenario disabled them during an outage, a client without its own route)
     for c in _rows(inv, "dhcp_client"):
         i = str(c.get("interface") or "")
         if i and i not in have and not _true(c.get("disabled")):
@@ -127,7 +128,7 @@ def detect(inv: dict, version: str | None = None) -> dict:
 
 
 def blockers(inv: dict, a: dict | None = None) -> list[str]:
-    """Vlastní nastavení více linek na bráně, které by scénář rozbil – controller ho nepřepisuje."""
+    """Own multi-link settings on the gateway that the scenario would break – the controller does not overwrite them."""
     a = a if a is not None else (analyze(inv) or {})
     out = []
     mine = lambda r: str(r.get("comment") or "").startswith("mtc")  # noqa: E731
@@ -150,7 +151,7 @@ def blockers(inv: dict, a: dict | None = None) -> list[str]:
 
 
 def normalize(cfg: Any, det: dict) -> dict:
-    """Zkontroluje a doplní konfiguraci scénáře podle linek a sítí brány. ScenarioError = chyba pro uživatele."""
+    """Checks and completes the scenario configuration by the gateway's links and networks. ScenarioError = an error for the user."""
     if not isinstance(cfg, dict):
         raise ScenarioError("konfigurace musí být objekt")
     sc = cfg.get("scenario")
@@ -293,7 +294,7 @@ def _ports(v: Any, what: str, n: int = 10) -> list[int]:
 
 
 def _norm_saver(v: Any, active: list[dict], inside: Any) -> dict | None:
-    """D: úsporná záloha – přes záložní linku jen vybrané sítě, volitelně omezená rychlost."""
+    """D: economical backup – only selected networks via the backup link, optionally rate-limited."""
     if not v:
         return None
     if not isinstance(v, dict):
@@ -316,7 +317,7 @@ def _norm_saver(v: Any, active: list[dict], inside: Any) -> dict | None:
 
 
 def _norm_inbound(v: Any, ifaces: set, local: list) -> list[dict]:
-    """E: přesměrování portů zvenku na server přes vybranou linku (odpovědi stejnou linkou)."""
+    """E: port forwarding from outside to a server via the selected link (replies via the same link)."""
     out = []
     for r in v or []:
         if not isinstance(r, dict):
@@ -342,7 +343,7 @@ def _norm_inbound(v: Any, ifaces: set, local: list) -> list[dict]:
 
 
 def _norm_services(v: Any, ifaces: set) -> list[dict]:
-    """F: služby podle cíle (adresy, podsítě, doménová jména) na vybranou linku."""
+    """F: services by destination (addresses, subnets, domain names) to the selected link."""
     out = []
     for r in v or []:
         if not isinstance(r, dict):
@@ -380,7 +381,7 @@ def _norm_services(v: Any, ifaces: set) -> list[dict]:
 
 
 def _norm_vpn(v: Any, det: dict, inside: Any, ifaces: set) -> dict | None:
-    """G: dva tunely WireGuard do centrály, každý po své lince; trasy do centrály přecházejí podle sond v tunelu."""
+    """G: two WireGuard tunnels to the headquarters, each over its own link; routes to the headquarters fail over by the probes in the tunnel."""
     if not v:
         return None
     if not isinstance(v, dict):
@@ -419,10 +420,10 @@ def _norm_vpn(v: Any, det: dict, inside: Any, ifaces: set) -> dict | None:
     return {"tunnels": out_t, "nets": remote}
 
 
-# --- generování konfigurace ------------------------------------------------------------------------------------
+# --- configuration generation ------------------------------------------------------------------------------------
 
 def _gw(link: dict, det_link: dict) -> str:
-    """Brána trasy: rozhraní (PPPoE, LTE) nebo adresa poskytovatele vázaná na rozhraní (DHCP, pevná adresa)."""
+    """Route gateway: an interface (PPPoE, LTE) or a provider address bound to an interface (DHCP, static address)."""
     if link["kind"] in ("pppoe", "lte") or not det_link.get("gateway"):
         return link["iface"]
     return f"{det_link['gateway']}%{link['iface']}"
@@ -443,7 +444,7 @@ CLEANUP = """/system scheduler remove [find where name="mtc-wan"]
 
 
 def eval_script(tags: list[tuple[str, str]], back: int) -> str:
-    """Skript `mtc-wan`: linka dole = všechny její sondy dole; návrat až po `back` s odpovídání."""
+    """The `mtc-wan` script: link down = all its probes down; back up only after `back` of answering."""
     backs = ";".join(f'"{t}"={back}' for t, _ in tags)
     ifcs = ";".join(f'"{t}"={q(i)}' for t, i in tags)
     return f"""# mtc-wan: vyhodnoceni linek (planovac kazdych 10 s), generuje controller
@@ -505,13 +506,13 @@ def _masq_covered(inv: dict, iface: str) -> bool:
 
 def _active(cfg: dict) -> list[dict]:
     active = [l for l in cfg["links"] if l["role"] != "off"]
-    if cfg["scenario"] == "B":     # pořadí: linky v rozložení, pak záloha
+    if cfg["scenario"] == "B":     # order: links in the balancing, then backup
         active = [l for l in active if l["role"] == "lb"] + [l for l in active if l["role"] == "backup"]
     return active
 
 
 def link_tables(tx: Any, site_id: Any) -> dict[str, str]:
-    """Rozhraní linky → tabulka jen přes tu linku (`mtc-wanNs`), když je scénář linek nasazený (s2s.py)."""
+    """Link interface → the table only via that link (`mtc-wanNs`), when the link scenario is deployed (s2s.py)."""
     cfg = (_stored(tx, site_id) or {}).get("config")
     if not isinstance(cfg, dict) or not cfg.get("links"):
         return {}
@@ -522,7 +523,7 @@ def link_tables(tx: Any, site_id: Any) -> dict[str, str]:
 
 
 def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | None = None) -> dict:
-    """{apply, revert, summary, changes, warnings, original}. cfg už prošlo normalize()."""
+    """{apply, revert, summary, changes, warnings, original}. cfg has already passed normalize()."""
     det = detect(inv, version)
     dl = {l["iface"]: l for l in det["links"]}
     sc = cfg["scenario"]
@@ -532,10 +533,10 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
     if vpn:
         tags += [(f"vpn{i + 1}", t["iface"]) for i, t in enumerate(vpn["tunnels"])]
     remote = vpn["nets"] if vpn else []
-    lan_dst = det["local"] + remote          # cíle, které nejdou do internetu (vnitřní sítě, centrála přes VPN)
+    lan_dst = det["local"] + remote          # targets that do not go to the internet (internal networks, headquarters via VPN)
     tag = {l["iface"]: f"wan{i + 1}" for i, l in enumerate(active)}
     gw = {l["iface"]: _gw(l, dl[l["iface"]]) for l in active}
-    # původní stav klientů a DNS (zachytí se při prvním nasazení, kdy na bráně ještě nic mtc-wan není)
+    # the original state of clients and DNS (captured at the first deployment, when nothing mtc-wan is on the gateway yet)
     if original is None:
         original = {"dhcp": {str(c.get("interface")): str(c.get("add-default-route") or "yes") for c in _rows(inv, "dhcp_client")
                              if str(c.get("interface")) in tag and not c.get("mtc_script")},
@@ -545,7 +546,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
     a: list[str] = [CLEANUP.rstrip()]
     changes: list[dict] = []
     warn: list[str] = []
-    # 1) klienti linek bez vlastní výchozí trasy (trasy spravuje scénář), DHCP mění bránu tras skriptem
+    # 1) link clients without their own default route (the scenario manages routes), DHCP changes the route gateway by script
     for l in active:
         t = tag[l["iface"]]
         if l["kind"] == "dhcp":
@@ -554,7 +555,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
             a.append(f"/ip dhcp-client set [find where interface={q(l['iface'])}] add-default-route=no script={q_source(src)}")
         elif l["kind"] == "pppoe":
             a.append(f"/interface pppoe-client set [find where name={q(l['iface'])}] add-default-route=no")
-    # 2) ruční výchozí trasy v hlavní tabulce vypnout a označit (návrat je zapne)
+    # 2) disable and mark manual default routes in the main table (revert enables them)
     a.append(':foreach r in=[/ip route find where dst-address="0.0.0.0/0" and routing-table="main" and dynamic=no '
              'and disabled=no and !(comment~"^mtc")] do={ /ip route set $r disabled=yes '
              'comment=("mtc-wan-off " . [/ip route get $r comment]) }')
@@ -587,7 +588,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
     for ifc in sorted(strict, key=order.index):
         a.append(f'/ip route add dst-address=0.0.0.0/0 gateway={q(gw[ifc])} distance=1 routing-table="mtc-{tag[ifc]}s" '
                  f'comment="mtc-wan {tag[ifc]} dflt"')
-    # 4) sondy: cíl jen přes svou linku (/32 + blackhole), Netwatch ICMP
+    # 4) probes: the target only via its link (/32 + blackhole), Netwatch ICMP
     for l in active:
         t = tag[l["iface"]]
         for tg in l["targets"]:
@@ -595,7 +596,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
             a.append(f'/ip route add dst-address={tg}/32 blackhole distance=250 comment="mtc-wan {t} hole"')
             a.append(f'/tool netwatch add host={tg} type=icmp interval=10s thr-loss-percent={cfg["probe"]["loss"]} '
                      f'comment="mtc-wan {t}"')
-    # G: trasy do centrály přes tunely (pořadí = cena), sonda na druhý konec tunelu, transport tunelu jen svou linkou
+    # G: routes to the headquarters via the tunnels (order = cost), a probe to the far end of the tunnel, tunnel transport only via its link
     if vpn:
         for k, t in enumerate(vpn["tunnels"]):
             vt = f"vpn{k + 1}"
@@ -609,7 +610,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
              f'source={q_source(eval_script(tags, cfg["probe"]["back"]))}')
     a.append('/system scheduler add name="mtc-wan" interval=10s policy=' + routeros.SCRIPT_POLICY
              + ' comment="mtc-wan" on-event="/system script run mtc-wan"')
-    # 5) značky spojení: B (PCC), servery (odchozí porty jen pevnou linkou, odpovědi stejnou linkou)
+    # 5) connection marks: B (PCC), servers (outgoing ports only via the fixed link, replies via the same link)
     marks: list[str] = []
     inbound, services, saver = cfg.get("inbound") or [], cfg.get("services") or [], cfg.get("saver")
     need_mangle = sc == "B" or bool(cfg["servers"]) or bool(inbound) or bool(services)
@@ -629,7 +630,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
                          f'new-connection-mark="mtc-{t}" passthrough=yes comment="mtc-wan server"')
             if f"mtc-{t}" not in marks:
                 marks.append(f"mtc-{t}")
-        # F: služby podle cíle (domény překládá brána do seznamu adres sama)
+        # F: services by destination (the gateway resolves domains into an address list itself)
         for k, f in enumerate(services):
             lst = f"mtc-wan-f{k + 1}"
             for d in f["dst"]:
@@ -659,16 +660,16 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
                      f'dst-address-type=!local connection-mark="{m}" action=mark-routing new-routing-mark="{m}" passthrough=no comment="mtc-wan smer"')
             a.append(f'/ip firewall mangle add chain=output connection-mark="{m}" action=mark-routing new-routing-mark="{m}" '
                      f'passthrough=no comment="mtc-wan smer"')
-        # FastTrack obchází mangle: označená spojení přes něj nepustit
+        # FastTrack bypasses mangle: do not let marked connections through it
         a.append(':if ([:len [/ip firewall filter find where action=fasttrack-connection and disabled=no]] > 0) do={ '
                  '/ip firewall filter add chain=forward connection-state=established,related connection-mark=!no-mark '
                  'action=accept comment="mtc-wan bez fasttrack" '
                  'place-before=[:pick [/ip firewall filter find where action=fasttrack-connection and disabled=no] 0] }')
-    # E: přesměrování portů na server přes vybranou linku (odpověď jde stejnou linkou díky značce vstupu)
+    # E: port forwarding to a server via the selected link (the reply goes via the same link thanks to the input mark)
     for fw in inbound:
         a.append(f'/ip firewall nat add chain=dstnat in-interface={q(fw["iface"])} protocol={fw["proto"]} '
                  f'dst-port={",".join(map(str, fw["ports"]))} action=dst-nat to-addresses={fw["to_ip"]} comment="mtc-wan prichozi"')
-    # 6) C: sítě podle linek (vnitřní provoz zůstává v hlavní tabulce; značky D–F a serverů mají přednost)
+    # 6) C: networks by link (internal traffic stays in the main table; the D–F and server marks take precedence)
     if sc == "C" and cfg["nets"]:
         for n in lan_dst:
             a.append(f'/routing rule add dst-address={n} action=lookup-only-in-table table=main comment="mtc-wan vnitrni"')
@@ -677,7 +678,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
         for n in cfg["nets"]:
             t = tag[n["iface"]] + ("" if n["fallback"] else "s")
             a.append(f'/routing rule add src-address={n["net"]} action=lookup-only-in-table table="mtc-{t}" comment="mtc-wan sit"')
-    # D: úsporná záloha – přes záložní linku jen vybrané sítě (nová spojení ostatních odmítnout), volitelně limit
+    # D: economical backup – only selected networks via the backup link (refuse new connections of the others), optionally a limit
     if saver:
         for n in saver["nets"]:
             a.append(f'/ip firewall address-list add list="mtc-wan-saver" address={n} comment="mtc-wan"')
@@ -688,13 +689,13 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
         if saver["limit"]:
             lim = saver["limit"]
             a.append(f'/queue simple add name="mtc-wan-saver" target={q(saver["iface"])} max-limit={lim}M/{lim}M comment="mtc-wan"')
-            # FastTrack obchází fronty: provoz záložní linky přes něj nepustit
+            # FastTrack bypasses queues: do not let backup link traffic through it
             for d in ("out", "in"):
                 a.append(':if ([:len [/ip firewall filter find where action=fasttrack-connection and disabled=no]] > 0) do={ '
                          f'/ip firewall filter add chain=forward connection-state=established,related {d}-interface={q(saver["iface"])} '
                          'action=accept comment="mtc-wan bez fasttrack" '
                          'place-before=[:pick [/ip firewall filter find where action=fasttrack-connection and disabled=no] 0] }')
-    # 7) maškaráda na lince, kde chybí
+    # 7) masquerade on a link where it is missing
     for ifc in order:
         if not _masq_covered(inv, ifc):
             a.append(f'/ip firewall nat add chain=srcnat out-interface={q(ifc)} action=masquerade comment="mtc-wan"')
@@ -704,7 +705,7 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
         a.append(f'/ip dns set servers={PUBLIC_DNS}')
         changes.append({"field": "DNS", "before": original.get("dns") or None, "after": PUBLIC_DNS})
     a.append(f':log warning "mtc-wan: scenar {sc} nasazen ({len(order)} linky)"')
-    # --- návrat: původní stav klientů, ruční trasy a DNS; pak úklid všeho mtc-wan ---
+    # --- revert: the original state of clients, manual routes and DNS; then clean up everything mtc-wan ---
     r: list[str] = []
     for ifc, v in original.get("dhcp", {}).items():
         r.append(f'/ip dhcp-client set [find where interface={q(ifc)}] add-default-route={"yes" if v != "no" else "no"} script=""')
@@ -771,12 +772,12 @@ def generate(cfg: dict, inv: dict, original: dict | None = None, version: str | 
 
 
 def basis(inv: dict) -> str:
-    """Otisk toho, z čeho se scénář počítal (linky, adresy, NAT) – změna mezi náhledem a použitím = nový plán."""
+    """Fingerprint of what the scenario was computed from (links, addresses, NAT) – a change between preview and use = a new plan."""
     keys = ("addresses", "dhcp_client", "pppoe_client", "routes_default", "fw_nat", "fw_mangle", "routing_rules", "wg")
     return hashlib.sha256(json.dumps({k: inv.get(k) for k in keys}, sort_keys=True, default=str).encode()).hexdigest()
 
 
-# --- uložení scénáře a plány změn ---------------------------------------------------------------------------------
+# --- storing the scenario and change plans ---------------------------------------------------------------------------------
 
 SECTIONS = ["interfaces", "addresses", "if_lists", "if_list_members", "routes_default", "routes_static",
             "routing_tables", "routing_rules", "fw_mangle", "fw_filter", "fw_nat", "dhcp_client", "dhcp_client_tables",
@@ -818,7 +819,7 @@ def deployed(inv: dict) -> bool:
 
 
 def state(tx: Any, site_id: Any) -> dict:
-    """Pro formulář: linky a sítě brány, uložený scénář, jestli je na bráně, stav sond a linek scénáře."""
+    """For the form: gateway links and networks, the stored scenario, whether it is on the gateway, the state of the scenario's probes and links."""
     from . import inventory
 
     gw = _gateway(tx, site_id)
@@ -863,7 +864,7 @@ def _new_plan(tx: Any, tenant_id: Any, gw: dict, inv: dict, summary: str, change
 
 def plan(db: Any, tenant_id: Any, site_id: Any, cfg: Any, user_id: Any = None, ip: str | None = None,
          preview: bool = False) -> dict:
-    """Náhled (preview) nebo plán nasazení scénáře s automatickým návratem. Uloží konfiguraci scénáře."""
+    """Preview or deployment plan of the scenario with automatic revert. Stores the scenario configuration."""
     from . import inventory
     from .db import tenant_scope
     from .services import ServiceError, audit
@@ -892,7 +893,7 @@ def plan(db: Any, tenant_id: Any, site_id: Any, cfg: Any, user_id: Any = None, i
 
 
 def remove_plan(db: Any, tenant_id: Any, site_id: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """Plán odebrání scénáře: vrátí původní nastavení linek. Návrat (když se brána neozve) scénář nasadí znovu."""
+    """Plan to remove the scenario: restores the original link settings. The revert (when the gateway does not respond) deploys the scenario again."""
     from . import inventory
     from .db import tenant_scope
     from .services import ServiceError, audit
@@ -917,7 +918,7 @@ def remove_plan(db: Any, tenant_id: Any, site_id: Any, user_id: Any = None, ip: 
 
 
 def test_plan(db: Any, tenant_id: Any, site_id: Any, tag: Any, user_id: Any = None, ip: str | None = None) -> dict:
-    """Zkouška přepnutí: brána linku vypne jako při výpadku; sondy dál měří, skript ji po době návratu zapne sám."""
+    """Failover test: the gateway disables the link as in an outage; the probes keep measuring, the script enables it by itself after the return time."""
     from . import inventory
     from .db import tenant_scope
     from .services import ServiceError, audit

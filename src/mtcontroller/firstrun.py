@@ -1,20 +1,19 @@
-"""První spuštění po instalaci balíčku: webový průvodce a jeho aplikace.
+"""First run after the package installation: the web wizard and its application.
 
-Dvě části s oddělenými právy:
+Two parts with separated privileges:
 
-- **průvodce** (`python3 -m mtcontroller.firstrun`, služba `mtc-setup`, uživatel
-  `mtcontroller`): webová stránka za nginx, přístup jen s jednorázovým kódem z
-  `/etc/mtcontroller/setup-code` (vypíše ho instalace a `mtc-admin setup-code`).
-  Nová instalace: založí prvního superadmina, firmu a lokalitu (DB, role aplikace).
-  Obnova: přijme nahraný soubor zálohy. Pak zapíše požadavek `setup/request.json` –
-  nic privilegovaného sám nedělá.
-- **aplikace** (`mtc-admin setup-apply`, root, spouští ji `mtc-setup-apply.path`):
-  požadavek znovu ověří (nevěří průvodci) a ve dvou krocích
-  1. `install` / `restore`: konfigurace (nebo obnova ze zálohy), certifikáty, nginx (zatím
-     nezapnutý), heslo záloh, časová zóna serveru, spuštění služeb controlleru; průvodci
-     předá záchranné údaje (`setup/kit.json`),
-  2. `finish` (po potvrzení, že si je uživatel uložil): přepne nginx z průvodce na
-     controller, smaže kód a záchranné údaje a průvodce vypne.
+- **wizard** (`python3 -m mtcontroller.firstrun`, service `mtc-setup`, user `mtcontroller`): a web page behind nginx,
+  access only with a one-time code from `/etc/mtcontroller/setup-code` (printed by the installation and
+  `mtc-admin setup-code`). New installation: creates the first superadmin, company and site (DB, application role).
+  Restore: accepts an uploaded backup file. Then it writes the request `setup/request.json` – it does nothing
+  privileged itself.
+- **application** (`mtc-admin setup-apply`, root, run by `mtc-setup-apply.path`): verifies the request again (does not
+  trust the wizard) and in two steps
+  1. `install` / `restore`: configuration (or restore from a backup), certificates, nginx (not enabled yet), backup
+     password, server time zone, starting the controller services; hands the recovery data to the wizard
+     (`setup/kit.json`),
+  2. `finish` (after confirming the user has saved them): switches nginx from the wizard to the controller, deletes
+     the code and the recovery data and turns the wizard off.
 """
 
 from __future__ import annotations
@@ -47,7 +46,7 @@ SHARE = Path("/usr/share/mtcontroller")
 SSL = Path("/etc/ssl/mtc")
 CODE_FILE = ETC / "setup-code"
 DEVICE_CA = ETC / "device-ca.crt"
-# veřejná kopie CA pro nginx (zařízení si ji stáhnou z http://<checkin>/mtc-ca.crt)
+# public copy of the CA for nginx (devices download it from http://<checkin>/mtc-ca.crt)
 PUBLIC_CA = Path("/etc/ssl/mtc-public/ca.crt")
 SETUP_PORT = 8090
 _EMAIL = re.compile(r"^[^@\s<>,;\"]+@[^@\s<>,;\"]+\.[^@\s<>,;\"]+$")
@@ -57,7 +56,7 @@ def setup_dir(data: Path = DATA) -> Path:
     return data / "setup"
 
 
-# --- plán (ověření vstupu – stejné v průvodci i v aplikaci) ----------------------------
+# --- plan (input validation – the same in the wizard and the application) ----------------------------
 
 
 class SetupPlan(BaseModel):
@@ -68,11 +67,11 @@ class SetupPlan(BaseModel):
     admin_nets: list[str]
     certs: Literal["own_ca", "letsencrypt"] = "own_ca"
     acme_email: str = ""
-    # region: výchozí hodnoty pro lokality a výchozí konfiguraci zařízení
+    # region: defaults for sites and the default device configuration
     timezone: str = "Europe/Prague"
     country: str = "Czech Republic"
     ntp: list[str] = ["tik.cesnet.cz", "tak.cesnet.cz"]
-    # jazyk, ve kterém průvodce běžel – controller jím pak píše notifikace a záchranné údaje
+    # the language the wizard ran in – the controller then writes notifications and the recovery data in it
     language: str = "cs"
 
     @field_validator("language")
@@ -160,7 +159,7 @@ def _is_ip(v: str) -> bool:
 
 
 def render_config(plan: SetupPlan, device_ca: Path = DEVICE_CA) -> str:
-    """config.toml z ověřeného plánu (hodnoty jsou jen hostname/IP, ale stejně v uvozovkách JSON)."""
+    """config.toml from a validated plan (the values are only hostname/IP, but in JSON quotes anyway)."""
     j = json.dumps
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     L = [f"# Vytvořil průvodce prvního spuštění {now}. Úpravy: viz /usr/share/mtcontroller/config.toml.example",
@@ -168,8 +167,8 @@ def render_config(plan: SetupPlan, device_ca: Path = DEVICE_CA) -> str:
          f"language = {j(plan.language)}",
          "", "[web]", f"ui_host = {j(plan.ui_host)}", f"checkin_host = {j(plan.checkin_host)}",
          "", "[security]", 'device_check_certificate = "yes-without-crl"']
-    # CA controlleru existuje vždy (první certifikát nginx je od ní); zařízení si ji stáhnou
-    # a ponechají jen při shodě otisku. S Let's Encrypt na check-inu nevadí – navíc věří i jí.
+    # the controller CA always exists (the first nginx certificate is from it); devices download it
+    # and keep it only when the fingerprint matches. With Let's Encrypt on the check-in it does not matter – they trust that too.
     L.append(f"device_ca_file = {j(str(device_ca))}")
     L += ["", "# výchozí hodnoty pro nové lokality a výchozí konfiguraci zařízení", "[site_defaults]",
           f"timezone = {j(plan.timezone)}", f"country = {j(plan.country)}", f"ntp = {j(plan.ntp)}",
@@ -187,15 +186,15 @@ def render_config(plan: SetupPlan, device_ca: Path = DEVICE_CA) -> str:
               '# api_fingerprint = "..."']
     from .translate import translator
 
-    t = translator(plan.language)           # komentáře v jazyce, ve kterém průvodce běžel
+    t = translator(plan.language)           # comments in the language the wizard ran in
     return "\n".join(t(x) if x.startswith("# ") else x for x in L) + "\n"
 
 
-# --- certifikáty (vlastní CA) ---------------------------------------------------------
+# --- certificates (own CA) ---------------------------------------------------------
 
 
 def make_ca(cn: str = "mtc controller CA"):
-    """CA controlleru (RSA 2048 – RouterOS fetch zvládne spolehlivě)."""
+    """Controller CA (RSA 2048 – RouterOS fetch handles it reliably)."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -250,7 +249,7 @@ def _pem_key(key) -> bytes:
 
 
 def _write(path: Path, data: bytes | str, mode: int, owner: tuple[str, str] | None = None) -> None:
-    """Atomický zápis s právy nastavenými dřív, než tam jsou data."""
+    """Atomic write with permissions set before the data are there."""
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:
@@ -258,8 +257,8 @@ def _write(path: Path, data: bytes | str, mode: int, owner: tuple[str, str] | No
     finally:
         os.close(fd)
     os.chmod(tmp, mode)
-    # chown jen jako root: průvodce běží jako mtcontroller se seccomp filtrem bez @privileged –
-    # chown tam proces zabije (SIGSYS) a soubor stejně patří jemu
+    # chown only as root: the wizard runs as mtcontroller with a seccomp filter without @privileged –
+    # chown kills the process there (SIGSYS) and the file belongs to it anyway
     if owner and os.geteuid() == 0:
         import shutil
         shutil.chown(tmp, *owner)
@@ -268,8 +267,8 @@ def _write(path: Path, data: bytes | str, mode: int, owner: tuple[str, str] | No
 
 def ensure_own_ca(hosts: list[str], ssl_dir: Path = SSL, device_ca: Path = DEVICE_CA,
                   public_ca: Path = PUBLIC_CA) -> tuple[Path, Path]:
-    """CA (klíč jen root) a certifikát serveru pro nginx; existující CA se použije znovu,
-    aby zařízení, která ji už mají, nepřestala věřit."""
+    """CA (key root only) and the server certificate for nginx; an existing CA is reused
+    so devices that already have it do not stop trusting it."""
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
 
@@ -285,7 +284,7 @@ def ensure_own_ca(hosts: list[str], ssl_dir: Path = SSL, device_ca: Path = DEVIC
     key, cert = make_server_cert(ca_key, ca_cert, hosts)
     crt_p, key_p = ssl_dir / "server.crt", ssl_dir / "server.key"
     _write(key_p, _pem_key(key), 0o600)
-    # nginx potřebuje řetěz: server + CA
+    # nginx needs the chain: server + CA
     _write(crt_p, _pem_cert(cert) + _pem_cert(ca_cert), 0o644)
     _write(device_ca, _pem_cert(ca_cert), 0o644)
     public_ca.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -297,7 +296,7 @@ def ensure_own_ca(hosts: list[str], ssl_dir: Path = SSL, device_ca: Path = DEVIC
 
 
 def render_nginx(plan: SetupPlan, ssl_dir: Path = SSL, share: Path = SHARE) -> str:
-    """nginx ukazuje na stálé soubory slotů (tlscfg) – výměna certifikátu nemění konfiguraci."""
+    """nginx points to the fixed slot files (tlscfg) – a certificate exchange does not change the configuration."""
     from . import tlscfg
 
     allow = "\n".join(f"    allow {n};" for n in plan.admin_nets)
@@ -319,7 +318,7 @@ def render_nginx(plan: SetupPlan, ssl_dir: Path = SSL, share: Path = SHARE) -> s
     return out
 
 
-# --- aplikace požadavku (root) -------------------------------------------------------
+# --- applying the request (root) -------------------------------------------------------
 
 
 def _run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -330,7 +329,7 @@ def _run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess:
 def _owned(path: Path, data: bytes | str, mode: int, user: str = "mtcontroller", group: str = "mtcontroller") -> None:
     try:
         _write(path, data, mode, (user, group))
-    except (LookupError, PermissionError):  # testy bez uživatele mtcontroller
+    except (LookupError, PermissionError):  # tests without the mtcontroller user
         _write(path, data, mode)
 
 
@@ -340,7 +339,7 @@ def _status(sd: Path, state: str, detail: str = "", **extra) -> None:
 
 @dataclass
 class Env:
-    """Cesty a akce pro aplikaci průvodce (v testech podvržené)."""
+    """Paths and actions for the wizard application (faked in tests)."""
     etc: Path = ETC
     data: Path = DATA
     share: Path = SHARE
@@ -348,15 +347,15 @@ class Env:
     le_live: Path = Path("/etc/letsencrypt/live")
     nginx: Path = Path("/etc/nginx")
     run: Callable[..., Any] = _run
-    # obnova ze zálohy: (soubor, heslo) -> výsledek sysbackup.restore
+    # restore from a backup: (file, password) -> result of sysbackup.restore
     restore: Callable[[Path, str], dict] | None = None
-    # první záloha po instalaci (chyba instalaci nezastaví)
+    # the first backup after installation (an error does not stop the installation)
     backup: Callable[[], Any] | None = None
     current_ip: Callable[[], str] = lambda: default_ip()  # noqa: E731
 
 
 def _restore_certs(s, form: dict) -> str:
-    """Let's Encrypt po obnově jen když ho chce průvodce (e-mail) a jména nejsou IP."""
+    """Let's Encrypt after a restore only when the wizard wants it (e-mail) and the names are not IPs."""
     if not form.get("acme_email"):
         return "own_ca"
     names = [s.web.ui_host] + ([] if s.tunnel.local else [s.web.checkin_host])
@@ -364,8 +363,8 @@ def _restore_certs(s, form: dict) -> str:
 
 
 def _plan_from_config(etc: Path, form: dict) -> SetupPlan:
-    """Plán pro nginx po obnově: z uloženého plánu průvodce, jinak z obnovené konfigurace
-    (zálohy ze starší instalace skriptem) a sítí správy zadaných v průvodci."""
+    """Plan for nginx after a restore: from the stored wizard plan, otherwise from the restored configuration
+    (backups from an older script installation) and the management networks entered in the wizard."""
     saved = etc / "setup-plan.json"
     if saved.is_file():
         return SetupPlan.model_validate_json(saved.read_text())
@@ -381,7 +380,7 @@ def _plan_from_config(etc: Path, form: dict) -> SetupPlan:
 
 
 def slot_hosts(plan: SetupPlan) -> dict[str, list[str]]:
-    """Jména do certifikátů z CA controlleru podle slotů (IP controlleru vždy – přístup bez DNS)."""
+    """Names for certificates from the controller CA by slot (the controller IP always – access without DNS)."""
     uniq = lambda *a: [x for x in dict.fromkeys(a) if x]  # noqa: E731
     if plan.mode == "local":
         return {"admin": uniq(plan.ui_host, plan.checkin_host, plan.controller_ip)}
@@ -399,8 +398,8 @@ def _usable(crt: Path, host: str) -> bool:
 
 
 def _certs(plan: SetupPlan, env: Env, keep_custom: bool = False) -> list[str]:
-    """Certifikáty slotů. Vždy nejdřív z CA controlleru (nginx naběhne i bez internetu a DNS),
-    Let's Encrypt jen nad tím: když selže, zůstane vlastní a vrátí se varování – instalace pokračuje."""
+    """Slot certificates. Always first from the controller CA (nginx starts even without internet and DNS),
+    Let's Encrypt only on top: when it fails, the own one stays and a warning is returned – the installation continues."""
     from . import tlscfg
 
     public = env.ssl.parent / "mtc-public"
@@ -410,7 +409,7 @@ def _certs(plan: SetupPlan, env: Env, keep_custom: bool = False) -> list[str]:
     for slot, names in hosts.items():
         if (marker.get(slot) or {}).get("kind") == "custom" and _usable(env.ssl / f"{slot}.crt", names[0]):
             kept.add(slot)
-            continue  # obnova: vlastní (koupený) certifikát ze zálohy zůstává
+            continue  # restore: an own (purchased) certificate from the backup stays
         tlscfg.own_ca(slot, names, ssl_dir=env.ssl, public=public, device_ca=env.etc / DEVICE_CA.name)
     if plan.certs != "letsencrypt":
         return []
@@ -429,7 +428,7 @@ def _certs(plan: SetupPlan, env: Env, keep_custom: bool = False) -> list[str]:
 
 
 def kit(plan, passphrase: str, admin: str = "", restored: dict | None = None) -> dict:
-    """Záchranné údaje – ukážou se jednou na konci průvodce (a `mtc-admin recovery-kit`)."""
+    """Recovery data – shown once at the end of the wizard (and `mtc-admin recovery-kit`)."""
     return {
         "url": f"https://{plan.ui_host}/", "mode": plan.mode, "controller_ip": plan.controller_ip,
         "admin": admin, "backup_passphrase": passphrase,
@@ -443,7 +442,7 @@ def kit(plan, passphrase: str, admin: str = "", restored: dict | None = None) ->
 
 
 def kit_text(k: dict, t: Callable[[str], str] = _T) -> str:
-    """Záchranné údaje jako text k uložení (správce hesel, tisk); `t` je přeloží (translate.translator)."""
+    """Recovery data as text to keep (password manager, print); `t` translates it (translate.translator)."""
     L = ["MikroTik Controller – záchranné údaje",
          "=" * 40,
          _T(f"Adresa:           {k['url']}"),
@@ -481,7 +480,7 @@ def _install(req: dict, env: Env, sd: Path) -> None:
         _status(sd, "applying", "První záloha", step=4)
         try:
             env.backup()
-        except Exception as e:  # noqa: BLE001 – instalace kvůli záloze neselže
+        except Exception as e:  # noqa: BLE001 – the installation does not fail because of the backup
             log.warning("první záloha selhala: %s", e)
     _owned(sd / "kit.json", json.dumps(kit(plan, passphrase, str(req.get("admin") or "")) | {"warning": warn}),
            0o640, "root")
@@ -519,7 +518,7 @@ def _restore(req: dict, env: Env, sd: Path) -> None:
 
 
 def _finish_common(plan: SetupPlan, env: Env, sd: Path) -> None:
-    """nginx připravit (zapne se až při finish), časová zóna serveru, služby controlleru."""
+    """Prepare nginx (enabled only at finish), the server time zone, the controller services."""
     _status(sd, "applying", "Webový server a služby", step=3)
     avail = env.nginx / "sites-available"
     avail.mkdir(parents=True, exist_ok=True)
@@ -527,7 +526,7 @@ def _finish_common(plan: SetupPlan, env: Env, sd: Path) -> None:
     env.run("timedatectl", "set-timezone", plan.timezone, check=False)
     env.run("systemctl", "enable", "--now", "mtc-web", "mtc-worker", "mtc-syslog", "mtc-backup.timer",
             "mtc-backup.path", "mtc-tls.path", "mtc-netsvc.path")
-    # NTP server pro řízená zařízení (chrony); povolené sítě podle režimu z průvodce
+    # NTP server for managed devices (chrony); allowed networks by the mode from the wizard
     env.run("systemctl", "start", "mtc-netsvc.service", check=False)
 
 
@@ -543,7 +542,7 @@ def _finish(env: Env, sd: Path) -> None:
     link.symlink_to(env.nginx / "sites-available" / "mtcontroller.conf")
     t = env.run("nginx", "-t", check=False)
     if t.returncode != 0:
-        # zpět na průvodce, ať se dá opravit
+        # back to the wizard so it can be fixed
         link.unlink(missing_ok=True)
         (enabled / "mtcontroller-setup.conf").symlink_to(env.nginx / "sites-available" / "mtcontroller-setup.conf")
         raise RuntimeError("nginx -t: " + (t.stderr or "")[-400:])
@@ -559,8 +558,8 @@ def _finish(env: Env, sd: Path) -> None:
 
 
 def repoint_certs(text: str, ssl_dir: Path, ui_host: str, checkin_host: str, local: bool) -> str:
-    """Konfigurace nginx z instalace skriptem: `ssl_certificate(_key)` přesměrovat na sloty
-    (podle server_name bloku: check-in → checkin, jinak admin). Ostatní řádky beze změny."""
+    """nginx configuration from a script installation: redirect `ssl_certificate(_key)` to the slots
+    (by the server_name block: check-in → checkin, otherwise admin). Other lines unchanged."""
     from . import tlscfg
 
     out, slot = [], "admin"
@@ -570,7 +569,7 @@ def repoint_certs(text: str, ssl_dir: Path, ui_host: str, checkin_host: str, loc
             names = m.group(1).split()
             slot = "checkin" if not local and checkin_host in names and ui_host not in names else "admin"
         m = re.match(r"(\s*)add_header\s+Strict-Transport-Security\b.*$", line, re.S)
-        if m:  # pevné HSTS → podle druhu certifikátu (s CA controlleru by nešla výjimka)
+        if m:  # fixed HSTS → by the certificate kind (with the controller CA an exception would not be possible)
             out.append(f"{m.group(1)}include {tlscfg.hsts_glob(slot, ssl_dir)};\n")
             continue
         m = re.match(r"(\s*ssl_certificate(_key)?\s+)(\S+);(.*)$", line, re.S)
@@ -582,10 +581,10 @@ def repoint_certs(text: str, ssl_dir: Path, ui_host: str, checkin_host: str, loc
 
 
 def upgrade_nginx(env: Env | None = None, force: bool = False) -> bool:
-    """Aktualizace / oprava: nginx ze starší verze (certifikát mimo sloty, např. chybějící
-    Let's Encrypt) přepnout na sloty /etc/ssl/mtc/{admin,checkin}. Instalace průvodcem se
-    přegeneruje z uloženého plánu, instalace skriptem jen přesměruje cesty k certifikátům.
-    Při chybě nginx -t vrátí původní. Vrací, zda změnil."""
+    """Update / repair: switch nginx from an older version (certificate outside the slots, e.g. a missing Let's Encrypt) to
+    the slots /etc/ssl/mtc/{admin,checkin}. A wizard installation is regenerated from the stored plan, a script
+    installation only has the certificate paths redirected.
+    On an nginx -t error the original is restored. Returns whether it changed something."""
     from . import tlscfg
 
     env = env or Env()
@@ -595,7 +594,7 @@ def upgrade_nginx(env: Env | None = None, force: bool = False) -> bool:
     old = conf.read_text()
     saved = env.etc / "setup-plan.json"
     if saved.is_file():
-        # force: oprava (např. po spuštění install.sh na instalaci z balíčku – jiná šablona)
+        # force: repair (e.g. after running install.sh on a package installation – another template)
         if not force and str(tlscfg.slot_paths("admin", env.ssl)[0]) in old and "Strict-Transport-Security" not in old:
             return False
         new = render_nginx(SetupPlan.model_validate_json(saved.read_text()), env.ssl, env.share)
@@ -610,13 +609,13 @@ def upgrade_nginx(env: Env | None = None, force: bool = False) -> bool:
     if env.run("nginx", "-t", check=False).returncode != 0:
         _write(conf, old, 0o644)
         return False
-    # nginx mohl kvůli chybějícímu certifikátu stát – reload-or-restart ho i nastartuje
+    # nginx may have been stopped because of a missing certificate – reload-or-restart starts it too
     env.run("systemctl", "reload-or-restart", "nginx", check=False)
     return True
 
 
 def apply_request(env: Env | None = None) -> int:
-    """Provede požadavek průvodce (root). Návratový kód pro systemd."""
+    """Carries out the wizard request (root). Return code for systemd."""
     env = env or _default_env()
     sd = setup_dir(env.data)
     req_p = sd / "request.json"
@@ -624,7 +623,7 @@ def apply_request(env: Env | None = None) -> int:
         return 0
     try:
         raw = req_p.read_bytes()
-        req_p.unlink()  # jen jednou; při chybě průvodce pošle nový
+        req_p.unlink()  # only once; on an error the wizard sends a new one
         if len(raw) > 16384:
             raise ValueError("požadavek je příliš velký")
         req = json.loads(raw)
@@ -641,7 +640,7 @@ def apply_request(env: Env | None = None) -> int:
         else:
             raise ValueError("neznámá akce průvodce")
         return 0
-    except Exception as e:  # noqa: BLE001 – stav musí dostat průvodce
+    except Exception as e:  # noqa: BLE001 – the wizard must get the state
         log.exception("aplikace průvodce selhala")
         _status(sd, "error", _msg(e))
         return 1
@@ -668,10 +667,10 @@ def _default_env() -> Env:
     return Env(restore=restore, backup=backup)
 
 
-# --- průvodce (web, uživatel mtcontroller) ---------------------------------------------
+# --- wizard (web, user mtcontroller) ---------------------------------------------
 
 
-# země pro regulaci Wi-Fi: (ISO, česky, jméno v RouterOS, výchozí NTP)
+# countries for Wi-Fi regulation: (ISO, Czech name, name in RouterOS, default NTP)
 COUNTRIES = [
     ("CZ", "Česko", "Czech Republic", ["tik.cesnet.cz", "tak.cesnet.cz"]),
     ("SK", "Slovensko", "Slovakia", ["sk.pool.ntp.org"]),
@@ -733,7 +732,7 @@ def system_timezone() -> str:
 
 
 def default_ip() -> str:
-    """IPv4 adresa, přes kterou jde výchozí routa (bez odeslání paketu)."""
+    """IPv4 address the default route goes through (without sending a packet)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("192.0.2.1", 9))
@@ -745,7 +744,7 @@ def default_ip() -> str:
 
 
 def guess_nets(ip: str) -> list[str]:
-    """Výchozí síť pro správu: /24 kolem adresy serveru (u lokálního režimu typicky LAN)."""
+    """Default management network: a /24 around the server address (in local mode typically the LAN)."""
     try:
         return [str(ipaddress.ip_network(f"{ip}/24", strict=False))]
     except ValueError:
@@ -753,7 +752,7 @@ def guess_nets(ip: str) -> list[str]:
 
 
 def new_code() -> str:
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # bez 0/O a 1/I
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # without 0/O and 1/I
     c = "".join(secrets.choice(alphabet) for _ in range(12))
     return f"{c[:4]}-{c[4:8]}-{c[8:]}"
 
@@ -773,7 +772,7 @@ class _Limiter:
 
 
 def create_admin(db, settings, email: str, password: str, tenant: str, site: str, ip: str | None) -> dict:
-    """Superadmin + první firma a lokalita – jen dokud žádný superadmin není."""
+    """Superadmin + the first company and site – only while there is no superadmin."""
     from . import auth
     from .db import operator_scope
     from .services import ServiceError, audit, create_site, create_tenant
@@ -829,7 +828,7 @@ def create_setup_app(db, settings, *, etc: Path = ETC, data: Path = DATA):
         return request.client.host if request.client else None
 
     def _t(request: Request) -> Callable[[str], str]:
-        """Překlad odpovědí do jazyka průvodce (hlavička X-Lang); čeština a neznámý jazyk beze změny."""
+        """Translation of responses into the wizard language (header X-Lang); Czech and unknown languages unchanged."""
         from .translate import translator
 
         return translator((request.headers.get("x-lang") or "").strip()[:12])
@@ -862,7 +861,7 @@ def create_setup_app(db, settings, *, etc: Path = ETC, data: Path = DATA):
         return FileResponse(static / name, headers={"Cache-Control": "no-store"})
 
     async def lang_file(request: Request) -> Response:
-        """Slovníky pro průvodce (před přihlášením, bez kódu – jsou veřejné i v administraci)."""
+        """Dictionaries for the wizard (before login, without a code – they are public in the administration too)."""
         from . import translate
 
         name = request.path_params["name"]

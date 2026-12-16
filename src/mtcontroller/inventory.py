@@ -1,8 +1,8 @@
-"""Inventura zařízení přes REST (jen čtení) a metriky rozhraní.
+"""Device inventory via REST (read-only) and interface metrics.
 
-Sbírá se jen to, co je potřeba pro přehled, analýzu VLAN/NTP a topologii.
-Žádná sekce nesmí obsahovat hesla (uživatelé, PPP secrety, wifi klíče se
-nečtou). Chybějící menu (např. /system/routerboard na CHR) se přeskočí.
+Only what is needed for the overview, VLAN/NTP analysis and topology is collected.
+No section may contain passwords (users, PPP secrets, wifi keys are not read). A missing menu (e.g.
+/system/routerboard on CHR) is skipped.
 """
 
 from __future__ import annotations
@@ -28,14 +28,14 @@ class Section:
     name: str
     path: str
     proplist: str | None = None
-    # filtr REST (?pole=hodnota) – např. jen výchozí routa, ne celá BGP tabulka
+    # REST filter (?field=value) – e.g. only the default route, not the whole BGP table
     query: tuple[tuple[str, str], ...] = ()
 
 
-# Sekce, které se mění jen zásahem správce (nastavení služeb, uživatelé, firewall, balíčky…). Čtou se jen při plné
-# inventuře – jednou za SLOW_EVERY_MIN a hned po změně konfigurace přes controller. Ostatní (stav, porty, klienti,
-# tabulka MAC adres) jdou při každé inventuře. Důvod: každý dotaz REST stojí slabé zařízení (CRS1xx, hAP lite)
-# znatelný kus procesoru a 66 dotazů každých pět minut je na 400MHz jádře vidět.
+# Sections that change only by an admin's intervention (service settings, users, firewall, packages…). They are read only in a full
+# inventory – once per SLOW_EVERY_MIN and right after a configuration change via the controller. The others (state, ports, clients,
+# MAC address table) go in every inventory. Reason: every REST query costs a weak device (CRS1xx, hAP lite)
+# a noticeable piece of CPU, and 66 queries every five minutes are visible on a 400MHz core.
 SLOW_EVERY_MIN = 60
 SLOW = frozenset({
     "routerboard", "packages", "update", "switch", "mlag", "switch_rules", "bridge_filters", "ntp_server",
@@ -58,13 +58,13 @@ SECTIONS: list[Section] = [
             "rx-drop,tx-drop,link-downs,last-link-up-time,slave,dynamic"),
     Section("ethernet", "/interface/ethernet", "name,default-name,switch,poe-out,loop-protect,loop-protect-status,disabled"),
     Section("switch", "/interface/ethernet/switch", "name,type,l3-hw-offloading"),
-    # PoE hlídač (power-cycle při ztrátě pingu) – nastavení je v podmenu poe
+    # PoE watchdog (power-cycle on ping loss) – the setting is in the poe submenu
     Section("poe", "/interface/ethernet/poe",
             "name,poe-out,power-cycle-ping-enabled,power-cycle-ping-address,power-cycle-ping-timeout,power-cycle-interval"),
     Section("bonds", "/interface/bonding",
             "name,slaves,mode,transmit-hash-policy,lacp-rate,mlag-id,disabled,running,comment"),
     Section("mlag", "/interface/bridge/mlag"),
-    # zamknutí portu: pravidla controlleru (komentář mtc-lock) v ACL switche a bridge filtru
+    # port lock: controller rules (comment mtc-lock) in the switch ACL and the bridge filter
     Section("switch_rules", "/interface/ethernet/switch/rule",
             "switch,ports,src-mac-address,new-dst-ports,disabled,comment"),
     Section("bridge_filters", "/interface/bridge/filter",
@@ -72,8 +72,8 @@ SECTIONS: list[Section] = [
     Section("bridges", "/interface/bridge",
             "name,vlan-filtering,protocol-mode,pvid,frame-types,ingress-filtering,disabled,comment,priority,"
             "dhcp-snooping,add-dhcp-option82,igmp-snooping,mtu,mlag-peer-port,mlag-priority,region-name,region-revision"),
-    # způsob počítání ceny portu (short/long, RouterOS 7.13+) – zvlášť, ať starší verze kvůli neznámému poli
-    # nepřijdou o celou sekci `bridges`; musí být na všech switchích lokality stejný
+    # port cost method (short/long, RouterOS 7.13+) – separately, so older versions do not lose the whole `bridges`
+    # section because of an unknown field; it must be the same on all site switches
     Section("bridge_cost", "/interface/bridge", "name,port-cost-mode"),
     Section("bridge_ports", "/interface/bridge/port",
             "bridge,interface,pvid,frame-types,ingress-filtering,hw,disabled,inactive,dynamic,comment,edge,trusted,learn"),
@@ -91,7 +91,7 @@ SECTIONS: list[Section] = [
     Section("dhcp_networks", "/ip/dhcp-server/network", "address,gateway,dns-server,ntp-server,domain,dhcp-option,comment"),
     Section("ip_pools", "/ip/pool", "name,ranges,next-pool"),
     Section("dhcp_relays", "/ip/dhcp-relay", "name,interface,dhcp-server,local-address,disabled"),
-    # DHCP alert = detekce cizích DHCP serverů (unknown-server)
+    # DHCP alert = detection of foreign DHCP servers (unknown-server)
     Section("dhcp_alerts", "/ip/dhcp-server/alert",
             "interface,valid-server,unknown-server,alert-timeout,disabled,comment"),
     # klienti
@@ -104,29 +104,29 @@ SECTIONS: list[Section] = [
             "interface,mac-address,ssid,signal,tx-rate,rx-rate,uptime,bytes,last-ip"),
     Section("wireless_clients", "/interface/wireless/registration-table",
             "interface,mac-address,signal-strength,tx-rate,rx-rate,uptime,bytes,last-ip"),
-    # wifi rádia a CAPsMAN (bez .proplist – ploché klíče "configuration.ssid" apod.;
-    # tajemství odstraní _scrub)
+    # wifi radios and CAPsMAN (without .proplist – flat keys "configuration.ssid" etc.;
+    # secrets are removed by _scrub)
     Section("wifi", "/interface/wifi"),
-    # 60 GHz (Wireless Wire, LHG 60…): vlastní ovladač; protistranu dává až monitor (viz _collect_into)
-    # (jméno sekce smí být jen z písmen a podtržítek – proto „wgig“, ne „w60g“)
+    # 60 GHz (Wireless Wire, LHG 60…): its own driver; the peer is given only by the monitor (see _collect_into)
+    # (a section name may consist only of letters and underscores – hence "wgig", not "w60g")
     Section("wgig", "/interface/w60g", "name,mac-address,mode,disabled,frequency,ssid"),
     Section("wireless", "/interface/wireless",
             "name,mac-address,ssid,mode,band,frequency,channel-width,running,disabled,master-interface,"
             "interface-type,comment"),
-    # STP stav portů zvlášť (mění se často – nesmí do bridge_ports, ze kterých se počítá basis plánů)
+    # STP port state separately (changes often – must not go into bridge_ports, from which the plan basis is computed)
     Section("stp_ports", "/interface/bridge/port",
             ".id,interface,bridge,role,edge-port,point-to-point-port,forwarding,learning,root-path-cost,"
             "designated-bridge,path-cost,inactive,disabled"),
-    # bezpečnostní audit (hardening.py) – jen nastavení, žádná tajemství
+    # security audit (hardening.py) – settings only, no secrets
     Section("ip_services", "/ip/service", "name,port,disabled,address,certificate"),
     Section("users", "/user", "name,group,disabled,address"),
     Section("mac_server", "/tool/mac-server", "allowed-interface-list"),
     Section("mac_winbox", "/tool/mac-server/mac-winbox", "allowed-interface-list"),
     Section("neighbor_discovery", "/ip/neighbor/discovery-settings", "discover-interface-list,protocol"),
     Section("dns", "/ip/dns", "allow-remote-requests,servers,dynamic-servers"),
-    # IP Cloud (DDNS jméno brány pro VPN, veřejná adresa podle cloudu MikroTiku – rozdíl proti lince = CGNAT)
+    # IP Cloud (the gateway DDNS name for VPN, the public address by the MikroTik cloud – a difference against the link = CGNAT)
     Section("cloud", "/ip/cloud", "ddns-enabled,dns-name,public-address,status"),
-    # IPv6 brány (ipv6gw.py): prefix od poskytovatele, adresy sítí, firewall IPv6
+    # gateway IPv6 (ipv6gw.py): prefix from the provider, network addresses, IPv6 firewall
     Section("ipsix_dhcp_client", "/ipv6/dhcp-client",
             "interface,request,pool-name,pool-prefix-length,prefix,address,status,disabled,add-default-route,comment"),
     Section("ipsix_addresses", "/ipv6/address", "address,interface,from-pool,advertise,dynamic,disabled,comment,link-local"),
@@ -137,14 +137,14 @@ SECTIONS: list[Section] = [
     Section("ipsix_fw_filter", "/ipv6/firewall/filter",
             "chain,action,comment,disabled,dynamic,connection-state,protocol,dst-port,src-address,in-interface-list,"
             "out-interface-list"),
-    # statické záznamy DNS (mtc-dns spravuje controller, ostatní jen ukazuje)
+    # static DNS records (mtc-dns are managed by the controller, the others only shown)
     Section("dns_static", "/ip/dns/static", "name,type,address,cname,disabled,dynamic,comment"),
     Section("snmp", "/snmp", "enabled"),
     Section("socks", "/ip/socks", "enabled"),
     Section("proxy", "/ip/proxy", "enabled"),
     Section("bw_server", "/tool/bandwidth-server", "enabled,authenticate"),
     Section("romon", "/tool/romon", "enabled"),
-    # device-mode (7.13+): co RouterOS na zařízení zakazuje; flagged = RouterOS zařízení označil za podezřelé
+    # device-mode (7.13+): what RouterOS forbids on the device; flagged = RouterOS marked the device as suspicious
     Section("device_mode", "/system/device-mode"),
     Section("upnp", "/ip/upnp", "enabled"),
     Section("smb", "/ip/smb", "enabled"),
@@ -159,20 +159,20 @@ SECTIONS: list[Section] = [
             "chain,action,disabled,dynamic,in-interface,in-interface-list,out-interface,out-interface-list,"
             "src-address,src-address-list,dst-address,dst-address-list,protocol,dst-port,to-addresses,to-ports,"
             "comment,bytes,packets,invalid"),
-    # řízená brána: kdo smí spravovat router (address-list mtc-admin z fwmatrix)
+    # managed gateway: who may manage the router (address-list mtc-admin from fwmatrix)
     Section("fw_admin", "/ip/firewall/address-list", "list,address,dynamic,disabled", (("list", "mtc-admin"),)),
-    # ručně vedené seznamy adres: matice zón podle nich pozná, kterých zón se pravidlo týká (dynamické se nečtou)
+    # manually kept address lists: the zone matrix recognizes by them which zones a rule concerns (dynamic ones are not read)
     Section("fw_addrlists", "/ip/firewall/address-list", "list,address,disabled", (("dynamic", "false"),)),
     Section("if_lists", "/interface/list", "name,builtin,include,exclude,comment"),
     Section("if_list_members", "/interface/list/member", "list,interface,disabled,dynamic"),
-    # WAN: výchozí routy (jen 0.0.0.0/0) a DHCP klient – pro pohled Infrastruktura
+    # WAN: default routes (only 0.0.0.0/0) and the DHCP client – for the Infrastructure view
     Section("routes_default", "/ip/route", "dst-address,gateway,immediate-gw,distance,active,disabled,comment,routing-table,"
             "check-gateway,scope,target-scope,dynamic", (("dst-address", "0.0.0.0/0"),)),
     Section("dhcp_client", "/ip/dhcp-client",
             "interface,address,gateway,dhcp-server,status,disabled,add-default-route,use-peer-dns,comment,script"),
-    # Linky a směrování (wanconf.py) – jen čtení. Statické trasy (rekurzivní hlídání linek, trasy v tabulkách),
-    # tabulky a pravidla (směrování sítí přes jinou linku), mangle (značky pro směrování a rozkládání zátěže).
-    # Dynamické trasy (připojené sítě, BGP, OSPF) se nečtou – můžou jich být tisíce.
+    # Links and routing (wanconf.py) – read-only. Static routes (recursive link monitoring, routes in tables),
+    # tables and rules (routing networks via another link), mangle (marks for routing and load balancing).
+    # Dynamic routes (connected networks, BGP, OSPF) are not read – there can be thousands of them.
     Section("routes_static", "/ip/route", "dst-address,gateway,immediate-gw,distance,active,disabled,comment,"
             "routing-table,check-gateway,scope,target-scope", (("dynamic", "false"),)),
     Section("routing_tables", "/routing/table", "name,fib,disabled,dynamic,comment"),
@@ -183,36 +183,36 @@ SECTIONS: list[Section] = [
             "src-address,src-address-list,dst-address,dst-address-list,dst-address-type,connection-mark,"
             "routing-mark,connection-state,new-connection-mark,new-routing-mark,new-packet-mark,passthrough,"
             "per-connection-classifier,protocol,dst-port,comment,bytes,packets,invalid"),
-    # do kterých tabulek DHCP / PPPoE klient přidá výchozí trasu – zvlášť, starší v7 pole nezná a jinak by
-    # přišly o celou sekci
+    # which tables the DHCP / PPPoE client adds the default route to – separately, older v7 do not know the field and would otherwise
+    # lose the whole section
     Section("dhcp_client_tables", "/ip/dhcp-client", "interface,default-route-tables,default-route-distance,check-gateway"),
     Section("pppoe_client", "/interface/pppoe-client",
             "name,interface,add-default-route,default-route-distance,use-peer-dns,disabled,running,comment"),
     Section("pppoe_client_tables", "/interface/pppoe-client", "name,default-route-tables"),
-    # tunely WireGuard pro scénář G (bez klíčů – jen jméno a port)
+    # WireGuard tunnels for scenario G (without keys – only name and port)
     Section("wg", "/interface/wireguard", "name,listen-port,mtu,public-key,disabled,running,comment"),
-    # klienti VPN (peers): jen veřejné údaje a stav – předsdílený klíč se nečte
+    # VPN clients (peers): only public data and state – the preshared key is not read
     Section("wg_peers", "/interface/wireguard/peers", "interface,public-key,allowed-address,current-endpoint-address,"
             "current-endpoint-port,last-handshake,rx,tx,disabled,comment,persistent-keepalive"),
-    # Netwatch bez .proplist (pole se liší podle typu sondy a verze); zdroj skriptů se neukládá – může v něm
-    # být token nebo heslo. Zůstane jen, čeho se skript týká (`_netwatch_scripts`).
+    # Netwatch without .proplist (fields differ by probe type and version); the script source is not stored – it may contain
+    # a token or a password. Only what the script concerns remains (`_netwatch_scripts`).
     Section("netwatch", "/tool/netwatch"),
     Section("capsman_caps", "/interface/wifi/capsman/remote-cap"),
-    # řízený režim (F5b): rádia, stav CAPsMANu / CAP a provisioning (bez hesel)
+    # managed mode (F5b): radios, CAPsMAN / CAP state and provisioning (without passwords)
     Section("wifi_radios", "/interface/wifi/radio", "interface,radio-mac,bands,cap"),
     Section("wifi_capsman", "/interface/wifi/capsman"),
     Section("wifi_cap", "/interface/wifi/cap"),
-    # jen jména a komentáře skriptů (otisk tabulky mtc-wifi-vlan), nikdy zdroj
+    # only names and comments of scripts (fingerprint of the mtc-wifi-vlan table), never the source
     Section("scripts", "/system/script", "name,comment"),
     Section("wifi_prov", "/interface/wifi/provisioning",
             "radio-mac,action,master-configuration,slave-configurations,comment,disabled"),
     Section("capsman_caps_legacy", "/caps-man/remote-cap"),
 ]
 
-# rozhraní, pro která má smysl ukládat čítače (dynamická PPP serverová rozhraní ne)
+# interfaces for which storing counters makes sense (not dynamic PPP server interfaces)
 _SKIP_TYPES = {"pppoe-in", "sstp-in", "l2tp-in", "ovpn-in", "pptp-in", "loopback"}
 
-# klíče, které nikdy nesmí do DB (pojistka, kdyby je RouterOS přidal do výpisu)
+# keys that must never get into the DB (a safeguard in case RouterOS adds them to the listing)
 _FORBIDDEN_KEYS = {"password", "passphrase", "secret", "private-key", "psk", "authentication-key",
                    "pre-shared-key", "wps"}
 
@@ -226,8 +226,8 @@ def _scrub(obj: Any) -> Any:
 
 
 def collect(api: RosApi, full: bool = True) -> tuple[dict[str, Any], list[str]]:
-    """Načte sekce inventury. Vrací (data, chyby). Chyba pinningu/přihlášení se vyhazuje hned – nemá smysl zkoušet
-    další sekce. `full=False` vynechá sekce `SLOW` (v databázi zůstane jejich poslední stav)."""
+    """Reads the inventory sections. Returns (data, errors). A pinning/login error is raised right away – there is no point
+    in trying further sections. `full=False` skips the `SLOW` sections (their last state stays in the database)."""
     data: dict[str, Any] = {}
     errors: list[str] = []
     try:
@@ -253,19 +253,19 @@ def _fetch(api: RosApi, data: dict[str, Any], errors: list[str], name: str, meth
         if e.status in (401, 403):
             raise
         if e.status in (400, 404, 406) or e.status is None and "no such" in str(e):
-            return  # menu na tomto zařízení neexistuje
+            return  # the menu does not exist on this device
         if e.status is None:
-            # síťová chyba (timeout, spojení odmítnuto): další sekce by čekaly stejně – konec
+            # network error (timeout, connection refused): further sections would wait the same – stop
             raise
         errors.append(f"{name}: {e}")
 
 
-# stav linek: monitor je příkaz (POST), "once" = jedno měření, nic nemění
+# link state: monitor is a command (POST), "once" = one measurement, changes nothing
 MONITOR_PROPS = "name,status,rate,full-duplex,auto-negotiation,sfp-module-present,sfp-rx-power,sfp-tx-power"
 POE_PROPS = "name,poe-out-status,poe-out-voltage,poe-out-current,poe-out-power"
 
 
-# Čeho se týká skript Netwatch (podle příkazů v něm). Zdroj skriptu do databáze nejde.
+# What a Netwatch script concerns (by the commands in it). The script source does not go into the database.
 _SCRIPT_TOUCHES = (
     ("route", re.compile(r"/(ip[ /]route|routing)\b", re.I)),
     ("flush", re.compile(r"firewall[ /]connection.*\bremove\b|\bremove\b.*firewall[ /]connection", re.I | re.S)),
@@ -278,7 +278,7 @@ _SCRIPT_TOUCHES = (
 
 
 def _netwatch_scripts(rows: Any) -> Any:
-    """Skripty Netwatch nahradí seznamem toho, čeho se týkají ({"up": ["route", "log"], …})."""
+    """Replaces Netwatch scripts with a list of what they concern ({"up": ["route", "log"], …})."""
     if not isinstance(rows, list):
         return rows
     out = []
@@ -307,7 +307,7 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
         if s.name == "netwatch" and s.name in data:
             data[s.name] = _netwatch_scripts(data[s.name])
         if s.name == "dhcp_client" and isinstance(data.get(s.name), list):
-            # skript DHCP klienta se neukládá (může v něm být heslo) – jen jestli nějaký je (scénáře linek ho nepřepíšou)
+            # the DHCP client script is not stored (it may contain a password) – only whether there is one (link scenarios do not overwrite it)
             data[s.name] = [dict({k: v for k, v in r.items() if k != "script"},
                                  has_script=bool(str(r.get("script") or "").strip()) and "mtc-wan" not in str(r.get("script")),
                                  mtc_script="mtc-wan" in str(r.get("script") or ""))
@@ -320,7 +320,7 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
     w60 = [str(w["name"]) for w in data.get("wgig") or [] if isinstance(w, dict) and w.get("name")
            and str(w.get("disabled")).lower() not in ("true", "yes")]
     if w60:
-        # stav 60GHz spoje (protistrana, RSSI, MCS, chybovost) – jen čtení, selhání není chyba inventury
+        # 60GHz link state (peer, RSSI, MCS, error rate) – read-only, a failure is not an inventory error
         mon: list[dict] = []
         for n in w60[:8]:
             try:
@@ -334,8 +334,8 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
                     raise
         data["wgig_monitor"] = mon
     if names:
-        # chybové čítače portů podle druhu – zvlášť od `ethernet`, ať měnící se čísla nehýbou otiskem konfigurace.
-        # Které čítače čip vede, se liší; selhání není chyba inventury (zůstane souhrn rx/tx-error z /interface).
+        # port error counters by kind – separately from `ethernet`, so changing numbers do not move the configuration fingerprint.
+        # Which counters the chip keeps differs; a failure is not an inventory error (the rx/tx-error summary from /interface remains).
         try:
             st = api.request("GET", "/interface/ethernet", params={".proplist": porthealth.STATS_PROPS})
             if isinstance(st, list):
@@ -345,7 +345,7 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
         except RosApiError as e:
             if e.status in (401, 403) or e.status is None and "no such" not in str(e):
                 raise
-    # SNMP komunita je fakticky heslo: do DB jen to, zda je výchozí "public"
+    # the SNMP community is effectively a password: only whether it is the default "public" goes into the DB
     try:
         comms = api.request("GET", "/snmp/community", params={".proplist": "name,addresses,disabled"})
         if isinstance(comms, list):
@@ -358,8 +358,8 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
     except RosApiError as e:
         if e.status in (401, 403):
             raise
-    # Historie změn (/system/history): kdo a kdy co změnil. Je jen v paměti zařízení a restartem se maže, proto se
-    # čte pokaždé. Do inventury se neukládá – při uložení z ní vzniknou záznamy změn (changelog.record).
+    # Change history (/system/history): who changed what and when. It is only in the device memory and a restart clears it, so it is
+    # read every time. It is not stored in the inventory – change records are created from it when storing (changelog.record).
     _fetch(api, data, [], "history", "GET", "/system/history", params={".proplist": ".id,action,by,time,redo,undo"})
     if isinstance(data.get("history"), list):
         me = getattr(api, "user", None)
@@ -375,13 +375,13 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
         rows = data.get("stp_bridges")
         if isinstance(rows, dict):
             rows = data["stp_bridges"] = [rows]
-        # výstup monitoru nemusí obsahovat jméno – odpovídá pořadí v "numbers"
+        # the monitor output need not contain the name – it follows the order in "numbers"
         if isinstance(rows, list) and len(rows) == len(stp):
             for name, r in zip(stp, rows):
                 if isinstance(r, dict):
                     r.setdefault("name", name)
-    # Počítadla změn topologie po portech (kterým portem změny přicházejí) – jen při plné inventuře. Příkaz nemusí
-    # na starší verzi existovat a přehled se bez něj obejde, proto se jeho chyba nezapisuje.
+    # Topology change counters per port (which port the changes come through) – only in a full inventory. The command may not
+    # exist on an older version and the overview does without it, so its error is not recorded.
     ids = [(str(p[".id"]), str(p["interface"])) for p in data.get("stp_ports") or []
            if isinstance(p, dict) and p.get(".id") and p.get("interface") and str(p.get("bridge")) in stp
            and p.get("disabled") != "true" and p.get("inactive") != "true"]
@@ -396,7 +396,7 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
                 {"interface": str(r.get("interface") or name),
                  **{k: r[k] for k in ("topology-changes", "last-topology-change", "forward-transitions", "discard-transitions") if k in r}}
                 for (_, name), r in zip(ids, rows) if isinstance(r, dict)]
-    # skutečný kanál rádií (konfigurace bývá „auto“): /interface/wifi/monitor once
+    # the real radio channel (the configuration is often "auto"): /interface/wifi/monitor once
     radios = [str(w["name"]) for w in data.get("wifi") or []
               if isinstance(w, dict) and w.get("name") and w.get("disabled") != "true"]
     if radios:
@@ -416,7 +416,7 @@ def _collect_into(api: RosApi, data: dict[str, Any], errors: list[str], full: bo
 
 
 def basis_sha(data: dict[str, Any], sections: list[str]) -> str:
-    """Otisk vybraných sekcí – plán změn vzniká z konkrétního stavu."""
+    """Fingerprint of selected sections – a change plan is created from a concrete state."""
     blob = json.dumps({k: data.get(k) for k in sorted(sections)}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
 
@@ -448,7 +448,7 @@ def interface_samples(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def insert_samples(tx: Any, tenant_id: Any, device_id: Any, samples: list[dict[str, Any]]) -> None:
-    """Vzorky počítadel rozhraní – z inventury i ze samostatného čtení provozu (polling.store_traffic)."""
+    """Interface counter samples – from the inventory and from separate traffic reads (polling.store_traffic)."""
     for smp in samples:
         tx.execute(
             """INSERT INTO interface_sample (tenant_id, device_id, name, running, rx_bytes, tx_bytes,
@@ -460,8 +460,8 @@ def insert_samples(tx: Any, tenant_id: Any, device_id: Any, samples: list[dict[s
 
 
 def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], errors: list[str], full: bool = True) -> None:
-    """Uloží inventuru. Částečná (`full=False`) přepíše jen sekce, které přinesla; chyby pomalých sekcí z poslední
-    plné inventury přitom zůstávají zapsané."""
+    """Stores the inventory. A partial one (`full=False`) overwrites only the sections it brought; errors of slow sections
+    from the last full inventory stay recorded."""
     import time
 
     from . import porthistory, stp
@@ -469,19 +469,19 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
     from .health import dhcp_pools
 
     if "dhcp_servers" in data:
-        # odvozené při uložení: alerty pak nemusí každou minutu číst všechny leases
+        # derived at storing: alerts then do not have to read all leases every minute
         data = dict(data, dhcp_usage=dhcp_pools(data))
     if "ip_services" in data:
         data = dict(data, hardening=hardening_audit(data))
     if all(k in data for k in ("bridges", "bridge_ports", "bridge_vlans", "interfaces")):
-        # rozpory v nastavení VLAN (pvid proti tabulce VLAN…) – odvozené při uložení, alerty čtou jen tuhle sekci
+        # VLAN setting conflicts (pvid against the VLAN table…) – derived at storing, alerts read only this section
         from .analysis import vlan_conflicts
 
         data = dict(data, vlan_check=vlan_conflicts(data))
     with tenant_scope(db, tenant_id) as tx:
         if isinstance(data.get("resource"), dict):
-            # Zátěž procesoru přečtená při inventuře je zkreslená samotnou inventurou (na slabém zařízení výrazně).
-            # Zařízení ji posílá samo každou minutu při ohlášení, změřenou před odesláním – ta má přednost.
+            # The CPU load read during the inventory is skewed by the inventory itself (significantly on a weak device).
+            # The device sends it itself every minute in its report, measured before sending – that takes precedence.
             ci = tx.fetchone("""SELECT last_status->>'cpu' AS cpu FROM device WHERE id = %(d)s
                                 AND last_checkin_at > now() - make_interval(mins => 3)""", {"d": str(device_id)})
             if ci and str(ci["cpu"] or "").isdigit():
@@ -501,12 +501,12 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
                 tx, tenant_id, device_id, hist.get("rows"), data.get("clock"),
                 load(tx, device_id, ["history_cursor"]).get("history_cursor"), time.time(), hist.get("api_user"))
         if "stp_bridges" in data:
-            # změny topologie STP: přírůstek počítadla proti předchozí inventuře
+            # STP topology changes: counter increment against the previous inventory
             data = dict(data, stp_health=stp.health(load(tx, device_id, ["stp_health"]).get("stp_health"), data, time.time()))
-        # chybové čítače portů: přírůstek proti předchozí inventuře (před přepsáním)
+        # port error counters: increment against the previous inventory (before overwriting)
         porthealth.record(tx, tenant_id, device_id, data)
         if "interfaces" in data:
-            # historie portů: porovnání s předchozí inventurou (před přepsáním)
+            # port history: comparison with the previous inventory (before overwriting)
             porthistory.record(tx, tenant_id, device_id, load(tx, device_id, porthistory.KEEP_SECTIONS), data)
         for section, value in data.items():
             tx.execute(
@@ -518,12 +518,12 @@ def store(db: Database, tenant_id: Any, device_id: Any, data: dict[str, Any], er
             )
         insert_samples(tx, tenant_id, device_id, interface_samples(data))
         if "wifi_clients" in data or "wireless_clients" in data:
-            # vzorky klientů pro Wi-Fi časovou osu (AP, signál, rychlost)
+            # client samples for the Wi-Fi timeline (AP, signal, rate)
             from .wifidiag import record_samples
 
             site = tx.fetchone("SELECT site_id FROM device WHERE id = %(d)s", {"d": str(device_id)})
             record_samples(tx, tenant_id, (site or {}).get("site_id"), device_id, data)
-        # naše výchozí konfigurace (značka v bridgi) = zařízení je řízené od adopce, bez převzetí resetem
+        # our default configuration (mark in the bridge) = the device is managed since adoption, without a takeover by reset
         from .defaults import role_from_inventory
 
         prof = role_from_inventory(data)
@@ -556,19 +556,19 @@ def store_error(db: Database, tenant_id: Any, device_id: Any, error: str) -> Non
                    {"e": error[:1000], "d": str(device_id)})
 
 
-# sekce, podle kterých se soused hlášený na VLAN rozhraní dohledá na fyzický port
+# sections by which a neighbour reported on a VLAN interface is traced to a physical port
 NEIGHBOR_HELP = ("bridge_hosts", "ethernet", "interfaces")
 _PHYS_TYPES = ("ether", "wlan", "wifi", "bond", "sfp", "qsfp", "combo")
 
 
 def resolve_neighbor_ports(inv: dict[str, Any]) -> None:
-    """Soused hlášený na VLAN rozhraní nebo bridgi (`93-bridge`, `vlan10`, `bridge`) → fyzický port.
+    """A neighbour reported on a VLAN interface or a bridge (`93-bridge`, `vlan10`, `bridge`) → physical port.
 
-    Při VLAN filtrování na bridgi přijde MNDP/LLDP přes rozhraní VLAN a RouterOS pak v sousedech neuvede
-    port, ale jméno VLAN rozhraní. Port se dohledá podle MAC souseda v tabulce bridge hostů, jinak podle
-    jiného záznamu téhož souseda. Výsledek se zapíše jako `<port>,<původní rozhraní>` – tvar, který
-    RouterOS sám používá (`ether3,bridge`), takže mu rozumí vše, co sousedy čte. Duplicitní záznamy
-    (týž soused na témž portu přes víc VLAN) se sloučí."""
+    With VLAN filtering on the bridge, MNDP/LLDP comes through the VLAN interface and RouterOS then lists not the port but
+    the VLAN interface name among the neighbours. The port is traced by the neighbour's MAC in the bridge host table,
+    otherwise by another record of the same neighbour. The result is written as `<port>,<original interface>` – a form
+    RouterOS uses itself (`ether3,bridge`), so everything that reads neighbours understands it. Duplicate records (the
+    same neighbour on the same port via several VLANs) are merged."""
     nb = inv.get("neighbors")
     if not isinstance(nb, list):
         return
@@ -590,7 +590,7 @@ def resolve_neighbor_ports(inv: dict[str, Any]) -> None:
     def is_phys(x: str) -> bool:
         return x in phys or (not phys and x.startswith(_PHYS_TYPES))
 
-    known: dict[str, str] = {}           # MAC / identita → port z řádků, které fyzický port mají
+    known: dict[str, str] = {}           # MAC / identity → port from rows that have a physical port
     for n in nb:
         if isinstance(n, dict):
             port = next((x for x in parts(n) if is_phys(x)), None)
@@ -674,13 +674,13 @@ ON CONFLICT (device_id, name, hour) DO UPDATE SET
 
 
 def rollup(db: Database, hours_back: int = 3) -> int:
-    """Přepočítá hodinové agregace za posledních `hours_back` hodin (idempotentní)."""
+    """Recomputes hourly aggregates for the last `hours_back` hours (idempotent)."""
     with operator_scope(db) as tx:
         r = tx.fetchone("SELECT date_trunc('hour', now()) AS stop")
         stop = r["stop"]
         start = tx.fetchone("SELECT %(s)s::timestamptz - make_interval(hours => %(h)s) AS start",
                             {"s": stop, "h": hours_back})["start"]
-        # i rozpracovaná aktuální hodina, ať je graf čerstvý
+        # the current hour in progress too, so the chart is fresh
         return tx.execute(ROLLUP_SQL, {"start": start, "stop": stop + _HOUR})
 
 
@@ -695,8 +695,8 @@ def retention(db: Database, sample_days: int = 14, hourly_days: int = 400, backu
         wlink.retention(tx)
         tx.execute("DELETE FROM port_error_hourly WHERE hour < now() - make_interval(days => %(d)s)", {"d": hourly_days})
         tx.execute("DELETE FROM port_event WHERE at < now() - make_interval(days => %(d)s)", {"d": event_days})
-        # verze záloh zařízení promazává devbackup.prune podle pravidel zákazníka (při každé záloze);
-        # tady jen pojistka pro zařízení, která se už nezálohují: nic staršího než `backup_days`, nejnovější zůstává
+        # device backup versions are pruned by devbackup.prune by the customer's rules (on every backup);
+        # here only a safeguard for devices no longer backed up: nothing older than `backup_days`, the newest stays
         tx.execute(
             """DELETE FROM device_backup b WHERE taken_at < now() - make_interval(days => %(d)s)
                AND id <> (SELECT max(id) FROM device_backup x WHERE x.device_id = b.device_id)""",

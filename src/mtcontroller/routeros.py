@@ -1,11 +1,11 @@
-"""Generování RouterOS v7 skriptů (.rsc), které zařízení stahuje a importuje.
+"""Generating RouterOS v7 scripts (.rsc) the device downloads and imports.
 
-Zásady:
-- Všechny hodnoty vkládané do skriptu jdou přes `q()` (escapování pro "...").
-  Vstupy zvenku (sériové číslo, model) se do skriptů nevkládají vůbec.
-- Každý skript je obalený v `{ ... }`, aby :local proměnné platily pro celý soubor.
-- Vše, co controller na zařízení vytvoří, má jméno nebo komentář začínající
-  „mtc“, takže jde jednoznačně najít a odstranit (deprovision).
+Principles:
+- All values put into a script go through `q()` (escaping for "...").
+  Inputs from outside (serial number, model) are not put into scripts at all.
+- Every script is wrapped in `{ ... }` so :local variables apply to the whole file.
+- Everything the controller creates on the device has a name or comment starting with "mtc", so it can be found and
+  removed unambiguously (deprovision).
 """
 
 from __future__ import annotations
@@ -13,10 +13,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-# Politiky skriptu check-inu a jeho scheduleru: musí stačit na provisioning
-# (uživatelé, služby, certifikát, firewall, fetch), ale bez interaktivních přístupů.
+# Policies of the check-in script and its scheduler: they must be enough for provisioning
+# (users, services, certificate, firewall, fetch), but without interactive access.
 SCRIPT_POLICY = "ftp,reboot,read,write,policy,test,password,sensitive"
-# Skupina servisního účtu controlleru: jen API/REST, žádné SSH/Winbox/web login.
+# Group of the controller service account: only API/REST, no SSH/Winbox/web login.
 MTC_GROUP_POLICY = "read,write,policy,test,reboot,sensitive,api,rest-api,ftp"
 MTC_GROUP_POLICY_FALLBACK = "read,write,policy,test,reboot,sensitive,api,web,ftp"
 
@@ -28,8 +28,8 @@ _SAFE = re.compile(r"^[\x20-\x7e]*$")
 
 
 def q(value: str) -> str:
-    """Řetězcový literál RouterOS ("...") s escapováním."""
-    # fullmatch, ne match: „$“ v regulárním výrazu sedí i před koncovým \n, takže "abc\n" by prošlo a zlomilo řádek skriptu
+    """RouterOS string literal ("...") with escaping."""
+    # fullmatch, not match: "$" in a regular expression also matches before a trailing \n, so "abc\n" would pass and break the script line
     if not _SAFE.fullmatch(value):
         raise ValueError("do RouterOS skriptu lze vložit jen tisknutelné ASCII")
     out = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("?", "\\?")
@@ -40,13 +40,12 @@ LOCAL_CA = "mtc-ca"
 
 
 def signed_cert(name: str, common_name: str) -> str:
-    """Skript: certifikát pro HTTPS podepsaný lokální CA na zařízení.
+    """Script: certificate for HTTPS signed by a local CA on the device.
 
-    RouterOS v7 odmítne podepsat certifikát s key-usage=tls-server bez CA
-    („failure: CA not found“) – self-signed smí být jen certifikát s key-cert-sign.
-    Proto se nejdřív vytvoří lokální CA `mtc-ca` a jí se podepíše serverový
-    certifikát. Controller certifikát stejně pinuje otiskem. Nedokončené šablony
-    (bez privátního klíče, např. po neúspěšném podpisu) se nahradí."""
+    RouterOS v7 refuses to sign a certificate with key-usage=tls-server without a CA ("failure: CA not found") – only a
+    certificate with key-cert-sign may be self-signed. So first a local CA `mtc-ca` is created and the server certificate
+    is signed by it. The controller pins the certificate by fingerprint anyway. Unfinished templates (without a private
+    key, e.g. after a failed signing) are replaced."""
     n, ca = q(name), q(LOCAL_CA)
     return f""":if ([:len [/certificate find name={ca} private-key=yes]] = 0) do={{
   /certificate remove [find name={ca}]
@@ -64,7 +63,7 @@ def signed_cert(name: str, common_name: str) -> str:
 
 
 def q_source(source: str) -> str:
-    """Literál pro `source=` skriptu – víceřádkový text."""
+    """Literal for a script's `source=` – multi-line text."""
     lines = source.strip("\n").split("\n")
     for ln in lines:
         if not _SAFE.fullmatch(ln):
@@ -79,8 +78,8 @@ def q_source(source: str) -> str:
 @dataclass(frozen=True)
 class FetchOpts:
     check_certificate: str = "yes-without-crl"
-    # vlastní CA controlleru (lokální režim bez veřejného certifikátu): zařízení si ji stáhne
-    # přes HTTP a ponechá jen tehdy, když sedí otisk SHA-256 vložený do skriptu
+    # the controller's own CA (local mode without a public certificate): the device downloads it
+    # over HTTP and keeps it only when the SHA-256 fingerprint embedded in the script matches
     ca_url: str = ""
     ca_fp: str = ""
 
@@ -93,7 +92,7 @@ _CA_CACHE: dict[str, tuple[float, str]] = {}
 
 
 def ca_fingerprint(path) -> str:
-    """SHA-256 otisk (DER) certifikátu v PEM – stejný formát jako `fingerprint` v RouterOS."""
+    """SHA-256 fingerprint (DER) of a PEM certificate – the same format as `fingerprint` in RouterOS."""
     import base64
     import hashlib
     import os
@@ -113,7 +112,7 @@ def ca_fingerprint(path) -> str:
 
 
 def fetch_opts(settings) -> FetchOpts:
-    """Volby pro /tool fetch na zařízení podle konfigurace (ověřování, vlastní CA)."""
+    """Options for /tool fetch on the device by the configuration (verification, own CA)."""
     cc = settings.security.device_check_certificate
     ca = settings.security.device_ca_file
     if not ca or cc == "no":
@@ -122,9 +121,9 @@ def fetch_opts(settings) -> FetchOpts:
 
 
 def trust_ca_body(opts: FetchOpts) -> str:
-    """Doinstaluje CA controlleru, pokud na zařízení chybí. Stahuje se přes HTTP, proto se
-    ověří otisk; cokoli jiného, co import přidal, se hned smaže. Důvěra (`trusted=yes`) se
-    nastaví i CA, která na zařízení je, ale věřit jí přestalo."""
+    """Installs the controller CA if it is missing on the device. It is downloaded over HTTP, so the fingerprint is verified;
+    anything else the import added is deleted right away. Trust (`trusted=yes`) is also set for a CA that is on the device
+    but stopped being trusted."""
     if not opts.ca_url:
         return ""
     if not re.fullmatch(r"[0-9a-f]{64}", opts.ca_fp):
@@ -154,16 +153,17 @@ def trust_ca_body(opts: FetchOpts) -> str:
 DEVICE_MODE_HINT = ("mtc: device-mode zarizeni blokuje fetch nebo scheduler. Spust: "
                     "/system/device-mode/update fetch=yes scheduler=yes  - a do 5 minut potvrd stiskem tlacitka "
                     "reset/mode nebo odpojenim napajeni. Po nabehnuti vloz prikaz adopce znovu.")
-# výchozí stav funkcí podle režimu (RouterOS 7.17+): home má fetch i scheduler vypnuté, basic/advanced/rose zapnuté
+# default state of features by mode (RouterOS 7.17+): home has fetch and scheduler off, basic/advanced/rose on
 _DM_ON = ':if ([:typeof $X] = "str") do={ :set X ($X = "yes" || $X = "true") }; :if ([:typeof $X] != "bool") do={ :set X ($m != "home") }'
 
 
 def device_mode_guard() -> str:
-    """RouterOS 7.13+: device-mode může zakázat /tool fetch a scheduler, bez kterých adopce ani check-in
-    nefungují (od 7.17 mají domácí routery z výroby režim home). Změnu device-mode musí někdo fyzicky potvrdit
-    (tlačítko / napájení), takže ji skript jen srozumitelně ohlásí místo holého „not allowed by device-mode“.
-    Hodnota, kterou si uživatel nezměnil, může přijít prázdná – pak platí výchozí stav režimu. Starší verze
-    položku nemají – projde. Doporučí povolit jen fetch a scheduler, ne přepnout celé zařízení na advanced."""
+    """RouterOS 7.13+: device-mode can forbid /tool fetch and scheduler, without which neither adoption nor check-in works
+    (since 7.17 home routers come with the home mode from the factory). A device-mode change must be confirmed physically
+    by someone (button / power), so the script only reports it understandably instead of a bare "not allowed by
+    device-mode".
+    A value the user did not change can come empty – then the mode's default state applies. Older versions do not have
+    the item – it passes. It recommends allowing only fetch and scheduler, not switching the whole device to advanced."""
     return (':local mtcdm true; :do { :local m [/system device-mode get mode]; '
             ':local f [/system device-mode get fetch]; :local s [/system device-mode get scheduler]; '
             + _DM_ON.replace("X", "f") + "; " + _DM_ON.replace("X", "s") + '; :set mtcdm ($f && $s) } '
@@ -172,10 +172,10 @@ def device_mode_guard() -> str:
 
 
 def net_bootstrap_body(ntp: list[str] | None = None) -> str:
-    """Prázdné zařízení (smazaná konfigurace, žádná IP): bridge se všemi ethernety, DHCP klient
-    na bridgi, počká na adresu a srovná čas přes NTP (bez RTC začíná v roce 1970 a ověření
-    certifikátu controlleru by selhalo). Zařízení, které už nějakou IP / DHCP klienta má,
-    nechá být. Vše s komentářem `mtc bootstrap`; jméno bridge jako výchozí konfigurace role."""
+    """An empty device (configuration wiped, no IP): a bridge with all ethernets, a DHCP client on the bridge, waits for an
+    address and syncs the time via NTP (without an RTC it starts in 1970 and verifying the controller certificate would
+    fail). A device that already has some IP / DHCP client is left alone. Everything with the comment `mtc bootstrap`;
+    the bridge name as in the role default configuration."""
     if ntp is None:
         from . import regional
         ntp = regional.ntp_servers()
@@ -204,13 +204,13 @@ def net_bootstrap_body(ntp: list[str] | None = None) -> str:
 
 
 def adopt_one_liner(base_url: str, token: str, opts: FetchOpts, ntp: list[str] | None = None) -> str:
-    """Řádek, který technik vloží do terminálu MikroTiku. Na prázdném zařízení nejdřív
-    základní síť (net_bootstrap_body), pak CA controlleru a adopce."""
+    """The line the technician pastes into the MikroTik terminal. On an empty device first the basic network
+    (net_bootstrap_body), then the controller CA and the adoption."""
     url = f"{base_url}/adopt/{token}"
     line = (f"/tool fetch url={q(url)} dst-path=\"mtc-adopt.rsc\" "
             f"check-certificate={opts.check_certificate}; :delay 2s; "
             f"/import file-name=\"mtc-adopt.rsc\"")
-    # příkazy na jednom řádku v bloku musí oddělit `;` (jinak RouterOS: bad parameter /tool)
+    # commands on one line in a block must be separated by `;` (otherwise RouterOS: bad parameter /tool)
     parts = [device_mode_guard(), _one_line(net_bootstrap_body(ntp))]
     if opts.ca_url:
         parts.append(_one_line(trust_ca_body(opts)))
@@ -218,7 +218,7 @@ def adopt_one_liner(base_url: str, token: str, opts: FetchOpts, ntp: list[str] |
 
 
 def _one_line(script: str) -> str:
-    """Víceřádkový skript na jeden řádek pro vložení do terminálu (konce řádků → `;`)."""
+    """A multi-line script on one line for pasting into the terminal (line ends → `;`)."""
     out = []
     for ln in script.splitlines():
         ln = ln.strip()
@@ -231,8 +231,8 @@ def _one_line(script: str) -> str:
 
 
 def adopt_stage1(register_url: str, opts: FetchOpts, role: str | None = None) -> str:
-    """Krok 1: zjistí identitu zařízení a zaregistruje ho. Odpověď (krok 2)
-    rovnou importuje."""
+    """Step 1: finds out the device identity and registers it. It imports the response (step 2)
+    right away."""
     if role is not None and not re.fullmatch(r"[a-z_]{1,20}", role):
         raise ValueError("neplatná role")
     role_json = f',\\"role\\":\\"{role}\\"' if role else ""
@@ -259,17 +259,17 @@ def adopt_stage1(register_url: str, opts: FetchOpts, role: str | None = None) ->
 """
 
 
-# verze skriptu mtc-checkin; starší (hlásí nižší `sv`) controller na zařízení jednou přeinstaluje
+# version of the mtc-checkin script; an older one (reporting a lower `sv`) the controller reinstalls on the device once
 CHECKIN_REV = 2
 
 
 def checkin_source(checkin_url: str, key: str, opts: FetchOpts, cmd_file: str = "mtc-cmd.rsc") -> str:
-    """Zdroj skriptu mtc-checkin (spouští ho scheduler každou minutu).
-    `cmd_file` jiný než výchozí = okamžitý check-in vyvolaný controllerem (nesmí si
-    s naplánovaným během mazat soubor s příkazem)."""
+    """Source of the mtc-checkin script (run by the scheduler every minute).
+    `cmd_file` other than the default = an immediate check-in triggered by the controller (it must not delete the command
+    file of the scheduled run)."""
     if not re.fullmatch(r"mtc-[a-z]+\.rsc", cmd_file):
         raise ValueError("neplatný soubor příkazu")
-    # chybí-li CA controlleru (smazaná, bez důvěry), dosadí se znovu – jen se stejným otiskem
+    # if the controller CA is missing (deleted, untrusted), it is put back – only with the same fingerprint
     heal = "".join(f"  {ln}\n" for ln in trust_ca_body(opts).splitlines())
     return f""":local url {q(checkin_url)}
 :local hdr {q("Content-Type: application/json,Authorization: Bearer " + key)}
@@ -297,7 +297,7 @@ def checkin_source(checkin_url: str, key: str, opts: FetchOpts, cmd_file: str = 
 
 
 def checkin_install(checkin_url: str, key: str, opts: FetchOpts) -> str:
-    """Instalace skriptu mtc-checkin a jeho scheduleru (adopce i bootstrap převzetí)."""
+    """Installation of the mtc-checkin script and its scheduler (adoption and the takeover bootstrap)."""
     src = checkin_source(checkin_url, key, opts)
     return f"""/system scheduler remove [find name="mtc-checkin"]
 /system script remove [find name="mtc-checkin"]
@@ -308,7 +308,7 @@ def checkin_install(checkin_url: str, key: str, opts: FetchOpts) -> str:
 
 
 def adopt_stage2(checkin_url: str, key: str, opts: FetchOpts) -> str:
-    """Krok 2 (odpověď na registraci): nainstaluje check-in skript a scheduler."""
+    """Step 2 (response to the registration): installs the check-in script and the scheduler."""
     return f"""# MikroTik controller - adopce, krok 2
 {{
 {checkin_install(checkin_url, key, opts).rstrip()}
@@ -325,12 +325,12 @@ def error_script(message: str) -> str:
 NOTHING = "# mtc: nic k provedeni\n"
 
 
-# --- příkazy -------------------------------------------------------------------
+# --- commands -------------------------------------------------------------------
 
 
 def wrap_command(ack_url: str, key: str, body: str, opts: FetchOpts, tail: str = "") -> str:
-    """Obalí tělo příkazu: při chybě nahlásí `failed`, jinak `done`.
-    `tail` se spustí až po odeslání výsledku (reboot, úklid po deprovisionu)."""
+    """Wraps a command body: reports `failed` on an error, otherwise `done`.
+    `tail` runs only after the result is sent (reboot, cleanup after deprovision)."""
     return f"""{{
 :local ok true
 :do {{
@@ -346,27 +346,26 @@ def wrap_command(ack_url: str, key: str, body: str, opts: FetchOpts, tail: str =
 
 @dataclass(frozen=True)
 class ProvisionParams:
-    # adresa, ze které na zařízení přichází správa: koncentrátor přeloží
-    # (src-nat) controller na svou tunelovou adresu, viz concentrator.py
+    # the address management comes to the device from: the concentrator translates
+    # (src-nat) the controller to its tunnel address, see concentrator.py
     mgmt_source: str
     connect_host: str
     sstp_user: str
     sstp_password: str
     api_password: str
-    # lokální režim: bez tunelu, správa přímo z adresy controlleru v LAN
+    # local mode: no tunnel, management directly from the controller address in the LAN
     local: bool = False
 
 
 def provision_body(p: ProvisionParams, opts: FetchOpts) -> str:
-    """Založí SSTP tunel, servisní účet API, certifikát pro REST a firewall,
-    který z tunelu pustí jen správu z koncentrátoru. Idempotentní.
+    """Creates the SSTP tunnel, the API service account, the certificate for REST and a firewall that lets only management
+    from the concentrator out of the tunnel. Idempotent.
 
-    Na zařízení se nepřidává žádná routa: správa přichází z tunelové adresy
-    koncentrátoru (přímo připojená přes PPP), takže check-in i ostatní provoz
-    jdou dál normální cestou.
+    No route is added on the device: management comes from the concentrator's tunnel address (directly connected via
+    PPP), so check-in and other traffic keep taking the normal path.
 
-    Lokální režim (`p.local`): bez tunelu; případný starý `mtc-sstp` se odebere
-    a firewall jen povolí správu z adresy controlleru v LAN."""
+    Local mode (`p.local`): no tunnel; a possible old `mtc-sstp` is removed and the firewall only allows management from
+    the controller address in the LAN."""
     ctrl = p.mgmt_source
     if p.local:
         tunnel = ""
@@ -406,7 +405,7 @@ def provision_body(p: ProvisionParams, opts: FetchOpts) -> str:
 """
 
 
-# firewall pro správu přes tunel: z tunelu jen správa z koncentrátoru, zbytek zahodit
+# firewall for management through the tunnel: from the tunnel only management from the concentrator, drop the rest
 _TUNNEL_FW = """:local port [/ip service get www-ssl port]
 /ip firewall filter remove [find comment~"^mtc:"]
 /ip firewall filter add chain=input in-interface="{iface}" src-address={ctrl} protocol=tcp dst-port=$port action=accept comment="mtc: sprava REST"
@@ -422,8 +421,8 @@ _TUNNEL_FW = """:local port [/ip service get www-ssl port]
 }}
 """
 
-# lokální režim: povolit správu z adresy controlleru (z kteréhokoli rozhraní), nic nezahazovat –
-# zbytek firewallu zařízení zůstává, jak ho má správce
+# local mode: allow management from the controller address (from any interface), drop nothing –
+# the rest of the device firewall stays as the admin has it
 _LOCAL_FW = """:local port [/ip service get www-ssl port]
 /ip firewall filter remove [find comment~"^mtc:"]
 /ip firewall filter add chain=input src-address={ctrl} protocol=tcp dst-port=$port action=accept comment="mtc: sprava REST"
@@ -465,8 +464,8 @@ _VERSION = re.compile(r"^\d+\.\d+(\.\d+)?(beta\d+|rc\d+)?$")
 
 
 def upgrade_body(version: str) -> str:
-    """Ověří, že zařízení ve svém kanálu nabízí přesně schválenou verzi.
-    Samotná instalace (stažení + restart) je v upgrade_tail() až po odeslání ack."""
+    """Verifies that the device offers exactly the approved version in its channel.
+    The installation itself (download + restart) is in upgrade_tail() only after the ack is sent."""
     if not _VERSION.match(version):
         raise ValueError(f"neplatná verze {version!r}")
     v = q(version)
@@ -484,8 +483,8 @@ def upgrade_body(version: str) -> str:
 
 
 def upgrade_tail(version: str) -> str:
-    """install = stažení + restart; :execute, aby skript stihl doběhnout a ack
-    odejít. Jen pokud verze ještě není nainstalovaná (opakované doručení)."""
+    """install = download + restart; :execute so the script manages to finish and the ack goes out. Only if the version is
+    not installed yet (repeated delivery)."""
     if not _VERSION.match(version):
         raise ValueError(f"neplatná verze {version!r}")
     return (f':if ([/system package update get installed-version] != {q(version)}) do={{\n'
@@ -506,7 +505,7 @@ FIRMWARE_BODY = """:local cur [/system routerboard get current-firmware]
 }
 """
 
-# restart jen když se RouterBOOT opravdu mění (nový se zavede až po restartu)
+# restart only when RouterBOOT really changes (the new one loads only after a restart)
 FIRMWARE_TAIL = """:do {
   :if ([/system routerboard get current-firmware] != [/system routerboard get upgrade-firmware]) do={
     :execute ":delay 5s; /system reboot"
@@ -515,7 +514,7 @@ FIRMWARE_TAIL = """:do {
 """
 
 
-# --- bezpečné aplikování změn (commit-confirm) ---------------------------------------
+# --- safe application of changes (commit-confirm) ---------------------------------------
 
 SAFE_REVERT = "mtc-revert"
 SAFE_TICK = "mtc-confirm-tick"
@@ -529,11 +528,11 @@ def _cleanup_safe() -> str:
 
 
 def safe_apply_body(body: str, revert: str, reverted_url: str, key: str, opts: FetchOpts, minutes: int) -> str:
-    """Změna s automatickým návratem. Před změnou uloží na zařízení revert skript
-    a scheduler, který každou minutu přičte tik; po `minutes` ticích (controller
-    nepotvrdil) spustí revert, nahlásí to controlleru a uklidí po sobě.
-    Počítadlo je globální proměnná – nezávisí na tom, kdy RouterOS scheduler
-    poprvé spustí, ani na přechodu přes půlnoc. Po restartu se počítá znovu."""
+    """A change with automatic revert. Before the change it stores a revert script and a scheduler on the device that adds a
+    tick every minute; after `minutes` ticks (the controller did not confirm) it runs the revert, reports it to the
+    controller and cleans up after itself.
+    The counter is a global variable – it does not depend on when the RouterOS scheduler first runs, nor on crossing
+    midnight. After a restart it counts again."""
     if not 2 <= minutes <= 30:
         raise ValueError("minutes 2–30")
     revert_src = (revert.rstrip() + "\n"
@@ -568,9 +567,9 @@ WINBOX_USER_RE = re.compile(r"^mtc-wbx-[a-z0-9]{1,12}-[0-9a-f]{4}$")
 
 
 def winbox_cleanup(user: str) -> str:
-    """Pojistka dočasného uživatele relace WinBoxu přes controller (plánovač na zařízení): odhlásí ho,
-    smaže a smaže i sebe – kdyby controller relaci neukončil sám (výpadek, restart).
-    `request-logout` v některých verzích RouterOS chybí, proto v `:do … on-error`."""
+    """Safeguard of the temporary user of a WinBox session through the controller (a scheduler on the device): logs it out,
+    deletes it and deletes itself too – in case the controller does not end the session itself (outage, restart).
+    `request-logout` is missing in some RouterOS versions, hence in `:do … on-error`."""
     if not WINBOX_USER_RE.match(user):
         raise ValueError("neplatné jméno dočasného uživatele")
     u = q(user)

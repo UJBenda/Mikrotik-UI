@@ -1,4 +1,4 @@
-"""Admin API: detail zařízení, moduly, zálohy, plány změn, topologie."""
+"""Admin API: device detail, modules, backups, change plans, topology."""
 
 from __future__ import annotations
 
@@ -91,10 +91,10 @@ async def device_detail(request: Request, p: Principal, tid: str) -> Response:
             from .. import pkgmirror
 
             inet = tx.fetchone("SELECT internet FROM device_intent WHERE device_id = %(d)s", {"d": did})
-            # izolace řízených zařízení (lokální režim): None = netýká se
+            # isolation of managed devices (local mode): None = not applicable
             iso = ({"isolated": pkgmirror.isolated(tx, st.settings, did), "internet": bool(inet and inet["internet"])}
                    if managed and st.settings.tunnel.local else None)
-            # řízené zařízení dostává VLAN lokality samo (sladění) – banner jen u sledovaných
+            # a managed device gets the site VLANs by itself (reconcile) – the banner only for monitored ones
             vprep = None if managed else vlanprep.status(
                 inv, takeover.load_intent(tx, site_row["site_id"]) if site_row and site_row["site_id"] else None)
         ifaces = [{
@@ -149,7 +149,7 @@ async def device_update(request: Request, p: Principal, tid: str) -> Response:
 
 
 def _uplinks(tx, inv: dict) -> set[str]:
-    """Porty, které vedou ke správě: STP root port a porty ke spravovaným zařízením."""
+    """Ports that lead to management: the STP root port and ports to managed devices."""
     from ..infra import _port_of
 
     out = {str(p.get("interface")) for p in inv.get("stp_ports") or [] if isinstance(p, dict) and p.get("role") == "root-port"}
@@ -204,7 +204,7 @@ async def port_get(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def port_plan(request: Request, p: Principal, tid: str) -> Response:
-    """Vytvoří plán změny portu; s "apply": true ho rovnou schválí (aplikace s automatickým návratem)."""
+    """Creates a port change plan; with "apply": true it approves it right away (application with automatic revert)."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     port = str(request.path_params["port"])[:64]
@@ -230,8 +230,8 @@ async def port_plan(request: Request, p: Principal, tid: str) -> Response:
 
 
 def _managed_port(st, p: Principal, tid: str, did: str, items: dict[str, dict], up: set[str], ip: str | None) -> dict:
-    """Řízené zařízení: VLAN portů jdou do záměru zařízení (sladění), PoE/popis/edge plánem portu.
-    Obojí se rovnou nasadí (správce) s automatickým návratem."""
+    """Managed device: port VLANs go into the device intent (reconcile), PoE/description/edge via a port plan.
+    Both are deployed right away (admin) with automatic revert."""
     from .. import autoapply
     from ..services import kick
 
@@ -267,7 +267,7 @@ def _managed_port(st, p: Principal, tid: str, did: str, items: dict[str, dict], 
 
 @endpoint(READ)
 async def port_history(request: Request, p: Principal, tid: str) -> Response:
-    """Historie portů zařízení (Port Time Machine), volitelně jen jednoho portu."""
+    """Device port history (Port Time Machine), optionally only one port."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     port = request.query_params.get("port") or None
@@ -282,7 +282,7 @@ async def port_history(request: Request, p: Principal, tid: str) -> Response:
                 raise NotFound("zařízení neexistuje")
             events = porthistory.history(tx, did, port[:100] if port else None, days=days, limit=500)
             if port and request.query_params.get("actions"):
-                # deník jednoho portu i s tím, kdo co přes controller změnil
+                # the journal of one port including who changed what via the controller
                 events = sorted(events + porthistory.actions(tx, did, port[:100], days=days), key=lambda e: e["at"], reverse=True)
             return {"days": days, "port": port, "events": events}
 
@@ -291,7 +291,7 @@ async def port_history(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def dhcp_server_view(request: Request, p: Principal, tid: str) -> Response:
-    """Leases a statické IP jednoho DHCP serveru: výrobce, poloha, poznámky, mapa adres, konflikty."""
+    """Leases and static IPs of one DHCP server: vendor, location, notes, address map, conflicts."""
     from .. import leases
 
     st = get_state(request)
@@ -325,7 +325,7 @@ async def dhcp_server_view(request: Request, p: Principal, tid: str) -> Response
 
 @endpoint(OPERATE)
 async def dhcp_lease_plan(request: Request, p: Principal, tid: str) -> Response:
-    """Plán změny leasu; s "apply": true ho rovnou schválí (správce tenanta) – aplikace s návratem."""
+    """Lease change plan; with "apply": true it approves it right away (tenant admin) – application with revert."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     server = str(request.path_params["server"])[:64]
@@ -346,7 +346,7 @@ async def dhcp_lease_plan(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def dhcp_network_plan(request: Request, p: Principal, tid: str) -> Response:
-    """Plán změny nastavení sítě DHCP (DNS, NTP, doména, globální DHCP options); s "apply" rovnou schválí."""
+    """Plan to change DHCP network settings (DNS, NTP, domain, global DHCP options); with "apply" approves right away."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     server = str(request.path_params["server"])[:64]
@@ -367,7 +367,7 @@ async def dhcp_network_plan(request: Request, p: Principal, tid: str) -> Respons
 
 @endpoint(READ)
 async def client_dhcp(request: Request, p: Principal, tid: str) -> Response:
-    """Který DHCP server klienta obsluhuje (pro rezervaci a options přímo ze seznamu klientů)."""
+    """Which DHCP server serves the client (for a reservation and options directly from the client list)."""
     from .. import leases
 
     st = get_state(request)
@@ -423,7 +423,7 @@ async def client_logos(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def client_logo(request: Request, p: Principal, tid: str) -> Response:
-    """Logo (obrázek) – GET čte kdokoli z tenanta, PUT/DELETE technik a výš."""
+    """Logo (image) – GET is read by anyone in the tenant, PUT/DELETE technician and up."""
     from .. import clientmeta
 
     st = get_state(request)
@@ -445,7 +445,7 @@ async def client_logo(request: Request, p: Principal, tid: str) -> Response:
     lg = await run_in_threadpool(q)
     if not lg:
         raise NotFound("logo neexistuje")
-    # obrázek podle ověřené hlavičky; nosniff a sandbox CSP – prohlížeč ho nikdy nespustí jako stránku
+    # the image by the verified header; nosniff and a sandbox CSP – the browser never runs it as a page
     return Response(lg["data"], media_type=lg["mime"], headers={
         "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; sandbox", "Content-Disposition": "inline"})
@@ -480,7 +480,7 @@ async def port_profile_update(request: Request, p: Principal, tid: str) -> Respo
 
 @endpoint(OPERATE)
 async def device_tool(request: Request, p: Principal, tid: str) -> Response:
-    """Živý nástroj na zařízení: ping, traceroute, Wake-on-LAN, test kabelu, blikání LED portu."""
+    """Live tool on the device: ping, traceroute, Wake-on-LAN, cable test, port LED blinking."""
     from .. import porttools
 
     st = get_state(request)
@@ -492,7 +492,7 @@ async def device_tool(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def ports_bulk(request: Request, p: Principal, tid: str) -> Response:
-    """Hromadná úprava portů (nastavení nebo profil) na víc switchích – plán s návratem na každé zařízení."""
+    """Bulk port edit (settings or profile) on several switches – a plan with revert for each device."""
     from .. import porttools
 
     st = get_state(request)
@@ -511,7 +511,7 @@ async def ports_bulk(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_ports_at(request: Request, p: Principal, tid: str) -> Response:
-    """Stav portů lokality v minulosti (?t=ISO čas): co bylo tehdy jinak než teď + kdo byl na kterém portu."""
+    """Site port state in the past (?t=ISO time): what was different then than now + who was on which port."""
     from datetime import datetime, timedelta, timezone
 
     from .. import porthistory
@@ -555,7 +555,7 @@ async def site_ports(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def device_bond(request: Request, p: Principal, tid: str) -> Response:
-    """LACP z vybraných portů ("lacp") nebo zrušení bondu controlleru ("bond_remove")."""
+    """LACP from selected ports ("lacp") or removing a controller bond ("bond_remove")."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
@@ -568,7 +568,7 @@ async def device_bond(request: Request, p: Principal, tid: str) -> Response:
         from .. import autoapply
 
         if kind != "site_vlans" and autoapply.is_managed(st.db, tid, did):
-            # řízené zařízení: bond jde do záměru zařízení a sladění ho rovnou nasadí
+            # managed device: the bond goes into the device intent and the reconcile deploys it right away
             return autoapply.bond(st.db, st.settings, st.box, tid, did, kind, data, p.user_id, ip,
                                   can_approve=p.can(tid, MANAGE))
         with tenant_scope(st.db, tid) as tx:
@@ -585,7 +585,7 @@ async def device_bond(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def mlag_create(request: Request, p: Principal, tid: str) -> Response:
-    """MLAG mezi dvěma switchi: dva plány (A primární, B sekundární), aplikace vědomě po jednom."""
+    """MLAG between two switches: two plans (A primary, B secondary), applied deliberately one at a time."""
     from .. import porttools
 
     st = get_state(request)
@@ -601,7 +601,7 @@ async def mlag_create(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_rogue(request: Request, p: Principal, tid: str) -> Response:
-    """Wi-Fi sítě ze skenu AP lokality: podvržené (naše SSID z cizího AP), sousední, naše."""
+    """Wi-Fi networks from the site AP scan: spoofed (our SSID from a foreign AP), neighbouring, ours."""
     from .. import rogue
 
     st = get_state(request)
@@ -640,7 +640,7 @@ async def port_profile_delete(request: Request, p: Principal, tid: str) -> Respo
 
 @endpoint(READ)
 async def release_notes(request: Request, p: Principal, tid: str) -> Response:
-    """Co přinese dostupná aktualizace – změny relevantní pro toto zařízení."""
+    """What the available update brings – changes relevant to this device."""
     from .. import releases
 
     st = get_state(request)
@@ -692,7 +692,7 @@ async def request_backup(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def device_backups_overview(request: Request, p: Principal, tid: str) -> Response:
-    """Zálohy zařízení: pravidla zákazníka a zařízení se stavem záloh. PUT = pravidla, POST = výběr zařízení."""
+    """Device backups: customer rules and devices with backup state. PUT = rules, POST = device selection."""
     from .. import devbackup
 
     st = get_state(request)
@@ -737,7 +737,7 @@ async def device_backup_versions(request: Request, p: Principal, tid: str) -> Re
 
 @endpoint(OPERATE)
 async def backup_diff(request: Request, p: Principal, tid: str) -> Response:
-    """Diff zálohy proti předchozí – hesla jsou v diffu skrytá."""
+    """Diff of a backup against the previous one – passwords are hidden in the diff."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     bid = _int(request.path_params["backup_id"], 0, 0, 2**62)
@@ -747,7 +747,7 @@ async def backup_diff(request: Request, p: Principal, tid: str) -> Response:
     def q():
         with tenant_scope(st.db, tid) as tx:
             if against == "latest":
-                # co by se změnilo návratem k této verzi: aktuální (nejnovější) → vybraná verze
+                # what a revert to this version would change: current (newest) → selected version
                 last = tx.fetchone("SELECT id FROM device_backup WHERE device_id = %(d)s ORDER BY id DESC LIMIT 1", {"d": did})
                 cur = backup.load_text(tx, st.box, did, last["id"]) if last else ""
                 sel = backup.load_text(tx, st.box, did, bid)
@@ -771,7 +771,7 @@ async def backup_diff(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def backup_download(request: Request, p: Principal, tid: str) -> Response:
-    """Celý export včetně hesel – jen tenant_admin, vždy auditováno."""
+    """Full export including passwords – tenant_admin only, always audited."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     bid = _int(request.path_params["backup_id"], 0, 0, 2**62)
@@ -829,7 +829,7 @@ async def metrics(request: Request, p: Principal, tid: str) -> Response:
     return json_response(await run_in_threadpool(q))
 
 
-# fyzické porty pro součet „celé zařízení“ (bez bridge/vlan – ty by provoz započítaly dvakrát)
+# physical ports for the "whole device" sum (without bridge/vlan – those would count the traffic twice)
 PHYS_PORT_RE = "^(ether|sfp|combo|qsfp)"
 
 TRAFFIC_5M = """
@@ -867,8 +867,8 @@ GROUP BY hour ORDER BY hour
 
 @endpoint(READ)
 async def traffic(request: Request, p: Principal, tid: str) -> Response:
-    """Provoz, chyby a zahozené pakety pro graf. interface=jméno portu, nebo * = součet
-    fyzických portů. Do 48 h z 5min vzorků, déle z hodinových agregací (+ špičky)."""
+    """Traffic, errors and dropped packets for the chart. interface=port name, or * = sum of the physical ports.
+    Up to 48 h from 5-min samples, longer from hourly aggregates (+ peaks)."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     hours = _int(request.query_params.get("hours"), 24, 1, 24 * 400)
@@ -885,7 +885,7 @@ async def traffic(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def port_errors(request: Request, p: Principal, tid: str) -> Response:
-    """Hodinová řada chyb jednoho portu podle druhu (sekce Porty)."""
+    """Hourly series of one port's errors by kind (Ports section)."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     hours = _int(request.query_params.get("hours"), 48, 1, 24 * 60)
@@ -902,14 +902,14 @@ async def port_errors(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_links(request: Request, p: Principal, tid: str) -> Response:
-    """Bezdrátové spoje lokality se stavem teď, normálem a hodnocením."""
+    """The site's wireless links with the state now, the normal and the rating."""
     from .. import wlink
 
     st = get_state(request)
     sid = _uuid(request.path_params["site_id"])
 
     if request.method == "POST":
-        # ručně hlídaný úsek přes nespravované zařízení: {a_device, a_iface, b_device}
+        # a manually watched segment over an unmanaged device: {a_device, a_iface, b_device}
         if not p.can(tid, MANAGE):
             return _err(403, "nedostatečná oprávnění")
         data = await _json(request)
@@ -930,8 +930,8 @@ async def site_links(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_ext(request: Request, p: Principal, tid: str) -> Response:
-    """Cizí zařízení lokality (jen čtení přes airOS): seznam, spoje a zjištění. POST přidá další:
-    airOS {kind, address, username, password, fingerprint} – otisk certifikátu musí být potvrzený (viz /ext/probe);
+    """The site's foreign devices (read-only via airOS): list, links and findings. POST adds another:
+    airOS {kind, address, username, password, fingerprint} – the certificate fingerprint must be confirmed (see /ext/probe);
     SNMP {kind: "snmp", address, password: community, snmp_version: 1|2, template_id}."""
     from .. import extdev
 
@@ -956,15 +956,15 @@ async def site_ext(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_ext_probe(request: Request, p: Principal, tid: str) -> Response:
-    """Zkouška před přidáním: bez `fingerprint` vrátí otisk certifikátu k potvrzení (heslo se neposílá),
-    s ním se přihlásí a vrátí, co na adrese je."""
+    """Test before adding: without `fingerprint` it returns the certificate fingerprint for confirmation (the password is
+    not sent), with it it logs in and returns what is at the address."""
     from .. import extdev
 
     data = await _json(request)
     st = get_state(request)
     sid = _uuid(request.path_params["site_id"])
     if data.get("kind") == "snmp":
-        # SNMP: co na adrese je, která šablona sedí a co by podle ní vrátilo
+        # SNMP: what is at the address, which template fits and what it would return by it
         return json_response(await run_in_threadpool(lambda: extdev.probe_snmp(
             st.db, data.get("address"), data.get("password"), data.get("snmp_version"), data.get("template_id"),
             tenant_id=tid, site_id=sid, settings=st.settings)))
@@ -975,7 +975,7 @@ async def site_ext_probe(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def ext_device(request: Request, p: Principal, tid: str) -> Response:
-    """PUT {username?, password?, fingerprint?} = změna přístupu / přijetí nového certifikátu; DELETE = odebrat."""
+    """PUT {username?, password?, fingerprint?} = access change / accepting a new certificate; DELETE = remove."""
     from .. import extdev
 
     st = get_state(request)
@@ -996,7 +996,7 @@ async def ext_device(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_ext_link(request: Request, p: Principal, tid: str) -> Response:
-    """Karta spoje cizích zařízení: oba konce, zjištění, průběh signálu."""
+    """Link card of foreign devices: both ends, findings, signal course."""
     from .. import extdev
 
     st = get_state(request)
@@ -1016,7 +1016,7 @@ async def site_ext_link(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def link_detail(request: Request, p: Principal, tid: str) -> Response:
-    """Karta spoje: průběh měření, úseky odchylek. PUT {muted} = nehlásit alerty (jen s právem správy)."""
+    """Link card: measurement course, deviation periods. PUT {muted} = do not report alerts (only with the manage right)."""
     from .. import wlink
 
     st = get_state(request)
@@ -1057,7 +1057,7 @@ async def link_detail(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_unmanaged(request: Request, p: Principal, tid: str) -> Response:
-    """Porty s nespravovaným switchem / cizím úsekem. PUT …/{id} {approved, note} = schválit (nehlásit)."""
+    """Ports with an unmanaged switch / foreign segment. PUT …/{id} {approved, note} = approve (do not report)."""
     from .. import unmanaged
 
     st = get_state(request)
@@ -1083,7 +1083,7 @@ async def site_unmanaged(request: Request, p: Principal, tid: str) -> Response:
     return json_response(await run_in_threadpool(q))
 
 
-# --- lokalita: NTP politika, plány, topologie ------------------------------------------
+# --- site: NTP policy, plans, topology ------------------------------------------
 
 
 @endpoint(READ)
@@ -1124,7 +1124,7 @@ async def generate_plans(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_networks(request: Request, p: Principal, tid: str) -> Response:
-    """Sítě lokality (VLAN, podsítě, DHCP), nastavení bridgů a analýza DHCP snoopingu."""
+    """Site networks (VLANs, subnets, DHCP), bridge settings and the DHCP snooping analysis."""
     from .. import dhcpguard
 
     st = get_state(request)
@@ -1147,7 +1147,7 @@ async def site_networks(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_ipam(request: Request, p: Principal, tid: str) -> Response:
-    """Podsítě lokality a adresy vybrané podsítě (?cidr=)."""
+    """Site subnets and the addresses of the selected subnet (?cidr=)."""
     from .. import addrplan
 
     st = get_state(request)
@@ -1163,7 +1163,7 @@ async def site_ipam(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def tenant_ipam(request: Request, p: Principal, tid: str) -> Response:
-    """Podsítě všech lokalit, plán zákazníka a překryvy; s ?q= hledání IP / MAC / jména."""
+    """Subnets of all sites, the customer plan and overlaps; with ?q= searching an IP / MAC / name."""
     from .. import addrplan
 
     st = get_state(request)
@@ -1208,7 +1208,7 @@ async def ipam_reserve_del(request: Request, p: Principal, tid: str) -> Response
 
 @endpoint(MANAGE)
 async def ipam_subnet_add(request: Request, p: Principal, tid: str) -> Response:
-    """Podsíť jen pro evidenci (v cestě lokalita) nebo plán zákazníka (bez lokality)."""
+    """A subnet only for the records (site in the path) or the customer plan (without a site)."""
     from .. import addrplan
 
     st = get_state(request)
@@ -1255,7 +1255,7 @@ async def plan_list(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def plan_status(request: Request, p: Principal, tid: str) -> Response:
-    """Stav vybraných plánů (ukazatel „Aplikuji změny…“ po uložení)."""
+    """State of the selected plans (the "Applying changes…" indicator after saving)."""
     st = get_state(request)
     ids = [int(x) for x in str(request.query_params.get("ids") or "").split(",")[:50] if x.isdigit()]
 
@@ -1282,7 +1282,7 @@ async def plan_approve(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def plan_check(request: Request, p: Principal, tid: str) -> Response:
-    """Kontrola příkazů plánu proti slovníku konzole zařízení (cmdcheck.py) – jen čtení, nic se neposílá."""
+    """Checking a plan's commands against the device console dictionary (cmdcheck.py) – read-only, nothing is sent."""
     from .. import cmdcheck
 
     st = get_state(request)
@@ -1299,8 +1299,8 @@ async def plan_discard(request: Request, p: Principal, tid: str) -> Response:
 
 
 def build_topology(devices: list[dict], invs: dict[str, dict]) -> dict:
-    """Uzly = zařízení lokality, hrany = MNDP/LLDP sousedé spárovaní podle MAC
-    nebo identity. Neznámí sousedé jsou samostatné uzly (nespravovaná zařízení)."""
+    """Nodes = site devices, edges = MNDP/LLDP neighbours paired by MAC
+    or identity. Unknown neighbours are separate nodes (unmanaged devices)."""
     mac_owner: dict[str, str] = {}
     ident_owner: dict[str, str] = {}
     for d in devices:
@@ -1347,7 +1347,7 @@ async def topology(request: Request, p: Principal, tid: str) -> Response:
         with tenant_scope(st.db, tid) as tx:
             from .. import infra
 
-            # stejný ustálený strom jako Mapa lokality (infra_state)
+            # the same settled tree as the Site map (infra_state)
             return infra.topology_view(tx, sid)
 
     return json_response(await run_in_threadpool(q))
@@ -1375,7 +1375,7 @@ async def site_clients(request: Request, p: Principal, tid: str) -> Response:
     def q():
         with tenant_scope(st.db, tid) as tx:
             if when is not None:
-                # stav v daný okamžik (podle relací klientů)
+                # the state at a given moment (by client sessions)
                 return clientmeta.annotate(tx, [dict(r) for r in clients.at(tx, sid, when)])
             if history:
                 return clientmeta.annotate(tx, [dict(r) for r in clients.history(
@@ -1399,7 +1399,7 @@ async def site_clients(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_clients_timeline(request: Request, p: Principal, tid: str) -> Response:
-    """Počet připojených klientů v čase (celkem a Wi-Fi) – podklad pro posun v čase."""
+    """Number of connected clients over time (total and Wi-Fi) – the basis for time travel."""
     from .. import clients
 
     st = get_state(request)
@@ -1415,7 +1415,7 @@ async def site_clients_timeline(request: Request, p: Principal, tid: str) -> Res
 
 @endpoint(READ)
 async def site_availability(request: Request, p: Principal, tid: str) -> Response:
-    """Dostupnost zařízení lokality za posledních N dní (z alertů offline)."""
+    """Availability of the site's devices over the last N days (from offline alerts)."""
     from .. import baseline
 
     st = get_state(request)
@@ -1433,7 +1433,7 @@ async def site_availability(request: Request, p: Principal, tid: str) -> Respons
 
 @endpoint(READ)
 async def site_timeline(request: Request, p: Principal, tid: str) -> Response:
-    """Časová osa lokality: alerty, porty, klienti, Wi-Fi, změny a zásahy na jedné ose."""
+    """Site timeline: alerts, ports, clients, Wi-Fi, changes and interventions on one axis."""
     import datetime as dt
     import re
 
@@ -1452,7 +1452,7 @@ async def site_timeline(request: Request, p: Principal, tid: str) -> Response:
         if until.tzinfo is None:
             until = until.replace(tzinfo=dt.timezone.utc)
     elif qp.get("back"):
-        # úsek osy o `back` hodin zpět od teď (posuvná časová osa načítá po dnech)
+        # a timeline segment `back` hours back from now (the scrolling timeline loads by days)
         until = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=_int(qp.get("back"), 0, 0, timeline.MAX_HOURS))
     minutes = _int(qp.get("minutes"), 0, 0, timeline.MAX_HOURS * 60)
     cats = {c for c in str(qp.get("cats") or "").split(",") if c} or None
@@ -1473,7 +1473,7 @@ async def site_timeline(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_traffic(request: Request, p: Principal, tid: str) -> Response:
-    """Provoz podle klientů (NetFlow z brány): součty, řada po hodinách, klienti, protistrany, služby."""
+    """Traffic by client (NetFlow from the gateway): sums, hourly series, clients, peers, services."""
     from .. import flow
 
     st = get_state(request)
@@ -1489,11 +1489,11 @@ async def site_traffic(request: Request, p: Principal, tid: str) -> Response:
             out = flow.site_traffic(tx, sid, hours, client, start=qp.get("from") or None, end=qp.get("to") or None,
                                     group=_uuid(qp["group"]) if qp.get("group") else None,
                                     devices=[_uuid(x) for x in qp["dev"].split(",")[:50] if x] if qp.get("dev") else None,
-                                    names=p.can(tid, MANAGE))        # jména cílů jsou citlivější než adresy: jen správce
+                                    names=p.can(tid, MANAGE))        # destination names are more sensitive than addresses: admin only
             row = tx.fetchone("SELECT flow_conf FROM site WHERE id = %(s)s", {"s": sid})
             out["retention_days"] = flow.conf(row["flow_conf"], st.settings.flow.retention_days)["keep_days"]
             if client and out["audit_views"]:
-                # kdo si zobrazil provoz kterého klienta – chrání správce i zákazníka
+                # who viewed which client's traffic – protects both the admin and the customer
                 audit(tx, "flow.view_client", tenant_id=tid, user_id=p.user_id, target=f"site:{sid}",
                       after={"client": out["client"], "hours": hours}, ip=client_ip(request))
         return out
@@ -1503,7 +1503,7 @@ async def site_traffic(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_port_traffic(request: Request, p: Principal, tid: str) -> Response:
-    """Provoz na portech vybraných zařízení lokality za úsek časové osy (sekce Provoz)."""
+    """Traffic on the ports of selected site devices for a timeline segment (Traffic section)."""
     from .. import portstats
 
     st = get_state(request)
@@ -1522,7 +1522,7 @@ async def site_port_traffic(request: Request, p: Principal, tid: str) -> Respons
 
 @endpoint(READ)
 async def site_port_detail(request: Request, p: Principal, tid: str) -> Response:
-    """Jeden port z tabulky Provozu: řada v úseku a klienti na portu s objemem z toků."""
+    """One port from the Traffic table: the series in the segment and the clients on the port with volume from the flows."""
     from .. import portstats
 
     st = get_state(request)
@@ -1542,7 +1542,7 @@ async def site_port_detail(request: Request, p: Principal, tid: str) -> Response
 
 @endpoint(MANAGE)
 async def device_flow(request: Request, p: Principal, tid: str) -> Response:
-    """Zapnout / vypnout posílání toků (NetFlow) z brány na controller."""
+    """Enable / disable sending flows (NetFlow) from the gateway to the controller."""
     from .. import flow
     from ..services import kick
 
@@ -1558,7 +1558,7 @@ async def device_flow(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_security(request: Request, p: Principal, tid: str) -> Response:
-    """Kontrola zabezpečení lokality: nálezy a skóre zařízení, účty bez dvoufázového ověření."""
+    """Site security check: findings and device scores, accounts without two-factor authentication."""
     from .. import seccheck
 
     st = get_state(request)
@@ -1575,7 +1575,7 @@ async def site_security(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_dash(request: Request, p: Principal, tid: str) -> Response:
-    """Přehled lokality: brána a linka, odezva internetu, nejvytíženější AP a klienti, co je pod dohledem."""
+    """Site overview: gateway and link, internet latency, the busiest APs and clients, what is being watched."""
     from .. import dash
 
     st = get_state(request)
@@ -1593,7 +1593,7 @@ async def site_dash(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_wan_scenario(request: Request, p: Principal, tid: str) -> Response:
-    """Scénář více linek (wanscen.py): linky a sítě brány, uložený scénář, stav linek a sond scénáře."""
+    """Multi-link scenario (wanscen.py): the gateway's links and networks, the stored scenario, the state of the scenario's links and probes."""
     from .. import wanscen
 
     st = get_state(request)
@@ -1608,8 +1608,8 @@ async def site_wan_scenario(request: Request, p: Principal, tid: str) -> Respons
 
 @endpoint(MANAGE)
 async def site_wan_plan(request: Request, p: Principal, tid: str) -> Response:
-    """Náhled (`preview: true`) nebo plán nasazení scénáře {config}; `action: remove` = odebrat scénář,
-    `action: test, tag: wanN` = zkouška přepnutí. Plán se posílá přes schválení s automatickým návratem."""
+    """Preview (`preview: true`) or deployment plan of the scenario {config}; `action: remove` = remove the scenario,
+    `action: test, tag: wanN` = failover test. The plan goes through approval with automatic revert."""
     from .. import wanscen
 
     st = get_state(request)
@@ -1631,8 +1631,8 @@ async def site_wan_plan(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_wan(request: Request, p: Principal, tid: str) -> Response:
-    """Linky k internetu a směrování brány lokality (wanconf.py): linky, způsob výběru, kdo jde kudy, sondy,
-    nálezy. Jen čte z inventury brány, na zařízení nic neposílá."""
+    """Internet links and routing of the site gateway (wanconf.py): links, selection method, who goes where, probes,
+    findings. Only reads from the gateway inventory, sends nothing to the device."""
     from .. import wanconf
 
     st = get_state(request)
@@ -1659,7 +1659,7 @@ async def site_wan(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_infra_at(request: Request, p: Principal, tid: str) -> Response:
-    """Stav lokality v minulosti (?at=ISO čas) pro posouvání časové osy u mapy."""
+    """Site state in the past (?at=ISO time) for scrolling the timeline of the map."""
     import datetime as dt
 
     from .. import timeline
@@ -1686,7 +1686,7 @@ async def site_infra_at(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def client_search(request: Request, p: Principal, tid: str) -> Response:
-    """Hledání klienta ve všech lokalitách tenanta (historie, MAC/IP/jméno)."""
+    """Searching for a client in all sites of the tenant (history, MAC/IP/name)."""
     from .. import clients
 
     st = get_state(request)
@@ -1734,8 +1734,8 @@ async def site_infra(request: Request, p: Principal, tid: str) -> Response:
 
 
 def tenant_uplinks(tx, tid=None) -> dict[str, dict]:
-    """Ke každému zařízení: k čemu je připojené (rodič a jeho port), přes který svůj port a rychlost
-    linky – jako sloupce „Uplink“ a „Parent Device“ v UniFi. Strom z infra.site_infra po lokalitách."""
+    """For each device: what it is connected to (the parent and its port), through which of its ports and the link speed –
+    like the "Uplink" and "Parent Device" columns in UniFi. The tree from infra.site_infra per site."""
     from .. import infra
 
     devs = tx.fetchall("""SELECT id, site_id, serial, identity, model, role::text AS role, state::text AS state, ros_version
@@ -1748,7 +1748,7 @@ def tenant_uplinks(tx, tid=None) -> dict[str, dict]:
         invs = {str(d["id"]): inventory.load(tx, d["id"], ["interfaces", "neighbors", "ethernet_monitor", "stp_bridges",
                                                           "bridges", "routes_default", "dhcp_client"])
                 for d in site_devs}
-        # stejná paměť jako mapa lokality – jinak by sloupec uplinku skákal, i když mapa drží
+        # the same memory as the site map – otherwise the uplink column would jump even though the map holds
         tree = infra.site_infra(site_devs, invs, infra.load_state(tx, site_devs[0]["site_id"]))
         nodes = {n["id"]: n for n in tree["nodes"]}
         for n in tree["nodes"]:
@@ -1801,7 +1801,7 @@ async def site_stp(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_upgrade(request: Request, p: Principal, tid: str) -> Response:
-    """GET: náhled pořadí a poslední úlohy; POST (MANAGE): spustí postupnou aktualizaci."""
+    """GET: order preview and the last jobs; POST (MANAGE): starts a staged update."""
     from .. import autoupdate, upgrades
 
     st = get_state(request)
@@ -1838,7 +1838,7 @@ def _auto_view(pol: dict) -> dict:
 
 @endpoint(MANAGE)
 async def site_autoupdate(request: Request, p: Principal, tid: str) -> Response:
-    """Automatické a naplánované aktualizace lokality (PUT celé nastavení včetně `scheduled`)."""
+    """Automatic and scheduled site updates (PUT the whole setting including `scheduled`)."""
     from .. import autoupdate
 
     st = get_state(request)
@@ -1883,7 +1883,7 @@ async def alert_list(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def incident_list(request: Request, p: Principal, tid: str) -> Response:
-    """Incidenty: výpadky sloučené podle topologie (příčina + následky). ?all=1 i uzavřené za 7 dní."""
+    """Incidents: outages merged by topology (cause + consequences). ?all=1 also closed ones within 7 days."""
     from .. import incidents
     st = get_state(request)
     all_ = request.query_params.get("all") == "1"
@@ -1931,7 +1931,7 @@ async def alert_ack(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def alert_mute(request: Request, p: Principal, tid: str) -> Response:
-    """Ztlumit na čas: {scope: alert|device|kind, hours: 1|8|24|168|720}."""
+    """Mute for a time: {scope: alert|device|kind, hours: 1|8|24|168|720}."""
     from .. import alertmute
     st = get_state(request)
     aid = _int(request.path_params["alert_id"], 0, 0, 2**62)
@@ -1962,7 +1962,7 @@ async def alert_unmute(request: Request, p: Principal, tid: str) -> Response:
     return json_response({"ok": True})
 
 
-# --- řízený režim (F5a): záměr lokality, převzetí, sladění ------------------------------------------
+# --- managed mode (F5a): site intent, takeover, reconcile ------------------------------------------
 
 @endpoint(READ)
 async def site_intent_get(request: Request, p: Principal, tid: str) -> Response:
@@ -1985,7 +1985,7 @@ async def site_intent_put(request: Request, p: Principal, tid: str) -> Response:
 
 
 async def _autoapply(st, p: Principal, tid: str, sid: str, request: Request, **kw) -> dict:
-    """Po uložení záměru (sítě, Wi-Fi, skupiny AP, výjimky) rovnou nasadit na řízená zařízení."""
+    """After saving the intent (networks, Wi-Fi, AP groups, exceptions) deploy it right away to the managed devices."""
     from .. import autoapply
 
     return await run_in_threadpool(lambda: autoapply.site(st.db, st.settings, st.box, tid, sid, p.user_id,
@@ -2010,7 +2010,7 @@ async def site_intent_reconcile(request: Request, p: Principal, tid: str) -> Res
 
 @endpoint(READ)
 async def site_vpn(request: Request, p: Principal, tid: str) -> Response:
-    """VPN pro klienty (vpn.py): servery WireGuard na řízené bráně, klienti a jejich stav z brány."""
+    """VPN for clients (vpn.py): WireGuard servers on the managed gateway, clients and their state from the gateway."""
     from .. import vpn
 
     st = get_state(request)
@@ -2029,7 +2029,7 @@ async def site_vpn(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_vpn_server(request: Request, p: Principal, tid: str) -> Response:
-    """Nový (POST), upravený (PUT) nebo zrušený (DELETE) server; pak sladění brány (plán s pojistkou)."""
+    """A new (POST), edited (PUT) or removed (DELETE) server; then the gateway reconcile (a plan with a safeguard)."""
     from .. import vpn
 
     st = get_state(request)
@@ -2048,7 +2048,7 @@ async def site_vpn_server(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_s2s(request: Request, p: Principal, tid: str) -> Response:
-    """WireGuard mezi lokalitami (s2s.py): spoje lokality se stavem obou stran, lokality pro nový spoj."""
+    """WireGuard between sites (s2s.py): the site's links with the state of both sides, sites for a new link."""
     from .. import s2s
 
     st = get_state(request)
@@ -2065,7 +2065,7 @@ async def site_s2s(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_s2s_link(request: Request, p: Principal, tid: str) -> Response:
-    """Nový (POST), upravený (PUT) nebo zrušený (DELETE) spoj; pak sladění obou bran (plány s pojistkou)."""
+    """A new (POST), edited (PUT) or removed (DELETE) link; then the reconcile of both gateways (plans with a safeguard)."""
     from .. import s2s
 
     st = get_state(request)
@@ -2086,8 +2086,8 @@ async def site_s2s_link(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_vpn_client(request: Request, p: Principal, tid: str) -> Response:
-    """Nový klient {server_id, person, device, public_key, psk, expires} – klíče vznikly v prohlížeči.
-    Vrátí adresu a sítě do konfigurace; plán na bránu se hned schválí (správce)."""
+    """A new client {server_id, person, device, public_key, psk, expires} – the keys were created in the browser.
+    Returns the address and networks for the configuration; the plan for the gateway is approved right away (admin)."""
     from .. import vpn
     from ..services import kick_for_command
 
@@ -2106,7 +2106,7 @@ async def site_vpn_client(request: Request, p: Principal, tid: str) -> Response:
 
 
 async def _vpn_send(st, p: Principal, tid: str, request: Request, res: dict) -> dict:
-    """Plán VPN hned schválit a poslat (správce); jinak čeká ve Změnách."""
+    """Approve and send the VPN plan right away (admin); otherwise it waits in Changes."""
     from ..services import kick_for_command
 
     try:
@@ -2120,8 +2120,8 @@ async def _vpn_send(st, p: Principal, tid: str, request: Request, res: dict) -> 
 
 @endpoint(MANAGE)
 async def site_vpn_client_edit(request: Request, p: Principal, tid: str) -> Response:
-    """Úprava klienta: {expires, limit_mbps, hours}; {enabled: bool} = povolit / vypnout klíč; {flag: null} = podezření
-    prověřeno."""
+    """Client edit: {expires, limit_mbps, hours}; {enabled: bool} = enable / disable the key; {flag: null} = suspicion
+    checked."""
     from .. import vpn
 
     st = get_state(request)
@@ -2143,8 +2143,8 @@ async def site_vpn_client_edit(request: Request, p: Principal, tid: str) -> Resp
 
 @endpoint(MANAGE)
 async def site_vpn_invite(request: Request, p: Principal, tid: str) -> Response:
-    """Jednorázová pozvánka {server_id, person, device, expires, limit_mbps, hours} nebo {replaces} = nová konfigurace
-    místo staré. Odkaz a ověřovací kód jsou jen v této odpovědi."""
+    """One-time invitation {server_id, person, device, expires, limit_mbps, hours} or {replaces} = a new configuration
+    instead of the old one. The link and the verification code are only in this response."""
     from .. import vpn
 
     st = get_state(request)
@@ -2167,7 +2167,7 @@ async def site_vpn_invite(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_vpn_invite_code(request: Request, p: Principal, tid: str) -> Response:
-    """Ověřovací kód automatické výměny klíče (kód se e-mailem neposílá – řekne ho správce). Zobrazení jde do auditu."""
+    """Verification code of automatic key rotation (the code is not sent by e-mail – the admin tells it). The display goes into the audit."""
     from .. import vpn
 
     st = get_state(request)
@@ -2179,7 +2179,7 @@ async def site_vpn_invite_code(request: Request, p: Principal, tid: str) -> Resp
 
 @endpoint(MANAGE)
 async def site_vpn_port_test(request: Request, p: Principal, tid: str) -> Response:
-    """Test portu zvenku: 3 pakety UDP na každou adresu, výsledek podle čítače pravidla na bráně (jen na tlačítko)."""
+    """Port test from outside: 3 UDP packets to each address, the result by the rule counter on the gateway (only on the button)."""
     from .. import vpn
 
     st = get_state(request)
@@ -2191,7 +2191,7 @@ async def site_vpn_port_test(request: Request, p: Principal, tid: str) -> Respon
 
 @endpoint(READ)
 async def site_ptmp(request: Request, p: Principal, tid: str) -> Response:
-    """Bod–více bodů (ptmp.py): vysílače s klienty, rádia lokality pro výběr, zvolené režimy."""
+    """Point-to-multipoint (ptmp.py): transmitters with clients, site radios for selection, chosen modes."""
     from .. import ptmp
 
     st = get_state(request)
@@ -2208,7 +2208,7 @@ async def site_ptmp(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_ptmp_role(request: Request, p: Principal, tid: str) -> Response:
-    """Režim rádia {ref, role, ap_ref?, lost_min?} – jen záznam v controlleru, na zařízení se nic nemění."""
+    """Radio mode {ref, role, ap_ref?, lost_min?} – only a record in the controller, nothing changes on the device."""
     from .. import ptmp
 
     st = get_state(request)
@@ -2219,7 +2219,7 @@ async def site_ptmp_role(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_ptmp_station(request: Request, p: Principal, tid: str) -> Response:
-    """POST {ap_ref, sta_ref | mac + name} = přiřadit klienta vysílači; DELETE ?ap_ref=&mac= = už k němu nepatří."""
+    """POST {ap_ref, sta_ref | mac + name} = assign a client to a transmitter; DELETE ?ap_ref=&mac= = it no longer belongs to it."""
     from .. import ptmp
 
     st = get_state(request)
@@ -2235,7 +2235,7 @@ async def site_ptmp_station(request: Request, p: Principal, tid: str) -> Respons
 
 @endpoint(READ)
 async def site_dns(request: Request, p: Principal, tid: str) -> Response:
-    """Statické záznamy DNS na bráně (dnsrec.py), ruční záznamy z brány a kontrola DNS v sítích."""
+    """Static DNS records on the gateway (dnsrec.py), manual records from the gateway and the DNS check in the networks."""
     from .. import dnsrec
 
     st = get_state(request)
@@ -2252,7 +2252,7 @@ async def site_dns(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_dns_save(request: Request, p: Principal, tid: str) -> Response:
-    """PUT {records} = uložit záznamy a sladit bránu (plán s pojistkou); PATCH {alert} / {ack, value} / {unack}."""
+    """PUT {records} = store the records and reconcile the gateway (a plan with a safeguard); PATCH {alert} / {ack, value} / {unack}."""
     from .. import dnsrec
 
     st = get_state(request)
@@ -2268,7 +2268,7 @@ async def site_dns_save(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_vpn_history(request: Request, p: Principal, tid: str) -> Response:
-    """Provoz → VPN: připojení v období ?from=&to=&server=&client= (data RRRR-MM-DD)."""
+    """Traffic → VPN: connections in the period ?from=&to=&server=&client= (dates YYYY-MM-DD)."""
     from .. import vpn
 
     st = get_state(request)
@@ -2288,7 +2288,7 @@ async def site_vpn_history(request: Request, p: Principal, tid: str) -> Response
 
 @endpoint(MANAGE)
 async def site_vpn_export(request: Request, p: Principal, tid: str) -> Response:
-    """Export pro CSV {kind: sessions|audit|both, from, to, server_id, client_id} – zápis do auditu."""
+    """Export for CSV {kind: sessions|audit|both, from, to, server_id, client_id} – recorded in the audit."""
     from .. import vpn
 
     st = get_state(request)
@@ -2301,7 +2301,7 @@ async def site_vpn_export(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_vpn_cloud_off(request: Request, p: Principal, tid: str) -> Response:
-    """Vypnout IP Cloud (DDNS) na bráně – plán s pojistkou, hned schválit a poslat."""
+    """Disable IP Cloud (DDNS) on the gateway – a plan with a safeguard, approve and send right away."""
     from .. import vpn
 
     st = get_state(request)
@@ -2312,7 +2312,7 @@ async def site_vpn_cloud_off(request: Request, p: Principal, tid: str) -> Respon
 
 @endpoint(MANAGE)
 async def site_vpn_revoke(request: Request, p: Principal, tid: str) -> Response:
-    """Zrušení klientů {ids} (jeden klient nebo všechna zařízení člověka) jedním plánem s pojistkou."""
+    """Removing clients {ids} (one client or all of a person's devices) with one plan with a safeguard."""
     from .. import vpn
     from ..services import kick_for_command
 
@@ -2332,7 +2332,7 @@ async def site_vpn_revoke(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_zone_policy_get(request: Request, p: Principal, tid: str) -> Response:
-    """Matice zón řízené brány pro úpravy (Firewall → Pravidla mezi zónami)."""
+    """Zone matrix of the managed gateway for editing (Firewall → Rules between zones)."""
     from .. import takeover
 
     st = get_state(request)
@@ -2342,8 +2342,8 @@ async def site_zone_policy_get(request: Request, p: Principal, tid: str) -> Resp
 
 @endpoint(MANAGE)
 async def site_zone_policy_put(request: Request, p: Principal, tid: str) -> Response:
-    """Úprava buňky matice: {src, dst, cell: {action, exceptions} | null, preview}. Bez preview uloží a nasadí
-    na bránu plánem s automatickým návratem (když se brána po změně neozve, vrátí se sama)."""
+    """Matrix cell edit: {src, dst, cell: {action, exceptions} | null, preview}. Without preview it stores and deploys to
+    the gateway with a plan with automatic revert (when the gateway does not respond after the change, it reverts by itself)."""
     from .. import takeover
 
     st = get_state(request)
@@ -2364,7 +2364,7 @@ async def site_zone_policy_put(request: Request, p: Principal, tid: str) -> Resp
 
 @endpoint(READ)
 async def device_gateway_get(request: Request, p: Principal, tid: str) -> Response:
-    """Nastavení řízené brány (WAN, DHCP po sítích, navržené zóny)."""
+    """Managed gateway settings (WAN, DHCP per network, proposed zones)."""
     from .. import takeover
 
     st = get_state(request)
@@ -2417,7 +2417,7 @@ async def device_takeover_post(request: Request, p: Principal, tid: str) -> Resp
 
 @endpoint(MANAGE)
 async def device_internet_put(request: Request, p: Principal, tid: str) -> Response:
-    """Výjimka z izolace řízeného zařízení: {"allow": true} = zařízení smí do internetu (audit)."""
+    """Exception from the isolation of a managed device: {"allow": true} = the device may go to the internet (audit)."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
@@ -2518,7 +2518,7 @@ async def site_wifi_preview(request: Request, p: Principal, tid: str) -> Respons
 
 @endpoint(OPERATE)
 async def site_maintenance(request: Request, p: Principal, tid: str) -> Response:
-    """Servisní okna lokality: GET stav, POST nové ({minutes} nebo {from, to}), DELETE ukončení / zrušení."""
+    """Site maintenance windows: GET state, POST new ({minutes} or {from, to}), DELETE end / cancel."""
     from .. import maintenance
 
     st = get_state(request)
@@ -2538,7 +2538,7 @@ async def site_maintenance(request: Request, p: Principal, tid: str) -> Response
 
 @endpoint(OPERATE)
 async def site_wifi_optimize(request: Request, p: Principal, tid: str) -> Response:
-    """Optimalizace kanálů a výkonu podle měření okolí: náhled (GET), nasazení / zrušení (POST)."""
+    """Channel and power optimization by measuring the surroundings: preview (GET), deploy / cancel (POST)."""
     from .. import rfopt
 
     st = get_state(request)
@@ -2569,7 +2569,7 @@ async def site_wifi_plan(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_ssids(request: Request, p: Principal, tid: str) -> Response:
-    """SSID lokality včetně jmen a VLAN více hesel (hesla ne)."""
+    """Site SSIDs including names and VLANs of multiple passwords (not the passwords)."""
     from .. import takeover
 
     st = get_state(request)
@@ -2594,7 +2594,7 @@ async def site_ssid_ppsk_reveal(request: Request, p: Principal, tid: str) -> Res
 
 @endpoint(OPERATE)
 async def site_ap_group(request: Request, p: Principal, tid: str) -> Response:
-    """Přesun AP do skupiny: {"devices": [...], "group": "g-…" | null}."""
+    """Moving APs into a group: {"devices": [...], "group": "g-…" | null}."""
     from .. import takeover
 
     st = get_state(request)
@@ -2614,7 +2614,7 @@ async def site_ap_group(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def tenant_security(request: Request, p: Principal, tid: str) -> Response:
-    """Bezpečnostní nálezy všech zařízení tenanta (pro proklik z přehledu) s možností opravy."""
+    """Security findings of all tenant devices (for click-through from the overview) with the option to fix them."""
     from .. import hardening
 
     st = get_state(request)
@@ -2642,7 +2642,7 @@ async def tenant_security(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def device_hardening_fix(request: Request, p: Principal, tid: str) -> Response:
-    """Plán opravy vybraných bezpečnostních nálezů (s automatickým návratem)."""
+    """Plan to fix selected security findings (with automatic revert)."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
@@ -2653,8 +2653,8 @@ async def device_hardening_fix(request: Request, p: Principal, tid: str) -> Resp
 
 @endpoint(READ)
 async def device_fwcheck(request: Request, p: Principal, tid: str) -> Response:
-    """Firewall – přehled a kontrola: nálezy, co je vidět z internetu, souhrn. POST = zkouška „prošlo by to?“
-    {src, dst, protocol, port}. Jen čte z inventury, na zařízení nic neposílá."""
+    """Firewall – overview and check: findings, what is visible from the internet, summary. POST = a "would it pass?" test
+    {src, dst, protocol, port}. Only reads from the inventory, sends nothing to the device."""
     from .. import fwcheck
 
     st = get_state(request)
@@ -2679,7 +2679,7 @@ async def device_fwcheck(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def device_changes(request: Request, p: Principal, tid: str) -> Response:
-    """Historie změn konfigurace zařízení: controller, mimo controller, automatika."""
+    """Device configuration change history: controller, outside the controller, automation."""
     from .. import changelog
 
     st = get_state(request)
@@ -2698,7 +2698,7 @@ async def device_changes(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def device_logs(request: Request, p: Principal, tid: str) -> Response:
-    """Logy zařízení (syslog) + úroveň a objem dat po dnech."""
+    """Device logs (syslog) + level and data volume per day."""
     from .. import devlog
 
     st = get_state(request)
@@ -2736,7 +2736,7 @@ async def device_syslog(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(MANAGE)
 async def site_syslog(request: Request, p: Principal, tid: str) -> Response:
-    """Úroveň logů pro všechna spravovaná zařízení lokality."""
+    """Log level for all managed devices of the site."""
     from .. import devlog
     from ..services import kick
 
@@ -2750,7 +2750,7 @@ async def site_syslog(request: Request, p: Principal, tid: str) -> Response:
 
     def run():
         with tenant_scope(st.db, tid) as tx:
-            # Wi-Fi události jen tam, kde je Wi-Fi (rádia nebo CAPsMAN) – ostatní zařízení je nemají
+            # Wi-Fi events only where there is Wi-Fi (radios or CAPsMAN) – other devices do not have them
             ids = [str(r["id"]) for r in tx.fetchall(
                 """SELECT id FROM device d WHERE site_id = %(s)s AND state IN ('adopted', 'offline')
                      AND (%(only)s::boolean IS NOT TRUE OR EXISTS (SELECT 1 FROM device_inventory i WHERE i.device_id = d.id
@@ -2768,7 +2768,7 @@ async def site_syslog(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_client_insight(request: Request, p: Principal, tid: str) -> Response:
-    """Rozbor připojení klienta: cesta sítí, signál a provoz v čase, stav AP, internet lokality, události."""
+    """Client connection analysis: network path, signal and traffic over time, AP state, site internet, events."""
     from .. import clientview, leases
 
     st = get_state(request)
@@ -2789,7 +2789,7 @@ async def site_client_insight(request: Request, p: Principal, tid: str) -> Respo
 
 @endpoint(READ)
 async def site_wifi_journey(request: Request, p: Principal, tid: str) -> Response:
-    """Wi-Fi časová osa klienta: u kterého AP byl, signál, roaming, odpojení s důvodem, nálezy."""
+    """Client Wi-Fi timeline: which AP it was at, signal, roaming, disconnects with a reason, findings."""
     from .. import clientmeta, leases, wifidiag
 
     st = get_state(request)
@@ -2822,7 +2822,7 @@ async def site_wifi_journey(request: Request, p: Principal, tid: str) -> Respons
 
 @endpoint(READ)
 async def site_wifi_roaming(request: Request, p: Principal, tid: str) -> Response:
-    """Roaming lokality: klienti podle problémů a matice přechodů mezi AP."""
+    """Site roaming: clients by problem and a matrix of transitions between APs."""
     from .. import clientmeta, wifidiag
 
     st = get_state(request)
@@ -2845,7 +2845,7 @@ async def site_wifi_roaming(request: Request, p: Principal, tid: str) -> Respons
 
 @endpoint(READ)
 async def device_bwtests(request: Request, p: Principal, tid: str) -> Response:
-    """Testy rychlosti zařízení a možné cíle (online zařízení tenanta s jejich adresami)."""
+    """Device speed tests and possible targets (online tenant devices with their addresses)."""
     from .. import bwtest
 
     st = get_state(request)
@@ -2887,7 +2887,7 @@ async def device_bwtest_start(request: Request, p: Principal, tid: str) -> Respo
 
 @endpoint(READ)
 async def device_activity(request: Request, p: Principal, tid: str) -> Response:
-    """Rozpracované plány a příkazy zařízení – UI podle toho sleduje průběh změny."""
+    """Pending plans and commands of the device – the UI follows the course of the change by them."""
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
 
@@ -2911,7 +2911,7 @@ async def device_activity(request: Request, p: Principal, tid: str) -> Response:
     return json_response(await run_in_threadpool(q))
 
 
-# --- výchozí konfigurace a ohlášení klíčem lokality ---------------------------------------------------
+# --- default configuration and reporting with the site key ---------------------------------------------------
 
 def _defaults_view(st, key: str) -> dict:
     from .. import defaults, routeros
@@ -2937,11 +2937,11 @@ async def site_defaults(request: Request, p: Principal, tid: str) -> Response:
     return json_response(_defaults_view(st, key))
 
 
-# --- příprava zařízení před nasazením (prep.py) ----------------------------------------------------------
+# --- preparing devices before deployment (prep.py) ----------------------------------------------------------
 
 @endpoint(READ)
 async def site_prep(request: Request, p: Principal, tid: str) -> Response:
-    """Co průvodce potřebuje (sítě, modely, profily portů) a uložené návrhy lokality."""
+    """What the wizard needs (networks, models, port profiles) and the site's stored designs."""
     from .. import prep
 
     st = get_state(request)
@@ -2981,7 +2981,7 @@ def _prep_urls(st, key: str, pid: int):
 
 @endpoint(MANAGE)
 async def site_prep_review(request: Request, p: Principal, tid: str) -> Response:
-    """Kontrola návrhu: souhrn portů, co brání, skript a jednořádkový příkaz pro zařízení."""
+    """Design check: port summary, blockers, the script and the one-line command for the device."""
     from .. import defaults, prep
     from ..services import site_enroll_key
 
@@ -3030,7 +3030,7 @@ async def site_prep_file(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_prep_compare(request: Request, p: Principal, tid: str) -> Response:
-    """Návrh × skutečnost po adopci: co je na zařízení jinak, než bylo připraveno."""
+    """Design × reality after adoption: what is different on the device than prepared."""
     from .. import prep
 
     st = get_state(request)
@@ -3066,7 +3066,7 @@ async def site_default_file(request: Request, p: Principal, tid: str) -> Respons
                     headers={"Content-Disposition": f'attachment; filename="mtc-default-{role}.rsc"'})
 
 
-# --- výchozí hesla ze štítků -----------------------------------------------------------------------
+# --- default passwords from labels -----------------------------------------------------------------------
 
 @endpoint(OPERATE)
 async def factory_passwords(request: Request, p: Principal, tid: str) -> Response:
@@ -3113,12 +3113,12 @@ async def factory_password_delete(request: Request, p: Principal, tid: str) -> R
     return json_response({"ok": True})
 
 
-# --- Logy a diagnostika (celá lokalita) ----------------------------------------------------------------
+# --- Logs and diagnostics (whole site) ----------------------------------------------------------------
 
 
 @endpoint(READ)
 async def site_logs(request: Request, p: Principal, tid: str) -> Response:
-    """Logy všech zařízení lokality s filtry a počty; `axis=1` = chyby a varování pro časovou osu (po dnech)."""
+    """Logs of all site devices with filters and counts; `axis=1` = errors and warnings for the timeline (per day)."""
     import datetime as _dt
 
     from .. import devlog
@@ -3155,7 +3155,7 @@ async def site_logs(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(READ)
 async def site_diag(request: Request, p: Principal, tid: str) -> Response:
-    """Diagnostika lokality: nálezy VLAN a bridge ze všech spravovaných zařízení (jako v detailu zařízení)."""
+    """Site diagnostics: VLAN and bridge findings from all managed devices (as in the device detail)."""
     st = get_state(request)
     sid = _uuid(request.path_params["site_id"])
 
@@ -3178,7 +3178,7 @@ async def site_diag(request: Request, p: Principal, tid: str) -> Response:
     return json_response(await run_in_threadpool(q))
 
 
-# --- WinBox přes controller -------------------------------------------------------------------------
+# --- WinBox through the controller -------------------------------------------------------------------------
 
 
 def _connect_host(request: Request) -> str:
@@ -3188,7 +3188,7 @@ def _connect_host(request: Request) -> str:
 
 @endpoint(OPERATE)
 async def device_winbox(request: Request, p: Principal, tid: str) -> Response:
-    """GET = stav (zapnuto, relace zařízení), POST = otevřít relaci (důvod → audit)."""
+    """GET = state (on, device sessions), POST = open a session (reason → audit)."""
     from .. import winbox
 
     st = get_state(request)
@@ -3208,7 +3208,7 @@ async def device_winbox(request: Request, p: Principal, tid: str) -> Response:
 
 @endpoint(OPERATE)
 async def winbox_session(request: Request, p: Principal, tid: str) -> Response:
-    """GET = relace (heslo jen jejímu autorovi, dokud běží), POST …/extend = prodloužit, DELETE = ukončit."""
+    """GET = session (the password only for its author while it runs), POST …/extend = extend, DELETE = end."""
     from .. import winbox
 
     st = get_state(request)
