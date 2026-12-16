@@ -123,3 +123,52 @@ def test_save_applies_and_port_edit_goes_to_intent():
         assert ap["devices"][0]["result"] == "draft" and "jiný uživatel" in ap["devices"][0]["reason"], ap
     finally:
         drop_db(name)
+
+
+def test_drift_holds_the_plan():
+    """A device that already differs from the intent (a manual edit on the switch) does not get the plan approved
+    automatically when a network is added – the plan would also revert the manual edit, which can cut off traffic
+    the safeguard does not see (it only checks that the controller reaches the device)."""
+    from helpers import drop_db
+    from test_flow import _login
+
+    from mtcontroller import inventory
+
+    db, name, settings, box, app, tid, sid, sw, operator_scope = _managed_env()
+    try:
+        c = _login(app)
+        base = f"/api/admin/tenants/{tid}"
+        assert c.put(base + f"/sites/{sid}/intent", json_body=INTENT_RAW).json()["apply"]["devices"][0]["result"] == "ok"
+        # someone moved ether3 to another VLAN directly on the switch (the next inventory shows it)
+        with operator_scope(db) as tx:
+            inv = inventory.load(tx, sw)
+        orig = next(bp.get("pvid") for bp in inv["bridge_ports"] if bp.get("interface") == "ether3")
+        for bp in inv["bridge_ports"]:
+            if bp.get("interface") == "ether3":
+                bp["pvid"] = "20"
+        inventory.store(db, tid, sw, inv, [])
+        before = autoapply.drift(db, settings, tid, sid)
+        assert any("ether3" in x for x in before[sw]), before
+        more = dict(INTENT_RAW, networks=INTENT_RAW["networks"] + [{"name": "Kamery", "vlan_id": 30, "purpose": "kamery"}])
+        d0 = c.put(base + f"/sites/{sid}/intent", json_body=more).json()["apply"]["devices"][0]
+        assert d0["result"] == "draft" and "lišilo od záměru" in d0["reason"] and "ether3" in d0["reason"], d0
+        assert any("ether3" in x for x in d0["drift"]) and "command_id" not in d0
+        with operator_scope(db) as tx:
+            st = tx.fetchone("SELECT status::text AS s, script FROM config_plan WHERE id = %(i)s", {"i": d0["plan_id"]})
+        assert st["s"] == "draft" and "vlan-ids=30" in st["script"]
+        # the held plan is not deployed: the intent with VLAN 30 still differs → the next save is held too
+        assert any("VLAN 30" in x for x in autoapply.drift(db, settings, tid, sid)[sw])
+        # in sync again (the manual edit reverted on the device, the network dropped) → saving deploys at once again
+        for bp in inv["bridge_ports"]:
+            if bp.get("interface") == "ether3":
+                bp["pvid"] = orig
+        inventory.store(db, tid, sw, inv, [])
+        assert c.put(base + f"/sites/{sid}/intent", json_body=INTENT_RAW).json()["apply"]["devices"][0]["result"] == "ok"
+        assert autoapply.drift(db, settings, tid, sid)[sw] == []
+        cams = dict(INTENT_RAW, networks=INTENT_RAW["networks"] + [{"name": "Sklad", "vlan_id": 40, "purpose": "lan"}])
+        d1 = c.put(base + f"/sites/{sid}/intent", json_body=cams).json()["apply"]["devices"][0]
+        assert d1["result"] == "applying", d1
+        # our own plan in flight is not a difference made outside the controller
+        assert sw not in autoapply.drift(db, settings, tid, sid)
+    finally:
+        drop_db(name)

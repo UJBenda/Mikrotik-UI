@@ -609,6 +609,41 @@ def rolled_back(tx: Tx, tenant_id: Any, plan_id: int) -> None:
 
 # --- reconciling managed devices ------------------------------------------------------------------------------
 
+def reconcile_changes(db: Database, settings: Settings, tenant_id: Any, site_id: Any, only: set[str] | None = None,
+                      gateway_only: bool = False) -> dict[str, list[str]]:
+    """What a reconcile of the site's managed devices would change right now ({device_id: changes}) – without plans.
+    Taken BEFORE saving a change: a device that already differs from the intent (manual edits on the device, a newer
+    controller version with another model) must not get those differences deployed silently with the saved change."""
+    from .netsvc import device_view
+
+    out: dict[str, list[str]] = {}
+    ctl = device_view(db, settings)
+    with tenant_scope(db, tenant_id) as tx:
+        if not load_intent(tx, site_id):
+            return out
+        for d in _site_devices(tx, site_id):
+            did = str(d["id"])
+            if d["managed_at"] is None or (only is not None and did not in only) or (gateway_only and d["role"] != "gateway"):
+                continue
+            if d["role"] == "gateway" and not load_gateway(tx, site_id, did):
+                continue
+            # our own plan in flight or applied after the last inventory: the inventory does not show it yet – that is
+            # not a difference made outside the controller
+            if tx.fetchone("""SELECT 1 FROM config_plan p JOIN device x ON x.id = p.device_id
+                              WHERE p.device_id = %(d)s AND (p.status IN ('queued', 'confirming')
+                                    OR (p.status = 'applied' AND (x.inventory_at IS NULL OR p.finished_at > x.inventory_at)))
+                              LIMIT 1""", {"d": did}):
+                continue
+            inv = inventory.load(tx, did)
+            if not inv:
+                continue
+            model, _di = _model(tx, _device(tx, did), inv, ctl=ctl)
+            if model["blockers"]:
+                continue
+            out[did] = switchcfg.reconcile(inv, model)["changes"]
+    return out
+
+
 def generate_switch_plans(db: Database, settings: Settings, tenant_id: Any, site_id: Any, user_id: Any = None,
                           ip: str | None = None, auto: bool = True, only: set[str] | None = None) -> list[dict]:
     """Reconcile plans for the site's managed devices (`only` = only these devices). With auto_trunk in the intent, plans

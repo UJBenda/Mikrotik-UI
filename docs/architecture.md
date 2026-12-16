@@ -1126,6 +1126,15 @@ still applies, the plans stay as a journal (Activity → Changes). The API respo
 
 - A plan stays for approval for a user without the right to approve (a technician) and for modules in
   `security.four_eyes_modules` (by default only `firewall`; whoever adds `switch`/`capsman` has four eyes on networks too).
+- **Drift holds the plan**: before the change is saved, `autoapply.drift` (`takeover.reconcile_changes`) computes
+  what a reconcile would change right now. A device that already differed from the intent (a manual edit on the device,
+  a model of a newer controller version, an earlier plan left as a draft) gets the plan as `draft` with the differences
+  in `drift` – the plan would deploy them too, and the safeguard only checks that the controller reaches the device, not that
+  the users' traffic still flows (a real case: adding an unused VLAN also reverted manual port edits on the core
+  switches and cut the admin off while the controller stayed connected). A device with our own plan in flight or applied
+  after its last inventory is not counted (the inventory does not show the change yet). Every endpoint that deploys
+  right after saving takes the snapshot before saving (intent, device exceptions, ports, LACP, gateway, VPN, links,
+  IPsec, DNS records, zone matrix, internet access).
 - CAPsMAN is planned only when the script changes against the last deployed one.
 - **Ports of a managed switch**: the VLAN part (PVID, tagged, disabled) is stored as an exception of the device
   intent and reconciled; PoE, description, edge and watchdog go via a port plan. All site networks tagged

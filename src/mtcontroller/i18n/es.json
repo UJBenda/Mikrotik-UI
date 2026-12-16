@@ -4228,6 +4228,7 @@
 "MFA není nastavené": "MFA no está configurado",
 "neplatný kód": "código no válido",
 "schválí správce tenanta (Aktivita → Změny)": "lo aprobará un gestor del tenant (Actividad → Cambios)",
+"zařízení se už předtím lišilo od záměru ({0}) – plán by nasadil i to; zkontroluj ho v Aktivita → Změny a schval ručně": "el dispositivo ya difería de la intención ({0}) – el plan también lo desplegaría; revísalo en Actividad → Cambios y apruébalo a mano",
 "zařízení není řízené": "el dispositivo no está gestionado",
 "lokalita nemá sítě": "la sede no tiene redes",
 "inventura zařízení zatím neproběhla": "el inventario del dispositivo aún no se ha ejecutado",

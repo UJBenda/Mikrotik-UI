@@ -7,7 +7,11 @@ device differently than before, just without a manual "Approve".
 
 The plan stays for approval when:
 - the user has no right to approve (technician) – result `draft`,
-- the module is in `security.four_eyes_modules` – another admin must approve.
+- the module is in `security.four_eyes_modules` – another admin must approve,
+- the device already differed from the intent before the change (`drift`, taken by `drift()` before saving): the
+  plan would also deploy those differences (manual edits on the device, a model of a newer controller version) – they
+  may cut off traffic the safeguard does not see (it only checks that the controller reaches the device), so a person
+  must review the plan (result `draft`, the differences in `drift`).
 Monitored (not managed) devices are never changed.
 """
 
@@ -67,9 +71,25 @@ def _wifi(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, site
     return item
 
 
+def drift(db: Database, settings: Settings, tenant_id: Any, site_id: Any, only: set[str] | None = None,
+          gateway_only: bool = False) -> dict[str, list[str]]:
+    """Differences of the managed devices from the intent BEFORE a change is saved (see `site(drift=…)`)."""
+    try:
+        return takeover.reconcile_changes(db, settings, tenant_id, site_id, only, gateway_only)
+    except ServiceError:
+        return {}
+
+
+def _held(item: dict, before: list[str]) -> None:
+    shown = "; ".join(before[:3]) + (f" (+{len(before) - 3})" if len(before) > 3 else "")
+    item.update(result="draft", drift=before,
+                reason=f"zařízení se už předtím lišilo od záměru ({shown}) – plán by nasadil i to; "
+                       "zkontroluj ho v Aktivita → Změny a schval ručně")
+
+
 def site(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, site_id: Any, user_id: Any = None,
          ip: str | None = None, *, can_approve: bool = True, switches: bool = True, wifi: bool = True,
-         only: set[str] | None = None) -> dict:
+         only: set[str] | None = None, drift: dict[str, list[str]] | None = None) -> dict:
     """Reconciles the site's managed devices with the intent and deploys at once. Returns an overview for the UI:
     {"devices": [{device_id, device, result: ok|applying|draft|blocked|skipped, …}], "wifi": {…} | None}."""
     out: dict[str, Any] = {"devices": [], "wifi": None}
@@ -79,8 +99,12 @@ def site(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, site_
     if switches:
         res = takeover.generate_switch_plans(db, settings, tenant_id, site_id, user_id, ip, auto=False, only=only)
         for item in res:
-            if item["result"] == "plan":
-                _approve(db, settings, tenant_id, item, can_approve, user_id, ip)
+            if item["result"] != "plan":
+                continue
+            if drift and drift.get(item["device_id"]):
+                _held(item, drift[item["device_id"]])
+                continue
+            _approve(db, settings, tenant_id, item, can_approve, user_id, ip)
         out["devices"] = res
     if wifi:
         out["wifi"] = _wifi(db, settings, box, tenant_id, site_id, can_approve, user_id, ip)
@@ -117,12 +141,22 @@ def override_for(desired: dict, state: dict, site_vids: list[int]) -> dict | Non
     return {"mode": "hybrid", "vlan": pvid, "tagged": tagged}
 
 
+def _device_drift(db: Database, settings: Settings, tenant_id: Any, device_id: Any) -> dict[str, list[str]]:
+    """Drift of one managed device before its change (see `drift`)."""
+    with tenant_scope(db, tenant_id) as tx:
+        r = tx.fetchone("SELECT site_id, managed_at FROM device WHERE id = %(d)s", {"d": str(device_id)})
+    if not r or not r["site_id"] or r["managed_at"] is None:
+        return {}
+    return drift(db, settings, tenant_id, r["site_id"], only={str(device_id)})
+
+
 def port_vlans(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, device_id: Any,
                items: dict[str, dict], user_id: Any = None, ip: str | None = None, *, can_approve: bool = True) -> dict | None:
     """Port VLANs of a managed device: stores the exceptions into the device intent and reconciles (this device only).
     None = no VLAN change. A change the model would refuse (e.g. the uplink as access) is not saved."""
     from .netsvc import device_view
 
+    before = _device_drift(db, settings, tenant_id, device_id)
     ctl = device_view(db, settings)
     with tenant_scope(db, tenant_id) as tx:
         d = takeover._device(tx, device_id)
@@ -163,7 +197,7 @@ def port_vlans(db: Database, settings: Settings, box: SecretBox, tenant_id: Any,
         site_id = _store(tx, tenant_id, d, inv, site_intent, old, {"ports": ports, "bonds": bonds}, ctl, user_id, ip,
                          {"ports": changed})
     return site(db, settings, box, tenant_id, site_id, user_id, ip, can_approve=can_approve, wifi=False,
-                only={str(device_id)})
+                only={str(device_id)}, drift=before)
 
 
 def _store(tx, tenant_id: Any, d: dict, inv: dict, site_intent: dict, old: dict, change: dict, ctl: dict,
@@ -197,6 +231,7 @@ def bond(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
     from . import bondcfg
     from .netsvc import device_view
 
+    before = _device_drift(db, settings, tenant_id, device_id)
     ctl = device_view(db, settings)
     with tenant_scope(db, tenant_id) as tx:
         d = takeover._device(tx, device_id)
@@ -250,7 +285,7 @@ def bond(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
             what = {"bond": name}
         site_id = _store(tx, tenant_id, d, inv, site_intent, old, {"bonds": bonds}, ctl, user_id, ip, what)
     out = site(db, settings, box, tenant_id, site_id, user_id, ip, can_approve=can_approve, wifi=False,
-               only={str(device_id)})
+               only={str(device_id)}, drift=before)
     return {"apply": out, "managed": True, "summary": ("LACP zrušeno" if kind == "bond_remove" else f"LACP {what['bond']}")}
 
 

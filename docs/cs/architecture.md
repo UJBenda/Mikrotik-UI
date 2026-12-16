@@ -1124,6 +1124,14 @@ platí dál, plány zůstávají jako žurnál (Aktivita → Změny). Odpověď 
 
 - Ke schválení zůstane plán u uživatele bez práva schvalovat (technik) a u modulů ve
   `security.four_eyes_modules` (výchozí jen `firewall`; kdo přidá `switch`/`capsman`, má čtyři oči i na sítě).
+- **Rozdíl podrží plán**: před uložením změny `autoapply.drift` (`takeover.reconcile_changes`) spočítá, co by sladění
+  změnilo právě teď. Zařízení, které se od záměru už lišilo (ruční úprava na zařízení, model novější verze controlleru,
+  dřívější plán ponechaný jako koncept), dostane plán jako `draft` s rozdíly v `drift` – plán by je nasadil také a
+  pojistka hlídá jen to, že se controller na zařízení dostane, ne že provoz uživatelů pořád teče (skutečný případ:
+  přidání nepoužité VLAN vrátilo i ruční úpravy portů na core switchích a odřízlo správce, zatímco controller zůstal
+  připojený). Zařízení s naším plánem v běhu nebo aplikovaným po poslední inventuře se nepočítá (inventura změnu ještě
+  neukazuje). Každý endpoint, který po uložení hned nasazuje, si snímek vezme před uložením (záměr, výjimky zařízení,
+  porty, LACP, brána, VPN, spoje, IPsec, DNS záznamy, matice zón, přístup do internetu).
 - CAPsMAN se plánuje jen při změně skriptu proti poslednímu nasazenému.
 - **Porty řízeného switche**: VLAN část (PVID, tagované, vypnutí) se uloží jako výjimka záměru
   zařízení a sladí; PoE, popis, edge a hlídač jdou plánem portu. Všechny sítě lokality tagovaně

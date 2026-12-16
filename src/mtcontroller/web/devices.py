@@ -1982,8 +1982,23 @@ async def site_intent_put(request: Request, p: Principal, tid: str) -> Response:
     st = get_state(request)
     sid = _uuid(request.path_params["site_id"])
     data = await _json(request)
+    before = await _drift(st, tid, sid)
     new = await run_in_threadpool(takeover.set_site_intent, st.db, tid, sid, data, p.user_id, client_ip(request))
-    return json_response({"ok": True, "intent": new, "apply": await _autoapply(st, p, tid, sid, request)})
+    return json_response({"ok": True, "intent": new, "apply": await _autoapply(st, p, tid, sid, request, drift=before)})
+
+
+async def _drift(st, tid: str, sid: str, **kw) -> dict:
+    """Differences of managed devices from the intent BEFORE saving – such devices do not get the plan approved
+    automatically (autoapply.site drift=…)."""
+    from .. import autoapply
+
+    return await run_in_threadpool(lambda: autoapply.drift(st.db, st.settings, tid, sid, **kw))
+
+
+async def _drift_dev(st, tid: str, did: str) -> dict:
+    from .. import autoapply
+
+    return await run_in_threadpool(autoapply._device_drift, st.db, st.settings, tid, did)
 
 
 async def _autoapply(st, p: Principal, tid: str, sid: str, request: Request, **kw) -> dict:
@@ -2039,12 +2054,13 @@ async def site_vpn_server(request: Request, p: Principal, tid: str) -> Response:
     srv = request.path_params.get("server_id")
     srv = _uuid(srv) if srv else None
     ip = client_ip(request)
+    before = await _drift(st, tid, sid, gateway_only=True)
     if request.method == "DELETE":
         res = await run_in_threadpool(vpn.delete_server, st.db, tid, sid, srv, p.user_id, ip)
     else:
         data = await _json(request)
         res = await run_in_threadpool(vpn.save_server, st.db, tid, sid, data, srv, p.user_id, ip)
-    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False)
+    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False, drift=before)
     return json_response({**res, "apply": apply}, 201 if request.method == "POST" else 200)
 
 
@@ -2075,14 +2091,31 @@ async def site_s2s_link(request: Request, p: Principal, tid: str) -> Response:
     lid = request.path_params.get("link_id")
     lid = _uuid(lid) if lid else None
     ip = client_ip(request)
+    data = await _json(request) if request.method != "DELETE" else {}
+
+    def sites_of() -> set[str]:
+        out = {sid}
+        if lid:
+            with tenant_scope(st.db, tid) as tx:
+                r = tx.fetchone("SELECT site_a, site_b FROM s2s_link WHERE id = %(i)s", {"i": lid})
+            out |= {str(r["site_a"]), str(r["site_b"])} if r else set()
+        elif isinstance(data, dict) and data.get("site_b"):
+            try:
+                out.add(_uuid(data["site_b"]))
+            except NotFound:
+                pass
+        return out
+
+    before: dict = {}
+    for site in await run_in_threadpool(sites_of):
+        before.update(await _drift(st, tid, site, gateway_only=True))
     if request.method == "DELETE":
         res = await run_in_threadpool(s2s.delete, st.db, tid, sid, lid, p.user_id, ip)
     else:
-        data = await _json(request)
         res = await run_in_threadpool(s2s.save, st.db, tid, sid, data, lid, p.user_id, ip)
     apply = {}
     for site, dev in zip(res["sites"], res["devices"]):
-        apply[site] = await _autoapply(st, p, tid, site, request, only={dev}, wifi=False)
+        apply[site] = await _autoapply(st, p, tid, site, request, only={dev}, wifi=False, drift=before)
     return json_response({**res, "apply": apply}, 201 if request.method == "POST" else 200)
 
 
@@ -2114,12 +2147,14 @@ async def site_ipsec_tunnel(request: Request, p: Principal, tid: str) -> Respons
     t = request.path_params.get("tunnel_id")
     t = _uuid(t) if t else None
     ip = client_ip(request)
+    before = await _drift(st, tid, sid, gateway_only=True)
     if request.method == "DELETE":
         res = await run_in_threadpool(ipsec.delete, st.db, tid, sid, t, p.user_id, ip)
     else:
         data = await _json(request)
         res = await run_in_threadpool(ipsec.save, st.db, st.settings, st.box, tid, sid, data, t, p.user_id, ip)
-    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False) if res.get("device_id") else {}
+    apply = (await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False, drift=before)
+             if res.get("device_id") else {})
     return json_response({**res, "apply": apply}, 201 if request.method == "POST" else 200)
 
 
@@ -2131,8 +2166,10 @@ async def site_ipsec_renew(request: Request, p: Principal, tid: str) -> Response
     st = get_state(request)
     sid = _uuid(request.path_params["site_id"])
     t = _uuid(request.path_params["tunnel_id"])
+    before = await _drift(st, tid, sid, gateway_only=True)
     res = await run_in_threadpool(ipsec.renew_cert, st.db, tid, sid, t, p.user_id, client_ip(request))
-    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False) if res.get("device_id") else {}
+    apply = (await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False, drift=before)
+             if res.get("device_id") else {})
     return json_response({**res, "apply": apply})
 
 
@@ -2325,8 +2362,9 @@ async def site_dns_save(request: Request, p: Principal, tid: str) -> Response:
     ip = client_ip(request)
     if request.method == "PATCH":
         return json_response(await run_in_threadpool(dnsrec.set_options, st.db, tid, sid, data, p.user_id, ip))
+    before = await _drift(st, tid, sid, gateway_only=True)
     res = await run_in_threadpool(dnsrec.save_records, st.db, tid, sid, data.get("records"), p.user_id, ip)
-    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False)
+    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False, drift=before)
     return json_response({**res, "apply": apply})
 
 
@@ -2417,12 +2455,13 @@ async def site_zone_policy_put(request: Request, p: Principal, tid: str) -> Resp
     if cell is not None and not isinstance(cell, dict):
         raise ServiceError("cell je objekt nebo null")
     preview = bool(data.get("preview"))
+    before = {} if preview else await _drift(st, tid, sid, gateway_only=True)
     res = await run_in_threadpool(lambda: takeover.set_zone_cell(
         st.db, st.settings, tid, sid, str(data.get("src") or ""), str(data.get("dst") or ""), cell,
         preview=preview, user_id=p.user_id, ip=client_ip(request)))
     if preview:
         return json_response(res)
-    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False)
+    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False, drift=before)
     return json_response({"ok": True, "cell": res["cell"], "apply": apply})
 
 
@@ -2443,6 +2482,7 @@ async def device_gateway_put(request: Request, p: Principal, tid: str) -> Respon
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
+    before = await _drift_dev(st, tid, did)
     new = await run_in_threadpool(takeover.set_gateway, st.db, st.box, tid, did, data, p.user_id, client_ip(request))
 
     def site_of():
@@ -2451,7 +2491,7 @@ async def device_gateway_put(request: Request, p: Principal, tid: str) -> Respon
         return r if r and r["site_id"] and r["managed_at"] else None
 
     r = await run_in_threadpool(site_of)
-    apply = await _autoapply(st, p, tid, str(r["site_id"]), request, only={did}) if r else None
+    apply = await _autoapply(st, p, tid, str(r["site_id"]), request, only={did}, drift=before) if r else None
     return json_response({"ok": True, "gateway": new, "apply": apply})
 
 
@@ -2486,6 +2526,7 @@ async def device_internet_put(request: Request, p: Principal, tid: str) -> Respo
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
     allow = data.get("allow") is True
+    before = await _drift_dev(st, tid, did)
 
     def run():
         with tenant_scope(st.db, tid) as tx:
@@ -2501,7 +2542,7 @@ async def device_internet_put(request: Request, p: Principal, tid: str) -> Respo
             return d
 
     d = await run_in_threadpool(run)
-    apply = (await _autoapply(st, p, tid, str(d["site_id"]), request, only={did}, wifi=False)
+    apply = (await _autoapply(st, p, tid, str(d["site_id"]), request, only={did}, wifi=False, drift=before)
              if d["site_id"] and d["managed_at"] else None)
     return json_response({"ok": True, "allow": allow, "apply": apply})
 
@@ -2513,6 +2554,7 @@ async def device_intent_put(request: Request, p: Principal, tid: str) -> Respons
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
+    before = await _drift_dev(st, tid, did)
     new = await run_in_threadpool(takeover.set_device_intent, st.db, tid, did, data, p.user_id, client_ip(request))
 
     def site_of():
@@ -2521,7 +2563,7 @@ async def device_intent_put(request: Request, p: Principal, tid: str) -> Respons
         return r if r and r["site_id"] and r["managed_at"] else None
 
     r = await run_in_threadpool(site_of)
-    apply = await _autoapply(st, p, tid, str(r["site_id"]), request, only={did}) if r else None
+    apply = await _autoapply(st, p, tid, str(r["site_id"]), request, only={did}, drift=before) if r else None
     return json_response({"ok": True, "device_intent": new, "apply": apply})
 
 

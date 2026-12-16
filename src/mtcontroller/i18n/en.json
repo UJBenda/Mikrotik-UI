@@ -4228,6 +4228,7 @@
 "MFA není nastavené": "MFA is not set up",
 "neplatný kód": "invalid code",
 "schválí správce tenanta (Aktivita → Změny)": "a tenant manager will approve (Activity → Changes)",
+"zařízení se už předtím lišilo od záměru ({0}) – plán by nasadil i to; zkontroluj ho v Aktivita → Změny a schval ručně": "the device already differed from the intent ({0}) – the plan would deploy that too; review it in Activity → Changes and approve it manually",
 "zařízení není řízené": "the device is not managed",
 "lokalita nemá sítě": "the site has no networks",
 "inventura zařízení zatím neproběhla": "the device inventory has not run yet",
