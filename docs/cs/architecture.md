@@ -1386,7 +1386,16 @@ sekce i zařízení.
 odpojení klienta), `wifi_event` (roaming, neúspěšné přihlášení), `config_plan` (provedeno / selhalo /
 vráceno) a zásahy člověka z auditu (cíl `site:` / `device:` lokality; bez přihlášení a plánů).
 API `GET …/sites/{id}/timeline?hours=|minutes=&until=&cats=&device=&mac=` vrací události od nejnovější
-(nejvýš 500) a 48 úseků pro graf (počet + nejhorší závažnost) počítaných ze všech událostí okna.
+(`limit`, výchozí 500, nejvýš 5000) a 48 úseků pro graf (počet + nejhorší závažnost) počítaných ze všech událostí okna.
+Když je událostí víc než `limit`, `timeline.thin()` ponechá všechny kritické / varovné a zbytek vybere
+rovnoměrně přes celé okno – rušná hodina nesmí vytlačit zbytek dne (posuvné osy načítají celé 24h
+úseky s `limit=3000`).
+
+Pro mapu slouží dvě odvozené kategorie: `topo` – změny topologie spočítané z po sobě jdoucích řádků
+`infra_snapshot` (zařízení nebo extra uzel se objevil, zmizel nebo je u jiného rodiče/portu; nestálá id `hub-N`
+se přeskočí výš po řetězu a označí „přes nespravovaný switch“) plus topologické alerty (`TOPO_ALERTS`: offline,
+výpadek linky/ext, PtMP, S2S, smyčka, MAC flap, STP flapping, nespravovaný switch); `ext` – nespravovaní sousedé,
+kteří se ve snapshotu objevili nebo zmizeli.
 
 UI: Aktivita → Časová osa (výchozí podzáložka). Graf nad seznamem – klik na sloupec přiblíží úsek;
 filtry kategorie, zařízení, klient, hledání v textu; u každé události „okolí ±5 min“ = všechno, co se
@@ -1457,7 +1466,10 @@ RouterOS, model, lokalita; přepínač **Seřadit podle topologie** (rodič, pod
 hloubky – z `uplinks`). Klienti: stav, připojeno k, Wi-Fi síť, VLAN, výrobce. **Časová osa vedle mapy**
 (`#infra-tl`): události lokality z `timeline` API na svislé ose (nahoře teď, 6 h / 24 h / 7 d), shluknuté
 značky podle závažnosti; klik zvýrazní dotčená zařízení v mapě a nabídne „co se dělo kolem“ v Aktivitě.
-Stav mapy v minulosti nevrací – topologie se neukládá v čase.
+Osa u mapy žádá jen `cats=topo` (+ `client`, když jsou v mapě klienti, filtrováno přepínači drát / Wi-Fi,
++ `ext`, když jsou zobrazena nespravovaná zařízení) a při změně této sady se načte znovu. Režimy rozložení:
+seznam zařízení (záložka ‹) a časovou osu (tlačítko ◷) jde skrýt nezávisle a ⛶ zobrazí mapu přes celou plochu
+pod hlavičkou (`.infra.full`; Esc nebo odchod ze sekce ji vrátí).
 
 ## Sekce Porty (etapa 15, krok 3)
 

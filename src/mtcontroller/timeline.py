@@ -7,11 +7,15 @@ Composes events the controller already collects (nothing new is stored):
 - `client`  – a client connected / disconnected (`client_session`),
 - `wifi`    – roaming and failed Wi-Fi association (`wifi_event`, from device syslog),
 - `change`  – a configuration change by the controller (`config_plan`: done, failed, reverted),
-- `audit`   – a human action (audit: restart, update, adoption, site settings…).
+- `audit`   – a human action (audit: restart, update, adoption, site settings…),
+- `topo`    – the map changed: a device or a foreign link appeared, disappeared or is connected elsewhere (consecutive
+              `infra_snapshot` rows), and alerts that concern the map (device / link down, loop, STP, unmanaged switch),
+- `ext`     – an unmanaged neighbour ("other devices" in the map) appeared or disappeared.
 
 Every event: {at, cat, kind, sev, device_id, device, port, mac, client, text, a, b, user}.
 `buckets` = counts per time slice (for the chart above the list), computed from all events of the window,
-even when the list is cut by the limit.
+even when the list is cut by the limit. Over the limit the list is thinned evenly across the window (warnings and
+critical events always stay), so the scrolling timeline does not lose the older part of a busy day.
 """
 
 from __future__ import annotations
@@ -19,10 +23,16 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
+import json
+
 from . import porthistory
 from .db import Tx
 
-CATS = ("alert", "port", "client", "wifi", "change", "audit")
+CATS = ("alert", "port", "client", "wifi", "change", "audit", "topo", "ext")
+# alerts that belong to the map (topology): a device or a link is down, a loop, the tree rebuilds itself…
+TOPO_ALERTS = ("offline", "link_down", "ext_down", "ext_link_down", "ptmp_lost", "ptmp_wrong_ap", "s2s_down",
+               "loop_suspect", "mac_flap", "stp_flapping", "unmanaged_switch")
+MAX_LIMIT = 5000
 MAX_HOURS = 24 * 30
 
 
@@ -89,12 +99,13 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
         out.append(e)
 
     dev_f = " AND x.device_id = %(d)s" if device_id else ""
-    if "alert" in cats and not mac:
+    if ("alert" in cats or "topo" in cats) and not mac:
+        kind_f = "" if "alert" in cats else " AND x.kind = ANY(string_to_array(%(k)s, ','))"
         for r in tx.fetchall(
                 f"""SELECT x.id, x.device_id, x.kind, x.subject, x.severity::text AS sev, x.message, x.opened_at, x.resolved_at
                     FROM alert x JOIN device d ON d.id = x.device_id
-                    WHERE d.site_id = %(s)s{dev_f} AND ((x.opened_at >= %(a)s AND x.opened_at < %(b)s)
-                       OR (x.resolved_at >= %(a)s AND x.resolved_at < %(b)s))""", p):
+                    WHERE d.site_id = %(s)s{dev_f}{kind_f} AND ((x.opened_at >= %(a)s AND x.opened_at < %(b)s)
+                       OR (x.resolved_at >= %(a)s AND x.resolved_at < %(b)s))""", {**p, "k": ",".join(TOPO_ALERTS)}):
             sev = r["sev"] if r["sev"] in ("critical", "warning") else "info"
             if since <= r["opened_at"] < until:
                 add(r["opened_at"], "alert", "opened", sev, device_id=str(r["device_id"]), text=r["message"],
@@ -153,6 +164,12 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
                     continue
                 did = r["target"].split(":", 1)[1] if r["target"].startswith("device:") else None
                 add(r["at"], "audit", r["action"], device_id=did, user=r["email"])
+    if ("topo" in cats or "ext" in cats) and not mac:
+        for e in topo_changes(tx, site_id, since, until, devices="topo" in cats, ext="ext" in cats):
+            if device_id and device_id not in (e.get("device_id"), e.get("parent_id")):
+                continue
+            at = e.pop("at")
+            add(at, e.pop("cat"), e.pop("kind"), e.pop("sev"), **e)
     out.sort(key=lambda e: e["at"], reverse=True)
     # chart: counts per slice, the worst severity in the slice
     step = (until - since) / BUCKETS
@@ -164,6 +181,103 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
         b["n"] += 1
         if SEV_RANK[e["sev"]] > SEV_RANK[b["sev"]] and e["sev"] != "ok":
             b["sev"] = e["sev"]
-    return {"since": _iso(since), "until": _iso(until), "minutes": span, "total": len(out), "events": out[:limit],
+    return {"since": _iso(since), "until": _iso(until), "minutes": span, "total": len(out), "events": thin(out, limit),
             "buckets": buckets, "step_seconds": int(step.total_seconds()),
             "devices": [{"id": k, "name": v} for k, v in sorted(devs.items(), key=lambda x: x[1].lower())]}
+
+
+def thin(out: list[dict], limit: int) -> list[dict]:
+    """At most `limit` events (newest first). Over the limit warnings and critical events stay and the rest is picked
+    evenly across the window – cutting off the oldest part would leave an empty gap in a busy day."""
+    limit = max(1, min(int(limit), MAX_LIMIT))
+    if len(out) <= limit:
+        return out
+    keep = [e for e in out if e["sev"] in ("critical", "warning")][:limit]
+    rest = [e for e in out if e["sev"] not in ("critical", "warning")]
+    room = limit - len(keep)
+    if room > 0 and rest:
+        step = len(rest) / room
+        keep += [rest[int(i * step)] for i in range(room)]
+    keep.sort(key=lambda e: e["at"], reverse=True)
+    return keep
+
+
+def _upstream(nodes: dict, nid: str) -> tuple[str | None, str | None, bool]:
+    """(parent id, port on it, through an unmanaged switch) – estimated switches (`hub-N`) have no stable id, so they are
+    skipped up to the nearest real node."""
+    n = nodes.get(nid) or {}
+    par, port, via = n.get("parent"), n.get("pp"), False
+    guard = 0
+    while par and str(par).startswith("hub-") and guard < 20:
+        h = nodes.get(par) or {}
+        par, port, via, guard = h.get("parent"), h.get("pp"), True, guard + 1
+    return par, port, via
+
+
+def topo_changes(tx: Tx, site_id: Any, since: dt.datetime, until: dt.datetime, *, devices: bool = True,
+                 ext: bool = False) -> list[dict]:
+    """Map changes between consecutive topology snapshots: a device / foreign node appeared, disappeared or hangs
+    elsewhere; with `ext` also unmanaged neighbours. The map settles a new connection only after several inventories
+    (infra.learn), so these are real changes, not one-off noise. The previous snapshot before `since` is the baseline."""
+    rows = tx.fetchall(
+        """SELECT s.at,
+                  (SELECT coalesce(jsonb_agg(jsonb_build_object('id', n->'id', 'label', n->'label', 'parent', n->'parent',
+                                                                'pp', n->'parent_port')), '[]'::jsonb)
+                   FROM jsonb_array_elements(coalesce(s.data->'nodes', '[]'::jsonb)) n) AS nodes,
+                  coalesce(s.data->'externals', '[]'::jsonb) AS ext
+           FROM infra_snapshot s
+           WHERE s.site_id = %(s)s AND s.at < %(b)s
+             AND s.at >= coalesce((SELECT max(x.at) FROM infra_snapshot x WHERE x.site_id = %(s)s AND x.at < %(a)s), %(a)s)
+           ORDER BY s.at""", {"s": str(site_id), "a": since, "b": until})
+
+    def load(v: Any) -> list:
+        return (json.loads(v) if isinstance(v, str) else v) or []
+
+    out: list[dict] = []
+    prev: dict | None = None
+    for r in rows:
+        nodes = {str(n["id"]): n for n in load(r["nodes"]) if n.get("id")}
+        exts = {f"{x.get('label')}|{x.get('address') or ''}": x for x in load(r["ext"]) if x.get("label")}
+        cur = {"nodes": nodes, "ext": exts}
+        if prev is not None and r["at"] >= since:
+            pn = prev["nodes"]
+
+            def where(ns: dict, nid: str) -> dict:
+                par, port, via = _upstream(ns, nid)
+                return {"pid": par, "parent": (ns.get(par) or {}).get("label") if par else None, "pport": port, "hub": via}
+
+            def ev(kind: str, nid: str, sev: str, old: dict | None, new: dict | None, label: str) -> None:
+                e = {"at": r["at"], "cat": "topo", "kind": kind, "sev": sev, "node": label,
+                     "device_id": nid if not nid.startswith(("xt-", "hub-")) else None}
+                for side, w in (("from", old), ("to", new)):
+                    if w and w["parent"]:
+                        e[side] = w["parent"] + (f" · {w['pport']}" if w["pport"] else "") + (" ⋯" if w["hub"] else "")
+                e["parent_id"] = (new or old or {}).get("pid")
+                out.append(e)
+
+            if devices:
+                for nid in sorted(set(nodes) | set(pn)):
+                    if nid.startswith("hub-"):
+                        continue
+                    if nid not in pn:
+                        ev("added", nid, "info", None, where(nodes, nid), str(nodes[nid].get("label") or nid))
+                    elif nid not in nodes:
+                        ev("removed", nid, "warning", where(pn, nid), None, str(pn[nid].get("label") or nid))
+                    else:
+                        a, b = where(pn, nid), where(nodes, nid)
+                        if (a["pid"], a["pport"]) != (b["pid"], b["pport"]):
+                            ev("moved", nid, "warning", a, b, str(nodes[nid].get("label") or nid))
+            if ext:
+                pe = prev["ext"]
+                for k in sorted(set(exts) | set(pe)):
+                    x, old = exts.get(k), pe.get(k)
+                    if (x is None) == (old is None):
+                        continue
+                    y = x or old
+                    ns = nodes if x else pn
+                    par = str(y.get("parent") or "")
+                    out.append({"at": r["at"], "cat": "ext", "kind": "added" if x else "removed", "sev": "info",
+                                "node": str(y.get("label")), "port": y.get("port"), "parent_id": par or None,
+                                "via": (ns.get(par) or {}).get("label") if par else None, "ip": y.get("address")})
+        prev = cur
+    return out

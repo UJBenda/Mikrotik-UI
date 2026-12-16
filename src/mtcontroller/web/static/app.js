@@ -3877,6 +3877,7 @@ function showView(key, load) {
   if (key === "activity") key = "alerts";
   if (VIEW_OLD[key]) { openSub(VIEW_OLD[key][0], VIEW_OLD[key][1]); return; }
   if (!VIEWS.some(([k]) => k === key)) key = "dash";
+  if (key !== "map" && mapFullOn()) mapFull(false);   // the full-area map belongs to the Map section
   prefs.view = key; savePrefs();
   const dom = "view-" + (VIEW_DOM[key] || key), seen = new Set();
   for (const [k] of VIEWS) {
@@ -6199,7 +6200,7 @@ function ptAxis(site) {
   flowv.axFor = site;
   flowv.ax = timeAxis($("pt-tl"), {
     prefix: "pt-ax", maxHours: 24 * 30, title: __("Tažením, kolečkem nebo klikem se posuneš v čase – provoz se ukáže za 24 h do té chvíle"),
-    load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/timeline?hours=24${back ? "&back=" + back : ""}&cats=alert,port`),
+    load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=alert,port`),
     text: (e) => tlText(e), sev: (e) => e.sev,
     onTime: (t) => { flowv.at = t; flowv.from = flowv.to = null; loadFlow(); },
   });
@@ -7139,7 +7140,7 @@ if (typeof document.addEventListener === "function") document.addEventListener("
 
 // --- site timeline: all events on one axis (finding the cause of a problem) ------------------------
 
-const TL_CATS = [["alert", __("Alerty")], ["port", __("Porty")], ["client", __("Klienti")], ["wifi", "Wi-Fi"],
+const TL_CATS = [["alert", __("Alerty")], ["topo", __("Topologie")], ["port", __("Porty")], ["client", __("Klienti")], ["wifi", "Wi-Fi"],
                  ["change", __("Změny konfigurace")], ["audit", __("Zásahy správce")]];
 const TL_RANGES = [[1, __("1 h")], [6, __("6 h")], [24, __("24 h")], [168, __("7 dní")], [720, __("30 dní")]];
 const tl = { hours: 24, until: null, minutes: null, cats: new Set(TL_CATS.map((c) => c[0])), device: "", mac: "", macName: "", q: "", data: null };
@@ -7154,6 +7155,16 @@ function tlText(e) {
   }
   if (e.cat === "wifi") return e.kind === "roamed" ? __`${e.client} přešel na ${dev}` + (e.a ? ` (${e.a} dBm)` : "")
     : __`${e.client}: neúspěšné přihlášení k Wi-Fi` + (e.text ? ` (${e.text})` : "");
+  if (e.cat === "topo") {
+    const via = (w) => String(w).replace(/ ⋯$/, " " + __("(přes nespravovaný switch)"));
+    if (e.kind === "added") return e.to ? __`${e.node} se objevil v mapě – připojen k ${via(e.to)}` : __`${e.node} se objevil v mapě`;
+    if (e.kind === "removed") return e.from ? __`${e.node} zmizel z mapy (byl u ${via(e.from)})` : __`${e.node} zmizel z mapy`;
+    return __`${e.node} je připojen jinde: ${via(e.to || "?")} (dříve ${via(e.from || "?")})`;
+  }
+  if (e.cat === "ext") {
+    const where = [e.via, e.port].filter(Boolean).join(" · ");
+    return (e.kind === "added" ? __`${e.node} se připojil` : __`${e.node} se odpojil`) + (where ? ` – ${where}` : "");
+  }
   if (e.cat === "change") return (e.kind === "applied" ? __("změna provedena: ") : e.kind === "failed" ? __("změna selhala: ") : __("změna vrácena zpět: ")) + (e.text || "");
   return `${e.user || ""}: ${e.kind}`;
 }
@@ -9974,7 +9985,7 @@ function pmTimeline(o) {
     pm.tlFor = siteId() + "|" + pm.dev;
     pm.ax = timeAxis($("pm-tl-host"), {
       prefix: "pm-tl", title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – porty ukážou tehdejší stav"),
-      load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&cats=alert,port,change${pm.dev ? "&device=" + pm.dev : ""}`),
+      load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=alert,port,change${pm.dev ? "&device=" + pm.dev : ""}`),
       text: (e) => tlText(e), sev: (e) => e.sev,
       onTime: (t) => { if (t) pmAtSet(t); else if (pm.at) pmAtClear(); },
       onEvent: (evs) => {
@@ -10422,7 +10433,7 @@ function setInfraList(show) {
   const b = $("infra-list-btn"), label = show ? __("Skrýt seznam zařízení") : __("Zobrazit seznam zařízení");
   b.setAttribute("aria-expanded", show ? "true" : "false");
   b.textContent = show ? "‹" : "›"; b.title = label; b.setAttribute("aria-label", label);
-  $("infra-side").parentNode.classList.toggle("nolist", !show);
+  boxCls("nolist", !show);
 }
 try { if (localStorage.getItem("mtc.infraList") === "0") setInfraList(false); } catch (_e) { /* convenience only */ }
 
@@ -10559,25 +10570,67 @@ function timeAxis(host, o) {
 // --- timeline next to the map: site events on a vertical axis (now at the top), a click highlights the device in the map ------
 // The axis can be grabbed and moved (or with the wheel): the blue line stays, the time moves under it. The map then shows the state
 // of that time – what was offline, which alerts were open, the state of measured links. Topology and clients stay today's.
-const itl = { at: null, state: null, ax: null };
+const itl = { at: null, state: null, ax: null, cats: null };
 function itlShow(on) {
   $("infra-tl").hidden = !on; $("infra-tl-on").checked = on;
-  $("infra-tl").parentNode.classList.toggle("notl", !on);
+  boxCls("notl", !on);
+  const b = $("infra-tl-btn"), label = on ? __("Skrýt časovou osu") : __("Zobrazit časovou osu");
+  b.setAttribute("aria-pressed", on ? "true" : "false"); b.title = label; b.setAttribute("aria-label", label);
 }
-$("infra-tl-on").addEventListener("change", () => {
-  const on = $("infra-tl-on").checked; itlShow(on);
+function itlToggle(on) {
+  itlShow(on);
   try { localStorage.setItem("mtc.infraTl", on ? "1" : "0"); } catch (_e) { /* convenience only */ }
   if (on) loadInfraTimeline();
-});
+  setTimeout(() => infraMap.fit(), 0);
+}
+$("infra-tl-on").addEventListener("change", () => itlToggle($("infra-tl-on").checked));
+$("infra-tl-btn").addEventListener("click", () => itlToggle($("infra-tl").hidden));
+
+// map over the whole area (below the header): the device list and the timeline keep their own buttons, so the three
+// can be combined – everything, only the map with the timeline, only the map… Esc or the button returns it.
+// layout flags of the map frame (className, not classList – the same in the browser and in the UI test)
+function boxCls(name, on) {
+  const b = $("infra-box"), set = new Set(String(b.className || "").split(/\s+/).filter(Boolean));
+  if (on) set.add(name); else set.delete(name);
+  b.className = [...set].join(" ");
+}
+function mapFullOn() { return String($("infra-box").className || "").split(/\s+/).includes("full"); }
+function mapFull(on) {
+  boxCls("full", on);
+  const b = $("infra-full-btn"), label = on ? __("Zmenšit mapu zpět") : __("Mapa přes celou plochu");
+  b.setAttribute("aria-pressed", on ? "true" : "false"); b.textContent = on ? "✕" : "⛶"; b.title = label; b.setAttribute("aria-label", label);
+  setTimeout(() => infraMap.fit(), 0);
+}
+$("infra-full-btn").addEventListener("click", () => mapFull(!mapFullOn()));
 try { if (localStorage.getItem("mtc.infraTl") === "0") itlShow(false); } catch (_e) { /* convenience only */ }
+
+// The axis next to the map shows only what concerns the map: topology changes (a device or a link connected elsewhere,
+// appeared, disappeared) and map alerts (device / link down, loop, STP). With clients or other devices shown in the map
+// also their connecting and disconnecting – nothing else (port speed, CPU, configuration changes belong elsewhere).
+function itlCats() {
+  const c = ["topo"];
+  if (mapClientsOn()) c.push("client");
+  if ($("infra-ext").checked) c.push("ext");
+  return c.join(",");
+}
+const itlClientOk = (e) => e.cat !== "client" || !mapTopo() || (e.wifi ? mapf.wifi : mapf.wired);
+// map filters changed what belongs on the axis → load it again
+function itlSync() {
+  const k = itlCats() + (mapTopo() ? `|${mapf.wired}|${mapf.wifi}` : "");
+  if (itl.cats === k) return;
+  const first = itl.cats == null; itl.cats = k;
+  if (!first && itl.ax && !$("infra-tl").hidden) itl.ax.reload();
+}
 
 async function loadInfraTimeline() {
   if ($("infra-tl").hidden || !tenantId || !siteId()) return;
+  itl.cats = null; itlSync();
   if (itl.ax) return itl.ax.reload();
   itl.ax = timeAxis($("itl-host"), {
     prefix: "itl", title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – mapa ukáže tehdejší stav"),
-    load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&cats=alert,port,change,audit`),
-    text: (e) => (e.device ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,
+    load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=${itlCats()}`)
+      .then((d) => ({ ...d, events: (d.events || []).filter(itlClientOk) })),
+    text: (e) => (e.device && e.cat !== "topo" ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,
     onTime: (t) => (t ? itlLoadState(t) : itlLive()),
     onEvent: (evs, pop) => {
       itlHighlight(evs.map((e) => e.device_id).filter(Boolean));
@@ -10723,6 +10776,7 @@ function miniPorts(ports) {
 // what the map is drawing right now: live data, or when time travelling the snapshot of that time (topology + clients connected then)
 const infraShown = () => (itl.at && itl.state && itl.state.infra ? itl.state.infra : infraData);
 function renderInfra() {
+  itlSync();
   const warn = $("infra-warn"); warn.textContent = "";
   const past = itlApply();
   const d = infraShown();
@@ -12777,6 +12831,7 @@ function layerList() {
 function closeTopLayer() {
   if (askDone || !$("ask").hidden) return false;   // the confirmation prompt has its own handling (Esc = no)
   for (const [id, close] of layerList()) if ($(id) && !$(id).hidden) { close(); return true; }
+  if (mapFullOn()) { mapFull(false); return true; }
   return false;
 }
 for (const [id, close, outside] of layerList()) {

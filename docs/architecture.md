@@ -1388,7 +1388,16 @@ sections and devices.
 disconnect), `wifi_event` (roaming, failed login), `config_plan` (done / failed /
 reverted) and human interventions from the audit (target `site:` / `device:` of the site; without logins and plans).
 API `GET …/sites/{id}/timeline?hours=|minutes=&until=&cats=&device=&mac=` returns events from the newest
-(at most 500) and 48 slots for the chart (count + worst severity) computed from all events of the window.
+(`limit`, default 500, at most 5000) and 48 slots for the chart (count + worst severity) computed from all events of the window.
+When there are more events than `limit`, `timeline.thin()` keeps every critical / warning event and picks the rest
+evenly across the window – a busy hour must not push the rest of the day out (the scrolling axes load whole
+24 h chunks with `limit=3000`).
+
+Two derived categories serve the map: `topo` – topology changes computed from consecutive `infra_snapshot`
+rows (a device or an extra node appeared, disappeared or moved to another parent/port; unstable `hub-N` ids are
+skipped up the chain and marked "via an unmanaged switch") plus the topology alerts (`TOPO_ALERTS`: offline,
+link/ext down, PtMP, S2S, loop, MAC flap, STP flapping, unmanaged switch); `ext` – unmanaged neighbours that
+appeared or disappeared in the snapshot.
 
 UI: Activity → Timeline (the default subtab). A chart above the list – a click on a column zooms into the slot;
 filters by category, device, client, text search; at each event "surroundings ±5 min" = everything that
@@ -1459,7 +1468,10 @@ RouterOS, model, site; the switch **Sort by topology** (the parent, its children
 depth – from `uplinks`). Clients: state, connected to, Wi-Fi network, VLAN, vendor. **The timeline next to the map**
 (`#infra-tl`): site events from the `timeline` API on a vertical axis (now at the top, 6 h / 24 h / 7 d), clustered
 marks by severity; a click highlights the affected devices in the map and offers "what happened around" in Activity.
-It does not return the map state in the past – the topology is not stored over time.
+The map axis asks only for `cats=topo` (+ `client` when clients are shown in the map, filtered by the wired / Wi-Fi
+switches, + `ext` when unmanaged devices are shown) and reloads when that set changes. Layout modes: the device
+list (‹ tab) and the timeline (◷ button) can be hidden independently, and ⛶ shows the map over the whole area
+under the header (`.infra.full`; Esc or leaving the section returns it).
 
 ## The Ports section (stage 15, step 3)
 

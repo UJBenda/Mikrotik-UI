@@ -1460,13 +1460,15 @@ async def site_timeline(request: Request, p: Principal, tid: str) -> Response:
     mac = str(qp.get("mac") or "").upper() or None
     if mac and not re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", mac):
         raise ServiceError("mac: neplatná adresa")
+    # the scrolling timeline asks for a whole day at once (thinned evenly above the limit, see timeline.thin)
+    limit = _int(qp.get("limit"), timeline.LIMIT, 1, timeline.MAX_LIMIT)
 
     def q():
         with tenant_scope(st.db, tid) as tx:
             if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
                 raise NotFound("lokalita neexistuje")
             return timeline.events(tx, sid, hours=hours, minutes=minutes or None, until=until, cats=cats,
-                                   device_id=device, mac=mac)
+                                   device_id=device, mac=mac, limit=limit)
 
     return json_response(await run_in_threadpool(q))
 

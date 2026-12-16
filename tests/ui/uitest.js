@@ -284,6 +284,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!byId["map-filters"].hidden || byId["infra-list"].hidden) errors.push("mapa: návrat na infrastrukturu");
     }
     // timeline next to the map: event marks (clustered), summary
+    await tlTick();
     {
       const evs = byId["itl-move"].children.filter((x) => x.className.startsWith("itl-ev"));
       if (!evs.length || !evs.some((x) => x.className.includes("tl-s-critical"))) errors.push("mapa: časová osa " + evs.length);
@@ -308,6 +309,28 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         if (mg !== "mg full,mg watch") errors.push("mapa: puntík řízené/sledované " + mg);
       }
       if (!byId["itl-now"].textContent.includes("TEĎ") || byId["infra-warn"].textContent.includes("Stav k")) errors.push("mapa: návrat na teď");
+    }
+    // the axis next to the map asks only for topology changes (a whole day, thinned on the server); other devices add theirs
+    {
+      const tlReq = () => requests.filter((r) => r.includes("/timeline?hours=24") && !r.includes("back=")).pop() || "";
+      if (!/cats=topo(&|$)/.test(tlReq()) || !tlReq().includes("limit=3000")) errors.push("mapa: osa jen topologie " + tlReq());
+      byId["infra-ext"].checked = true; await byId["infra-ext"].fire("change"); await tlTick();
+      if (!tlReq().includes("cats=topo,ext")) errors.push("mapa: osa s dalšími zařízeními " + tlReq());
+      byId["infra-ext"].checked = false; await byId["infra-ext"].fire("change"); await tlTick();
+      // layout: hide the timeline with the button on the map, the map over the whole area, Esc returns it
+      const wrap = byId["infra-box"], has = (e, c) => String(e.className).split(" ").includes(c);
+      await byId["infra-tl-btn"].fire("click");
+      if (!byId["infra-tl"].hidden || !has(wrap, "notl") || byId["infra-tl-on"].checked || byId["infra-tl-btn"].attrs["aria-pressed"] !== "false") errors.push("mapa: skrytí osy");
+      await byId["infra-tl-btn"].fire("click");
+      if (byId["infra-tl"].hidden || has(wrap, "notl")) errors.push("mapa: zobrazení osy");
+      await byId["infra-full-btn"].fire("click");
+      if (!has(wrap, "full") || byId["infra-full-btn"].textContent !== "✕") errors.push("mapa: celá plocha");
+      await byId["infra-list-btn"].fire("click");
+      if (!byId["infra-side"].hidden || !has(wrap, "full")) errors.push("mapa: celá plocha bez seznamu");
+      await byId["infra-list-btn"].fire("click");
+      // Esc closes the topmost layer first (the fake DOM does not read `hidden` from HTML, so other layers look open)
+      for (let i = 0; i < 40 && has(wrap, "full"); i++) ctx.__t.closeTopLayer();
+      if (has(wrap, "full") || byId["infra-full-btn"].textContent !== "⛶") errors.push("mapa: Esc zavře celou plochu");
     }
     // availability: a row per device, 30 day columns, an ongoing outage
     await byId["avail-btn"].fire("click"); await tlTick();

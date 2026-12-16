@@ -142,7 +142,7 @@
             </div>
           </div>
       <div id="infra-wrap" class="pane" hidden>
-        <div class="infra">
+        <div id="infra-box" class="infra">
           <div id="infra-side" class="infra-side">
             <div id="map-mode" class="seg map-mode"></div>
             <label class="ux-switch"><span>Časová osa</span><input type="checkbox" id="infra-tl-on" checked><i></i></label>
@@ -161,6 +161,10 @@
           <div class="infra-canvas mapbox" id="infra-canvas">
             <svg id="infra-svg" role="img" aria-label="Infrastruktura lokality"></svg>
             <button id="infra-list-btn" type="button" class="map-tab" aria-expanded="true" title="Skrýt seznam zařízení" aria-label="Skrýt seznam zařízení">‹</button>
+            <div class="map-ctl map-view" role="group" aria-label="Rozložení mapy">
+              <button id="infra-tl-btn" type="button" aria-pressed="true" title="Skrýt časovou osu" aria-label="Skrýt časovou osu">◷</button>
+              <button id="infra-full-btn" type="button" aria-pressed="false" title="Mapa přes celou plochu" aria-label="Mapa přes celou plochu">⛶</button>
+            </div>
             <div class="map-ctl" role="group" aria-label="Ovládání mapy">
               <button type="button" data-map="in" title="Přiblížit" aria-label="Přiblížit">+</button>
               <button type="button" data-map="out" title="Oddálit" aria-label="Oddálit">−</button>

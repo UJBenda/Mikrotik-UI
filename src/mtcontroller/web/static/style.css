@@ -2708,3 +2708,9 @@ tr.fw-mark td { background: var(--accent-weak); }
 .plan-check { margin: 4px 0 8px; }
 .plan-check ul { margin: 4px 0; padding-left: 18px; }
 .plan-check code { display: block; color: var(--muted); word-break: break-all; }
+
+/* site map: layout buttons (timeline, full area) and the map over the whole area below the header */
+.infra-canvas .map-ctl.map-view { left: auto; bottom: auto; right: 12px; top: 12px; }
+.map-ctl.map-view button[aria-pressed="false"]#infra-tl-btn { color: var(--muted); }
+.infra.full { position: fixed; top: 53px; left: 0; right: 0; bottom: 0; z-index: 37; height: auto; margin: 0; border: 0; border-radius: 0; }
+@media (max-width: 760px) { .infra.full { top: 0; z-index: 46; } }
