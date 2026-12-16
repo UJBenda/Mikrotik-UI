@@ -112,7 +112,7 @@ def run(db: Database, now: dt.datetime | None = None) -> int:
                   target=f"device:{r['device_id']}", after={"plan_id": r["id"], "module": r["module"],
                                                             **({} if ok else {"left": len(left)})})
             if not ok:
-                log.warning("plán %s (%s) se v konfiguraci neprojevil: %s", r["id"], r["module"], left[:3])
+                log.warning("plan %s (%s) is not reflected in the configuration: %s", r["id"], r["module"], left[:3])
             n += 1
     return n
 

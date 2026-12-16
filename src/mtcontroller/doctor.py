@@ -365,6 +365,8 @@ def run(s: Settings, app_db, owner_db, providers=None) -> list[Check]:
     return checks
 
 
-def render(checks: list[Check]) -> str:
-    w = max((len(c.name) for c in checks), default=10)
-    return "\n".join(f"[{c.status}] {c.name.ljust(w)}  {c.detail}" for c in checks)
+def render(checks: list[Check], t=lambda s: s) -> str:
+    """Text report for `mtc-admin doctor`; `t` translates names and details into the controller language."""
+    rows = [(c.status, t(c.name), t(c.detail)) for c in checks]
+    w = max((len(n) for _, n, _ in rows), default=10)
+    return "\n".join(f"[{st}] {n.ljust(w)}  {d}" for st, n, d in rows)

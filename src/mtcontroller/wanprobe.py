@@ -61,7 +61,7 @@ def sample(db: Database, box: Any, limit: int = 50, force: bool = False) -> int:
             try:
                 jobs.append((g, device_api(tx, box, {"id": g["id"], "tunnel_ip": g["tunnel_ip"], "fp": g["fp"]}, timeout=15.0)))
             except Exception:
-                log.info("brána %s: nejde sestavit REST klienta", g["id"])
+                log.info("gateway %s: cannot build the REST client", g["id"])
 
     def one(job) -> bool:
         g, api = job
@@ -78,7 +78,7 @@ def sample(db: Database, box: Any, limit: int = 50, force: bool = False) -> int:
                          "l": r["loss"], "r": r["rtt_avg"]})
             return True
         except Exception as e:
-            log.info("měření internetu z brány %s selhalo: %s", g["id"], e)
+            log.info("internet measurement from gateway %s failed: %s", g["id"], e)
             return False
 
     if not jobs:

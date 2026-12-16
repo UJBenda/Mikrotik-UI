@@ -221,5 +221,5 @@ def nightly(db: Database, box, now: dt.datetime | None = None, tz: str | None = 
             scan_device(db, box, r["tenant_id"], r["id"], reason="night")
             n += 1
         except Exception as e:  # noqa: BLE001
-            log.info("noční sken %s selhal: %s", r["id"], e)
+            log.info("night scan %s failed: %s", r["id"], e)
     return n

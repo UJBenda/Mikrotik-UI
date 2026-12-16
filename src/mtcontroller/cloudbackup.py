@@ -894,7 +894,7 @@ def upload_one(db: Database, box: SecretBox, t: Target, path: Path, req: Http = 
                        failed_file=path.name, next_try=time.time() + backoff(attempts))
             audit(tx, "system.backup_upload_failed", target=f"backup_target:{t.id}",
                   after={"file": path.name, "error": msg, "attempts": attempts})
-        log.warning("záloha %s → %s selhala: %s", path.name, t.name, msg)
+        log.warning("backup %s -> %s failed: %s", path.name, t.name, msg)
         return {"ok": False, "error": msg}
     secs = round(time.monotonic() - t0, 1)
     with operator_scope(db) as tx:

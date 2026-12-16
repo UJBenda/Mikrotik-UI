@@ -1014,7 +1014,7 @@ def sync_wifi_tables(db: Database, settings: Settings, tenant_id: Any, site_id: 
         try:
             approve_plan(db, settings, tenant_id, pid, None)
         except ServiceError as e:
-            log_warn(f"wifitable plán {pid}: {e}")
+            log_warn(f"wifitable plan {pid}: {e}")
     return len(ids)
 
 

@@ -24,7 +24,7 @@ def available() -> list[tuple[int, Path]]:
             out.append((int(m.group(1)), p))
     versions = [v for v, _ in out]
     if versions != list(range(1, len(versions) + 1)):
-        raise RuntimeError(f"migrace musí být číslované souvisle od 0001: {versions}")
+        raise RuntimeError(f"migrations must be numbered consecutively from 0001: {versions}")
     return out
 
 
@@ -38,7 +38,7 @@ def applied(db: Database) -> set[int]:
 
 def upgrade(db: Database, app_role: str = "mtc_app") -> list[int]:
     if not _ROLE.match(app_role):
-        raise ValueError(f"neplatné jméno role: {app_role!r}")
+        raise ValueError(f"invalid role name: {app_role!r}")
     done = applied(db)
     ran = []
     for version, path in available():

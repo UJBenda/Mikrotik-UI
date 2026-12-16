@@ -202,7 +202,7 @@ def stored(db: Database, box: SecretBox | None) -> list[StoredTarget]:
         try:
             out.append(_build(r["name"], r["kind"], r["config"] or {}, _open(box, r), str(r["id"])))
         except Exception as e:  # noqa: BLE001 – one broken target must not stop the others
-            log.warning("cíl notifikací %s nejde použít: %s", r["name"], type(e).__name__)
+            log.warning("notification target %s cannot be used: %s", r["name"], type(e).__name__)
     return out
 
 
@@ -217,7 +217,7 @@ def mark(db: Database, target: Any, error: str | None) -> None:
         with operator_scope(db) as tx:
             tx.execute("UPDATE notify_target SET status = status || %(s)s WHERE id = %(i)s", {"s": st, "i": tid})
     except Exception:  # noqa: BLE001 – the state is informative only
-        log.debug("stav cíle notifikací se nepodařilo zapsat")
+        log.debug("could not write the notification target state")
 
 
 def test(db: Database, box: SecretBox, settings: Settings, tid: str, user_id: Any = None, ip: str | None = None,

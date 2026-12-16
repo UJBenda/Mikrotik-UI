@@ -416,7 +416,7 @@ class Collector:
                     for f in items:
                         flowwatch.store(tx, tenant, dev[f["device"]]["site"], [f])
         except Exception:
-            log.exception("zjištění z provozu se nepodařilo zapsat")
+            log.exception("could not write traffic findings")
 
     def due(self) -> bool:
         return time.monotonic() - self.last_flush >= FLUSH_SECONDS

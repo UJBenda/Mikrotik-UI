@@ -204,7 +204,7 @@ def _send_all(db: Database, settings: Settings, targets: list[NotifyTarget], a: 
         except Exception as e:  # network, 4xx/5xx
             ok = False
             notifytargets.mark(db, t, str(e) if isinstance(e, RuntimeError) else type(e).__name__)
-            log.warning("notifikace %s přes %s selhala: %s", what, t.name, e)
+            log.warning("notification %s via %s failed: %s", what, t.name, e)
     return ok, len(mine)
 
 

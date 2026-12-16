@@ -86,7 +86,7 @@ def snapshot(db: Database, force: bool = False) -> int:
                 # the regular step is the only place where the map memory learns (the parent changes only after HOLD matching steps)
                 n += store(tx, s["tenant_id"], s["site_id"], infra.site_view(tx, s["site_id"], learn_tenant=s["tenant_id"]))
         except Exception:
-            log.exception("lokalita %s: snímek topologie selhal", key)
+            log.exception("site %s: topology snapshot failed", key)
     return n
 
 

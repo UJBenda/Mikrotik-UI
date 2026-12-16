@@ -442,7 +442,8 @@ def test_cli_device_check():
             def close(self):
                 self.closed = True
 
-        orig = services.device_api
+        orig, orig_tr = services.device_api, cli._tr
+        cli._tr = lambda s: s  # the source texts (the language of the run is tested in test_cli_lang.py)
         out = []
         try:
             api = Api()
@@ -456,6 +457,6 @@ def test_cli_device_check():
             assert cli.device_check(db, box, tid, "GW1", out=out.append) == 1
             assert "[XX] otisk certifikátu" in "\n".join(out)
         finally:
-            services.device_api = orig
+            services.device_api, cli._tr = orig, orig_tr
     finally:
         drop_db(name)

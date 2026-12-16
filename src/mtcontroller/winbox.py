@@ -362,7 +362,7 @@ def finish(db: Database, box: SecretBox, tenant_id: Any, sid: Any) -> bool:
             _remove_on_device(api, r["username"])
             removed = True
         except Exception as e:  # noqa: BLE001
-            log.info("winbox %s: uživatele %s zatím nejde smazat: %s", sid, r["username"], e)
+            log.info("winbox %s: user %s cannot be deleted yet: %s", sid, r["username"], e)
         finally:
             close_ = getattr(api, "close", None)
             if close_:
@@ -406,5 +406,5 @@ def reap(db: Database, box: SecretBox) -> int:
             if finish(db, box, r["tenant_id"], r["id"]):
                 n += 1
         except Exception:  # noqa: BLE001 – one session must not stop the others
-            log.exception("winbox %s: ukončení selhalo", r["id"])
+            log.exception("winbox %s: shutdown failed", r["id"])
     return n

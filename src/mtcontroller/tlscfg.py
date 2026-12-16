@@ -220,7 +220,7 @@ def check_request(req: dict, *, local: bool, hosts: dict[str, str]) -> dict:
 
 
 def _run(*cmd: str, check: bool = False) -> subprocess.CompletedProcess:
-    log.info("spouštím: %s", " ".join(cmd))
+    log.info("running: %s", " ".join(cmd))
     return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=600)
 
 
@@ -388,7 +388,7 @@ def apply_request(settings, *, ssl_dir: Path = SSL, public: Path = PUBLIC, run: 
         _audit(settings, "system.tls", {"action": res["action"], "slots": res["slots"], "by": who})
         return 0
     except Exception as e:  # noqa: BLE001 – the web must get the state
-        log.exception("certifikát se nepodařilo nastavit")
+        log.exception("could not set the certificate")
         _status(data_dir, state="error", error=str(e)[:500])
         _audit(settings, "system.tls_failed", {"error": str(e)[:300], "by": who})
         return 1
@@ -425,7 +425,7 @@ def _audit(settings, action: str, after: dict) -> None:
         with operator_scope(get_db()) as tx:
             audit(tx, action, target="system:tls", after=after)
     except Exception as e:  # noqa: BLE001 – an audit must not break the certificate exchange
-        log.warning("audit certifikátu se nezapsal: %s", e)
+        log.warning("certificate audit was not written: %s", e)
 
 
 def write_request(data_dir: Path, req: dict) -> None:

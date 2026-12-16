@@ -80,7 +80,7 @@ def fetch_export(api: RosApi, wait_s: float = 20.0) -> str:
     try:
         api.delete(f"/file/{f['.id']}")
     except RosApiError:
-        log.warning("nepodařilo se smazat %s na zařízení", f.get("name"))
+        log.warning("could not delete %s on the device", f.get("name"))
     if not text.strip():
         raise BackupError("export je prázdný")
     return text

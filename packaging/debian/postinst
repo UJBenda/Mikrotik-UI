@@ -29,16 +29,18 @@ if [ -f "$ETC/config.toml" ]; then
   # backup password (older installations do not have it yet)
   if [ ! -f "$ETC/backup.key" ]; then
     (umask 077; python3 -c 'import sys; sys.path.insert(0, "/opt/mtcontroller/app"); from mtcontroller.sysbackup import new_passphrase; print(new_passphrase())' > "$ETC/backup.key")
-    echo "vytvořeno heslo záloh – zobrazí ho: sudo mtc-admin recovery-kit"
+    mtc_msg "vytvořeno heslo záloh – zobrazí ho: sudo mtc-admin recovery-kit" \
+            "created the backup password – show it: sudo mtc-admin recovery-kit"
   fi
   # HTTPS certificates in slots (older versions had them elsewhere); nginx must always start
   mtc_tls_hook
-  "$MTC_ADMIN" tls bootstrap || echo "!! certifikáty: mtc-admin tls bootstrap selhal" >&2
+  "$MTC_ADMIN" tls bootstrap || mtc_msg "!! certifikáty: mtc-admin tls bootstrap selhal" \
+                                          "!! certificates: mtc-admin tls bootstrap failed" >&2
   systemctl enable mtc-web mtc-worker mtc-syslog mtc-winbox mtc-backup.timer mtc-backup.path mtc-tls.path mtc-netsvc.path >/dev/null
   systemctl restart mtc-web mtc-worker mtc-syslog mtc-winbox
   systemctl start mtc-backup.path mtc-tls.path mtc-netsvc.path
   # NTP server for managed devices (chrony per System → Time and DNS)
-  "$MTC_ADMIN" netsvc-apply || echo "!! NTP: mtc-admin netsvc-apply selhal" >&2
+  "$MTC_ADMIN" netsvc-apply || mtc_msg "!! NTP: mtc-admin netsvc-apply selhal" "!! NTP: mtc-admin netsvc-apply failed" >&2
   systemctl restart mtc-backup.timer  # backup plan: timer every 15 min (older versions had daily)
   systemctl reload nginx 2>/dev/null || true
   exit 0
@@ -64,12 +66,13 @@ ln -sfn /etc/nginx/sites-available/mtcontroller-setup.conf /etc/nginx/sites-enab
 rm -f /etc/nginx/sites-enabled/default
 install -d -m 0755 /var/www/html
 nginx -t >/dev/null 2>&1 && (systemctl reload nginx 2>/dev/null || systemctl restart nginx) || \
-  echo "!! nginx -t selhal – zkontroluj /etc/nginx/sites-enabled" >&2
+  mtc_msg "!! nginx -t selhal – zkontroluj /etc/nginx/sites-enabled" "!! nginx -t failed – check /etc/nginx/sites-enabled" >&2
 
 systemctl enable --now mtc-setup.service mtc-setup-apply.path >/dev/null
 
 IP=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
-cat <<MSG
+# the language is chosen only in the wizard – here by the locale (Czech / English)
+if mtc_lang_cs; then cat <<MSG
 
 ==================================================================
  MikroTik Controller je nainstalovaný. Dokonči nastavení v prohlížeči:
@@ -81,4 +84,17 @@ cat <<MSG
 ==================================================================
 
 MSG
+else cat <<MSG
+
+==================================================================
+ MikroTik Controller is installed. Finish the setup in the browser:
+
+     https://${IP:-<server IP>}/
+
+ Wizard code:  $(cat "$ETC/setup-code")
+ (print it again: sudo mtc-admin setup-code)
+==================================================================
+
+MSG
+fi
 exit 0

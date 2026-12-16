@@ -322,7 +322,7 @@ def render_nginx(plan: SetupPlan, ssl_dir: Path = SSL, share: Path = SHARE) -> s
 
 
 def _run(*cmd: str, check: bool = True) -> subprocess.CompletedProcess:
-    log.info("spouštím: %s", " ".join(cmd))
+    log.info("running: %s", " ".join(cmd))
     return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=600)
 
 
@@ -481,7 +481,7 @@ def _install(req: dict, env: Env, sd: Path) -> None:
         try:
             env.backup()
         except Exception as e:  # noqa: BLE001 – the installation does not fail because of the backup
-            log.warning("první záloha selhala: %s", e)
+            log.warning("first backup failed: %s", e)
     _owned(sd / "kit.json", json.dumps(kit(plan, passphrase, str(req.get("admin") or "")) | {"warning": warn}),
            0o640, "root")
     _status(sd, "ready", "Hotovo – ulož si záchranné údaje", step=5, warning=warn)
@@ -641,7 +641,7 @@ def apply_request(env: Env | None = None) -> int:
             raise ValueError("neznámá akce průvodce")
         return 0
     except Exception as e:  # noqa: BLE001 – the wizard must get the state
-        log.exception("aplikace průvodce selhala")
+        log.exception("applying the wizard settings failed")
         _status(sd, "error", _msg(e))
         return 1
 

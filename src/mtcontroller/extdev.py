@@ -396,7 +396,7 @@ def snmp_read(host: str, port: int, community: str, version: int, tpl: dict | No
                 read()
             except (snmp.SnmpError, ValueError) as e:
                 out["failed"].append(name)
-                log.info("SNMP %s: %s se nepodařilo přečíst: %s", host, name, e)
+                log.info("SNMP %s: could not read %s: %s", host, name, e)
 
         def ports() -> None:
             # ifXTable even over v1: the standard does not allow 64-bit counters there, but e.g. SwOS returns them – whoever lacks them
@@ -828,7 +828,7 @@ def poll(db: Database, box: SecretBox, limit: int = 100, force: bool = False, fe
         except ServiceError as e:
             err = str(e)
         except Exception as e:                      # a broken response must not break the whole step; no details into the DB
-            log.info("cizí zařízení %s: %s", row["id"], type(e).__name__)
+            log.info("third-party device %s: %s", row["id"], type(e).__name__)
             err = "dotaz na zařízení selhal"
         with tenant_scope(db, row["tenant_id"]) as tx:
             _store(tx, row, d, err)

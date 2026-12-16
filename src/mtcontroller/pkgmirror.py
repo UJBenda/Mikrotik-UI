@@ -130,7 +130,7 @@ def fetch(data_dir: Path, files: list[str], get: Getter = _http_get) -> int:
             os.replace(tmp, dst)
             n += 1
         except Exception as e:  # noqa: BLE001 – try the next package anyway
-            log.warning("balíček %s se nestáhl: %s", f, e)
+            log.warning("package %s was not downloaded: %s", f, e)
             tmp.unlink(missing_ok=True)
     return n
 
@@ -151,7 +151,7 @@ def wanted(db: Database, settings) -> list[str]:
             try:
                 out.update(files_for(inv, c))
             except ValueError as e:
-                log.info("příkaz %s: %s", c["id"], e)
+                log.info("command %s: %s", c["id"], e)
     return sorted(out)
 
 
@@ -162,7 +162,7 @@ def latest(get: Getter = _http_get) -> dict[str, str]:
         try:
             raw = (get(NEWEST.format(channel=ch), None) or b"").decode("ascii", "ignore").split()
         except Exception as e:  # noqa: BLE001
-            log.info("kanál %s: %s", ch, e)
+            log.info("channel %s: %s", ch, e)
             continue
         if raw and re.fullmatch(r"\d+\.\d+(\.\d+)?(beta\d+|rc\d+)?", raw[0]):
             out[ch] = raw[0]

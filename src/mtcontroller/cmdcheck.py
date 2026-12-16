@@ -313,7 +313,7 @@ def gate(db: Database, tenant_id: Any, plan_id: int, user_id: Any = None, ip: st
     except ServiceError:
         raise
     except Exception as e:      # noqa: BLE001 – the check must not break approval because of its own error
-        log.warning("kontrola příkazů plánu %s selhala: %s", plan_id, e)
+        log.warning("command check of plan %s failed: %s", plan_id, e)
         return {"errors": [], "checked": 0, "unchecked": 0, "reason": str(e)}
     if res["errors"] and mode == "block":
         with tenant_scope(db, tenant_id) as tx:

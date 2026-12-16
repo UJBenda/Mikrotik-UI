@@ -90,7 +90,7 @@ def verify_provisioning(db: Database, box: SecretBox, timeout: float = 8.0) -> i
             ident = api.get("/system/identity")
             res = api.get("/system/resource")
         except RosApiError as e:
-            log.info("zařízení %s zatím přes tunel neodpovídá: %s", d["serial"], e)
+            log.info("device %s does not answer through the tunnel yet: %s", d["serial"], e)
             continue
         finally:
             _close(api)
@@ -103,7 +103,7 @@ def verify_provisioning(db: Database, box: SecretBox, timeout: float = 8.0) -> i
                  "d": str(d["id"])})
             audit(tx, "device.adopted", tenant_id=d["tenant_id"], target=f"device:{d['id']}",
                   after={"identity": (ident or {}).get("name"), "tunnel_ip": d["ip"]})
-        log.info("zařízení %s adoptováno (%s)", d["serial"], d["ip"])
+        log.info("device %s adopted (%s)", d["serial"], d["ip"])
         done += 1
     return done
 
@@ -146,14 +146,14 @@ def poll_traffic(db: Database, box: SecretBox, limit: int = 200) -> int:
             rows = api.request("GET", "/interface", params={".proplist": polling.TRAFFIC_PROPLIST})
             why = polling.store_traffic(db, d["tenant_id"], d["id"], rows, round((time.monotonic() - t0) * 1000))
             if why:
-                log.info("čtení provozu %s zpomaleno: %s", d["serial"], why)
+                log.info("traffic polling %s slowed down: %s", d["serial"], why)
             return True
         except Exception as e:
-            log.info("čtení provozu %s selhalo: %s", d["serial"], e)
+            log.info("traffic polling %s failed: %s", d["serial"], e)
             try:
                 polling.store_traffic_error(db, d["tenant_id"], d["id"])
             except Exception:
-                log.exception("zápis chyby čtení provozu selhal")
+                log.exception("writing the traffic polling error failed")
             return False
 
     if not due:
@@ -178,7 +178,7 @@ def poll_dns_names(db: Database, box: SecretBox, limit: int = 50) -> int:
             names = flow.names_from_cache(api.request("GET", "/ip/dns/cache/all", params={".proplist": "name,type,data"}))
         except Exception as e:
             ok = False
-            log.info("čtení DNS paměti %s selhalo: %s", d["serial"], e)
+            log.info("reading DNS cache %s failed: %s", d["serial"], e)
         try:
             site = None
             with operator_scope(db) as tx:
@@ -186,7 +186,7 @@ def poll_dns_names(db: Database, box: SecretBox, limit: int = 50) -> int:
                 site = r["site_id"] if r else None
             flow.store_names(db, d["tenant_id"], site, d["id"], names)   # even after an error: the next attempt only after the interval
         except Exception:
-            log.exception("zápis jmen z DNS paměti selhal")
+            log.exception("writing names from the DNS cache failed")
             return False
         return ok
 
@@ -225,7 +225,7 @@ def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool 
                 polling.note_inventory(db, d["tenant_id"], d["id"], took)
             return True
         except Exception as e:  # device unreachable, pin does not match etc.
-            log.info("inventura %s selhala: %s", d["serial"], e)
+            log.info("inventory %s failed: %s", d["serial"], e)
             from ..rosapi import RosApiError
 
             text = str(e)
@@ -234,7 +234,7 @@ def poll_inventory(db: Database, box: SecretBox, limit: int = 200, urgent: bool 
             try:
                 inventory.store_error(db, d["tenant_id"], d["id"], text)
             except Exception:
-                log.exception("zápis chyby inventury selhal")
+                log.exception("writing the inventory error failed")
             return False
 
     if not due:
@@ -268,7 +268,7 @@ def run_backups(db: Database, box: SecretBox, limit: int = BACKUPS_PER_TICK, kee
             backup.store(db, box, d["tenant_id"], d["id"], text, only_changes=pol["only_changes"], policy=pol)
             done += 1
         except Exception as e:
-            log.warning("záloha %s selhala: %s", d["serial"], e)
+            log.warning("backup %s failed: %s", d["serial"], e)
             # retry only in an hour, not on every tick; show the error in the backup overview
             with operator_scope(db) as tx:
                 tx.execute("""UPDATE device SET backup_error = %(e)s, backup_retry_at = now() + interval '1 hour'
@@ -291,7 +291,7 @@ def check_updates(db: Database, box: SecretBox, limit: int = 20) -> int:
             api.post("/system/package/update/check-for-updates", {})
             n += 1
         except Exception as e:
-            log.info("kontrola aktualizací %s selhala: %s", d["serial"], e)
+            log.info("update check %s failed: %s", d["serial"], e)
         finally:
             _close(api)
         with operator_scope(db) as tx:
@@ -318,7 +318,7 @@ def reconcile_tunnels(db: Database, box: SecretBox, providers: list[TunnelProvid
             for serial in removed:
                 p.disable_account(sstp_username(serial))
         except Exception as e:
-            log.warning("reconcile koncentrátoru %s selhal: %s", p.name, e)
+            log.warning("concentrator reconcile %s failed: %s", p.name, e)
 
 
 def run(settings: Settings, db: Database, box: SecretBox, providers: list[TunnelProvider],
@@ -331,7 +331,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
     last_reconcile = last_rollup = last_releases = float("-inf")
     steps: dict[str, dict] = {}
     tick, started = 0, time.time()
-    log.info("worker běží (%d koncentrátorů)", len(providers))
+    log.info("worker running (%d concentrators)", len(providers))
     while not stop.is_set():
         # each step separately: an error of one (e.g. an unreachable concentrator) must not stop the others
         for name, step in (("offline", lambda: mark_offline(db)),
@@ -368,7 +368,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                 steps[name] = {"ms": round((time.monotonic() - t0) * 1000), "result": res if isinstance(res, (int, bool)) else None,
                                "error": None}
             except Exception as e:
-                log.exception("krok %s selhal", name)
+                log.exception("step %s failed", name)
                 steps[name] = {"ms": round((time.monotonic() - t0) * 1000), "result": None,
                                "error": f"{type(e).__name__}: {e}"[:300], "error_at": time.time()}
         tick += 1
@@ -378,26 +378,26 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                 "concentrators": [p.name for p in providers], "manage_routes": settings.tunnel.manage_routes,
                 "steps": steps})
         except OSError as e:
-            log.warning("stav workeru nejde zapsat: %s", e)
+            log.warning("cannot write the worker state: %s", e)
         now = time.monotonic()
         if now - last_rollup > 300:
             try:
                 inventory.rollup(db)
                 last_rollup = now
             except Exception:
-                log.exception("agregace metrik selhala")
+                log.exception("metrics aggregation failed")
             try:
                 clients.record(db)
             except Exception:
-                log.exception("historie klientů selhala")
+                log.exception("client history failed")
         if now - last_releases > RELEASES_EVERY:
             last_releases = now
             try:
                 n = releases.sync(db)
                 if n:
-                    log.info("staženo %d changelogů RouterOS", n)
+                    log.info("downloaded %d RouterOS changelogs", n)
             except Exception:
-                log.exception("stažení changelogů selhalo")
+                log.exception("downloading changelogs failed")
         if now - last_reconcile > RECONCILE_EVERY:
             try:
                 reconcile_tunnels(db, box, providers)
@@ -406,7 +406,7 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
                 inventory.retention(db)
                 clients.purge(db)
             except Exception:
-                log.exception("údržba selhala")
+                log.exception("maintenance failed")
             last_reconcile = now
         # between rounds every few seconds load devices after a change – the UI sees the result at once
         for _ in range(TICK // FAST_EVERY):
@@ -415,12 +415,12 @@ def run(settings: Settings, db: Database, box: SecretBox, providers: list[Tunnel
             try:
                 poll_inventory(db, box, limit=20, urgent=True, settings=settings)
             except Exception:
-                log.exception("rychlá inventura selhala")
+                log.exception("quick inventory failed")
             try:
                 poll_traffic(db, box)
             except Exception:
-                log.exception("čtení provozu selhalo")
-    log.info("worker zastaven")
+                log.exception("traffic polling failed")
+    log.info("worker stopped")
 
 
 def main() -> None:

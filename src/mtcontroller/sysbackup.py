@@ -259,7 +259,7 @@ def create(settings, owner_db, out_dir: Path | None = None, passphrase: str | No
         _group(part)
         os.replace(part, final)
     prune(out_dir, keep or settings.backup.keep, weekly, monthly)
-    log.info("záloha %s (%d B)", final, final.stat().st_size)
+    log.info("backup %s (%d B)", final, final.stat().st_size)
     return final
 
 

@@ -511,7 +511,7 @@ def approve_device(db: Database, settings: Settings, box: SecretBox, providers: 
         try:
             p.ensure_account(account)
         except Exception as e:  # concentrator unreachable – the worker evens it out
-            log.warning("koncentrátor %s: ensure_account selhal: %s", p.name, e)
+            log.warning("concentrator %s: ensure_account failed: %s", p.name, e)
             errors.append(f"{p.name}: {e}")
     return errors
 
@@ -923,7 +923,7 @@ def set_local_address(tx: Tx, tenant_id: Any, dev: dict, ip: str | None) -> None
         return
     if tx.fetchone("SELECT 1 FROM device WHERE tunnel_ip = %(ip)s::inet AND id <> %(d)s",
                    {"ip": ip, "d": str(dev["id"])}):
-        log.warning("zařízení %s se hlásí z %s, kterou už má jiné zařízení – adresa správy beze změny", dev["id"], ip)
+        log.warning("device %s reports from %s, which another device already has - management address unchanged", dev["id"], ip)
         return
     tx.execute("UPDATE device SET tunnel_ip = %(ip)s::inet WHERE id = %(d)s", {"ip": ip, "d": str(dev["id"])})
     audit(tx, "device.address", tenant_id=tenant_id, target=f"device:{dev['id']}",
@@ -1237,9 +1237,9 @@ def kick(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
             opts = routeros.fetch_opts(settings)
             src = routeros.checkin_source(f"https://{settings.web.checkin_host}/api/checkin", key, opts, cmd_file=KICK_FILE)
             api.request("POST", "/execute", {"script": src})
-            log.info("kick %s: check-in vyvolán", device_id)
+            log.info("kick %s: check-in triggered", device_id)
         except Exception as e:  # device unreachable – the scheduler delivers
-            log.info("kick %s se nepovedl: %s", device_id, e)
+            log.info("kick %s failed: %s", device_id, e)
         finally:
             close = getattr(api, "close", None)
             if close:

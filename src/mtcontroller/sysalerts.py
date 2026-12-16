@@ -88,7 +88,7 @@ def _send(settings, key: str, a: dict, resolved: bool, post, smtp, targets=None)
             notify.send(t, alert, resolved, post, smtp, notify._lang(settings, t))
         except Exception as e:  # noqa: BLE001
             ok = False
-            log.warning("notifikace %s přes %s selhala: %s", key, t.name, e)
+            log.warning("notification %s via %s failed: %s", key, t.name, e)
     return ok
 
 
@@ -120,7 +120,7 @@ def reconcile(db: Database, settings, now: dt.datetime | None = None, post=notif
     try:
         _save(path, state)
     except OSError as e:
-        log.warning("stav alertů provozovatele nejde zapsat: %s", e)
+        log.warning("cannot write the operator alert state: %s", e)
     return {k: v for k, v in state.items() if not v.get("resolved_at")}
 
 

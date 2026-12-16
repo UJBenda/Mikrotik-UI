@@ -1,30 +1,6 @@
 """Administration commands: `python3 -m mtcontroller.cli <command>` (alias `mtc-admin`).
 
-migrate                       applies migrations (run by root, role mtc_owner)
-gen-master-key                prints a new master key (base64)
-create-superadmin EMAIL       creates a superadmin (password interactively)
-create-user EMAIL ROLE TENANT creates a user with a role in the tenant
-create-tenant NAME            creates a tenant (assigns a tunnel block)
-create-site TENANT NAME       creates a site
-token TENANT [SITE]           generates the adoption command for a MikroTik
-devices TENANT                lists devices
-approve TENANT DEVICE SITE    approves a device
-concentrator-script NAME      prints the .rsc for setting up a concentrator
-concentrator-check            verifies the REST connection to all concentrators
-notify-test NAME              sends a test notification to a target from [[notify]]
-doctor                        checks the installation (configuration, DB, network, concentrators)
-device-check TENANT DEVICE    REST diagnostics through the tunnel (identity, fingerprint, ports, updates)
-setup-code                    prints the first-run web wizard code (root)
-setup-apply                   applies the settings from the wizard (root; run by mtc-setup-apply.path)
-backup                        encrypted controller backup (root; timer mtc-backup and request from the UI)
-restore FILE [--force]        restores the controller from a .mtcbak backup (root; stops the services)
-restore FILE --check          only assesses the backup (version, migrations, PostgreSQL, addresses) – changes nothing
-recovery-kit                  prints the recovery data (backup password, DB, paths) (root)
-tls [status|own|letsencrypt EMAIL|custom CERT KEY|bootstrap] [--slot admin|checkin]
-HTTPS certificate for nginx (root; otherwise System → HTTPS certificate)
-nginx-repair                  nginx configuration again from the wizard plan (package installation)
-tls-apply                     carries out the certificate request from the UI (root; run by mtc-tls.path)
-tls-sync                      certbot deploy hook: renewed Let's Encrypt into nginx (root)
+The command overview is in COMMANDS (shown by `mtc-admin --help` in the controller language).
 """
 
 from __future__ import annotations
@@ -37,6 +13,76 @@ import sys
 
 from . import __version__
 from .config import get_settings
+from .translate import _T
+
+_tr = None
+
+
+def tr(text: str) -> str:
+    """Operator message in the controller language (`language` in config.toml); without a readable configuration
+    by the locale (LC_ALL / LC_MESSAGES / LANG). Czech is the source, other languages use the interface dictionary."""
+    global _tr
+    if _tr is None:
+        import os
+        from pathlib import Path
+
+        from .config import DEFAULT_CONFIG_PATH
+        from .translate import translator
+        try:
+            if not Path(os.environ.get("MTC_CONFIG", DEFAULT_CONFIG_PATH)).exists():
+                raise FileNotFoundError
+            s = get_settings()
+            _tr = translator(s.language, s.paths.data_dir)
+        except BaseException:  # noqa: BLE001 – no or unreadable configuration (gen-master-key, --help before install)
+            loc = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
+            code = loc.split(".")[0].split("_")[0].lower()
+            _tr = translator(code if code not in ("", "c", "posix") else "en")
+    return _tr(text)
+
+
+def say(text: str, file=None) -> None:
+    print(tr(text), file=file or sys.stdout)
+
+# command overview for --help; the descriptions are translation keys (Czech source)
+COMMANDS = [
+    ("migrate", _T("aplikuje migrace (spouští root, role mtc_owner)")),
+    ("gen-master-key", _T("vypíše nový master klíč (base64)")),
+    ("create-superadmin EMAIL", _T("založí superadmina (heslo interaktivně)")),
+    ("create-user EMAIL ROLE TENANT", _T("založí uživatele s rolí v tenantu")),
+    ("create-tenant NAME", _T("založí tenanta (přidělí blok tunelu)")),
+    ("create-site TENANT NAME", _T("založí lokalitu")),
+    ("token TENANT [SITE]", _T("vygeneruje příkaz pro adopci MikroTiku")),
+    ("devices TENANT", _T("vypíše zařízení")),
+    ("approve TENANT DEVICE SITE", _T("schválí zařízení")),
+    ("concentrator-script NAME", _T("vypíše .rsc pro nastavení koncentrátoru")),
+    ("concentrator-check", _T("ověří REST spojení ke všem koncentrátorům")),
+    ("notify-test NAME", _T("pošle zkušební notifikaci na cíl z [[notify]]")),
+    ("doctor", _T("zkontroluje instalaci (konfigurace, DB, síť, koncentrátory)")),
+    ("device-check TENANT DEVICE", _T("diagnostika REST přes tunel (identita, otisk, porty, aktualizace)")),
+    ("device-trust", _T("příkaz pro RouterOS, který dosadí CA controlleru")),
+    ("geoip-import country|asn FILE", _T("nahraje databázi GeoIP ze souboru CSV")),
+    ("geoip-download [--month]", _T("stáhne a nahraje databázi GeoIP (DB-IP Lite)")),
+    ("setup-code", _T("vypíše kód webového průvodce prvním spuštěním (root)")),
+    ("setup-apply", _T("provede nastavení z průvodce (root; spouští mtc-setup-apply.path)")),
+    ("backup", _T("šifrovaná záloha controlleru (root; časovač mtc-backup a žádost z UI)")),
+    ("restore FILE [--force]", _T("obnoví controller ze zálohy .mtcbak (root; zastaví služby)")),
+    ("restore FILE --check", _T("jen posoudí zálohu (verze, migrace, PostgreSQL, adresy) – nic nemění")),
+    ("recovery-kit", _T("vypíše záchranné údaje (heslo záloh, DB, cesty) (root)")),
+    ("tls [status|own|letsencrypt EMAIL|custom CERT KEY|bootstrap] [--slot admin|checkin]",
+     _T("certifikát HTTPS pro nginx (root; jinak Systém → Certifikát HTTPS)")),
+    ("nginx-repair", _T("konfigurace nginx znovu z plánu průvodce (instalace balíčkem)")),
+    ("tls-apply", _T("provede žádost o certifikát z UI (root; spouští mtc-tls.path)")),
+    ("tls-sync", _T("hook certbotu: obnovený Let's Encrypt do nginx (root)")),
+    ("netsvc-apply", _T("chrony podle Systém → Čas a DNS (root; spouští mtc-netsvc.path)")),
+]
+
+
+def _usage() -> str:
+    w = 30
+    out = [tr("Administrační příkazy controlleru:"), ""]
+    for cmd, text in COMMANDS:
+        out += [cmd.ljust(w) + tr(text)] if len(cmd) < w - 1 else [cmd, " " * w + tr(text)]
+    return "\n".join(out)
 
 
 def _db():
@@ -45,8 +91,8 @@ def _db():
 
 
 def _password() -> str:
-    pw = getpass.getpass("Heslo (min. 12 znaků): ")
-    if pw != getpass.getpass("Znovu: "):
+    pw = getpass.getpass(tr("Heslo (min. 12 znaků): "))
+    if pw != getpass.getpass(tr(_T("Znovu: "))):
         raise SystemExit("Hesla se neshodují")
     return pw
 
@@ -56,7 +102,7 @@ def _tenant_id(ref: str) -> str:
     with operator_scope(_db()) as tx:
         row = tx.fetchone("SELECT id FROM tenant WHERE id::text = %(r)s OR name = %(r)s", {"r": ref})
     if not row:
-        raise SystemExit(f"tenant {ref!r} neexistuje")
+        raise SystemExit(_T(f"tenant {ref!r} neexistuje"))
     return str(row["id"])
 
 
@@ -65,7 +111,7 @@ def _site_id(tenant_id: str, ref: str) -> str:
     with tenant_scope(_db(), tenant_id) as tx:
         row = tx.fetchone("SELECT id FROM site WHERE id::text = %(r)s OR name = %(r)s", {"r": ref})
     if not row:
-        raise SystemExit(f"lokalita {ref!r} neexistuje")
+        raise SystemExit(_T(f"lokalita {ref!r} neexistuje"))
     return str(row["id"])
 
 
@@ -74,7 +120,7 @@ def cmd_migrate(a) -> int:
     from .db import PsycopgDatabase
     s = get_settings()
     ran = migrate.upgrade(PsycopgDatabase(s.database.migrate_dsn), s.database.app_role)
-    print("aplikováno:", ran or "nic, schéma je aktuální")
+    say(f"aplikováno: {', '.join(map(str, ran))}" if ran else "nic, schéma je aktuální")
     return 0
 
 
@@ -85,7 +131,7 @@ def cmd_geoip_import(a) -> int:
     db = PsycopgDatabase(get_settings().database.dsn)
     with geoip.open_text(a.file) as f:
         n = geoip.load(db, a.kind, f, a.file.rsplit("/", 1)[-1])
-    print(f"nahráno {n} rozsahů ({a.kind})")
+    say(f"nahráno {n} rozsahů ({a.kind})")
     return 0
 
 
@@ -106,7 +152,7 @@ def cmd_geoip_download(a) -> int:
             url = geoip.download(kind, path, ym)
             with geoip.open_text(path) as f:
                 n = geoip.load(db, kind, f, url.rsplit("/", 1)[-1])
-            print(f"{kind}: {n} rozsahů z {url}")
+            say(f"{kind}: {n} rozsahů z {url}")
         finally:
             os.unlink(path)
     return 0
@@ -127,7 +173,7 @@ def cmd_create_superadmin(a) -> int:
         uid = auth.create_user(tx, a.email, pw)
         tx.execute("INSERT INTO role_binding (user_id, role) VALUES (%(u)s, 'superadmin')", {"u": uid})
         audit(tx, "user.create_superadmin", target=f"user:{uid}", after={"email": a.email.lower()})
-    print(f"Superadmin {a.email} založen. MFA se nastaví při prvním přihlášení v UI.")
+    say(f"Superadmin {a.email} založen. MFA se nastaví při prvním přihlášení v UI.")
     return 0
 
 
@@ -144,21 +190,21 @@ def cmd_create_user(a) -> int:
         tx.execute("INSERT INTO role_binding (user_id, role, tenant_id) VALUES (%(u)s, %(r)s, %(t)s)",
                    {"u": uid, "r": a.role, "t": tid})
         audit(tx, "user.create", tenant_id=tid, target=f"user:{uid}", after={"email": a.email.lower(), "role": a.role})
-    print(f"Uživatel {a.email} ({a.role}) založen.")
+    say(f"Uživatel {a.email} ({a.role}) založen.")
     return 0
 
 
 def cmd_create_tenant(a) -> int:
     from .services import create_tenant
     row = create_tenant(_db(), get_settings(), a.name)
-    print(f"Tenant {row['name']} založen: id={row['id']} blok={row['tunnel_block']}")
+    say(f"Tenant {row['name']} založen: id={row['id']} blok={row['tunnel_block']}")
     return 0
 
 
 def cmd_create_site(a) -> int:
     from .services import create_site
     row = create_site(_db(), _tenant_id(a.tenant), a.name)
-    print(f"Lokalita {row['name']} založena: id={row['id']}")
+    say(f"Lokalita {row['name']} založena: id={row['id']}")
     return 0
 
 
@@ -173,7 +219,7 @@ def cmd_token(a) -> int:
     if not u:
         raise SystemExit("nejdřív založ superadmina (create-superadmin)")
     out = create_adoption_token(_db(), get_settings(), tid, sid, u["id"])
-    print(f"Platí do {out.expires_at}, jednorázově. Vlož do terminálu MikroTiku:\n")
+    say(f"Platí do {out.expires_at}, jednorázově. Vlož do terminálu MikroTiku:\n")
     print(out.command)
     return 0
 
@@ -191,19 +237,20 @@ def cmd_devices(a) -> int:
     return 0
 
 
-def device_check(db, box, tid: str, ref: str, out=print) -> int:
+def device_check(db, box, tid: str, ref: str, out=None) -> int:
     """REST diagnostics through the tunnel: identity, certificate fingerprint, port monitor, updates."""
     from . import inventory
     from .db import tenant_scope
     from .rosapi import PinMismatch, RosApiError
     from .services import device_api
 
+    out = out or say
     with tenant_scope(db, tid) as tx:
         dev = tx.fetchone("""SELECT id, serial, state, host(tunnel_ip) AS tunnel_ip, api_cert_fingerprint AS fp
                              FROM device WHERE id::text = %(r)s OR serial = %(r)s""", {"r": ref})
         if not dev:
             raise SystemExit(f"zařízení {ref!r} neexistuje")
-        out(f"{dev['serial']}: stav {dev['state']}, tunel {dev['tunnel_ip'] or '-'}, otisk {dev['fp'] or '-'}")
+        out(_T(f"{dev['serial']}: stav {dev['state']}, tunel {dev['tunnel_ip'] or '-'}, otisk {dev['fp'] or '-'}"))
         try:
             api = device_api(tx, box, dev, timeout=15)
         except Exception as e:  # noqa: BLE001
@@ -211,24 +258,24 @@ def device_check(db, box, tid: str, ref: str, out=print) -> int:
             return 1
     ok = True
     checks = [
-        ("identita", lambda: api.get("/system/identity").get("name")),
-        ("verze", lambda: api.get("/system/resource").get("version")),
+        (_T("identita"), lambda: api.get("/system/identity").get("name")),
+        (_T("verze"), lambda: api.get("/system/resource").get("version")),
         ("ethernet monitor", lambda: ", ".join(
             f"{m.get('name')}={m.get('rate') or m.get('status')}" for m in (api.post(
                 "/interface/ethernet/monitor",
                 {"numbers": ",".join(e["name"] for e in api.get("/interface/ethernet", **{".proplist": "name"})[:4]),
                  "once": "true", ".proplist": inventory.MONITOR_PROPS}) or []))),
-        ("aktualizace", lambda: str(api.get("/system/package/update"))),
+        (_T("aktualizace"), lambda: str(api.get("/system/package/update"))),
     ]
     try:
         for name, fn in checks:
             try:
-                out(f"  [OK] {name}: {fn()}")
+                out(f"  [OK] {tr(name)}: {fn()}")
             except PinMismatch:
                 raise
             except RosApiError as e:
                 ok = False
-                out(f"  [XX] {name}: {e}")
+                out(f"  [XX] {tr(name)}: {e}")
     except PinMismatch as e:
         out(f"  [XX] otisk certifikátu: {e}")
         return 1
@@ -244,9 +291,9 @@ def cmd_device_trust(a) -> int:
     body = routeros.trust_ca_body(opts)
     if not body:
         raise SystemExit("controller nepoužívá vlastní CA pro zařízení (security.device_ca_file) – není co dosazovat")
-    print("# vlož do terminálu RouterOS (CA se stáhne přes HTTP a ponechá jen při shodě otisku):")
+    say("# vlož do terminálu RouterOS (CA se stáhne přes HTTP a ponechá jen při shodě otisku):")
     print("{ " + routeros._one_line(body) + " }")
-    print(f"# otisk CA: {opts.ca_fp}")
+    say(_T(f"# otisk CA: {opts.ca_fp}"))
     return 0
 
 
@@ -263,9 +310,9 @@ def cmd_approve(a) -> int:
     tid = _tenant_id(a.tenant)
     errors = approve_device(_db(), s, get_box(), build_providers(s), tid, a.device,
                             _site_id(tid, a.site), a.role)
-    print("Schváleno. Provisioning proběhne při dalším check-inu (do 1 min).")
+    say("Schváleno. Provisioning proběhne při dalším check-inu (do 1 min).")
     for e in errors:
-        print("VAROVÁNÍ koncentrátor:", e, file=sys.stderr)
+        say(f"VAROVÁNÍ koncentrátor: {e}", file=sys.stderr)
     return 0
 
 
@@ -286,17 +333,17 @@ def cmd_concentrator_check(a) -> int:
         try:
             sessions = p.active_sessions()
             ident = p.api.get("/system/identity")
-            print(f"{p.name}: OK ({ident.get('name')}), aktivních SSTP relací: {len(sessions)}")
+            say(f"{p.name}: OK ({ident.get('name')}), aktivních SSTP relací: {len(sessions)}")
         except Exception as e:
             ok = False
-            print(f"{p.name}: CHYBA {e}", file=sys.stderr)
+            say(_T(f"{p.name}: CHYBA {e}"), file=sys.stderr)
     return 0 if ok else 1
 
 
 def cmd_notify_test(a) -> int:
     from .notify import test_message
     test_message(get_settings(), a.name)
-    print("Zkušební notifikace odeslána.")
+    say("Zkušební notifikace odeslána.")
     return 0
 
 
@@ -325,7 +372,7 @@ def _audit_system(action: str, after: dict) -> None:
         with operator_scope(_db()) as tx:
             audit(tx, action, target="system:backup", after=after)
     except Exception as e:  # noqa: BLE001
-        print(f"audit se nezapsal: {e}", file=sys.stderr)
+        say(_T(f"audit se nezapsal: {e}"), file=sys.stderr)
 
 
 def _backup_plan(s) -> dict:
@@ -333,7 +380,7 @@ def _backup_plan(s) -> dict:
     try:
         return backupplan.load(_db(), s.backup.keep)
     except Exception as e:  # noqa: BLE001 – DB down: backup by the default plan
-        print(f"plán záloh z DB nejde načíst ({e}) – výchozí", file=sys.stderr)
+        say(f"plán záloh z DB nejde načíst ({e}) – výchozí", file=sys.stderr)
         return backupplan.defaults(s.backup.keep)
 
 
@@ -374,7 +421,7 @@ def cmd_backup(a) -> int:
     except Exception as e:  # noqa: BLE001
         sysbackup.write_status(s.paths.data_dir, state="error", error=str(e)[:500], reason=reason)
         _audit_system("system.backup_failed", {"error": str(e)[:300], "reason": reason, "by": who})
-        print(f"záloha selhala: {e}", file=sys.stderr)
+        say(f"záloha selhala: {e}", file=sys.stderr)
         return 1
     sysbackup.write_status(s.paths.data_dir, state="done", file=f.name, size=f.stat().st_size, reason=reason)
     _audit_system("system.backup", {"file": f.name, "size": f.stat().st_size, "reason": reason, "by": who})
@@ -394,20 +441,20 @@ def _local_addrs() -> set[str]:
 
 def _print_restore_report(rep: dict, has_data: bool) -> None:
     m = rep["manifest"]
-    print(f"Záloha z {m.get('created_at')} · server {m.get('hostname')} · verze {m.get('app_version')} · schéma {m.get('schema')}")
-    print(f"Tato instalace: verze {__version__}; po obnově poběží migrací: {rep['migrations']}")
-    print(f"PostgreSQL: záloha {rep['backup_pg'] or '?'}, tento server {rep['local_pg'] or '?'}")
+    say(f"Záloha z {m.get('created_at')} · server {m.get('hostname')} · verze {m.get('app_version')} · schéma {m.get('schema')}")
+    say(f"Tato instalace: verze {__version__}; po obnově poběží migrací: {rep['migrations']}")
+    say(f"PostgreSQL: záloha {rep['backup_pg'] or '?'}, tento server {rep['local_pg'] or '?'}")
     for h in rep["hosts"]:
-        where = "tento server" if h["here"] else (", ".join(h["resolves"]) or "nepřekládá se")
-        print(f"Adresa pro zařízení/správu: {h['host']} → {where}")
+        where = tr(_T("tento server")) if h["here"] else (", ".join(h["resolves"]) or tr("nepřekládá se"))
+        say(f"Adresa pro zařízení/správu: {h['host']} → {where}")
     if has_data:
-        print("Tento controller už má data – obnova je přepíše (před obnovou se udělá pojistná záloha).")
+        say("Tento controller už má data – obnova je přepíše (před obnovou se udělá pojistná záloha).")
     for w in rep["warnings"]:
-        print(f"POZOR: {w}")
+        say(f"POZOR: {w}")
     for p in rep["problems"]:
-        print(f"NEJDE: {p}")
+        say(_T(f"NEJDE: {p}"))
     if not rep["problems"]:
-        print("Zálohu lze obnovit.")
+        say("Zálohu lze obnovit.")
 
 
 def cmd_restore(a) -> int:
@@ -426,7 +473,7 @@ def cmd_restore(a) -> int:
     if n and not a.force and not a.check:
         raise SystemExit("tento controller už má data – obnova je přepíše; potvrď --force")
     pw = (Path(a.passphrase_file).read_text().strip() if a.passphrase_file
-          else getpass.getpass("Heslo záloh: ").strip())
+          else getpass.getpass(tr("Heslo záloh: ")).strip())
     local_pg = sysbackup.local_pg_major()
     try:
         rep = sysbackup.inspect(Path(a.file), pw, local_pg=local_pg, local_addrs=_local_addrs())
@@ -445,7 +492,7 @@ def cmd_restore(a) -> int:
         except Exception as e:  # noqa: BLE001
             raise SystemExit(f"pojistná záloha současného stavu selhala ({e}) – obnova nezačala. "
                              "Oprav příčinu, nebo ji vědomě přeskoč: --no-safety-backup") from None
-        print(f"Pojistná záloha současného stavu: {f} (šifrovaná DOSAVADNÍM heslem záloh – poznamenej si ho, "
+        say(f"Pojistná záloha současného stavu: {f} (šifrovaná DOSAVADNÍM heslem záloh – poznamenej si ho, "
               "obnova ho nahradí heslem z obnovované zálohy)")
     units = ["mtc-web", "mtc-worker", "mtc-syslog"]
     subprocess.run(["systemctl", "stop", *units], check=False)
@@ -465,9 +512,9 @@ def cmd_restore(a) -> int:
         fh.write(pw + "\n")
     subprocess.run(["systemctl", "start", *units], check=False)
     m = res["manifest"]
-    print(f"Obnoveno ze zálohy {m.get('created_at')} (verze {m.get('app_version')}, schéma {m.get('schema')}); "
+    say(f"Obnoveno ze zálohy {m.get('created_at')} (verze {m.get('app_version')}, schéma {m.get('schema')}); "
           f"migrace: {res['migrated'] or 'žádné'}")
-    print("Zkontroluj nginx a certifikáty (průvodce je při obnově nastaví sám): mtc-admin doctor")
+    say("Zkontroluj nginx a certifikáty (průvodce je při obnově nastaví sám): mtc-admin doctor")
     _audit_system("system.restore", {"from": m.get("created_at"), "version": m.get("app_version"),
                                      "migrated": res["migrated"]})
     return 0
@@ -501,21 +548,21 @@ def cmd_tls(a) -> int:
     if a.action == "status":
         st = tlscfg.status()
         if not st:
-            print("certifikáty slotů nejsou (spusť jako root: mtc-admin tls own)")
+            say("certifikáty slotů nejsou (spusť jako root: mtc-admin tls own)")
         for slot, i in st.items():
             if "error" in i:
-                print(f"{slot}: {i['error']}")
+                say(f"{slot}: {i['error']}")
                 continue
-            print(f"{slot}: {i['kind'] or '?'} – {', '.join(i['names'])}; vydal {i['issuer']}; "
+            say(f"{slot}: {i['kind'] or '?'} – {', '.join(i['names'])}; vydal {i['issuer']}; "
                   f"platí do {i['not_after'][:10]} ({i['days_left']} dní)")
         return 0
     _tls_log()
     if a.action == "bootstrap":
         for line in tlscfg.bootstrap(s, device_ca=s.security.device_ca_file):
-            print(line)
+            say(line)
         from . import firstrun
         if firstrun.upgrade_nginx():
-            print("nginx přepnut na certifikáty /etc/ssl/mtc/{admin,checkin}")
+            say("nginx přepnut na certifikáty /etc/ssl/mtc/{admin,checkin}")
         return 0
     req: dict = {"action": {"own": "own_ca"}.get(a.action, a.action), "slots": a.slot or list(tlscfg.SLOTS)}
     if a.action == "letsencrypt":
@@ -534,8 +581,8 @@ def cmd_tls(a) -> int:
         raise SystemExit(f"certifikát se nepodařilo nastavit (zůstává předchozí): {e}")
     tlscfg._audit(s, "system.tls", {"action": res["action"], "slots": res["slots"], "by": "cli"})
     for w in res["warnings"]:
-        print(f"POZOR: {w}")
-    print(f"hotovo: {', '.join(res['slots'])} → {res['action']}")
+        say(f"POZOR: {w}")
+    say(_T(f"hotovo: {', '.join(res['slots'])} → {res['action']}"))
     return 0
 
 
@@ -546,9 +593,9 @@ def cmd_nginx_repair(a) -> int:
     if not (firstrun.ETC / "setup-plan.json").is_file():
         raise SystemExit("chybí /etc/mtcontroller/setup-plan.json – instalace skriptem: spusť znovu deploy/install.sh")
     if firstrun.upgrade_nginx(force=True):
-        print("nginx přegenerován z plánu průvodce a přenačten")
+        say("nginx přegenerován z plánu průvodce a přenačten")
         return 0
-    print("beze změny (konfigurace už odpovídá), nebo nginx -t neprošel – viz log výše", file=sys.stderr)
+    say("beze změny (konfigurace už odpovídá), nebo nginx -t neprošel – viz log výše", file=sys.stderr)
     return 1
 
 
@@ -579,14 +626,14 @@ def cmd_doctor(a) -> int:
     from .db import PsycopgDatabase
     s = get_settings()
     checks = doctor.run(s, _db(), PsycopgDatabase(s.database.migrate_dsn))
-    print(doctor.render(checks))
+    print(doctor.render(checks, tr))
     bad = [c for c in checks if c.status == doctor.FAIL]
-    print("\nVšechno v pořádku." if not bad else f"\nProblémů: {len(bad)}")
+    say("\nVšechno v pořádku." if not bad else f"\nProblémů: {len(bad)}")
     return 1 if bad else 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="mtc-admin", description=__doc__,
+    p = argparse.ArgumentParser(prog="mtc-admin", description=_usage(),
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate").set_defaults(fn=cmd_migrate)
@@ -606,16 +653,16 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
     x = sub.add_parser("geoip-import"); x.add_argument("kind", choices=["country", "asn"]); x.add_argument("file")
     x.set_defaults(fn=cmd_geoip_import)
-    x = sub.add_parser("geoip-download"); x.add_argument("--month", help="RRRR-MM, výchozí tento měsíc")
+    x = sub.add_parser("geoip-download"); x.add_argument("--month", help=tr("RRRR-MM, výchozí tento měsíc"))
     x.set_defaults(fn=cmd_geoip_download)
     sub.add_parser("setup-code").set_defaults(fn=cmd_setup_code)
     sub.add_parser("setup-apply").set_defaults(fn=cmd_setup_apply)
     x = sub.add_parser("backup"); x.add_argument("--scheduled", action="store_true")
-    x.add_argument("--now", action="store_true", help="hned, bez ohledu na plán")
+    x.add_argument("--now", action="store_true", help=tr("hned, bez ohledu na plán"))
     x.add_argument("--from-path", action="store_true"); x.set_defaults(fn=cmd_backup)
     x = sub.add_parser("restore"); x.add_argument("file"); x.add_argument("--force", action="store_true")
-    x.add_argument("--check", action="store_true", help="jen posoudit zálohu, nic neměnit")
-    x.add_argument("--no-safety-backup", action="store_true", help="před obnovou nezálohovat současný stav")
+    x.add_argument("--check", action="store_true", help=tr("jen posoudit zálohu, nic neměnit"))
+    x.add_argument("--no-safety-backup", action="store_true", help=tr("před obnovou nezálohovat současný stav"))
     x.add_argument("--passphrase-file"); x.set_defaults(fn=cmd_restore)
     sub.add_parser("recovery-kit").set_defaults(fn=cmd_recovery_kit)
     x = sub.add_parser("tls"); x.add_argument("action", nargs="?", default="status",
@@ -632,10 +679,14 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     try:
         return a.fn(a)
+    except SystemExit as e:  # a message for the operator (the code stays Czech – it is the translation key)
+        if isinstance(e.code, str):
+            raise SystemExit(tr(e.code)) from None
+        raise
     except Exception as e:  # a readable error instead of a traceback
         from .services import ServiceError
         if isinstance(e, ServiceError):
-            raise SystemExit(f"Chyba: {e}")
+            raise SystemExit(tr(_T(f"Chyba: {e}"))) from None
         raise
 
 

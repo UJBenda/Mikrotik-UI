@@ -88,7 +88,7 @@ def sync(settings: Settings, providers, run: Runner = _run) -> int:
         try:
             sessions[p.name] = p.active_sessions()
         except Exception as e:  # noqa: BLE001 – unreachable concentrator
-            log.warning("routy: koncentrátor %s neodpověděl: %s", p.name, e)
+            log.warning("routes: concentrator %s did not answer: %s", p.name, e)
             sessions[p.name] = None
         finally:
             close = getattr(getattr(p, "api", None), "close", None)
@@ -98,5 +98,5 @@ def sync(settings: Settings, providers, run: Runner = _run) -> int:
     cmds = plan(current(run), want, unknown)
     if cmds:
         run(["-force", "-batch", "-"], "\n".join(cmds) + "\n")
-        log.info("routy: %d změn (%s)", len(cmds), "; ".join(cmds[:5]))
+        log.info("routes: %d changes (%s)", len(cmds), "; ".join(cmds[:5]))
     return len(cmds)

@@ -67,10 +67,10 @@ async def adopt_register(request: Request) -> Response:
         reg = await run_in_threadpool(services.register_device, st.db, st.box, token, payload, ip)
         await _auto_adopt(st, reg, ip)
     except NotFound as e:
-        log.warning("adopce odmítnuta z %s: %s", ip, e)
+        log.warning("adoption refused from %s: %s", ip, e)
         return script_response(routeros.error_script("adopcni token je neplatny, pouzity nebo prosly - vygeneruj novy prikaz"), _ADOPT_ERR)
     except ServiceError as e:
-        log.warning("adopce odmítnuta z %s: %s", ip, e)
+        log.warning("adoption refused from %s: %s", ip, e)
         return script_response(routeros.error_script(_ascii(str(e))), _ADOPT_ERR)
     script = routeros.adopt_stage2(f"{_base(st)}/api/checkin", reg.checkin_key, _opts(st))
     return script_response(script)
@@ -99,10 +99,10 @@ async def enroll_register(request: Request) -> Response:
         reg = await run_in_threadpool(services.register_device, st.db, st.box, "", payload, ip, key)
         await _auto_adopt(st, reg, ip)
     except NotFound as e:
-        log.warning("ohlášení odmítnuto z %s: %s", ip, e)
+        log.warning("check-in refused from %s: %s", ip, e)
         return script_response(routeros.error_script("klic lokality je neplatny"), 404)
     except ServiceError as e:
-        log.warning("ohlášení odmítnuto z %s: %s", ip, e)
+        log.warning("check-in refused from %s: %s", ip, e)
         return script_response(routeros.error_script(_ascii(str(e))), 400)
     return script_response(routeros.adopt_stage2(f"{_base(st)}/api/checkin", reg.checkin_key, _opts(st)))
 
@@ -204,7 +204,7 @@ async def _auto_adopt(st, reg, ip) -> None:
     try:
         await run_in_threadpool(services.auto_adopt, st.db, st.settings, st.box, st.providers, reg, ip)
     except services.ServiceError as e:
-        log.warning("automatická adopce %s: %s", reg.device_id, e)
+        log.warning("automatic adoption %s: %s", reg.device_id, e)
 
 
 def _ascii(s: str) -> str:

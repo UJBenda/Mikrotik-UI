@@ -16,6 +16,10 @@
 #               when it fails, the installation continues with a certificate from the controller CA.
 set -eu
 
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+ETC=/etc/mtcontroller
+. "$SRC/deploy/common.sh"
+
 ADMIN_HOST="" CHECKIN_HOST="" CONTROLLER_IP="" ADMIN_NET="" LAB=0 CERTBOT=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -25,44 +29,48 @@ while [ $# -gt 0 ]; do
     --admin-net) ADMIN_NET="$2"; shift 2 ;;
     --lab) LAB=1; shift ;;
     --certbot) CERTBOT="$2"; shift 2 ;;
-    *) echo "neznámý parametr: $1" >&2; exit 2 ;;
+    *) mtc_msg "neznámý parametr: $1" "unknown parameter: $1" >&2; exit 2 ;;
   esac
 done
 
-[ "$(id -u)" = 0 ] || { echo "spusť jako root" >&2; exit 1; }
-SRC="$(cd "$(dirname "$0")/.." && pwd)"
+[ "$(id -u)" = 0 ] || { mtc_msg "spusť jako root" "run as root" >&2; exit 1; }
 # A controller from the .deb package (web wizard) is updated by the package – this script has a different
 # nginx template (two names), it would overwrite the systemd units and mtc-admin and break local mode.
 if dpkg-query -W -f='${Status}' mtcontroller 2>/dev/null | grep -q "install ok installed" && [ "${MTC_FORCE_SCRIPT:-}" != 1 ]; then
-  cat >&2 <<EOM
+  if mtc_lang_cs; then cat >&2 <<EOM
 !! Controller je nainstalovaný balíčkem .deb – tenhle skript ho neaktualizuje.
    Aktualizace:  sh $SRC/packaging/build-deb.sh && cp $SRC/dist/mtcontroller_*.deb /tmp/ && apt install /tmp/mtcontroller_<verze>_all.deb
    (vynutit skript: MTC_FORCE_SCRIPT=1 $0 …)
 EOM
+  else cat >&2 <<EOM
+!! The controller is installed from the .deb package – this script does not update it.
+   Update:  sh $SRC/packaging/build-deb.sh && cp $SRC/dist/mtcontroller_*.deb /tmp/ && apt install /tmp/mtcontroller_<version>_all.deb
+   (force the script: MTC_FORCE_SCRIPT=1 $0 …)
+EOM
+  fi
   exit 3
 fi
 APP=/opt/mtcontroller/app
-ETC=/etc/mtcontroller
 DATA=/var/lib/mtcontroller
 
-say() { printf '\n==> %s\n' "$*"; }
+say() { printf '\n==> %s\n' "$(mtc_msg "$1" "$2")"; }
 
-say "Balíčky (apt)"
+say "Balíčky (apt)" "Packages (apt)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q python3 python3-starlette python3-uvicorn python3-psycopg python3-pydantic \
   python3-cryptography postgresql nginx openssl ca-certificates ieee-data chrony
 [ -n "$CERTBOT" ] && apt-get install -y -q certbot
 python3 -c 'import sys; assert sys.version_info >= (3, 12), "Python >= 3.12"'
-python3 -c 'import pydantic; assert int(pydantic.VERSION.split(".")[0]) >= 2, "pydantic >= 2 (Debian 13; Ubuntu 24.04 má jen 1.10)"' 
+python3 -c 'import pydantic; assert int(pydantic.VERSION.split(".")[0]) >= 2, "pydantic >= 2 (Debian 13; Ubuntu 24.04 has only 1.10)"' 
 
-say "Uživatel a adresáře"
+say "Uživatel a adresáře" "User and directories"
 MTC_ADMIN=/usr/local/sbin/mtc-admin
 . "$SRC/deploy/common.sh"
 mtc_user_dirs
 install -d -o root -g root -m 0755 /opt/mtcontroller
 
-say "Aplikace → $APP"
+say "Aplikace → $APP" "Application → $APP"
 rm -rf "$APP.new"
 install -d -m 0755 "$APP.new"
 cp -a "$SRC/src/mtcontroller" "$APP.new/"
@@ -80,19 +88,21 @@ exec env PYTHONPATH=$APP MTC_CONFIG=$ETC/config.toml python3 -m mtcontroller.cli
 EOF
 chmod 0755 /usr/local/sbin/mtc-admin
 
-say "Konfigurace"
+say "Konfigurace" "Configuration"
 if [ ! -f "$ETC/config.toml" ]; then
   [ -n "$ADMIN_HOST" ] && [ -n "$CHECKIN_HOST" ] && [ -n "$CONTROLLER_IP" ] || {
-    echo "první instalace potřebuje --admin-host, --checkin-host a --controller-ip" >&2; exit 2; }
+    mtc_msg "první instalace potřebuje --admin-host, --checkin-host a --controller-ip" \
+            "the first installation needs --admin-host, --checkin-host and --controller-ip" >&2; exit 2; }
   sed -e "s/mtc-admin.example.cz/$ADMIN_HOST/" -e "s/mtc-checkin.example.cz/$CHECKIN_HOST/" \
       -e "s/^controller_ip = .*/controller_ip = \"$CONTROLLER_IP\"/" \
       "$SRC/config.toml.example" > "$ETC/config.toml"
   if [ "$LAB" = 1 ]; then
-    sed -i 's/^device_check_certificate = .*/device_check_certificate = "no"  # LAB! v produkci "yes-without-crl"/' "$ETC/config.toml"
+    sed -i 's/^device_check_certificate = .*/device_check_certificate = "no"  # LAB! in production "yes-without-crl"/' "$ETC/config.toml"
   fi
-  echo "vytvořen $ETC/config.toml – DOPLŇ sekci [[tunnel.concentrators]] (connect_host, api_url)"
+  mtc_msg "vytvořen $ETC/config.toml – DOPLŇ sekci [[tunnel.concentrators]] (connect_host, api_url)" \
+          "created $ETC/config.toml – FILL IN the [[tunnel.concentrators]] section (connect_host, api_url)"
 else
-  echo "$ETC/config.toml existuje, beze změn"
+  mtc_msg "$ETC/config.toml existuje, beze změn" "$ETC/config.toml exists, unchanged"
 fi
 mtc_master_key
 for f in vpn1 vpn2; do
@@ -104,13 +114,13 @@ done
 chown root:mtcontroller "$ETC"/config.toml "$ETC"/*.password
 chmod 0640 "$ETC"/config.toml "$ETC"/*.password
 
-say "PostgreSQL"
+say "PostgreSQL" "PostgreSQL"
 mtc_postgres
 
-say "Migrace"
+say "Migrace" "Migrations"
 mtc-admin migrate
 
-say "systemd"
+say "systemd" "systemd"
 install -m 0644 "$SRC/deploy/systemd/mtc-web.service" "$SRC/deploy/systemd/mtc-worker.service" "$SRC/deploy/systemd/mtc-syslog.service" "$SRC/deploy/systemd/mtc-winbox.service" \
   "$SRC/deploy/systemd/mtc-backup.service" "$SRC/deploy/systemd/mtc-backup.timer" "$SRC/deploy/systemd/mtc-backup.path" \
   "$SRC/deploy/systemd/mtc-tls.service" "$SRC/deploy/systemd/mtc-tls.path" \
@@ -118,9 +128,10 @@ install -m 0644 "$SRC/deploy/systemd/mtc-web.service" "$SRC/deploy/systemd/mtc-w
 install -d -o root -g mtcontroller -m 0750 /var/backups/mtcontroller
 if [ ! -f "$ETC/backup.key" ]; then
   (umask 077; PYTHONPATH="$APP" python3 -c 'from mtcontroller.sysbackup import new_passphrase; print(new_passphrase())' > "$ETC/backup.key")
-  echo "vytvořeno heslo záloh $ETC/backup.key – ULOŽ SI HO (mtc-admin recovery-kit)"
+  mtc_msg "vytvořeno heslo záloh $ETC/backup.key – ULOŽ SI HO (mtc-admin recovery-kit)" \
+          "created backup password $ETC/backup.key – KEEP IT SAFE (mtc-admin recovery-kit)"
 fi
-say "sysctl (ignorovat ICMP redirecty)"
+say "sysctl (ignorovat ICMP redirecty)" "sysctl (ignore ICMP redirects)"
 mtc_sysctl
 
 # routes to devices via the active concentrator (tunnel.manage_routes) need CAP_NET_ADMIN
@@ -133,13 +144,13 @@ fi
 systemctl daemon-reload
 systemctl enable mtc-web mtc-worker mtc-syslog mtc-winbox mtc-backup.timer mtc-backup.path mtc-tls.path mtc-netsvc.path >/dev/null
 systemctl start mtc-backup.path mtc-tls.path mtc-netsvc.path
-mtc-admin netsvc-apply || echo "!! NTP: mtc-admin netsvc-apply selhal" >&2
+mtc-admin netsvc-apply || mtc_msg "!! NTP: mtc-admin netsvc-apply selhal" "!! NTP: mtc-admin netsvc-apply failed" >&2
 systemctl restart mtc-backup.timer
 systemctl restart mtc-web mtc-worker mtc-syslog mtc-winbox
 sleep 2
 systemctl --no-pager --lines=5 status mtc-web mtc-worker mtc-syslog mtc-winbox || true
 
-say "nginx"
+say "nginx" "nginx"
 NGX=/etc/nginx/sites-available/mtcontroller.conf
 H_ADMIN=$(sed -n 's/^ui_host = "\(.*\)"/\1/p' "$ETC/config.toml")
 H_CHECKIN=$(sed -n 's/^checkin_host = "\(.*\)"/\1/p' "$ETC/config.toml")
@@ -167,17 +178,18 @@ rm -f /etc/nginx/sites-enabled/default
 if nginx -t; then
   systemctl reload nginx 2>/dev/null || systemctl restart nginx
 else
-  echo "!! nginx -t selhal – zkontroluj $NGX" >&2
+  mtc_msg "!! nginx -t selhal – zkontroluj $NGX" "!! nginx -t failed – check $NGX" >&2
 fi
 if [ -n "$CERTBOT" ]; then
   # webroot via the running nginx (port 80 always serves /.well-known/acme-challenge/)
   mtc-admin tls letsencrypt "$CERTBOT" --slot admin --slot checkin \
-    || echo "!! Let's Encrypt se nepodařil – běží certifikát z CA controlleru. Později: mtc-admin tls letsencrypt EMAIL, nebo v UI Systém → Certifikát HTTPS"
+    || mtc_msg "!! Let's Encrypt se nepodařil – běží certifikát z CA controlleru. Později: mtc-admin tls letsencrypt EMAIL, nebo v UI Systém → Certifikát HTTPS" \
+               "!! Let's Encrypt failed – the certificate from the controller CA is in use. Later: mtc-admin tls letsencrypt EMAIL, or in the UI System → HTTPS certificate"
 fi
 mtc-admin tls status
 
-say "Hotovo"
-cat <<EOF
+say "Hotovo" "Done"
+if mtc_lang_cs; then cat <<EOF
 Další kroky (viz docs/test-plan.md):
   1. doplň [[tunnel.concentrators]] v $ETC/config.toml a restartuj: systemctl restart mtc-web mtc-worker mtc-syslog mtc-winbox
   2. první admin:            mtc-admin create-superadmin admin@...
@@ -186,3 +198,13 @@ Další kroky (viz docs/test-plan.md):
   5. UI: https://$H_ADMIN/  (z admin sítě $NET)
 Zdravotní kontrola: curl -sk --resolve $H_CHECKIN:443:127.0.0.1 https://$H_CHECKIN/healthz
 EOF
+else cat <<EOF
+Next steps (see docs/test-plan.md):
+  1. fill in [[tunnel.concentrators]] in $ETC/config.toml and restart: systemctl restart mtc-web mtc-worker mtc-syslog mtc-winbox
+  2. first admin:              mtc-admin create-superadmin admin@...
+  3. concentrator script:      mtc-admin concentrator-script vpn1
+  4. check the installation:   mtc-admin doctor
+  5. UI: https://$H_ADMIN/  (from the admin network $NET)
+Health check: curl -sk --resolve $H_CHECKIN:443:127.0.0.1 https://$H_CHECKIN/healthz
+EOF
+fi

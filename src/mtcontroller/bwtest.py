@@ -189,7 +189,7 @@ def _run(db: Database, box, tenant_id: Any, test_id: int, a: dict, b: dict, addr
                     api_b.post("/tool/bandwidth-server/set", {"enabled": yes("enabled", "false"),
                                                               "authenticate": yes("authenticate", "true")})
             except Exception as e:
-                log.warning("bwtest %s: úklid na cíli selhal: %s", test_id, e)
+                log.warning("bwtest %s: cleanup on the target failed: %s", test_id, e)
                 error = (error + "; " if error else "") + f"úklid na cíli selhal ({e}) – zkontroluj /user mtc-btest"
         for api in (api_a, api_b):
             close = getattr(api, "close", None)
@@ -200,7 +200,7 @@ def _run(db: Database, box, tenant_id: Any, test_id: int, a: dict, b: dict, addr
                 tx.execute("""UPDATE bw_test SET status = %(s)s, result = %(r)s, error = %(e)s, finished_at = now()
                               WHERE id = %(i)s""", {"s": status, "r": result, "e": error, "i": test_id})
         except Exception:
-            log.exception("bwtest %s: zápis výsledku selhal", test_id)
+            log.exception("bwtest %s: writing the result failed", test_id)
 
 
 def list_tests(tx: Tx, device_id: Any, limit: int = 20) -> list[dict]:

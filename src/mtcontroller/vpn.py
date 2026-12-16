@@ -888,7 +888,7 @@ def rotate_due(db: Database, settings: Any, box: SecretBox, smtp: Any = None) ->
         except ServiceError as e:
             import logging
 
-            logging.getLogger("mtc.vpn").warning("vpn: výměna klíče %s nejde: %s", c["id"], e)
+            logging.getLogger("mtc.vpn").warning("vpn: key exchange %s not possible: %s", c["id"], e)
             continue
         if send_invite_mail(db, settings, box, c["tenant_id"], iid, invite_url(settings, token), smtp=smtp) is None:
             sent += 1

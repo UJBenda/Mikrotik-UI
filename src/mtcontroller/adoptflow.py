@@ -232,7 +232,7 @@ def step(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
                 autoapply.site(db, settings, box, tenant_id, site_id, flow.get("user"), None,
                                can_approve=flow.get("can_apply", True), switches=False)
         except ServiceError as e:
-            log.warning("adopce %s: %s", device_id, e)
+            log.warning("adoption %s: %s", device_id, e)
             with tenant_scope(db, tenant_id) as tx:
                 f = tx.fetchone("SELECT adopt_flow FROM device WHERE id = %(d)s", {"d": str(device_id)})["adopt_flow"]
                 if f:
@@ -295,7 +295,7 @@ def run_all(db: Database, settings: Settings, box: SecretBox, limit: int = 50) -
         try:
             n += 1 if step(db, settings, box, r["tenant_id"], r["id"]) else 0
         except Exception as e:  # noqa: BLE001 – one device must not stop the others
-            log.warning("adopce %s: %s", r["id"], e)
+            log.warning("adoption %s: %s", r["id"], e)
     return n
 
 

@@ -72,16 +72,16 @@ class Relay:
         m = self.meta.get(sid)
         peer = _norm((writer.get_extra_info("peername") or ("",))[0])
         if not m or peer != _norm(m["allow_ip"]):
-            log.warning("winbox %s: spojení z %s odmítnuto (povolená adresa %s)", sid, peer, m and m["allow_ip"])
+            log.warning("winbox %s: connection from %s refused (allowed address %s)", sid, peer, m and m["allow_ip"])
             writer.close()
             return
         try:
             ur, uw = await asyncio.wait_for(asyncio.open_connection(m["target"], WINBOX_PORT), CONNECT_TIMEOUT)
         except (OSError, asyncio.TimeoutError) as e:
-            log.info("winbox %s: zařízení %s:%d nedostupné: %s", sid, m["target"], WINBOX_PORT, e)
+            log.info("winbox %s: device %s:%d unreachable: %s", sid, m["target"], WINBOX_PORT, e)
             writer.close()
             return
-        log.info("winbox %s: spojení %s → %s", sid, peer, m["target"])
+        log.info("winbox %s: connection %s -> %s", sid, peer, m["target"])
         task = asyncio.current_task()
         self.conns.setdefault(sid, set()).add(task)
         try:
@@ -97,7 +97,7 @@ class Relay:
             for t in list(self.conns.pop(sid, set())):
                 t.cancel()
             self.meta.pop(sid, None)
-            log.info("winbox %s: port zavřen", sid)
+            log.info("winbox %s: port closed", sid)
         for sid, r in want.items():
             self.meta[sid] = r
             if sid in self.servers:
@@ -105,9 +105,9 @@ class Relay:
             try:
                 self.servers[sid] = await asyncio.start_server(
                     lambda rd, wr, sid=sid: self.handle(sid, rd, wr), host=None, port=int(r["port"]))
-                log.info("winbox %s: port %s otevřen pro %s", sid, r["port"], r["allow_ip"])
+                log.info("winbox %s: port %s opened for %s", sid, r["port"], r["allow_ip"])
             except OSError as e:
-                log.error("winbox %s: port %s nejde otevřít: %s", sid, r["port"], e)
+                log.error("winbox %s: cannot open port %s: %s", sid, r["port"], e)
 
     async def run(self, stop: asyncio.Event) -> None:
         loop = asyncio.get_running_loop()
@@ -120,7 +120,7 @@ class Relay:
                     await asyncio.to_thread(self.touch, busy)
                     last_touch = loop.time()
             except Exception:  # noqa: BLE001 – a DB outage must not break the relay
-                log.exception("synchronizace relací selhala")
+                log.exception("session synchronization failed")
             try:
                 await asyncio.wait_for(stop.wait(), POLL)
             except asyncio.TimeoutError:

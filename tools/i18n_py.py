@@ -19,10 +19,10 @@ from pathlib import Path
 CZ = re.compile(r"[áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ]")
 SQL = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|GRANT|SET|COPY|BEGIN|COMMIT)\b")
 SKIP_CALLS = {"debug", "info", "warning", "error", "exception", "critical", "execute", "fetchone", "fetchall", "q", "compile",
-              "getLogger", "print", "add_argument", "add_parser", "audit"}
+              "getLogger", "print", "audit"}
 ERR = re.compile(r"(Error|NotFound|Forbidden|Conflict|Failed|NoAnswer|Denied|Invalid|Timeout|Exception)$")
 FORCE = {"_T"}                              # a text marked for translation (even without diacritics): _T("Typ"), _T(f"Adresa: {x}")
-SKIP_FILES = {"cli.py", "migrate.py"}       # the command line and migrations talk to the server operator, not into the interface
+SKIP_FILES = {"migrate.py"}                 # migrations report to the developer (English); cli.py translates via cli.tr
 
 
 def _template(node: ast.AST, n: list[int]) -> str | None:

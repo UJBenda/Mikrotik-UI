@@ -335,7 +335,7 @@ async def serve(db: Database, settings: Settings) -> None:
     host = settings.syslog.listen or settings.tunnel.controller_ip
     loop = asyncio.get_running_loop()
     transport, _ = await loop.create_datagram_endpoint(lambda: _Proto(col), local_addr=(host, settings.syslog.port))
-    log.info("syslog poslouchá na %s:%d", host, settings.syslog.port)
+    log.info("syslog listening on %s:%d", host, settings.syslog.port)
     # flows from gateways (NetFlow v9 / IPFIX) are received by the same service; when the port cannot be opened, logs keep running
     from . import flow
 
@@ -345,9 +345,9 @@ async def serve(db: Database, settings: Settings) -> None:
         fcol.refresh(force=True)
         fhost = settings.flow.listen or settings.tunnel.controller_ip
         ftransport, _ = await loop.create_datagram_endpoint(lambda: _FlowProto(fcol), local_addr=(fhost, settings.flow.port))
-        log.info("netflow poslouchá na %s:%d", fhost, settings.flow.port)
+        log.info("netflow listening on %s:%d", fhost, settings.flow.port)
     except Exception:
-        log.exception("příjem netflow se nepodařilo spustit")
+        log.exception("could not start the netflow receiver")
     last_ret = 0.0
     try:
         while True:
@@ -359,19 +359,19 @@ async def serve(db: Database, settings: Settings) -> None:
                     n = retention(db, settings.syslog.retention_days)
                     last_ret = time.monotonic()
                     if n:
-                        log.info("smazáno %d starých logů", n)
+                        log.info("deleted %d old log entries", n)
                     if ftransport:
                         flow.compact(db, settings.flow.max_rows_per_hour)
                         flow.retention(db, settings.flow.retention_days)
             except Exception:
-                log.exception("zápis logů selhal")
+                log.exception("writing logs failed")
             if ftransport:
                 try:
                     fcol.refresh()
                     if fcol.due():
                         fcol.flush()
                 except Exception:
-                    log.exception("zápis toků selhal")
+                    log.exception("writing flows failed")
     finally:
         transport.close()
         if ftransport:

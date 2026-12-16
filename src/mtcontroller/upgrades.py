@@ -239,7 +239,7 @@ def advance(db: Database, now: dt.datetime | None = None) -> int:
             if _advance_one(db, job, now):
                 changed += 1
         except Exception:
-            log.exception("postupná aktualizace %s", job["id"])
+            log.exception("staged upgrade %s", job["id"])
     return changed
 
 

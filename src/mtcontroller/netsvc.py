@@ -188,7 +188,7 @@ def apply_request(db: Database, settings, **kw) -> int:
     try:
         res = apply(db, settings, **kw)
     except Exception as e:  # noqa: BLE001 – the web must get the state
-        log.exception("chrony se nepodařilo nastavit")
+        log.exception("could not configure chrony")
         res = {"ok": False, "error": str(e)[:300]}
     res["at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     p = status_path(data_dir)

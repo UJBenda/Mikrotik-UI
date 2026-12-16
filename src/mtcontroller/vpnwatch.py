@@ -185,7 +185,7 @@ def tick(db: Database, settings: Any, box: Any, now: dt.datetime | None = None) 
     try:
         vpn.rotate_due(db, settings, box)
     except Exception as e:  # noqa: BLE001 – key rotation must not stop the watching
-        log.warning("vpn: výměna klíčů selhala: %s", e)
+        log.warning("vpn: key exchange failed: %s", e)
     return flagged
 
 
@@ -203,7 +203,7 @@ def _apply(db: Database, settings: Any, box: Any, tenant_id: Any, site_id: Any, 
             cid = approve_plan(db, settings, tenant_id, res["plan_id"], None)
             kick_for_command(db, settings, box, tenant_id, cid)
     except ServiceError as e:
-        log.warning("vpn: reakci nešlo poslat (%s): %s", site_id, e)
+        log.warning("vpn: could not send the response (%s): %s", site_id, e)
 
 
 def alerts(tx: Tx) -> list[dict]:

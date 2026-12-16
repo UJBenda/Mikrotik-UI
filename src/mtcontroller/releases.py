@@ -169,7 +169,7 @@ def sync(db: Database, get: Getter = _http_get, limit: int = 40) -> int:
         try:
             raw = get(URL.format(v=v))
         except Exception as e:  # noqa: BLE001 – without internet we break nothing
-            log.info("changelog %s nelze stáhnout: %s", v, e)
+            log.info("cannot download changelog %s: %s", v, e)
             break
         if raw is None:
             _missing.add(v)

@@ -1335,6 +1335,14 @@ When a switch goes down, everything behind it stops reporting too. Instead of an
   the same result). It is used by notifications (e-mail, webhook, Talk – the `language` of the `[[notify]]` target, otherwise
   `language` in `config.toml`, default `cs`), `mtc-admin recovery-kit` and the installation wizard. A text without diacritics
   is marked for translation by `_T("…")`.
+- **Command line** (`mtc-admin`): every message, the `--help` overview (`cli.COMMANDS`) and the option help go through
+  `cli.tr` – the controller `language` from `config.toml`; without a configuration file (or when it cannot be read) the
+  locale (`LC_ALL` / `LC_MESSAGES` / `LANG`, otherwise English). `SystemExit` texts are translated in `cli.main`, so the
+  code keeps raising the Czech key. Raw values (keys, scripts, backup file names) are printed untranslated.
+- **Installation scripts** (`deploy/install.sh`, `deploy/common.sh`, the package `postinst` / `postrm`): `mtc_msg "Czech"
+  "English"` – Czech when the controller language (or, before the first configuration, the locale) is Czech, English
+  otherwise. The wizard language is not known yet at that point, so the scripts have only these two.
+- **Logs** (journald) are in English and are not translated – they are for searching and for bug reports.
 - **The installation wizard** (`setup.html/js`) runs through the same loader (`i18n.js`, dictionaries at `/setup/i18n/`,
   public without the code). The language is chosen on the first screen (stored in `mtc-lang`, so the administration
   takes it over too), the wizard's server responses are translated by the `X-Lang` header, the chosen language goes in the plan

@@ -435,7 +435,7 @@ def sample(db: Database, box: Any, limit: int = 100, force: bool = False) -> int
                     api_b = device_api(tx, box, {"id": ln["b_device"], "tunnel_ip": ln["b_ip"], "fp": ln["b_fp"]}, timeout=5.0)
                 jobs.append((ln, api_a, api_b))
             except Exception:
-                log.info("spoj %s: nejde sestavit REST klienta", ln["id"])
+                log.info("link %s: cannot build the REST client", ln["id"])
 
     def one(job) -> bool:
         ln, api_a, api_b = job
@@ -447,7 +447,7 @@ def sample(db: Database, box: Any, limit: int = 100, force: bool = False) -> int
                 store_sample(tx, ln, s)
             return True
         except Exception as e:
-            log.info("měření spoje %s selhalo: %s", ln["id"], e)
+            log.info("link measurement %s failed: %s", ln["id"], e)
             return False
 
     if not jobs:

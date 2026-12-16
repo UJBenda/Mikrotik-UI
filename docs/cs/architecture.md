@@ -1333,6 +1333,14 @@ Když spadne switch, přestane se hlásit i vše za ním. Místo upozornění za
   stejný výsledek). Používají ho notifikace (e-mail, webhook, Talk – jazyk `language` cíle `[[notify]]`, jinak
   `language` v `config.toml`, výchozí `cs`), `mtc-admin recovery-kit` a průvodce instalací. Text bez diakritiky
   se k překladu označí `_T("…")`.
+- **Příkazová řádka** (`mtc-admin`): všechny hlášky, přehled `--help` (`cli.COMMANDS`) i nápověda voleb jdou přes
+  `cli.tr` – jazyk controlleru `language` z `config.toml`; bez konfiguračního souboru (nebo když nejde přečíst)
+  podle locale (`LC_ALL` / `LC_MESSAGES` / `LANG`, jinak angličtina). Texty `SystemExit` se překládají v `cli.main`,
+  takže kód dál vyhazuje český klíč. Holé hodnoty (klíče, skripty, jména souborů záloh) se vypisují beze změny.
+- **Instalační skripty** (`deploy/install.sh`, `deploy/common.sh`, `postinst` / `postrm` balíčku): `mtc_msg "česky"
+  "anglicky"` – česky, když je jazyk controlleru (nebo před první konfigurací locale) čeština, jinak anglicky.
+  Jazyk průvodce v tu chvíli ještě není známý, proto mají skripty jen tyhle dva.
+- **Logy** (journald) jsou anglicky a nepřekládají se – slouží k hledání a do hlášení chyb.
 - **Průvodce instalací** (`setup.html/js`) běží přes stejný zavaděč (`i18n.js`, slovníky na `/setup/i18n/`,
   veřejné bez kódu). Jazyk se volí na první obrazovce (uloží se do `mtc-lang`, takže ho převezme i
   administrace), odpovědi serveru průvodce se překládají podle hlavičky `X-Lang`, zvolený jazyk jde v plánu
