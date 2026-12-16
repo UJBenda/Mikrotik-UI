@@ -1,4 +1,4 @@
-"""Release notes: parsování changelogu, mezilehlé verze, stažení, relevantní změny."""
+"""Release notes: changelog parsing, intermediate versions, download, relevant changes."""
 
 from helpers import drop_db
 from test_flow import _login
@@ -64,12 +64,12 @@ def test_sync_and_notes():
 
         releases._missing.clear()
         assert releases.sync(db, get=get) == 3
-        assert not any(v.startswith("7.19.") for v in asked)  # 7.19.12 = MAX_PATCH, další opravy se nezkouší
-        assert releases.sync(db, get=get) == 0  # vše staženo, 404 se pamatují
+        assert not any(v.startswith("7.19.") for v in asked)  # 7.19.12 = MAX_PATCH, further fixes are not tried
+        assert releases.sync(db, get=get) == 0  # all downloaded, 404s are remembered
         n = releases.notes_for(db, "7.19.12", "7.20.2", inv)
         assert n["complete"] and [v["version"] for v in n["versions"]] == ["7.20", "7.20.1", "7.20.2"]
         comps = [e["component"] for e in n["relevant"]]
-        assert comps[0] == "system"  # důležité první
+        assert comps[0] == "system"  # important first
         assert "bridge" in comps and "sstp" in comps and "dhcpv4-server" in comps
         assert "lte" not in comps and "wifi" not in comps and "ovpn" not in comps
         assert n["other_count"] == 4  # wifi ×2, lte, ovpn
@@ -91,7 +91,7 @@ def test_sync_offline_and_dead_minor():
             raise OSError("Name or service not known")
 
         releases._missing.clear()
-        assert releases.sync(db, get=offline) == 0  # bez internetu tiše nic
+        assert releases.sync(db, get=offline) == 0  # without internet quietly nothing
         asked = []
 
         def get(url):
@@ -100,7 +100,7 @@ def test_sync_offline_and_dead_minor():
             return b"What's new in x (y):\n\n*) a - b;\n" if v in ("7.20.2", "7.21", "7.21.1") else None
 
         assert releases.sync(db, get=get) == 3
-        # 7.20.3 neexistuje → 7.20.4…7.20.12 se už nezkouší
+        # 7.20.3 does not exist → 7.20.4…7.20.12 are no longer tried
         assert "7.20.3" in asked and "7.20.4" not in asked
     finally:
         drop_db(name)

@@ -1,4 +1,4 @@
-"""Země a sítě cílů: čtení CSV DB-IP Lite, import, hledání."""
+"""Countries and networks of destinations: reading DB-IP Lite CSV, import, lookup."""
 from __future__ import annotations
 
 import gzip
@@ -36,15 +36,15 @@ def test_import_lookup_and_traffic(tmp_path):
             assert geoip.load(db, "country", fh, "country.csv.gz") == 3
         assert geoip.load(db, "asn", ASN, "asn.csv") == 2
         with pytest.raises(ServiceError):
-            geoip.load(db, "country", ["smetí"], "x")                      # nečitelný soubor stará data nesmaže
+            geoip.load(db, "country", ["smetí"], "x")                      # an unreadable file does not delete old data
         with operator_scope(db) as tx:
             got = geoip.lookup(tx, ["47.91.72.14", "1.0.0.7", "1.0.1.7", "192.168.1.1", "2606:4700::1", "nesmysl"])
             st = geoip.status(tx)
         assert got["47.91.72.14"] == {"cc": "CN", "asn": "AS45102 Alibaba US Technology Co."}
-        assert got["1.0.0.7"]["cc"] == "AU" and got["1.0.1.7"] == {"cc": None, "asn": None}      # mezera mezi rozsahy
+        assert got["1.0.0.7"]["cc"] == "AU" and got["1.0.1.7"] == {"cc": None, "asn": None}      # gap between ranges
         assert "192.168.1.1" not in got and got["2606:4700::1"] == {"cc": None, "asn": None}
         assert st["country"]["rows"] == 3 and st["asn"]["source"] == "asn.csv" and st["attribution"] == "IP Geolocation by DB-IP"
-        # zápis jen provozovatel: v rozsahu zákazníka RLS vložení odmítne
+        # writes only by the operator: in a customer scope RLS refuses the insert
         with pytest.raises(Exception):
             with tenant_scope(db, tid) as tx:
                 tx.execute("INSERT INTO geo_range (kind, start, stop, value) VALUES ('country', '9.0.0.0', '9.0.0.1', 'XX')")

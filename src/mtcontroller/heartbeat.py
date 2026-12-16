@@ -1,5 +1,5 @@
-"""Stav workeru: po každém kole zapíše JSON do datového adresáře (atomicky).
-Web ho ukazuje superadminovi, `mtc-admin doctor` kontroluje jeho stáří."""
+"""Worker state: after every round it writes JSON into the data directory (atomically).
+The web shows it to the superadmin, `mtc-admin doctor` checks its age."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 FILE = "worker-status.json"
-STALE_AFTER = 180  # s – worker má kolo každých 30 s
+STALE_AFTER = 180  # s – the worker has a round every 30 s
 
 
 def write(data_dir: Path, status: dict[str, Any]) -> None:

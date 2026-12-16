@@ -1,8 +1,7 @@
-"""Tabulka portů zařízení (jako port tabulka UniFi): linka, PoE, VLAN.
+"""Device port table (like the UniFi port table): link, PoE, VLAN.
 
-Zdroj: inventura – /interface (čítače), /interface/ethernet/monitor once
-(rychlost, duplex, SFP), /interface/ethernet/poe/monitor once, bridge porty
-a bridge VLAN tabulka (PVID, tagované/netagované VLAN).
+Source: the inventory – /interface (counters), /interface/ethernet/monitor once (speed, duplex, SFP),
+/interface/ethernet/poe/monitor once, bridge ports and the bridge VLAN table (PVID, tagged/untagged VLANs).
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ def _members(v: Any) -> list[str]:
 
 
 def port_info(inv: dict) -> dict[str, dict]:
-    """{jméno portu: {link, rate, duplex, sfp, poe, poe_power, bridge, pvid, tagged, untagged}}"""
+    """{port name: {link, rate, duplex, sfp, poe, poe_power, bridge, pvid, tagged, untagged}}"""
     out: dict[str, dict] = {}
 
     def get(name: str) -> dict:
@@ -68,7 +67,7 @@ def port_info(inv: dict) -> dict[str, dict]:
         ids = str(v.get("vlan-ids") or "")
         tagged = _members(v.get("current-tagged") if v.get("current-tagged") is not None else v.get("tagged"))
         untagged = _members(v.get("current-untagged") if v.get("current-untagged") is not None else v.get("untagged"))
-        # i samotný bridge (VLAN do CPU, např. správa)
+        # the bridge itself too (VLAN to the CPU, e.g. management)
         for name in tagged:
             get(name)["tagged"].append(ids)
         for name in untagged:

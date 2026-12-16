@@ -1,18 +1,19 @@
-"""IPv6 na WAN řízené brány: prefix od poskytovatele, adresy sítí (SLAAC), firewall IPv6 podle zón.
+"""IPv6 on the WAN of a managed gateway: prefix from the provider, network addresses (SLAAC), IPv6 firewall by zones.
 
-Nastavení je v nastavení brány pod klíčem `ipv6` (bez klíče = brána, na které IPv6 controller nespravuje – sladění
-ji nechá být) a u sítí `dhcp[vid].ipv6` (výchozí zapnuto).
+The settings are in the gateway settings under the key `ipv6` (no key = a gateway where the controller does not manage
+IPv6 – reconcile leaves it alone) and per network in `dhcp[vid].ipv6` (on by default).
 
-- **pd** – DHCPv6 klient na lince (u PPPoE na jeho rozhraní) žádá prefix (volitelně i adresu linky), ten se uloží do
-  poolu `mtc-v6` po /64. Na ethernetové lince se zapne příjem RA (výchozí trasa od poskytovatele), u PPPoE ji
-  přidá klient.
-- **static** – pevná adresa linky, brána poskytovatele (výchozí trasa ::/0) a přidělený prefix (/48–/64), ze
-  kterého controller vytvoří pool `mtc-v6` po /64.
-- **off** – nic z výše uvedeného (co controller dřív vytvořil, odstraní); firewall IPv6 zůstává.
-- Každá zapnutá síť dostane `::1/64` z poolu s `advertise=yes` (SLAAC); RA ohlašuje DNS brány (`advertise-dns`).
-- Firewall IPv6 (`fwmatrix.v6_lines`) kopíruje matici zón; výjimky s adresami IPv4 platí jen pro IPv4.
-  Router přijímá jen ICMPv6, DHCPv6 klienta a služby (DNS, NTP) z vnitřních zón; správa jen přes IPv4.
-  Při rozdílu se celá sada `mtc-fw: v6 …` vymění najednou (návrat vrátí původní pravidla).
+- **pd** – a DHCPv6 client on the uplink (for PPPoE on its interface) requests a prefix (optionally also the uplink
+  address), stored in the pool `mtc-v6` in /64s. On an ethernet uplink accepting RA is enabled (default route from
+  the provider); for PPPoE the client adds it.
+- **static** – fixed uplink address, provider gateway (default route ::/0) and an assigned prefix (/48–/64) from
+  which the controller creates the pool `mtc-v6` in /64s.
+- **off** – none of the above (what the controller created earlier is removed); the IPv6 firewall stays.
+- Every enabled network gets `::1/64` from the pool with `advertise=yes` (SLAAC); RA announces the gateway DNS
+  (`advertise-dns`).
+- The IPv6 firewall (`fwmatrix.v6_lines`) copies the zone matrix; exceptions with IPv4 addresses apply to IPv4 only.
+  The router accepts only ICMPv6, the DHCPv6 client and services (DNS, NTP) from internal zones; management over
+  IPv4 only. On a difference the whole `mtc-fw: v6 …` set is replaced at once (revert restores the original rules).
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ class Ipv6Error(ValueError):
 
 
 def validate(v: Any) -> dict:
-    """Nastavení IPv6 z formuláře → uložená podoba."""
+    """IPv6 settings from the form → stored form."""
     if not isinstance(v, dict):
         return {"mode": "off"}
     mode = v.get("mode") or "off"
@@ -67,7 +68,7 @@ def validate(v: Any) -> dict:
 
 
 def model(gw: dict, w: dict, nets: list[dict], zones: dict, policies: list[dict]) -> dict | None:
-    """Model IPv6 pro gwcfg.plan; None = nastavení brány IPv6 nezná (nespravuje se)."""
+    """IPv6 model for gwcfg.plan; None = the gateway settings do not know IPv6 (not managed)."""
     v = gw.get("ipv6")
     if not isinstance(v, dict):
         return None
@@ -108,7 +109,7 @@ def net_line(n: dict) -> str:
 
 
 def config_lines(v6: dict | None) -> list[str]:
-    """Bootstrap (převzetí): prefix a adresy sítí; firewall IPv6 je ve fwmatrix.render."""
+    """Bootstrap (takeover): prefix and network addresses; the IPv6 firewall is in fwmatrix.render."""
     if not v6 or v6.get("mode") not in ("pd", "static"):
         return []
     L = ["# --- brana: IPv6 ---"]
@@ -135,18 +136,18 @@ def _fw_line(r: dict) -> str:
 
 
 def reconcile(inv: dict, v6: dict) -> tuple[list[tuple[str, str]], list[str]]:
-    """(krok, návrat) jako gwcfg.reconcile."""
+    """(step, revert) like gwcfg.reconcile."""
     pairs: list[tuple[str, str]] = []
     changes: list[str] = []
     mode = v6.get("mode")
-    # firewall IPv6: sada mtc-fw: v6 … v pořadí; při rozdílu celá znovu
+    # IPv6 firewall: the mtc-fw: v6 … set in order; on a difference all of it again
     cur_fw = [r for r in _rows(inv, "ipsix_fw_filter") if str(r.get("comment") or "").startswith(fwmatrix.V6_PREFIX)]
     want = [ln.rsplit('comment="', 1)[1].rstrip('"') for ln in v6["fw"]]
     if [str(r.get("comment")) for r in cur_fw] != want:
         pairs.append((f'/ipv6 firewall filter remove [find comment~"^{fwmatrix.V6_PREFIX}"]', ""))
         for ln in v6["fw"]:
             pairs.append((ln, ""))
-        # návrat běží pozpátku: nová pravidla pryč, pak původní v původním pořadí
+        # revert runs backwards: new rules out, then the original ones in the original order
         for r in cur_fw:
             pairs.append(("", _fw_line(r)))
         pairs.append(("", f'/ipv6 firewall filter remove [find comment~"^{fwmatrix.V6_PREFIX}"]'))
@@ -156,7 +157,7 @@ def reconcile(inv: dict, v6: dict) -> tuple[list[tuple[str, str]], list[str]]:
     addrs = [r for r in _rows(inv, "ipsix_addresses") if not _true(r.get("dynamic"))]
     routes = [r for r in _rows(inv, "ipsix_routes") if str(r.get("comment") or "") == WAN_COMMENT]
     wan_addr = [r for r in addrs if str(r.get("comment") or "") == WAN_COMMENT]
-    # přepnutí režimu: nejdřív pryč, co k novému režimu nepatří
+    # mode switch: first remove what does not belong to the new mode
     if mode != "pd" and clients:
         pairs.append((f'/ipv6 dhcp-client remove [find comment="{WAN_COMMENT}"]', client_line({**v6, "client_if": clients[0].get("interface")})
                       if clients[0].get("interface") else ""))
@@ -211,7 +212,7 @@ def reconcile(inv: dict, v6: dict) -> tuple[list[tuple[str, str]], list[str]]:
                           f"/ipv6 pool set [find name={POOL}] prefix={p.get('prefix')}"))
         if a is None or r is None or p is None:
             changes.append(f"IPv6: pevně {v6['address']}, brána {v6['gateway']}, prefix {v6['prefix']} pro sítě")
-    # adresy sítí z poolu (SLAAC)
+    # network addresses from the pool (SLAAC)
     have = {str(r.get("comment")): r for r in addrs if str(r.get("comment") or "").startswith("mtc v6 v")}
     want_c = {f"mtc v6 v{n['vid']}": n for n in v6["nets"]}
     for c, n in want_c.items():
@@ -233,7 +234,7 @@ def reconcile(inv: dict, v6: dict) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 def status(inv: dict, v6: dict | None) -> dict:
-    """Pro formulář brány: prefix od poskytovatele, stav klienta, adresy sítí."""
+    """For the gateway form: prefix from the provider, client state, network addresses."""
     c = next((r for r in _rows(inv, "ipsix_dhcp_client") if str(r.get("comment") or "") == WAN_COMMENT), None)
     nets = {}
     for r in _rows(inv, "ipsix_addresses"):

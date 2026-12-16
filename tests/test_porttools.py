@@ -1,5 +1,5 @@
-"""Nástroje na portu (ping, traceroute, WoL, test kabelu, blikání), restart portu, hromadné úpravy,
-LACP/MLAG přes API, PoE hlídač z profilu a detekce podvržených AP."""
+"""Port tools (ping, traceroute, WoL, cable test, blink), port restart, bulk edits,
+LACP/MLAG via the API, PoE watchdog from a profile and rogue AP detection."""
 
 import datetime as dt
 
@@ -67,10 +67,10 @@ def test_live_tools_and_audit():
         assert c.post(base + "/ping", json_body={"address": "x.cz", "count": 99}).status_code == 400
         t = c.post(base + "/traceroute", json_body={"address": "1.1.1.1"}).json()
         assert [h["address"] for h in t["hops"]] == ["10.0.0.1", "1.1.1.1"] and t["hops"][1]["avg_ms"] == 11.0
-        # Wake-on-LAN: rozhraní = bridge, kde je MAC vidět
+        # Wake-on-LAN: interface = the bridge where the MAC is seen
         assert c.post(base + "/wol", json_body={"mac": "aa-bb-cc-00-00-01"}).json() == {"tool": "wol", "ok": True}
         assert log[-1] == ("/tool/wol", {"mac": "AA:BB:CC:00:00:01", "interface": "bridge"})
-        # test kabelu: novější syntaxe selže → záložní "once"
+        # cable test: the newer syntax fails → fallback "once"
         cb = c.post(base + "/cable_test", json_body={"port": "ether2"}).json()
         assert cb["status"] == "no-link" and cb["pairs"][2] == {"status": "short", "length_m": 3}
         assert log[-1] == ("/interface/ethernet/cable-test", {"numbers": "ether2", "once": ""})
@@ -113,7 +113,7 @@ def test_bulk_profile_with_watchdog_and_site_ports():
         assert c.post(f"{T}/devices/{sw}/modules", json_body={"module": "ports", "mode": "manage"}).status_code == 200
         pid = c.post(T + "/port-profiles", json_body={"name": "AP", "pvid": 20, "tagged": ["40", "50", "60"], "poe": "auto-on",
                                                       "poe_watchdog": True, "poe_watchdog_timeout": 120}).json()["id"]
-        # úprava profilu
+        # profile edit
         r = c.put(f"{T}/port-profiles/{pid}", json_body={"name": "AP trunk", "pvid": 20, "tagged": "40,50,60", "poe": "auto-on",
                                                          "poe_watchdog": True, "poe_watchdog_timeout": 90})
         assert r.status_code == 200 and r.json()["name"] == "AP trunk" and r.json()["poe_watchdog_timeout"] == 90
@@ -125,25 +125,25 @@ def test_bulk_profile_with_watchdog_and_site_ports():
         assert "error" not in res, res
         with operator_scope(db) as tx:
             plan = tx.fetchone("SELECT script, revert_script, changes FROM config_plan WHERE id = %(i)s", {"i": res["plan_id"]})
-        # deník portu s akcemi lidí: hromadná změna je vidět u obou portů i s tím, kdo ji udělal; u cizího portu ne
+        # port log with people's actions: the bulk change is visible on both ports including who did it; not on a foreign port
         ev = c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether3&actions=1").json()["events"]
         act = [e for e in ev if e["field"] == "action"]
         assert len(act) == 1 and act[0]["user"] and "čeká na schválení" in act[0]["text"], ev
         assert not [e for e in c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether5&actions=1").json()["events"] if e["field"] == "action"]
         assert not [e for e in c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether3").json()["events"] if e["field"] == "action"]
         sc = plan["script"]
-        # PoE a hlídač jen na portu s PoE; hlídač míří na IP souseda (AP)
+        # PoE and watchdog only on a port with PoE; the watchdog targets the neighbour's IP (AP)
         assert 'power-cycle-ping-address="192.168.88.31" power-cycle-ping-timeout=90s' in sc
         assert sc.count("power-cycle-ping-enabled=yes") == 1 and "pvid=20" in sc
         assert 'vlan add bridge="bridge" vlan-ids=50 tagged="ether2"' in sc and 'vlan-ids=50 dynamic=no] tagged="ether2,ether3"' in sc
         assert _balanced(sc) and _balanced(plan["revert_script"])
-        # s apply se rovnou schválí
+        # with apply it is approved at once
         r = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether4"]}],
                                                  "desired": {"disabled": True}, "apply": True})
         assert r.json()["results"][0]["command_id"]
         bad = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether4"]}], "desired": {"comment": "x"}})
         assert bad.status_code == 400
-        # sekce Porty: klient na portu (viděn nedávno), starý klient a Wi-Fi klient se na port nepočítají
+        # Ports section: a client on the port (seen recently); an old client and a Wi-Fi client do not count on the port
         from mtcontroller.db import operator_scope as op_scope
         with op_scope(db) as tx:
             for mac, port, seen, ssid, host in (("AA:AA:AA:00:00:01", "ether2", "now()", None, "tiskarna"),
@@ -158,7 +158,7 @@ def test_bulk_profile_with_watchdog_and_site_ports():
         e2 = next(p for p in d["ports"] if p["port"] == "ether2")
         c0 = e2["clients"][0]
         assert len(e2["clients"]) == 1 and (c0["mac"], c0["ip"], c0["name"], c0["hostname"]) == ("AA:AA:AA:00:00:01", "10.0.0.9", "tiskarna", "tiskarna")
-        assert {"vendor", "icon", "logo", "label"} <= set(c0)       # podklad pro ikonku klienta ve schématu portů
+        assert {"vendor", "icon", "logo", "label"} <= set(c0)       # basis for the client icon in the port diagram
         assert {"rate", "poe_w", "poe_status", "stp_role", "peer", "sfp"} <= set(e2)
         assert d["manage"] and [p["port"] for p in d["ports"]][:3] == ["ether1", "ether2", "ether3"]
         assert next(p for p in d["ports"] if p["port"] == "ether3")["neighbor"] == "AP-1"
@@ -180,7 +180,7 @@ def test_lacp_and_mlag_api():
         r = c.post(f"{T}/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether2", "ether4"]})
         assert r.status_code == 201, r.text
         assert "LACP bond-mtc1" in r.json()["summary"]
-        # trunk rovnou z profilu (PVID + tagované VLAN na bondu)
+        # trunk straight from the profile (PVID + tagged VLANs on the bond)
         pid = c.post(T + "/port-profiles", json_body={"name": "Trunk", "pvid": 99, "tagged": ["50", "60"]}).json()["id"]
         r = c.post(f"{T}/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether2", "ether4"], "profile_id": pid})
         assert r.status_code == 201, r.text
@@ -232,7 +232,7 @@ def test_rogue_scan_classify_alert_ack():
         assert r.status_code == 200
         with operator_scope(db) as tx:
             assert not [a for a in alerts.conditions(tx) if a.kind == "rogue_ap"]
-        # noční sken jen v okně 2–5 h a jen s politikou
+        # night scan only in the 2–5 h window and only with a policy
         assert rogue.nightly(db, box, dt.datetime(2026, 10, 22, 12, 0, tzinfo=dt.timezone.utc), "UTC") == 0
     finally:
         rogue.device_api = orig
@@ -248,7 +248,7 @@ def test_txpower_plan():
     p = txpower.plan(r)
     assert p[("a", "wifi1")]["tx_power"] == 17 and "blízko" in p[("a", "wifi1")]["reason"]
     assert p[("b", "wifi1")]["tx_power"] == 23 and p[("c", "wifi1")]["tx_power"] == 20
-    assert p[("c", "wifi2")]["tx_power"] == 14  # 2,4 GHz o 6 dB níž
+    assert p[("c", "wifi2")]["tx_power"] == 14  # 2.4 GHz 6 dB lower
     assert all(v["tx_power"] is None for v in txpower.plan(r, "auto").values())
     single = txpower.plan([{"device_id": "a", "interface": "wifi1", "band": "5ghz"}])
     assert single[("a", "wifi1")]["tx_power"] is None

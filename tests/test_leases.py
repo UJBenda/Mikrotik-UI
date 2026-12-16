@@ -1,4 +1,4 @@
-"""DHCP leases, statické IP (rezervace), DHCP options, poznámky a výrobce podle MAC."""
+"""DHCP leases, static IPs (reservations), DHCP options, notes and vendor by MAC."""
 
 import copy
 from pathlib import Path
@@ -16,23 +16,23 @@ INV = {
     "ip_pools": [{"name": "pool10", "ranges": "192.168.10.100-192.168.10.199"}],
     "dhcp_options": [{"name": "ntp", "code": "42", "value": "'192.168.10.1'"}],
     "dhcp_leases": [
-        # rezervace (statická) s options
+        # reservation (static) with options
         {"server": "dhcp10", "mac-address": "00:11:32:AA:BB:01", "address": "192.168.10.10", "active-address": "192.168.10.10",
          "dynamic": "false", "status": "bound", "host-name": "nas", "comment": "NAS sklad", "dhcp-option": "ntp"},
-        # dynamický
+        # dynamic
         {"server": "dhcp10", "mac-address": "B0:BE:76:12:34:56", "active-address": "192.168.10.150", "address": "192.168.10.150",
          "dynamic": "true", "status": "bound", "host-name": "tiskarna"},
-        # náhodná MAC telefonu
+        # random phone MAC
         {"server": "dhcp10", "mac-address": "DA:A1:19:00:00:01", "active-address": "192.168.10.151", "dynamic": "true",
          "status": "bound", "host-name": "iPhone"},
-        # jiný server – nepatří sem
+        # another server – does not belong here
         {"server": "dhcp20", "mac-address": "00:00:00:00:00:99", "address": "192.168.20.5", "dynamic": "false"},
     ],
     "arp": [
-        {"address": "192.168.10.20", "mac-address": "B0:BE:76:00:00:01", "interface": "vlan10", "complete": "true"},  # ruční IP
-        {"address": "192.168.10.120", "mac-address": "4C:5E:0C:99:00:01", "interface": "vlan10"},                     # ruční v poolu
+        {"address": "192.168.10.20", "mac-address": "B0:BE:76:00:00:01", "interface": "vlan10", "complete": "true"},  # manual IP
+        {"address": "192.168.10.120", "mac-address": "4C:5E:0C:99:00:01", "interface": "vlan10"},                     # manual in the pool
         {"address": "192.168.10.150", "mac-address": "AA:AA:AA:00:00:01", "interface": "vlan10"},                     # konflikt
-        {"address": "192.168.10.10", "mac-address": "00:11:32:AA:BB:01", "interface": "vlan10"},                      # už v leases
+        {"address": "192.168.10.10", "mac-address": "00:11:32:AA:BB:01", "interface": "vlan10"},                      # already in leases
     ],
 }
 CLIENTS = {"B0:BE:76:12:34:56": {"hostname": "tiskarna", "device": "SW1", "port": "ether7", "ssid": None,
@@ -41,7 +41,7 @@ CLIENTS = {"B0:BE:76:12:34:56": {"hostname": "tiskarna", "device": "SW1", "port"
 
 def test_oui():
     assert oui.vendor("4c-5e-0c-11-22-33") == "Routerboard.com"
-    assert oui.vendor("B0:BE:76:12:34:56") == "Velmi Specificky s.r.o."   # MA-M má přednost
+    assert oui.vendor("B0:BE:76:12:34:56") == "Velmi Specificky s.r.o."   # MA-M takes precedence
     assert oui.vendor("B0:BE:76:22:34:56") == "TP-LINK TECHNOLOGIES CO.,LTD."
     assert oui.vendor("DA:A1:19:00:00:01") == oui.RANDOM
     assert oui.vendor("00:00:5E:00:00:01") is None and oui.vendor("xx") is None
@@ -161,19 +161,19 @@ def test_api_flow():
         nas = next(r for r in v["leases"] if r["mac"] == "00:11:32:AA:BB:01")
         assert nas["note"] == "zálohy, klíč u Pepy" and v["module_mode"] == "observe" and v["oui"] is True
         assert c.get(f"/api/admin/tenants/{tid}/devices/{gw}/dhcp/neni").status_code == 404
-        # observe: plán se uloží, schválení odmítne
+        # observe: the plan is saved, approval refuses
         r = c.post(base + "/lease", json_body={"mac": "B0:BE:76:12:34:56", "desired": {"address": "192.168.10.30"}, "apply": True})
         assert r.status_code == 400 and "observe" in r.json()["detail"]
         assert c.get(base).json()["pending"][0]["status"] == "draft"
         assert c.post(f"/api/admin/tenants/{tid}/devices/{gw}/modules", json_body={"module": "dhcp", "mode": "manage"}).status_code == 200
         r = c.post(base + "/lease", json_body={"mac": "B0:BE:76:12:34:56", "desired": {"address": "192.168.10.30"}, "apply": True})
         assert r.status_code == 201, r.text
-        assert len(c.get(base).json()["pending"]) == 1          # předchozí draft nahrazen
+        assert len(c.get(base).json()["pending"]) == 1          # previous draft replaced
         s = _device_post(app, "/api/checkin", "key-SN-GW", {"sstp": "up"}).text
         assert "make-static" in s and 'name="mtc-revert"' in s
         r = c.post(base + "/lease", json_body={"mac": "B0:BE:76:12:34:56", "desired": {"address": "192.168.10.1"}})
         assert r.status_code == 400 and "brány" in r.json()["detail"]
-        # poznámka a výrobce i v seznamu klientů lokality
+        # note and vendor also in the site client list
         cl = c.get(f"/api/admin/tenants/{tid}/sites/{sid}/clients").json()
         assert any(x["mac"] == "00:11:32:AA:BB:01" and x["note"] and x["vendor"] == "Synology Incorporated" for x in cl)
     finally:
@@ -186,9 +186,9 @@ def test_client_lease_fix_and_address_lists():
     inv["fw_addrlists"] = [{"list": "mtc-admin", "address": "10.0.0.1"}, {"list": "bad name!", "address": "1.1.1.1"}]
     st = leases.client_lease(inv, "dhcp10", "00-11-32-aa-bb-01")
     assert st["static"] and st["address"] == "192.168.10.10" and st["address_lists"] == "nas,servery"
-    assert st["lists"] == ["mtc-admin", "nas", "servery"]          # neplatné jméno listu se nenabízí
+    assert st["lists"] == ["mtc-admin", "nas", "servery"]          # an invalid list name is not offered
     dyn = leases.client_lease(inv, "dhcp10", "B0:BE:76:12:34:56")
     assert not dyn["static"] and dyn["address"] == "192.168.10.150" and dyn["address_lists"] == ""
-    # fix + list u dynamického klienta = make-static a address-lists v jednom kroku
+    # fix + list on a dynamic client = make-static and address-lists in one step
     p = leases.plan(inv, "dhcp10", "B0:BE:76:12:34:56", {"address": "192.168.10.30", "address_lists": "tiskarny"})
     assert "make-static" in p["apply"] and 'address-lists="tiskarny"' in p["apply"]

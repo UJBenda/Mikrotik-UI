@@ -1,4 +1,4 @@
-"""Časová osa lokality: události z alertů, portů, klientů, Wi-Fi, plánů a auditu na jedné ose."""
+"""Site timeline: events from alerts, ports, clients, Wi-Fi, plans and the audit on one axis."""
 
 import datetime as dt
 
@@ -50,7 +50,7 @@ def test_timeline_api():
         r = c.get(url + "?hours=2").json()
         ev = r["events"]
         kinds = [(e["cat"], e["kind"]) for e in ev]
-        # od nejnovější; wifi „connected“ ze syslogu se neopakuje (připojení/odpojení jde z relací), přihlášení do auditu nepatří
+        # newest first; wifi "connected" from syslog is not repeated (connect/disconnect comes from sessions), logins do not belong in the audit
         assert kinds == [("audit", "site.intent"), ("audit", "device.reboot"), ("wifi", "auth_fail"), ("alert", "resolved"),
                          ("port", "link"), ("alert", "opened"), ("client", "disconnected"), ("port", "link"),
                          ("change", "applied")], kinds
@@ -66,19 +66,19 @@ def test_timeline_api():
         ch = next(e for e in ev if e["cat"] == "change")
         assert ch["text"] == "ether5: PoE vypnuto" and ch["user"] and ch["a"] == "ports"
         assert [d["name"] for d in r["devices"]] == ["ap-sklad", "sw-hala"]
-        # filtry: kategorie, zařízení, klient
+        # filters: category, device, client
         assert {e["cat"] for e in c.get(url + "?hours=2&cats=port,alert").json()["events"]} == {"port", "alert"}
         r = c.get(url + f"?hours=2&device={sw}").json()
         assert {e.get("device") for e in r["events"]} == {"sw-hala"} and len(r["events"]) == 4
         r = c.get(url + f"?hours=2&mac={mac.lower()}").json()
         assert [(e["cat"], e["kind"]) for e in r["events"]] == [("wifi", "auth_fail"), ("client", "disconnected")]
-        # úzké okno kolem výpadku: ±5 min kolem pádu linky → co se dělo kolem
+        # narrow window around an outage: ±5 min around the link drop → what happened around it
         until = (ago(52) + dt.timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
         r = c.get(url + f"?minutes=10&until={until}").json()
         assert [(e["cat"], e["kind"]) for e in r["events"]] == [("alert", "opened"), ("client", "disconnected"),
                                                                  ("port", "link"), ("change", "applied")], r["events"]
         assert r["minutes"] == 10
-        # posuvná osa: úsek o `back` hodin zpět – druhý den má jen starší události, ne ty z poslední hodiny
+        # sliding axis: a window `back` hours back – the second day has only older events, not those from the last hour
         day1, day2 = c.get(url + "?hours=24").json(), c.get(url + "?hours=24&back=24").json()
         assert day1["total"] > day2["total"] and dt.datetime.fromisoformat(day2["until"]) < ago(23 * 60)
         assert c.get(url + "?until=vcera").status_code == 400 and c.get(url + "?mac=xx").status_code == 400
@@ -121,10 +121,10 @@ def test_state_at_for_map_replay():
         at = lambda m: ago(m).isoformat()  # noqa: E731
         r = get(at(46)).json()
         assert r["offline"] == [ap] and [a["kind"] for a in r["alerts"]] == ["offline"] and r["links"] == {str(lid): "down"}
-        r = get(at(29)).json()                                   # AP zpět, chyby na portu trvají, spoj ztrácí
+        r = get(at(29)).json()                                   # AP back, port errors continue, link loses
         assert r["offline"] == [] and [(a["kind"], a["device"]) for a in r["alerts"]] == [("port_errors", "sw-hala")]
         assert r["links"] == {str(lid): "degraded"}
-        r = get(at(60)).json()                                   # před tím vším klid, spoj bez měření
+        r = get(at(60)).json()                                   # calm before all that, link without measurement
         assert r["alerts"] == [] and r["links"] == {}
         assert get(at(1)).json()["links"] == {str(lid): "ok"}
         assert get("včera").status_code == 400

@@ -1,9 +1,9 @@
-"""Kryptografické primitivy controlleru.
+"""Cryptographic primitives of the controller.
 
-- Hesla uživatelů: scrypt (stdlib), formát `scrypt$n$r$p$salt$hash`.
-- Tokeny (adopce, check-in): náhodné, v DB jen SHA-256 hash.
-- Tajemství zařízení: envelope encryption – každý záznam má vlastní
-  datový klíč (AES-256-GCM), ten je zabalený master klíčem.
+- User passwords: scrypt (stdlib), format `scrypt$n$r$p$salt$hash`.
+- Tokens (adoption, check-in): random, only the SHA-256 hash in the DB.
+- Device secrets: envelope encryption – every record has its own data key (AES-256-GCM), wrapped by the
+  master key.
 """
 
 from __future__ import annotations
@@ -57,17 +57,17 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def new_token() -> str:
-    """Token pro adopci / check-in (256 bitů entropie)."""
+    """Token for adoption / check-in (256 bits of entropy)."""
     return secrets.token_urlsafe(32)
 
 
 def token_hash(token: str) -> str:
-    """Do DB se ukládá jen hash; token má dost entropie, salt není potřeba."""
+    """Only the hash is stored in the DB; the token has enough entropy, no salt needed."""
     return hashlib.sha256(token.encode()).hexdigest()
 
 
 def sign_checkin(key: bytes, device_id: str, timestamp: int, body: bytes) -> str:
-    """HMAC podpis check-in požadavku (ochrana proti replay přes timestamp)."""
+    """HMAC signature of a check-in request (replay protection via the timestamp)."""
     msg = f"{device_id}\n{timestamp}\n".encode() + hashlib.sha256(body).digest()
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
@@ -77,7 +77,7 @@ def sign_checkin(key: bytes, device_id: str, timestamp: int, body: bytes) -> str
 
 @dataclass(frozen=True)
 class SealedSecret:
-    """Uložená podoba tajemství: zabalený datový klíč + šifrovaný obsah."""
+    """Stored form of a secret: wrapped data key + encrypted content."""
 
     wrapped_key: bytes  # nonce(12) || AESGCM(master, dek)
     ciphertext: bytes  # nonce(12) || AESGCM(dek, plaintext)
@@ -103,8 +103,8 @@ class SecretBox:
         return base64.b64encode(os.urandom(32)).decode()
 
     def seal(self, plaintext: bytes, context: bytes) -> SealedSecret:
-        """`context` (např. b"device:<id>:sstp") se váže jako AAD –
-        šifrovaný blob nejde přesunout k jinému záznamu."""
+        """`context` (e.g. b"device:<id>:sstp") is bound as AAD –
+        an encrypted blob cannot be moved to another record."""
         dek = AESGCM.generate_key(bit_length=256)
         n1, n2 = os.urandom(12), os.urandom(12)
         wrapped = n1 + self._master.encrypt(n1, dek, context)
@@ -136,7 +136,7 @@ def set_box(box: SecretBox | None) -> None:
 
 
 def random_password(nbytes: int = 24) -> str:
-    """Heslo pro SSTP / API účet zařízení: jen [A-Za-z0-9_-], bezpečné pro RouterOS."""
+    """Password for the SSTP / API account of a device: only [A-Za-z0-9_-], safe for RouterOS."""
     return secrets.token_urlsafe(nbytes)
 
 

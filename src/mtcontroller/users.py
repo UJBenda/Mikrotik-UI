@@ -1,12 +1,11 @@
-"""Uživatelé tenanta a vlastní účet.
+"""Tenant users and the own account.
 
-- Přidání uživatele: existující účet (podle e-mailu) jen dostane roli v tenantovi;
-  nový účet dostane náhodné dočasné heslo, které se ukáže jednou (nikde se neloguje)
-  a MFA si nastaví při prvním přihlášení.
-- Role v tenantovi: tenant_admin, technician, readonly (superadmin jen z CLI).
-- Sám sobě nikdo roli neubere ani se neodebere (aby se tenant nezamkl).
-- Změna hesla vyžaduje staré heslo a ukončí ostatní relace.
-- Reset MFA (ztracený telefon) smí jen superadmin; ukončí relace uživatele.
+- Adding a user: an existing account (by e-mail) only gets a role in the tenant;
+  a new account gets a random temporary password shown once (never logged) and sets up MFA at the first login.
+- Roles in a tenant: tenant_admin, technician, readonly (superadmin only from the CLI).
+- Nobody can lower their own role or remove themselves (so the tenant is not locked out).
+- A password change requires the old password and ends other sessions.
+- MFA reset (lost phone) only by a superadmin; ends the user's sessions.
 """
 
 from __future__ import annotations
@@ -87,7 +86,7 @@ def remove_user(db: Database, tenant_id: Any, user_id: str, actor: Principal, ip
     with tenant_scope(db, tenant_id) as tx:
         b = _binding(tx, tenant_id, user_id)
         tx.execute("DELETE FROM role_binding WHERE id = %(id)s", {"id": str(b["id"])})
-        # bez žádné role nemá smysl držet relace
+        # without any role there is no point in keeping sessions
         if not tx.fetchone("SELECT 1 FROM role_binding WHERE user_id = %(u)s", {"u": user_id}):
             tx.execute("DELETE FROM app_session WHERE user_id = %(u)s", {"u": user_id})
         audit(tx, "user.remove", tenant_id=tenant_id, user_id=actor.user_id, target=f"user:{user_id}",
@@ -104,7 +103,7 @@ def change_password(db: Database, actor: Principal, old: str, new: str, ip: str 
         u = tx.fetchone("SELECT password_hash FROM app_user WHERE id = %(u)s FOR UPDATE", {"u": actor.user_id})
         if not u or not verify_password(old or "", u["password_hash"]):
             audit(tx, "auth.password_change_failed", user_id=actor.user_id, target=f"user:{actor.user_id}", ip=ip)
-            failed = True  # audit se commitne, chyba až po transakci
+            failed = True  # the audit is committed, the error only after the transaction
         else:
             tx.execute("UPDATE app_user SET password_hash = %(h)s WHERE id = %(u)s",
                        {"h": hash_password(new), "u": actor.user_id})

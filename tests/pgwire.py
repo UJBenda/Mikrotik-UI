@@ -1,9 +1,9 @@
-"""Minimální klient PostgreSQL (simple query protokol) pro testy.
+"""Minimal PostgreSQL client (simple query protocol) for tests.
 
-Slouží k tomu, aby testy šly spustit proti skutečnému Postgresu i bez psycopg.
-Umí jen to, co potřebují testy: trust autentizaci přes unix socket, simple
-query, převod základních typů. Parametry `%(x)s` se dosazují jako literály.
-NIKDY nepoužívat v produkci – produkce jede přes psycopg (db.PsycopgDatabase).
+It lets the tests run against a real Postgres even without psycopg.
+It can only what the tests need: trust authentication over a unix socket, simple query, conversion of basic
+types. `%(x)s` parameters are substituted as literals.
+NEVER use in production – production runs on psycopg (db.PsycopgDatabase).
 """
 
 from __future__ import annotations
@@ -198,7 +198,7 @@ class _Tx:
 
 
 class PgWireDatabase:
-    """Stejné rozhraní jako db.PsycopgDatabase."""
+    """The same interface as db.PsycopgDatabase."""
 
     def __init__(self, user: str, database: str) -> None:
         self.user, self.database = user, database

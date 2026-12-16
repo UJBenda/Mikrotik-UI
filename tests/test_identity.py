@@ -1,4 +1,4 @@
-"""Jméno zařízení (/system identity) z controlleru: při schválení i později, CAPsMAN bez výpadku Wi-Fi."""
+"""Device name (/system identity) from the controller: at approval and later, CAPsMAN without a Wi-Fi outage."""
 
 import re
 
@@ -24,7 +24,7 @@ def test_identity_at_approval_and_rename():
         key = re.search(r"Bearer ([A-Za-z0-9_-]+)", r.text).group(1)
         did = c.get(f"/api/admin/tenants/{tid}/devices").json()[0]["id"]
         url = f"/api/admin/tenants/{tid}/devices/{did}"
-        # neplatné jméno (diakritika, mezera) se odmítne už při schválení
+        # an invalid name (diacritics, space) is refused already at approval
         assert c.post(url + "/approve", json_body={"site_id": sid, "identity": "Sklad přízemí"}).status_code == 400
         assert c.post(url + "/approve", json_body={"site_id": sid, "identity": "SW-sklad"}).status_code == 200
         with operator_scope(db) as tx:
@@ -40,7 +40,7 @@ def test_identity_at_approval_and_rename():
         _ack(app, key, s)
         row = c.get(f"/api/admin/tenants/{tid}/devices").json()[0]
         assert row["identity"] == "SW-sklad" and row["identity_pending"] is None
-        # přejmenování z UI; stejné jméno nic nepošle; audit
+        # rename from the UI; the same name sends nothing; audit
         assert c.post(url + "/identity", json_body={"name": "SW-sklad"}).json()["unchanged"] is True
         assert c.post(url + "/identity", json_body={"name": "x;/system reset"}).status_code == 400
         r = c.post(url + "/identity", json_body={"name": "SW-dilna"})
@@ -52,7 +52,7 @@ def test_identity_at_approval_and_rename():
 
 
 def test_rename_capsman_host_keeps_caps():
-    """AP drží CAPsMAN podle jména: nejdřív dostanou staré i nové, po přejmenování jen nové."""
+    """APs hold CAPsMAN by name: first they get both the old and the new one, after the rename only the new one."""
     from test_switchcfg import INTENT_RAW
     from test_wificfg import _wifi_env
 
@@ -67,7 +67,7 @@ def test_rename_capsman_host_keeps_caps():
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET identity = 'AP-chodba' WHERE id = %(a)s", {"a": ap})
             old = tx.fetchone("SELECT identity FROM device WHERE id = %(h)s", {"h": host})["identity"]
-        # jméno jiného zařízení lokality nejde (bez ohledu na velikost písmen)
+        # the name of another device of the site is not allowed (case-insensitive)
         assert c.post(base + f"/devices/{host}/identity", json_body={"name": "ap-chodba"}).status_code == 400
         r = c.post(base + f"/devices/{host}/identity", json_body={"name": "SW-hlavni"})
         assert r.status_code == 200 and r.json()["aps"] == [ap]

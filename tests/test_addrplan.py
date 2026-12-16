@@ -1,4 +1,4 @@
-"""IPAM (maketa 40, modul addrplan): podsítě lokality, adresy s původem, konflikty, vyhrazení, plán a překryvy."""
+"""IPAM (mockup 40, module addrplan): site subnets, addresses with origin, conflicts, reservations, plan and overlaps."""
 from urllib.parse import quote
 
 from helpers import drop_db
@@ -37,7 +37,7 @@ def test_site_view_addresses_and_evidence():
         sw = _adopted(db, box, tid, sid, "S1", "10.200.1.2", "sw")
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET role = 'gateway' WHERE id = %(d)s", {"d": gw})
-            # druhý klient na .57 (jiná MAC, viděn teď) → konflikt; tiskárna s poznámkou
+            # a second client on .57 (another MAC, seen now) → conflict; printer with a note
             tx.execute("""INSERT INTO client (tenant_id, site_id, mac, ip, hostname, device_id, device, port, last_seen)
                           VALUES (%(t)s, %(s)s, %(m)s, '10.20.90.57', 'ntb-host', %(d)s, 'sw', 'ether4', now())""",
                        {"t": tid, "s": sid, "m": G, "d": sw})
@@ -53,7 +53,7 @@ def test_site_view_addresses_and_evidence():
         subs = {s["cidr"]: s for s in v["subnets"]}
         assert list(subs) == ["10.20.90.0/24", "10.20.93.0/27", "193.165.120.200/29"]
         assert (subs["10.20.90.0/24"]["kind"], subs["10.20.90.0/24"]["name"], subs["10.20.90.0/24"]["vlan_id"]) == ("dhcp", "LAN", 90)
-        assert subs["10.20.93.0/27"]["kind"] == "manual" and subs["10.20.93.0/27"]["router_id"] == gw   # brána má přednost
+        assert subs["10.20.93.0/27"]["kind"] == "manual" and subs["10.20.93.0/27"]["router_id"] == gw   # the gateway takes precedence
         assert subs["193.165.120.200/29"]["kind"] == "wan"
         sel = v["selected"]
         assert sel["cidr"] == "10.20.90.0/24" and sel["gateway"] == "10.20.90.1" and sel["pool"] == ["10.20.90.100-10.20.90.199"]
@@ -73,7 +73,7 @@ def test_site_view_addresses_and_evidence():
         S, T = f"/api/admin/tenants/{tid}/sites/{sid}", f"/api/admin/tenants/{tid}"
         assert c.get(S + "/ipam?cidr=10.20.93.0/27").json()["selected"]["addresses"][1]["ip"] == "10.20.93.5"
         assert c.get(S + "/ipam?cidr=nesmysl").status_code == 400
-        # vyhrazení: jen uvnitř podsítě lokality, bez překryvu, nejvýš 256 adres; audit
+        # reservation: only inside a site subnet, no overlap, at most 256 addresses; audit
         r = c.post(S + "/ipam/reserve", json_body={"ip_from": "10.20.90.60", "ip_to": "10.20.90.62", "note": "nové tiskárny", "until": "2027-01-31"})
         assert r.status_code == 200, r.text
         rid = r.json()["id"]
@@ -85,7 +85,7 @@ def test_site_view_addresses_and_evidence():
         res = {r["ip"]: r for r in sel["addresses"] if r["kind"] == "reserved"}
         assert "10.20.90.61" in res and res["10.20.90.61"]["reserve"]["note"] == "nové tiskárny"
         assert "10.20.90.60" not in sel["free"]
-        # podsíť jen pro evidenci a plán zákazníka
+        # a subnet only for records and the customer's plan
         r = c.post(S + "/ipam/subnets", json_body={"cidr": "10.20.96.0/27", "name": "Tiskárny", "vlan_id": 96})
         assert r.status_code == 200, r.text
         assert c.post(S + "/ipam/subnets", json_body={"cidr": "10.20.96.0/27"}).status_code == 400
@@ -93,7 +93,7 @@ def test_site_view_addresses_and_evidence():
         assert c.post(T + "/ipam/subnets", json_body={"cidr": "10.20.0.0/16", "name": "Plán"}).status_code == 200
         subs = {s["cidr"]: s for s in c.get(S + "/ipam").json()["subnets"]}
         assert subs["10.20.96.0/27"]["kind"] == "note" and subs["10.20.96.0/27"]["vlan_id"] == 96
-        # druhá lokalita se stejnou podsítí → překryv v pohledu zákazníka
+        # a second site with the same subnet → overlap in the customer view
         s2 = services.create_site(db, tid, "Olomouc")["id"]
         g2 = _adopted(db, box, tid, s2, "G2", "10.200.1.3", "gw2")
         inventory.store(db, tid, g2, {"interfaces": [{"name": "br", "type": "bridge"}], "bridges": [{"name": "br"}],
@@ -110,7 +110,7 @@ def test_site_view_addresses_and_evidence():
         found = c.get(T + "/ipam?q=tiskarna").json()["results"]
         assert found and found[0]["ip"] == "10.20.90.57" and found[0]["site"] == "Praha"
         assert c.get(T + "/ipam?q=" + quote("tiskárny")).json()["results"][0]["src"] == "reserve"
-        # smazání; cizí zákazník na záznam nedosáhne; audit všeho
+        # deletion; a foreign customer cannot reach the record; audit of everything
         other = services.create_tenant(db, settings, "Jiná firma")
         assert c.request("DELETE", f"/api/admin/tenants/{other['id']}/ipam/reserve/{rid}").status_code == 404
         assert c.request("DELETE", f"{T}/ipam/reserve/{rid}").status_code == 200

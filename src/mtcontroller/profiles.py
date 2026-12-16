@@ -1,6 +1,6 @@
-"""Profily portů (UniFi Port Profiles): pojmenovaná sada PVID, tagovaných VLAN,
-PoE, STP edge a PoE hlídače (restart napájení, když zařízení na portu přestane odpovídat). Profil se na port použije přes běžný plán změny portu
-(commit-confirm), takže tu není žádná vlastní cesta na zařízení."""
+"""Port profiles (UniFi Port Profiles): a named set of PVID, tagged VLANs, PoE, STP edge and the PoE watchdog
+(power cycle when the device on the port stops answering). A profile is applied to a port through the ordinary
+port change plan (commit-confirm), so there is no path of its own to the device."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .services import NotFound, ServiceError, audit
 EDGE = ("auto", "yes", "no")
 FIELDS = ("pvid", "tagged", "poe", "edge", "poe_watchdog")
 COLS = "id, name, pvid, tagged, poe, edge, poe_watchdog, poe_watchdog_timeout, builtin"
-ALL = "*"  # tagged = všechny VLAN sítí lokality zařízení (rozvine se při použití)
+ALL = "*"  # tagged = all VLANs of the device's site networks (expanded when applied)
 TRUNK_NAME = "Trunk – všechny VLAN"
 
 
@@ -79,7 +79,7 @@ def _row(r: dict) -> dict:
 
 
 def _ensure_builtin(tx) -> None:
-    """Vestavěný trunk (VLAN 1 netagovaná, všechny sítě lokality tagovaně) – jednou na tenanta."""
+    """Built-in trunk (VLAN 1 untagged, all site networks tagged) – once per tenant."""
     if tx.fetchone("SELECT 1 FROM port_profile WHERE builtin"):
         return
     t = tx.fetchone("SELECT mtc_current_tenant() AS t")
@@ -96,7 +96,7 @@ def list_profiles(tx) -> list[dict]:
 
 
 def site_vlans(tx, device_id: Any) -> list[int]:
-    """VLAN sítí lokality zařízení (záměr lokality); bez záměru prázdné."""
+    """VLANs of the device's site networks (site intent); empty without an intent."""
     r = tx.fetchone("""SELECT p.data FROM device d JOIN site_policy p ON p.site_id = d.site_id AND p.module = 'intent'
                        WHERE d.id = %(d)s""", {"d": str(device_id)})
     nets = ((r or {}).get("data") or {}).get("networks") or []
@@ -104,7 +104,7 @@ def site_vlans(tx, device_id: Any) -> list[int]:
 
 
 def expand(profile: dict, vids: list[int] | None) -> dict:
-    """Profil s „všechny VLAN“ → konkrétní tagované VLAN (bez PVID, ten jde netagovaně)."""
+    """Profile with "all VLANs" → concrete tagged VLANs (without the PVID, that goes untagged)."""
     if profile.get("tagged") != [ALL]:
         return profile
     pvid = profile.get("pvid") or 1
@@ -167,8 +167,8 @@ def delete(db: Database, tid: str, pid: int, user_id: Any, ip: str | None) -> No
 
 
 def desired(profile: dict, watchdog_target: str | None = None, site_vids: list[int] | None = None) -> tuple[dict, str | None]:
-    """Profil → „desired“ pro portcfg.plan (jen vlastnosti, které profil nastavuje).
-    PoE hlídač potřebuje cíl (IP/MAC zařízení na portu) – bez něj se vynechá a vrátí se varování."""
+    """Profile → "desired" for portcfg.plan (only properties the profile sets).
+    The PoE watchdog needs a target (IP/MAC of the device on the port) – without it it is skipped and a warning is returned."""
     all_vlans = profile.get("tagged") == [ALL]
     profile = expand(profile, site_vids)
     out = {k: profile[k] for k in FIELDS if profile.get(k) is not None and k != "poe_watchdog"}
@@ -187,7 +187,7 @@ def desired(profile: dict, watchdog_target: str | None = None, site_vids: list[i
 
 
 def matching(profiles: list[dict], state: dict, site_vids: list[int] | None = None) -> dict | None:
-    """První profil, kterému port odpovídá (všechny nastavené vlastnosti sedí)."""
+    """The first profile the port matches (all set properties match)."""
     for p in profiles:
         if p.get("tagged") == [ALL]:
             if not site_vids:

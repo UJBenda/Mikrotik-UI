@@ -1,4 +1,4 @@
-"""Překlady rozhraní: úplnost anglického slovníku a API slovníků."""
+"""Interface translations: completeness of the English dictionary and API dictionaries."""
 
 import json
 import sys
@@ -17,10 +17,10 @@ def test_english_is_complete():
     assert pr["extra"] == [], f"přebytečné klíče: {pr['extra'][:10]} (tools/i18n.py sync en)"
     d = i18n.load("en")
     assert d["code"] == "en" and d["language"] == "English" and len(d["strings"]) > 1500
-    # mezery na krajích se musí zachovat (texty se skládají)
+    # spaces at the edges must be kept (texts are composed)
     bad = [k for k, v in d["strings"].items() if (k[:1] == " ") != (v[:1] == " ") or (k[-1:] == " ") != (v[-1:] == " ")]
     assert bad == [], bad[:10]
-    # šablona pro nové jazyky odpovídá zdrojovým textům
+    # the template for new languages matches the source texts
     tpl = json.loads((i18n.I18N / "template.json").read_text(encoding="utf-8"))
     assert list(tpl["strings"]) == i18n.source_keys(), "spusť tools/i18n.py template"
 
@@ -48,7 +48,7 @@ def test_api_and_custom_dictionary(tmp_path):
         assert en["strings"]["Uložit"] == "Save" and en["locale"] == "en-GB"
         for bad in ("xx.json", "template.json", "..%2Fen.json", "en", "EN.json"):
             assert c.get(f"/i18n/{bad}").status_code == 404, bad
-        # vlastní slovník v <data_dir>/i18n: nový jazyk a přepsání jednotlivých textů
+        # own dictionary in <data_dir>/i18n: a new language and overriding individual texts
         object.__setattr__(settings.paths, "data_dir", tmp_path)
         d = tmp_path / "i18n"
         d.mkdir()
@@ -58,10 +58,10 @@ def test_api_and_custom_dictionary(tmp_path):
         (d / "zz.json").write_text("{neplatné")
         langs = {x["code"]: x["language"] for x in c.get("/i18n/index.json").json()["languages"]}
         assert langs.get("de") == "Deutsch" and langs.get("fy") == "Frysk" and "zz" not in langs
-        # vlastní slovník přepíše jen své texty, zbytek zůstane z dodaného slovníku jazyka
+        # an own dictionary overrides only its texts, the rest stays from the shipped language dictionary
         de = c.get("/i18n/de.json").json()
         assert de["strings"]["Uložit"] == "Speichern" and de["strings"]["Zrušit"] == "Abbrechen"
-        # co jazyk nemá, doplní angličtina (ne čeština)
+        # what a language lacks is filled in by English (not Czech)
         fy = c.get("/i18n/fy.json").json()
         assert fy["strings"]["Uložit"] == "Bewarje" and fy["strings"]["Zrušit"] == "Cancel" and fy["fallback"] > 100
         en = c.get("/i18n/en.json").json()

@@ -1,8 +1,8 @@
-"""Výchozí hesla ze štítků zařízení (admin heslo z výroby), podle sériového čísla.
+"""Default passwords from device labels (factory admin password), by serial number.
 
-Zadávají se ručně nebo importem CSV ještě před adopcí; v DB jen šifrovaně
-(SecretBox, kontext vázaný na tenanta a sériové číslo). Zobrazení hesla se
-audituje. Heslo se do zařízení nikam neposílá – je to evidence pro technika.
+Entered manually or by CSV import before adoption; in the DB only encrypted (SecretBox, context bound to the
+tenant and serial number). Showing a password is audited. The password is never sent to the device – it is a record
+for the technician.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ def save(db: Database, box: SecretBox, tenant_id: Any, serial: str, password: st
 
 def import_csv(db: Database, box: SecretBox, tenant_id: Any, text: str, user_id: Any = None,
                ip: str | None = None) -> dict:
-    """Řádky `sériové číslo;heslo;poznámka` (oddělovač ; , nebo tab, hlavička se přeskočí)."""
+    """Rows `serial number;password;note` (separator ; , or tab, a header is skipped)."""
     if len(text) > 200_000:
         raise ServiceError("import je příliš velký")
     sample = text[:2000]
@@ -108,7 +108,7 @@ def reveal(db: Database, box: SecretBox, tenant_id: Any, serial: str, user_id: A
             raise NotFound("heslo pro toto sériové číslo není uložené")
         pw = box.open(SealedSecret(bytes(r["wrapped_key"]), bytes(r["ciphertext"]), r["key_version"]),
                       _ctx(tenant_id, serial)).decode()
-        # zobrazení hesla je citlivá akce – zapsat (bez hesla)
+        # showing a password is a sensitive action – record it (without the password)
         audit(tx, "factory_password.reveal", tenant_id=tenant_id, user_id=user_id, target=f"serial:{serial}", ip=ip)
     return pw
 

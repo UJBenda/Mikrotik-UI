@@ -1,4 +1,4 @@
-"""STP lokality: root bridge, blokované porty, STP vypnuté na bridgi s více linkami."""
+"""Site STP: root bridge, blocked ports, STP off on a bridge with multiple links."""
 
 from mtcontroller import inventory, ports, stp
 from mtcontroller.rosapi import RosApiError
@@ -95,15 +95,15 @@ def test_collect_bridge_monitor_names_by_order():
 def test_consistency_of_protocol_region_and_cost_mode():
     b = lambda dev, proto="mstp", region="micharna", rev="0", cost="long": {"device": dev, "protocol": proto, "region": region, "revision": rev, "cost_mode": cost}
     assert stp.consistency([b("a"), b("b"), b("c")]) == []
-    assert stp.consistency([b("a"), b("x", proto="none", region="", cost="")]) == []            # bridge bez STP se do srovnání nepočítá
+    assert stp.consistency([b("a"), b("x", proto="none", region="", cost="")]) == []            # a bridge without STP does not count in the comparison
     got = {w["code"]: w["text"] for w in stp.consistency([b("a"), b("b"), b("c", region=""), b("d", cost="short"), b("e", cost="short")])}
     assert set(got) == {"mstp_region", "stp_cost_mode"}
     assert "micharna: a, b, d, e · nenastaveno: c" in got["mstp_region"]
     assert "long: a, b, c · short: d, e" in got["stp_cost_mode"]
     got = {w["code"] for w in stp.consistency([b("a"), b("b", rev="1"), b("c", proto="rstp", region="")])}
-    assert got == {"stp_protocol", "mstp_revision"}                                               # RSTP switch se do regionů nepočítá
-    assert stp.consistency([b("a", cost=""), b("b", cost="short")]) == []                         # starší RouterOS způsob nehlásí – neporovnává se
-    # pohled lokality nese region i způsob počítání a varování je v něm vidět
+    assert got == {"stp_protocol", "mstp_revision"}                                               # an RSTP switch does not count into regions
+    assert stp.consistency([b("a", cost=""), b("b", cost="short")]) == []                         # older RouterOS does not report the method – not compared
+    # the site view carries the region and the counting method and the warning is visible in it
     invs = _invs()
     invs[CORE]["bridges"][0].update({"protocol-mode": "mstp", "region-name": "micharna"})
     invs[ACC]["bridges"][0].update({"protocol-mode": "mstp", "region-name": ""})
@@ -117,20 +117,20 @@ def test_consistency_of_protocol_region_and_cost_mode():
 def test_topology_changes_are_counted_per_ten_minutes():
     t0 = 1_800_000_000.0
     inv = lambda n, last="5m": {"stp_bridges": [{"name": "bridge", "topology-changes": str(n), "last-topology-change": last}]}
-    h = stp.health(None, inv(100), t0)                                     # první čtení je jen základ
+    h = stp.health(None, inv(100), t0)                                     # the first read is only a baseline
     assert stp.tc_stats(h, "bridge", t0) == {"tc_total": 100, "tc_hour": 0, "tc_day": 0, "tc_last_s": 300}
     for i in range(1, 7):
         h = stp.health(h, inv(100 + 10 * i, "49s"), t0 + 300 * i)
     got = stp.tc_stats(h, "bridge", t0 + 1800 + 30)
     assert (got["tc_total"], got["tc_hour"], got["tc_day"], got["tc_last_s"]) == (160, 60, 60, 79)
     assert stp.tc_stats(h, "bridge", t0 + 1800 + 2 * 3600)["tc_hour"] == 0 and stp.tc_stats(h, "bridge", t0 + 1800 + 2 * 3600)["tc_day"] == 60
-    h2 = stp.health(h, inv(3), t0 + 2100)                                  # restart: počítadlo začalo od nuly
+    h2 = stp.health(h, inv(3), t0 + 2100)                                  # restart: the counter started from zero
     assert stp.tc_stats(h2, "bridge", t0 + 2100)["tc_hour"] == 63
-    h3 = stp.health(h, inv(900), t0 + 1800 + 7200)                         # dlouhá mezera: jen nový základ
+    h3 = stp.health(h, inv(900), t0 + 1800 + 7200)                         # a long gap: only a new baseline
     assert stp.tc_stats(h3, "bridge", t0 + 1800 + 7200)["tc_day"] == 60
-    assert stp.health(h, {"stp_bridges": [{"name": "bridge"}]}, t0)["bridges"] == {}        # verze bez počítadla
+    assert stp.health(h, {"stp_bridges": [{"name": "bridge"}]}, t0)["bridges"] == {}        # version without the counter
     assert stp.tc_stats(None, "bridge", t0)["tc_hour"] is None
-    # porty: přírůstek mezi dvěma plnými inventurami, bez nového čtení zůstává poslední stav
+    # ports: the increase between two full inventories, without a new read the last state stays
     pm = lambda a, b: dict(inv(160), stp_port_monitor=[{"interface": "sfp1", "topology-changes": str(a)},
                                                        {"interface": "ether2", "topology-changes": str(b)}])
     h = stp.health(h, pm(500, 7), t0 + 3600)

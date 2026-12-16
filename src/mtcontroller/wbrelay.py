@@ -1,12 +1,12 @@
-"""Relay WinBoxu přes controller: `python3 -m mtcontroller.wbrelay` (systemd: mtc-winbox.service).
+"""WinBox relay through the controller: `python3 -m mtcontroller.wbrelay` (systemd: mtc-winbox.service).
 
-Každé 2 s načte běžící relace (`winbox_session`, stav `open`) a drží pro každou poslouchající port:
-- spojení přijme jen z adresy, odkud o relaci požádal uživatel (jiné hned zavře);
-- přeposílá ho na port 8291 zařízení (tunelová adresa). WinBox je šifrovaný od klienta až na zařízení,
-  relay data nečte ani neukládá;
-- relace, která skončila (vypršela, nečinnost, ukončení), port zavře včetně otevřených spojení.
-Dokud je otevřené aspoň jedno spojení, zapisuje relaci `last_active` (nečinnost počítá worker).
-Bez závislostí mimo standardní knihovnu (asyncio).
+Every 2 s it loads the running sessions (`winbox_session`, state `open`) and keeps a listening port for each:
+- it accepts a connection only from the address the user requested the session from (others are closed at once);
+- forwards it to port 8291 of the device (tunnel address). WinBox is encrypted from the client all the way to the
+  device, the relay neither reads nor stores the data;
+- a session that ended (expired, idle, ended) closes the port including open connections.
+While at least one connection is open it writes the session's `last_active` (idleness is computed by the worker).
+No dependencies outside the standard library (asyncio).
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ class Relay:
                 if busy and loop.time() - last_touch >= ACTIVE_EVERY:
                     await asyncio.to_thread(self.touch, busy)
                     last_touch = loop.time()
-            except Exception:  # noqa: BLE001 – výpadek DB nesmí relay shodit
+            except Exception:  # noqa: BLE001 – a DB outage must not break the relay
                 log.exception("synchronizace relací selhala")
             try:
                 await asyncio.wait_for(stop.wait(), POLL)

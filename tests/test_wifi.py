@@ -1,4 +1,4 @@
-"""Wi-Fi lokality: rádia z nového wifi i starého wireless, klienti, CAPsMAN, varování."""
+"""Site Wi-Fi: radios from the new wifi and the old wireless, clients, CAPsMAN, warnings."""
 
 from mtcontroller import inventory, wifi
 
@@ -49,7 +49,7 @@ def test_site_wifi_radios_clients_and_warnings():
     assert "ap sklad wifi1: rádio neběží" in texts
     assert "slabým" not in texts and "1 klientů se signálem pod -75" in texts
     assert "40 MHz v pásmu 2,4 GHz" in texts
-    # 5180 pevně na dvou AP (identita s mezerou je jedno zařízení), PtP stanice se nepočítá
+    # 5180 fixed on two APs (an identity with a space is one device), a PtP station does not count
     assert "kanál 5180 MHz" in texts and "5500" not in texts
 
 

@@ -1,4 +1,4 @@
-"""Syntetické inventury pro testy analýzy (formát jako REST RouterOS: hodnoty jsou řetězce)."""
+"""Synthetic inventories for analysis tests (format like RouterOS REST: values are strings)."""
 
 
 def iface(name, typ="ether", mac=None, **kw):
@@ -12,8 +12,8 @@ def iface(name, typ="ether", mac=None, **kw):
 
 
 def legacy_per_vlan_bridges():
-    """Typický starý způsob: bridge pro LAN + bridge pro každou VLAN,
-    VLAN rozhraní na trunku ether1 zapojená do bridgů."""
+    """Typical old style: a bridge for LAN + a bridge for each VLAN,
+    VLAN interfaces on the ether1 trunk plugged into the bridges."""
     return {
         "interfaces": [iface("ether1", mac="AA:00:00:00:00:01"), iface("ether2"), iface("ether3"),
                        iface("ether4"), iface("bridge", "bridge"), iface("br-vlan10", "bridge"),
@@ -39,7 +39,7 @@ def legacy_per_vlan_bridges():
 
 
 def modern():
-    """Cílový model: jeden bridge, vlan-filtering, bridge tagovaný, VLAN rozhraní na bridge."""
+    """Target model: one bridge, vlan-filtering, the bridge tagged, VLAN interfaces on the bridge."""
     return {
         "interfaces": [iface("ether1", mac="BB:00:00:00:00:01"), iface("ether2"), iface("bridge", "bridge"),
                        iface("vlan10", "vlan")],

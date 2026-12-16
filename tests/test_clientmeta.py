@@ -1,5 +1,5 @@
-"""Klienti: popisek, ikona a loga; DHCP rezervace ze seznamu klientů; globální nastavení sítě DHCP;
-klienti v infrastruktuře."""
+"""Clients: label, icon and logos; DHCP reservation from the client list; global DHCP network settings;
+clients in the infrastructure."""
 
 import base64
 import copy
@@ -44,13 +44,13 @@ def test_network_plan():
         with pytest.raises(leases.LeaseError):
             leases.network_plan(inv, "dhcp10", bad)
     with pytest.raises(leases.LeaseError):
-        leases.network_plan(copy.deepcopy(INV), "dhcp10", {"dns": []})   # síť chybí
+        leases.network_plan(copy.deepcopy(INV), "dhcp10", {"dns": []})   # network missing
 
 
 def test_server_for_client():
     invs = {"gw": copy.deepcopy(INV), "sw": {}}
     assert leases.server_for_client(invs, "b0-be-76-12-34-56", None) == ("gw", "dhcp10")
-    assert leases.server_for_client(invs, "AA:AA:AA:00:00:09", "192.168.10.77") == ("gw", "dhcp10")   # podle podsítě
+    assert leases.server_for_client(invs, "AA:AA:AA:00:00:09", "192.168.10.77") == ("gw", "dhcp10")   # by subnet
     assert leases.server_for_client(invs, "AA:AA:AA:00:00:09", "10.9.9.9") is None
 
 
@@ -72,14 +72,14 @@ def test_client_meta_logos_and_dhcp_flow():
                        {"t": tid, "s": sid, "d": gw})
         c = _login(app)
         T = f"/api/admin/tenants/{tid}"
-        # popisek a ikona; poznámka zůstane
+        # label and icon; the note stays
         assert c.put(T + "/client-notes/B0:BE:76:12:34:56", json_body={"note": "u okna"}).status_code == 200
         r = c.put(T + "/client-notes/B0:BE:76:12:34:56", json_body={"label": "Tiskárna 2. patro", "icon": "printer"})
         assert r.status_code == 200 and r.json() == {"mac": "B0:BE:76:12:34:56", "note": "u okna", "label": "Tiskárna 2. patro",
                                                      "icon": "printer"}
         assert c.put(T + "/client-notes/B0:BE:76:12:34:56", json_body={"icon": "<script>"}).status_code == 400
         assert c.put(T + "/client-notes/B0:BE:76:12:34:56", json_body={"label": "x\ny"}).status_code == 400
-        # logo výrobce: jen rastr do 64 KiB; GET s vlastní přísnou CSP a soukromou cache
+        # vendor logo: only a raster up to 64 KiB; GET with its own strict CSP and private cache
         b64 = base64.b64encode(PNG).decode()
         r = c.put(T + "/client-logos/vendor/Velmi Specificky s.r.o.", json_body={"data": b64})
         assert r.status_code == 200, r.text
@@ -91,20 +91,20 @@ def test_client_meta_logos_and_dhcp_flow():
         assert g.status_code == 200 and g.content == PNG
         assert g.headers["content-type"] == "image/png" and "sandbox" in g.headers["content-security-policy"]
         assert g.headers["cache-control"].startswith("private") and g.headers["x-content-type-options"] == "nosniff"
-        # klient v infrastruktuře: s MAC, popiskem, ikonou a logem výrobce
+        # client in the infrastructure: with MAC, label, icon and vendor logo
         inf = c.get(T + f"/sites/{sid}/infra").json()
         node = next(n for n in inf["nodes"] if n["id"] == gw)
-        assert node["controlled"] is False          # puntík řízené/sledované v mapě
+        assert node["controlled"] is False          # managed/monitored dot on the map
         cl = node["clients"][0]
         assert cl["mac"] == "B0:BE:76:12:34:56" and cl["label"] == "Tiskárna 2. patro" and cl["icon"] == "printer"
         assert cl["logo"].startswith(f"vendor/{vk}?v=")
-        # logo klienta má přednost
+        # the client logo takes precedence
         assert c.put(T + "/client-logos/client/b0-be-76-12-34-56", json_body={"data": b64}).status_code == 200
         cl = c.get(T + f"/sites/{sid}/infra").json()["nodes"][0]["clients"][0]
         assert cl["logo"].startswith("client/B0:BE:76:12:34:56?v=")
         assert c.delete(T + "/client-logos/client/B0:BE:76:12:34:56").status_code == 200
         assert {x["key"] for x in c.get(T + "/client-logos").json()["logos"]} == {vk}
-        # DHCP ze seznamu klientů: najde server, globální nastavení sítě jako plán s návratem
+        # DHCP from the client list: finds the server, global network settings as a plan with revert
         d = c.get(T + f"/sites/{sid}/clients/B0:BE:76:12:34:56/dhcp").json()
         lease = d.pop("lease")
         assert d == {"device_id": gw, "server": "dhcp10", "device": "GW", "mac": "B0:BE:76:12:34:56"}

@@ -1,4 +1,4 @@
-"""Bezdrátové spoje: nalezení z registrací, měření (registrace obou stran + ping), hodnocení, alerty, API."""
+"""Wireless links: discovery from registrations, measurement (registrations of both sides + ping), rating, alerts, API."""
 
 
 def _ap():
@@ -17,7 +17,7 @@ def _sta():
 
 
 class FakeApi:
-    """REST strana spoje: registrace s daným signálem, monitor se šumem, ping se ztrátou."""
+    """REST side of a link: registration with the given signal, monitor with noise, ping with loss."""
 
     def __init__(self, peer, signal, rate="130Mbps-20MHz/2S", loss=0, up=True, uptime="11h42m", fail=False):
         self.peer, self.signal, self.rate, self.loss, self.up, self.uptime, self.fail = peer, signal, rate, loss, up, uptime, fail
@@ -54,16 +54,16 @@ def test_parsing_and_find_links():
     assert w.side({"signal": "-61", "tx-rate": "866000000"})["signal"] == -61 and w.side(None) == {}
 
     links = w.find_links([{"id": "a"}, {"id": "b"}], {"a": _ap(), "b": _sta()})
-    assert len(links) == 1                                     # obě strany se vidí = jeden spoj, cizí klient není spoj
+    assert len(links) == 1                                     # both sides see each other = one link, a foreign client is not a link
     ln = links[0]
     assert ln["a"]["device"] == "a" and ln["b"]["device"] == "b" and ln["kind"] == "wireless"   # A = AP/bridge
-    assert ln["b"]["mac"] == "BB:BB:BB:00:00:02" and ln["ping_ip"] == "10.9.0.21"               # ne tunelová adresa
-    # pořadí zařízení nerozhoduje
+    assert ln["b"]["mac"] == "BB:BB:BB:00:00:02" and ln["ping_ip"] == "10.9.0.21"               # not a tunnel address
+    # device order does not matter
     assert w.find_links([{"id": "b"}, {"id": "a"}], {"a": _ap(), "b": _sta()})[0]["a"]["device"] == "a"
 
 
 def test_w60g_link():
-    """60 GHz: protistrana a hodnoty jsou v monitoru rozhraní, ne v registrační tabulce."""
+    """60 GHz: the peer and values are in the interface monitor, not in the registration table."""
     from mtcontroller import wlink as w
     from mtcontroller.rosapi import RosApiError
 
@@ -72,7 +72,7 @@ def test_w60g_link():
                 "wgig_monitor": [{"name": "wlan60-1", "connected": "true", "remote-address": peer, "rssi": "-52"}],
                 "addresses": [{"address": ip + "/24", "interface": "bridge"}]}
 
-    # jména sekcí inventury musí projít omezením sloupce device_inventory.section
+    # inventory section names must pass the device_inventory.section column constraint
     import re
 
     from mtcontroller import inventory
@@ -99,7 +99,7 @@ def test_w60g_link():
     assert s["up"] and s["signal_a"] == -52 and s["signal_b"] == -54 and s["rate_ab"] == 2310000000 and s["rate_ba"] == 2310000000
     assert s["ccq_a"] == 97 and s["ccq_b"] == 93 and s["loss"] == 0.0 and s["rtt_avg"] == 0.4 and s["noise"] is None
     assert w.measure(Api(B, -52, 3, connected="false"), None, link)["up"] is False
-    assert w.measure(Api("00:00:00:00:00:01", -52, 3), None, link)["up"] is False      # připojený někdo jiný
+    assert w.measure(Api("00:00:00:00:00:01", -52, 3), None, link)["up"] is False      # someone else connected
 
 
 def test_measure_and_evaluate():
@@ -112,7 +112,7 @@ def test_measure_and_evaluate():
     assert s["up"] and s["signal_a"] == -58 and s["signal_b"] == -60 and s["rate_ab"] == 130000000 and s["ccq_a"] == 92
     assert s["loss"] == 10.0 and s["rtt_avg"] == 2.4 and s["rtt_max"] == 4 and s["noise"] == -104 and s["uptime_s"] == 42120
     assert "/ping" in a.calls and "/ping" not in b.calls
-    # protistrana nedostupná (je za spojem) – měření z A stačí; A nedostupná = žádné měření
+    # peer unreachable (it is behind the link) – measuring from A is enough; A unreachable = no measurement
     assert w.measure(a, FakeApi("x", -60, fail=True), link)["signal_b"] is None
     assert w.measure(FakeApi("x", -58, fail=True), b, link) is None
     down = w.measure(FakeApi("BB:BB:BB:00:00:02", -58, up=False), b, link)
@@ -128,7 +128,7 @@ def test_measure_and_evaluate():
     assert 20 < sc < 60 and w.state_of(sc, w.deviations(bad, us), 0) in ("bad", "degraded")
     assert w.state_of(0, [{"code": "down"}], 0) == "down" and w.score({"up": False}, us) == 0
     assert w.state_of(70, [{"code": "loss", "now": 12.0}], 0) == "bad"
-    # bez známého normálu se hlásí jen slabý signál a ztrátovost
+    # without a known normal only a weak signal and loss are reported
     assert [d["code"] for d in w.deviations({"up": True, "signal_a": -80, "loss": 0.0}, {"n": 3})] == ["weak"]
     assert "signál -71 dBm (obvykle -58)" in w.why_text(w.deviations(bad, us)) and "ztrátovost 4,0 %" in w.why_text(w.deviations(bad, us))
 
@@ -162,22 +162,22 @@ def test_discover_sample_alerts_api(monkeypatch):
 
         monkeypatch.setattr(services, "device_api", fake_api)
         assert w.sample(db, box, force=True) == 1
-        assert w.discover(db) == 1                              # opakované nalezení spoj nezdvojí
+        assert w.discover(db) == 1                              # repeated discovery does not duplicate the link
         with operator_scope(db) as tx:
             ln = tx.fetchone("SELECT id, a_device, b_device, host(ping_ip) AS ip FROM wlink")
             assert str(ln["a_device"]) == ap and str(ln["b_device"]) == sta and ln["ip"] == "10.9.0.21"
             lid = str(ln["id"])
             assert tx.fetchone("SELECT count(*) AS n FROM wlink_sample")["n"] == 1
-            # týden historie v normálu
+            # a week of history at normal
             tx.execute("""INSERT INTO wlink_sample (tenant_id, link_id, at, up, signal_a, signal_b, rate_ab, rate_ba, loss, rtt_avg, noise)
                           SELECT %(t)s, %(l)s, now() - make_interval(mins => 40 + m * 30), true, -58, -60, 130000000, 130000000, 0, 2.4, -104
                           FROM generate_series(1, 120) m""", {"t": tid, "l": lid})
-        assert w.sample(db, box) == 0                           # ještě není na řadě
+        assert w.sample(db, box) == 0                           # not due yet
         with tenant_scope(db, tid) as tx:
             v = w.site_links(tx, sid)[0]
             assert v["name"] == "spoj-hala ↔ spoj-sklad" and v["state"] == "ok" and v["score"] == 100 and v["usual"]["signal_a"] == -58.0
             assert w.alerts(tx) == []
-        # propad signálu a ztrátovost, k tomu přepojení (doba spojení klesla)
+        # signal drop and loss, plus a reconnection (the connection time dropped)
         state.update(signal=-72, loss=3, uptime="2m")
         for _ in range(3):
             assert w.sample(db, box, force=True) == 1
@@ -194,7 +194,7 @@ def test_discover_sample_alerts_api(monkeypatch):
         assert len(r) == 1 and r[0]["id"] == lid and r[0]["a"]["iface"] == "wlan1"
         d = c.get(f"/api/admin/tenants/{tid}/links/{lid}?hours=72").json()
         assert len(d["points"]) > 100 and d["episodes"] and "signal" in d["episodes"][-1]["codes"] and d["bucket"] == 900
-        # výpadek spoje → link_down; ztlumený spoj nehlásí nic
+        # link outage → link_down; a muted link reports nothing
         state.update(up=False)
         assert w.sample(db, box, force=True) == 1
         with tenant_scope(db, tid) as tx:

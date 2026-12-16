@@ -1,5 +1,5 @@
-"""Spustí admin UI (app.js) v Node s minimálním DOM nad zachycenými odpověďmi API.
-Odhalí chyby vykreslení (chybějící prvky, výjimky, použití innerHTML)."""
+"""Runs the admin UI (app.js) in Node with a minimal DOM over captured API responses.
+Reveals rendering errors (missing elements, exceptions, use of innerHTML)."""
 
 import shutil
 import subprocess
@@ -22,7 +22,7 @@ def test_ui_renders_without_errors():
 
 
 def test_server_texts_translate():
-    """Texty složené serverem přeloží prohlížeč stejným slovníkem (trServer v app.js)."""
+    """Texts composed by the server are translated by the browser with the same dictionary (trServer in app.js)."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node není k dispozici")

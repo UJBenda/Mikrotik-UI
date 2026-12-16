@@ -1,5 +1,5 @@
-"""Provoz na portech (sekce Provoz): role portů, objem a špičky ve správném směru, využití,
-hrany bez dvojího počítání, filtr zařízení, detail portu."""
+"""Port traffic (Traffic section): port roles, volume and peaks in the right direction, utilization,
+edges without double counting, device filter, port detail."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -46,7 +46,7 @@ def _inv(tx, tid, did, sections):
 
 
 def _samples(tx, tid, did, name, rx_bps, tx_bps, errs=0):
-    """Šest 5min vzorků do teď s danou rychlostí (bit/s) v obou směrech."""
+    """Six 5-min samples up to now with the given rate (bit/s) in both directions."""
     now = datetime.now(timezone.utc)
     for i in range(7):
         at = now - timedelta(minutes=5 * (6 - i))
@@ -75,7 +75,7 @@ def test_site_ports_and_api():
             tx.execute("""INSERT INTO client (tenant_id, site_id, device_id, mac, ip, hostname, port, last_seen)
                           VALUES (%(t)s, %(s)s, %(d)s, 'AA:BB:CC:00:00:05', '192.168.10.5', 'tiskarna', 'ether5', now())""",
                        {"t": tid, "s": sid, "d": sw})
-            # WAN brány: 400 Mb/s dovnitř (stažení), 40 ven; uplink switche totéž; tiskárna 80 Mb/s k ní = 80 % ze 100M
+            # gateway WAN: 400 Mb/s in (download), 40 out; switch uplink the same; printer 80 Mb/s towards it = 80 % of 100M
             _samples(tx, tid, gw, "ether1", 400_000_000, 40_000_000)
             _samples(tx, tid, gw, "ether2", 40_000_000, 400_000_000)
             _samples(tx, tid, sw, "ether1", 400_000_000, 40_000_000)
@@ -86,17 +86,17 @@ def test_site_ports_and_api():
         wan, up, pr = by[("gw", "ether1")], by[("sw", "ether1")], by[("sw", "ether5")]
         assert (wan["role"], up["role"], pr["role"], by[("sw", "ether6")]["role"]) == ("wan", "uplink", "client", "none")
         assert by[("gw", "ether2")]["role"] == "infra"
-        # směr: na WAN/uplinku je stažení rx, ke klientovi tx
+        # direction: on the WAN/uplink the download is rx, towards a client tx
         assert 390e6 < wan["down_peak"] < 410e6 and 39e6 < wan["up_peak"] < 41e6
         assert 79e6 < pr["down_peak"] < 81e6 and pr["util"] == 80 and pr["errors"] == 18
         assert pr["connected"]["name"] == "tiskarna"
-        assert r["ports"][0]["port"] == "ether5"               # řazení podle využití
+        assert r["ports"][0]["port"] == "ether5"               # sorted by utilization
         assert abs(wan["down_bytes"] - 400_000_000 * 1800 / 8) < 1e6
-        # hrany: s bránou ve výběru jen WAN – uplink switche pod ní by provoz započítal podruhé
+        # edges: with the gateway in the selection only the WAN – the switch uplinks below it would count the traffic twice
         assert r["edges"] == [{"device_id": gw, "port": "ether1"}]
         assert r["totals"]["hot"] == 1 and r["totals"]["errors"] == 1
         assert r["series"] and all(350e6 < p["down"] < 450e6 for p in r["series"][1:-1] if p["down"])
-        # jen switch: hranou je jeho uplink
+        # switch only: its uplink is the edge
         with tenant_scope(db, tid) as tx:
             r2 = portstats.site_ports(tx, sid, only=[sw])
             d = portstats.port_detail(tx, sid, sw, "ether5")
@@ -113,14 +113,14 @@ def test_site_ports_and_api():
         assert j["port"] == "ether5" and j["clients"][0]["ip"] == "192.168.10.5"
         assert c.get(f"{base}/port-traffic/port?device={gw}").status_code == 400
         assert c.get(f"{base}/traffic?dev={sw}").status_code == 200
-        # vytížený port: tiskárna 80 Mb/s na 100M lince 30 min → nad výchozím prahem 80 % déle než 10 min
+        # busy port: printer 80 Mb/s on a 100M link for 30 min → above the default 80 % threshold for longer than 10 min
         with tenant_scope(db, tid) as tx:
             u = portstats.util_rows(tx, sid)
         assert [(x["port"], x["pct"]) for x in u] == [("ether5", 80)] and u[0]["minutes"] >= 25 and "sw: port ether5" in u[0]["text"]
         f = c.get(f"{base}/flow-findings").json()["findings"]
         assert any(x["kind"] == "port_util_high" and x["port"] == "ether5" for x in f)
         assert c.get(f"{base}/port-traffic").json()["util_rule"] == {"enabled": True, "pct": 80, "minutes": 10}
-        # práh 90 % nebo vypnuté hlídání → nic
+        # 90 % threshold or monitoring off → nothing
         assert c.put(f"{base}/flow-watch", json_body={"port_util_pct": 90}).status_code == 200
         with tenant_scope(db, tid) as tx:
             assert portstats.util_rows(tx, sid) == []

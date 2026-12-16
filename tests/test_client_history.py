@@ -1,4 +1,4 @@
-"""Historie klientů: zápis workerem, poprvé/naposledy, přesun, hledání, retence, izolace."""
+"""Client history: writing by the worker, first/last seen, move, search, retention, isolation."""
 
 from helpers import drop_db
 from test_flow import _login
@@ -16,7 +16,7 @@ def _iface(name, mac):
 
 
 def _site():
-    """gw ── sw (ether5 = PC) ── ap (wifi telefon); stejná topologie jako test_clients."""
+    """gw ── sw (ether5 = PC) ── ap (wifi phone); the same topology as test_clients."""
     gw = {"interfaces": [_iface("ether1", "AA:00:00:00:00:01")],
           "neighbors": [{"interface": "ether1", "mac-address": "BB:00:00:00:00:01", "identity": "sw"}],
           "bridge_hosts": [{"mac-address": "AA:AA:AA:AA:AA:01", "on-interface": "ether1", "vid": "10", "local": "false"}],
@@ -41,11 +41,11 @@ def test_record_history_search_and_purge():
         ids = {}
         for i, (key, ident) in enumerate(((GW, "gw"), (SW, "sw"), (AP, "ap")), start=1):
             ids[key] = _adopted(db, box, tid, sid, f"S{i}", f"10.200.1.{i}", ident)
-        # inventury pod skutečnými id zařízení (MAC infrastruktury zůstávají)
+        # inventories under the real device ids (infrastructure MACs stay)
         for key, did in ids.items():
             inventory.store(db, tid, did, invs[key], [])
         n = clients.record(db)
-        assert n == 2  # PC a telefon; lease ve stavu waiting není přítomný klient
+        assert n == 2  # PC and phone; a lease in the waiting state is not a present client
         with operator_scope(db) as tx:
             rows = {r["mac"]: r for r in tx.fetchall("SELECT * FROM client")}
         pc = rows["AA:AA:AA:AA:AA:01"]
@@ -53,7 +53,7 @@ def test_record_history_search_and_purge():
         assert rows["AA:AA:AA:AA:AA:03"]["ssid"] == "Firma"  # wifi klient
         first = pc["first_seen"]
 
-        # klient se přesune na jiný port; poprvé viděn zůstává
+        # the client moves to another port; first seen stays
         invs[SW]["bridge_hosts"] = [dict(h, **{"on-interface": "ether7"}) if h.get("mac-address") == "AA:AA:AA:AA:AA:01"
                                     else h for h in invs[SW]["bridge_hosts"]]
         inventory.store(db, tid, ids[SW], invs[SW], [])
@@ -73,9 +73,9 @@ def test_record_history_search_and_purge():
         assert any(h["mac"] == "AA:AA:AA:AA:AA:01" and h["online"] for h in hist)
         found = c.get(f"/api/admin/tenants/{tid}/clients?q=192.168.10.50").json()
         assert found and found[0]["site"] == "Praha" and found[0]["port"] == "ether7"
-        assert c.get(f"/api/admin/tenants/{tid}/clients?q=%25").json() == []  # % je jen znak, ne zástupný
-        assert c.get(f"/api/admin/tenants/{tid}/clients?q=a").json() == []  # krátký dotaz
-        # jiný tenant klienty nevidí
+        assert c.get(f"/api/admin/tenants/{tid}/clients?q=%25").json() == []  # % is just a character, not a wildcard
+        assert c.get(f"/api/admin/tenants/{tid}/clients?q=a").json() == []  # short query
+        # another tenant does not see the clients
         other = services.create_tenant(db, settings, "Jina")
         assert c.get(f"/api/admin/tenants/{other['id']}/clients?q=AA:AA").json() == []
 
@@ -87,7 +87,7 @@ def test_record_history_search_and_purge():
 
 
 def test_sessions_timeline_and_time_travel():
-    """Relace klientů: kolik klientů bylo připojeno v daný čas, kdo to byl, jen Wi-Fi."""
+    """Client sessions: how many clients were connected at a given time, who they were, Wi-Fi only."""
     import datetime as dt
 
     from mtcontroller.db import tenant_scope
@@ -100,15 +100,15 @@ def test_sessions_timeline_and_time_travel():
         for key, did in ids.items():
             inventory.store(db, tid, did, invs[key], [])
         clients.record(db)
-        clients.record(db)  # druhý běh relace jen potvrdí, nezdvojí
+        clients.record(db)  # a second run only confirms the session, does not duplicate it
         with operator_scope(db) as tx:
             ses = {r["mac"]: r for r in tx.fetchall("SELECT * FROM client_session")}
             assert len(ses) == 2 and all(r["ended_at"] is None for r in ses.values())
             assert ses["AA:AA:AA:AA:AA:03"]["wifi"] is True and ses["AA:AA:AA:AA:AA:03"]["ssid"] == "Firma"
             assert ses["AA:AA:AA:AA:AA:01"]["wifi"] is False and ses["AA:AA:AA:AA:AA:01"]["port"] == "ether5"
-            # relace běží už 3 hodiny
+            # the session has been running for 3 hours
             tx.execute("UPDATE client_session SET started_at = now() - interval '3 hours'")
-        # telefon se odpojí
+        # the phone disconnects
         invs[AP]["wifi_clients"] = []
         invs[SW]["bridge_hosts"] = [h for h in invs[SW]["bridge_hosts"] if h["mac-address"] != "AA:AA:AA:AA:AA:03"]
         inventory.store(db, tid, ids[AP], invs[AP], [])
@@ -124,8 +124,8 @@ def test_sessions_timeline_and_time_travel():
             assert clients.at(tx, sid, now - dt.timedelta(hours=5)) == []
             tl = clients.timeline(tx, sid, 6, now=now)
             assert tl["step_min"] == 5 and len(tl["points"]) == 73 and tl["since"]
-            assert (tl["points"][0]["total"], tl["points"][0]["wifi"]) == (0, 0)          # před 6 h nikdo
-            assert (tl["points"][-13]["total"], tl["points"][-13]["wifi"]) == (2, 1)      # před hodinou oba
+            assert (tl["points"][0]["total"], tl["points"][0]["wifi"]) == (0, 0)          # 6 h ago nobody
+            assert (tl["points"][-13]["total"], tl["points"][-13]["wifi"]) == (2, 1)      # an hour ago both
             assert clients.timeline(tx, sid, 24 * 7, now=now)["step_min"] == 60
         c = _login(app)
         base = f"/api/admin/tenants/{tid}/sites/{sid}/clients"
@@ -135,7 +135,7 @@ def test_sessions_timeline_and_time_travel():
         got = c.get(base + f"?at={when}").json()
         assert len(got) == 2 and any(x["hostname"] == "pc" for x in got)
         assert c.get(base + "?at=nesmysl").status_code == 400
-        # worker stál: nepotvrzená relace skončí posledním potvrzením, ne až teď
+        # the worker stood still: an unconfirmed session ends at the last confirmation, not now
         with operator_scope(db) as tx:
             tx.execute("UPDATE client_session SET seen_at = now() - interval '2 hours' WHERE ended_at IS NULL")
         clients.record(db)
@@ -147,7 +147,7 @@ def test_sessions_timeline_and_time_travel():
         clients.purge(db)
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM client_session")["n"] == 1
-        # jiný tenant relace nevidí
+        # another tenant does not see the sessions
         other = services.create_tenant(db, settings, "Jina")
         with tenant_scope(db, other["id"]) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM client_session")["n"] == 0

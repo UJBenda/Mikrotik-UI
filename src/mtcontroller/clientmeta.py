@@ -1,8 +1,8 @@
-"""Klienti v controlleru: popisek, ikona, poznámka a loga (jen v controlleru, na zařízení se nepíší).
+"""Clients in the controller: label, icon, note and logos (only in the controller, not written to devices).
 
-Logo klienta: vlastní obrázek klienta → logo jeho výrobce (nahrané uživatelem, platí pro všechny
-klienty výrobce) → ikona zvolená z nabídky → v UI odznak s iniciálami výrobce.
-Obrázky jen PNG/JPEG/WebP do 64 KiB s kontrolou hlavičky souboru; SVG ne (může nést skript).
+Client logo: the client's own image → the logo of its vendor (uploaded by a user, applies to all clients of
+the vendor) → an icon chosen from the menu → in the UI a badge with the vendor's initials.
+Images only PNG/JPEG/WebP up to 64 KiB with a file header check; no SVG (it may carry a script).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from . import leases, oui
 from .db import Database, Tx, tenant_scope
 from .services import NotFound, ServiceError, _s, audit
 
-# ikony z nabídky (UI je kreslí sama); klíč je jen [a-z]
+# icons from the menu (the UI draws them itself); the key is only [a-z]
 ICONS = ("phone", "tablet", "laptop", "desktop", "printer", "camera", "tv", "nas", "server", "iot", "voip",
          "speaker", "game", "watch", "car", "ap", "router", "switch", "light", "sensor", "lock", "other")
 LOGO_MAX = 65536
@@ -29,7 +29,7 @@ def _ctrl_free(s: str) -> bool:
 
 
 def vendor_key(name: Any) -> str:
-    """Klíč výrobce pro logo: malá písmena, bez právní formy a interpunkce („Apple, Inc.“ → „apple“)."""
+    """Vendor key for the logo: lowercase, without the legal form and punctuation ("Apple, Inc." → "apple")."""
     v = str(name or "").lower()
     v = re.sub(r"[,.]?\s*(inc|incorporated|ltd|llc|corp|corporation|co|gmbh|s\.?r\.?o|a\.?s|ag|sa|bv|limited|company|technologies|technology)\.?\b", "", v)
     v = re.sub(r"[^a-z0-9]+", " ", v).strip()
@@ -46,7 +46,7 @@ def sniff(data: bytes) -> str:
 
 
 def set_client(db: Database, tenant_id: Any, mac: str, data: dict, user_id: Any = None, ip: str | None = None) -> dict:
-    """Popisek, ikona a poznámka klienta; měnit lze jen některé (chybějící klíč = beze změny)."""
+    """Label, icon and note of a client; only some can be changed (a missing key = unchanged)."""
     m = leases.norm_mac(mac)
     if not m:
         raise ServiceError("neplatná MAC adresa")
@@ -136,7 +136,7 @@ def get_logo(tx: Tx, scope: str, key: str) -> dict | None:
 
 
 def annotate(tx: Tx, rows: list[dict]) -> list[dict]:
-    """Doplní klientům (mac) výrobce, popisek, ikonu, poznámku a odkaz na logo."""
+    """Adds the vendor, label, icon, note and logo link to clients (mac)."""
     meta = {r["mac"]: r for r in tx.fetchall("SELECT mac, note, label, icon FROM client_note")}
     logos = {(r["scope"], r["key"]): r["sha"] for r in tx.fetchall("SELECT scope, key, sha FROM client_logo")}
     for c in rows:

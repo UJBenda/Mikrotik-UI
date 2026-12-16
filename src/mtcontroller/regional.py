@@ -1,7 +1,7 @@
-"""Regionální výchozí hodnoty (časová zóna, země pro Wi-Fi, NTP) z `[site_defaults]`.
+"""Regional defaults (time zone, Wi-Fi country, NTP) from `[site_defaults]`.
 
-Nastaví se jednou při startu služby (`apply`); moduly je čtou místo natvrdo
-zadaných hodnot. Bez `apply` platí výchozí hodnoty pro Česko.
+Set once at service start (`apply`); modules read them instead of hard-coded values.
+Without `apply` the defaults for Czechia apply.
 """
 
 from __future__ import annotations

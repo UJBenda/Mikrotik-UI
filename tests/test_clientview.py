@@ -1,4 +1,4 @@
-"""Rozbor připojení klienta: přenesená data ze vzorků, cesta sítí, stav AP a odpověď API."""
+"""Client connection analysis: transferred data from samples, network path, AP state and the API response."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -11,8 +11,8 @@ MAC = "AA:BB:CC:00:00:01"
 def test_activity_from_counters():
     s = lambda m, dev, iface, tx, rx: {"at": T0 + timedelta(minutes=m), "device_id": dev, "iface": iface, "tx_bytes": tx, "rx_bytes": rx}
     out = clientview.activity([s(0, "a", "wifi1", 1000, 100), s(5, "a", "wifi1", 1600, 150),
-                               s(10, "a", "wifi1", 200, 20),            # čítač klesl = nové připojení
-                               s(15, "b", "wifi1", 900, 90),            # jiné AP = nové připojení
+                               s(10, "a", "wifi1", 200, 20),            # the counter dropped = new connection
+                               s(15, "b", "wifi1", 900, 90),            # another AP = new connection
                                {"at": T0 + timedelta(minutes=20), "device_id": "b", "iface": "wifi1", "tx_bytes": None, "rx_bytes": None},
                                s(25, "b", "wifi1", 5000, 500), s(30, "b", "wifi1", 5500, 600)])
     assert [(x["down"], x["up"]) for x in out] == [(600, 50), (200, 20), (900, 90), (500, 100)]
@@ -32,11 +32,11 @@ def test_path_and_channel():
     assert [h["name"] for h in hops] == ["A55-Martina", "ap-kancelar", "sw-hala", "gw-hala", "Internet"]
     assert hops[0]["link"] == "-56 dBm" and hops[0]["wireless"] and hops[1]["link"] == "ether1 → ether5"
     assert hops[2]["link"] == "sfp-sfpplus1 → ether2" and hops[3]["link"] == "5 ms" and hops[4]["availability"] == 100.0
-    # klient bez známého zařízení: jen klient a internet; smyčka v rodičích neuvázne
+    # a client without a known device: only the client and the internet; a loop in the parents does not hang
     assert [h["kind"] for h in clientview._path(view, {"mac": MAC}, None, {})] == ["client", "wan"]
     loop = {"nodes": [{"id": "a", "label": "a", "parent": "b"}, {"id": "b", "label": "b", "parent": "a"}], "wans": []}
     assert len(clientview._path(loop, {"mac": MAC, "device_id": "a"}, None, {})) == 4
-    # kanál: monitor na AP, jinak monitor rozhraní CAP na správci
+    # channel: monitor on the AP, otherwise monitor of the CAP interface on the manager
     invs = {"ap": {"wifi_monitor": [{"name": "wifi2", "channel": "5180/ax/Ce"}]}, "gw": {"wifi_monitor": [{"name": "cap-wifi1", "channel": "2437/n"}]},
             "ap2": {}}
     cap = {("gw", "cap-wifi1"): {"ap_id": "ap2", "radio": "wifi1"}}
@@ -61,9 +61,9 @@ def test_insight_endpoint():
             tx.execute("UPDATE device SET role = 'gateway' WHERE id = %(d)s", {"d": gw})
         c = _login(app)
         url = f"/api/admin/tenants/{tid}/sites/{sid}/client-insight"
-        r = c.get(url + "?mac=" + MAC).json()                    # neznámý klient: prázdná, ale platná odpověď
+        r = c.get(url + "?mac=" + MAC).json()                    # unknown client: an empty but valid response
         assert r["client"]["mac"] == MAC and r["ap"] is None and r["activity"] == [] and r["path"][-1]["kind"] == "wan"
-        # CAPsMAN na bráně drží registrační tabulku; klient patří AP
+        # CAPsMAN on the gateway holds the registration table; the client belongs to the AP
         inventory.store(db, tid, ap, {"wifi": [{"name": "wifi1", "mac-address": "48:A9:8A:00:00:01"}],
                                       "wifi_monitor": [{"name": "wifi1", "channel": "5180/ax/Ceee"}],
                                       "interfaces": [{"name": "ether1", "type": "ether", "mac-address": "48:A9:8A:00:00:00"}]}, [])
@@ -92,7 +92,7 @@ def test_insight_endpoint():
         a = r["ap"]
         assert a["id"] == ap and a["name"] == "AP-chodba" and a["radio"] == "wifi1"
         assert (a["channel"], a["width"], a["band"]) == (36, 80, "5") and a["foreign"] == 1 and a["clients"] == 1
-        assert a["series"] and max(x["clients"] for x in a["series"]) == 2          # oba klienti z tabulky správce patří AP
+        assert a["series"] and max(x["clients"] for x in a["series"]) == 2          # both clients from the manager's table belong to the AP
         assert [h["kind"] for h in r["path"]][0] == "client" and r["path"][1]["name"] == "AP-chodba" and r["path"][-1]["kind"] == "wan"
         assert r["journey"]["lanes"][0]["ap"] == "AP-chodba" and len(r["journey"]["samples"]) == 2
         assert r["site"]["points"] == [] and r["hours"] == 24

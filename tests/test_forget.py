@@ -1,4 +1,4 @@
-"""Zapomenout zařízení: odebrání jen v controlleru, když zařízení úklid neprovede."""
+"""Forget a device: removal only in the controller when the device does not clean up."""
 
 from helpers import drop_db
 from test_flow import _device_post, _login
@@ -14,7 +14,7 @@ def test_forget_and_readopt():
         sw = _adopted(db, box, tid, sid, "SW1", "10.200.1.2", "sw")
         c = _login(app)
         base = f"/api/admin/tenants/{tid}/devices/{sw}"
-        # Odebrat jen zařadí příkaz – zařízení neodpovídá, zůstává spravované
+        # Remove only queues a command – the device does not answer, it stays managed
         assert c.post(base + "/commands", json_body={"kind": "deprovision"}).status_code == 201
         with tenant_scope(db, tid) as tx:
             services.enqueue(tx, tid, sw, "reboot", {})
@@ -31,7 +31,7 @@ def test_forget_and_readopt():
                                                       {"d": sw})} == {"cancelled"}
             assert tx.fetchone("SELECT status::text AS s FROM config_plan WHERE device_id = %(d)s", {"d": sw})["s"] == "discarded"
             assert tx.fetchone("SELECT 1 FROM audit_log WHERE action = 'device.forgotten'")
-        # starý klíč už neplatí, druhé zapomenutí nejde
+        # the old key no longer works, forgetting twice is not possible
         assert _device_post(app, "/api/checkin", "key-SW1", {"sstp": "up"}).status_code == 401
         assert c.post(base + "/forget", json_body={}).status_code == 400
         # znovu adoptovat jde

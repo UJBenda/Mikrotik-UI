@@ -1,8 +1,8 @@
-"""Výrobce podle MAC adresy (IEEE registry z Debian balíku `ieee-data`).
+"""Vendor by MAC address (IEEE registries from the Debian package `ieee-data`).
 
-Soubory /usr/share/ieee-data/{oui,mam,oui36}.csv (MA-L 24 bitů, MA-M 28, MA-S 36).
-Načtou se líně při prvním dotazu. Lokálně administrovaná MAC (druhý bit prvního
-bajtu) je typicky náhodná „soukromá“ adresa telefonu/notebooku – výrobce nemá.
+Files /usr/share/ieee-data/{oui,mam,oui36}.csv (MA-L 24 bits, MA-M 28, MA-S 36).
+Loaded lazily at the first query. A locally administered MAC (second bit of the first byte) is typically a random
+"private" address of a phone/laptop – it has no vendor.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ _dir = DEFAULT_DIR
 
 
 def configure(directory: Path | str) -> None:
-    """Jiný adresář s registry (testy, vlastní kopie)."""
+    """Another directory with registries (tests, own copy)."""
     global _db, _dir
     with _lock:
         _dir, _db = Path(directory), None

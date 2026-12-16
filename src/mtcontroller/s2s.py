@@ -1,19 +1,20 @@
-"""WireGuard mezi lokalitami (maketa 48) – spoj dvou řízených bran, hlavní a záložní cesta.
+"""WireGuard between sites (mockup 48) – a link between two managed gateways, primary and backup path.
 
-- Spoj = jedna nebo dvě cesty; cesta = tunel `s2s-<slug>-a|b` na obou branách, každý po své lince.
-  Síť tunelu je /30 (strana A .1, strana B .2), přiděluje ji controller z 10.255.0.0/16.
-- Klíče vznikají na branách při vytvoření rozhraní a bránu neopouštějí. Controller čte z inventury jen
-  veřejný klíč protistrany – peer přibude při dalším sladění, až obě brány rozhraní nahlásí.
-- Adresa protistrany po cestě: DDNS (IP Cloud – jméno čte controller z inventury), jméno DNS, IP adresa,
-  nebo žádná (strana za CGNAT jen volá ven a drží díru v NAT udržováním spojení). Skript brány
-  `mtc-s2s-watch` jméno každých 30 s přeloží a při změně přepíše endpoint sám, bez controlleru;
-  když má cesta vybranou linku (scénář linek, tabulka `mtc-wanNs`), drží i pravidlo směrování na /32.
-- Trasy do sítí protistrany po každé cestě (vzdálenost 1 / 2) + blackhole 254 – když neběží žádná cesta,
-  vnitřní provoz neodteče do internetu. Hlídání: rychlé (skript `mtc-s2s` pinguje protistranu v tunelu,
-  po N ztrátách trasy cesty vypne, vrací po ustálení) nebo standardní (check-gateway=ping).
-- Seznamy adres `s2s-<slug>` (sítě protistrany), `s2s-local-<slug>` (vlastní), `s2s-all` (všechny protistrany);
-  výjimka z NAT před maškarádou, MSS clamp, vstup na port tunelu, zóna firewallu `S2S-<SLUG>`.
-  Vše, co spoj na bráně vytvoří, má komentář `mtc-s2s` (pravidla firewallu `mtc-fw: s2s …`).
+- Link = one or two paths; path = tunnel `s2s-<slug>-a|b` on both gateways, each over its own uplink.
+  The tunnel network is a /30 (side A .1, side B .2), allocated by the controller from 10.255.0.0/16.
+- Keys are created on the gateways when the interface is created and never leave the gateway. The controller reads
+  only the peer's public key from the inventory – the peer is added at the next reconcile, once both gateways have
+  reported the interface.
+- Peer address per path: DDNS (IP Cloud – the controller reads the name from the inventory), DNS name, IP address,
+  or none (a side behind CGNAT only calls out and keeps the NAT hole open with keepalive). The gateway script
+  `mtc-s2s-watch` resolves the name every 30 s and rewrites the endpoint by itself on change, without the controller;
+  when the path has an uplink selected (multi-WAN scenario, table `mtc-wanNs`) it also keeps a /32 routing rule.
+- Routes to the peer's networks over each path (distance 1 / 2) + blackhole 254 – when no path works, internal
+  traffic does not leak to the internet. Monitoring: fast (script `mtc-s2s` pings the peer inside the tunnel,
+  disables the path routes after N losses, restores after it settles) or standard (check-gateway=ping).
+- Address lists `s2s-<slug>` (peer networks), `s2s-local-<slug>` (own), `s2s-all` (all peers);
+  NAT exemption before masquerade, MSS clamp, input to the tunnel port, firewall zone `S2S-<SLUG>`.
+  Everything a link creates on the gateway has the comment `mtc-s2s` (firewall rules `mtc-fw: s2s …`).
 """
 from __future__ import annotations
 
@@ -58,7 +59,7 @@ def local_list(slug: str) -> str:
 
 
 def _gateway(tx: Tx, site_id: Any) -> dict | None:
-    """Řízená brána lokality, nebo None (spoj jde jen mezi branami, kde controller spravuje firewall)."""
+    """Managed gateway of the site, or None (a link is possible only between gateways whose firewall the controller manages)."""
     from .takeover import _zone_gateway
 
     _gw, d, why = _zone_gateway(tx, site_id)
@@ -112,7 +113,7 @@ def _site_nets(tx: Tx, site_id: Any) -> list[ipaddress.IPv4Network]:
 
 
 def _used_nets(tx: Tx, link_id: Any) -> list[ipaddress.IPv4Network]:
-    """Sítě, se kterými se síť tunelu nesmí překrývat: jiné spoje, sítě lokalit, pooly VPN."""
+    """Networks the tunnel network must not overlap: other links, site networks, VPN pools."""
     out: list[ipaddress.IPv4Network] = []
     for r in tx.fetchall("SELECT paths FROM s2s_link WHERE id IS DISTINCT FROM %(i)s", {"i": _s(link_id)}):
         for p in r["paths"] or []:
@@ -136,7 +137,7 @@ def _free_net(used: list[ipaddress.IPv4Network]) -> str:
 
 
 def _ports_in_use(tx: Tx, site_id: Any, link_id: Any) -> dict[int, str]:
-    """Porty, které už na bráně lokality poslouchají (servery VPN, jiné spoje)."""
+    """Ports already listening on the site gateway (VPN servers, other links)."""
     out = {int(r["port"]): f"VPN server {r['name']}" for r in
            tx.fetchall("SELECT name, port FROM vpn_server WHERE site_id = %(s)s", {"s": str(site_id)})}
     for r in tx.fetchall("""SELECT name, site_a, paths FROM s2s_link WHERE (site_a = %(s)s OR site_b = %(s)s)
@@ -173,7 +174,7 @@ def validate(tx: Tx, data: Any, link_id: Any = None, old: dict | None = None) ->
     for s in (site_a, site_b):
         try:
             r = tx.fetchone("SELECT name FROM site WHERE id = %(s)s", {"s": s})
-        except Exception:      # noqa: BLE001 – neplatné uuid
+        except Exception:      # noqa: BLE001 – invalid uuid
             r = None
         if not r:
             raise ServiceError("lokalita spoje neexistuje")
@@ -241,7 +242,7 @@ def _of_site(tx: Tx, link_id: Any, site_id: Any) -> dict:
 
 def save(db: Database, tenant_id: Any, site_id: Any, data: Any, link_id: Any = None, user_id: Any = None,
          ip: str | None = None) -> dict:
-    """Nový (strana A = tato lokalita) nebo upravený spoj. Nasazení na obě brány (sladění) spouští volající."""
+    """New (side A = this site) or edited link. Deployment to both gateways (reconcile) is started by the caller."""
     with tenant_scope(db, tenant_id) as tx:
         old = None
         if link_id is not None:
@@ -279,7 +280,7 @@ def delete(db: Database, tenant_id: Any, site_id: Any, link_id: Any, user_id: An
         return {"sites": [v["site_a"], v["site_b"]], "devices": _devices(tx, v)}
 
 
-# --- model pro bránu (gwcfg) --------------------------------------------------------------------------------
+# --- model for the gateway (gwcfg) ------------------------------------------------------------------------
 
 def _rows(inv: dict, key: str) -> list[dict]:
     v = inv.get(key)
@@ -295,7 +296,7 @@ def _cloud_name(inv: dict) -> str:
 
 
 def _tun(net: str, side: str) -> tuple[str, str]:
-    """(adresa této strany s maskou, adresa protistrany) v síti tunelu /30."""
+    """(this side's address with mask, peer address) in the /30 tunnel network."""
     n = ipaddress.IPv4Network(net)
     a, b = n.network_address + 1, n.network_address + 2
     mine, other = (a, b) if side == "a" else (b, a)
@@ -303,7 +304,7 @@ def _tun(net: str, side: str) -> tuple[str, str]:
 
 
 def model(tx: Tx, site_id: Any) -> list[dict]:
-    """Spoje lokality ve tvaru pro sladění brány: jedna položka = tato strana jednoho spoje."""
+    """Site links in the shape for the gateway reconcile: one item = this side of one link."""
     from . import inventory
     from .wanscen import link_tables
 
@@ -330,7 +331,7 @@ def model(tx: Tx, site_id: Any) -> list[dict]:
             host = theirs["host"] if theirs["mode"] in ("name", "ip") else _cloud_name(oinv) if theirs["mode"] == "ddns" else ""
             ka = int(r["keepalive"])
             if mine["mode"] == "none" and not ka:
-                ka = 25            # za CGNAT bez udržování by protistrana nikdy nedosáhla
+                ka = 25            # behind CGNAT without keepalive the peer would never reach us
             name = iface(r["slug"], i)
             paths.append({"iface": name, "port": int(mine["port"]), "address": addr, "peer_ip": peer_ip, "net": p["net"],
                           "peer_key": okeys.get(name) or None, "host": host, "host_wanted": theirs["mode"] != "none",
@@ -343,14 +344,14 @@ def model(tx: Tx, site_id: Any) -> list[dict]:
     return out
 
 
-# --- skripty brány -------------------------------------------------------------------------------------------
+# --- gateway scripts --------------------------------------------------------------------------------------
 
 def _rmap(d: dict) -> str:
     return "{" + ";".join(f"{q(k)}={v}" for k, v in d.items()) + "}"
 
 
 def watch_script(hosts: dict[str, str], tables: dict[str, str]) -> str:
-    """Každých 30 s: jméno protistrany → IP; při změně přepsat endpoint; pravidlo směrování /32 přes linku cesty."""
+    """Every 30 s: peer name → IP; on change rewrite the endpoint; /32 routing rule via the path's uplink."""
     return f""":local hosts {_rmap({k: q(v) for k, v in hosts.items()})}
 :local tables {_rmap({k: q(v) for k, v in tables.items()})}
 :foreach i,h in=$hosts do={{
@@ -382,8 +383,8 @@ def watch_script(hosts: dict[str, str], tables: dict[str, str]) -> str:
 
 
 def fail_script(peers: dict[str, str], lim: dict[str, int], back: dict[str, int]) -> str:
-    """Rychlé hlídání: ping protistrany v tunelu; po `lim` ztrátách za sebou trasy cesty vypnout, zapnout až po
-    `back` s odpovídání (jinak by kolísající linka přepínala sem a tam)."""
+    """Fast monitoring: ping the peer inside the tunnel; after `lim` consecutive losses disable the path routes, enable
+    them only after `back` s of replies (otherwise a flapping link would switch back and forth)."""
     return f""":global mtcS2sLoss
 :global mtcS2sOk
 :if ([:typeof $mtcS2sLoss] != "array") do={{ :set mtcS2sLoss [:toarray ""] }}
@@ -425,7 +426,7 @@ def fail_script(peers: dict[str, str], lim: dict[str, int], back: dict[str, int]
 
 
 def _script_pairs(inv: dict, name: str, src: str | None, interval: str) -> tuple[list[tuple[str, str]], bool]:
-    """Skript + plánovač; otisk zdroje je v komentáři skriptu (zdroj se z brány nečte)."""
+    """Script + scheduler; the source fingerprint is in the script comment (the source is not read from the gateway)."""
     scripts = {str(r.get("name")): r for r in _rows(inv, "scripts")}
     cur = scripts.get(name)
     if src is None:
@@ -445,7 +446,7 @@ def _script_pairs(inv: dict, name: str, src: str | None, interval: str) -> tuple
             (f'/system scheduler set [find name="{name}"] interval={interval}', "")], True
 
 
-# --- sladění ------------------------------------------------------------------------------------------------
+# --- reconcile -------------------------------------------------------------------------------------------
 
 def _peer_fp(p: dict, allowed: str) -> str:
     raw = f"{p['peer_key']}|{allowed}|{p['host']}|{p['eport']}|{p['keepalive']}"
@@ -468,8 +469,8 @@ def _list_lines(name: str, nets: list[str], tag: str) -> list[str]:
 
 
 def reconcile(inv: dict, ends: list[dict], members: set) -> tuple[list[tuple[str, str]], list[str]]:
-    """Spoje na bráně: rozhraní, adresy, peery, trasy, seznamy adres, NAT, MSS, vstup; zrušené spoje pryč.
-    (krok, návrat) jako gwcfg.reconcile."""
+    """Links on the gateway: interfaces, addresses, peers, routes, address lists, NAT, MSS, input; removed links go.
+    (step, revert) like gwcfg.reconcile."""
     pairs: list[tuple[str, str]] = []
     changes: list[str] = []
     wg = {str(w.get("name")): w for w in _rows(inv, "wg") if str(w.get("comment") or "") == COMMENT}
@@ -537,7 +538,7 @@ def reconcile(inv: dict, ends: list[dict], members: set) -> tuple[list[tuple[str
             elif str(r_in.get("dst-port")) != str(p["port"]):
                 pairs.append((f"/ip firewall filter set [find comment={q(c_in)}] dst-port={p['port']}",
                               f"/ip firewall filter set [find comment={q(c_in)}] dst-port={r_in.get('dst-port')}"))
-            # peer: až je známý veřejný klíč protistrany (její brána rozhraní vytvořila a nahlásila)
+            # peer: once the peer's public key is known (its gateway created and reported the interface)
             allowed = ",".join([p["net"]] + e["remote"])
             fp = f"{COMMENT} {e['slug']} {_peer_fp(p, allowed)}"
             have = peers.get(i) or []
@@ -572,7 +573,7 @@ def reconcile(inv: dict, ends: list[dict], members: set) -> tuple[list[tuple[str
             c_rule = f"{COMMENT} {i}"
             if c_rule in rules and i not in tables:
                 pairs.append((f"/routing rule remove [find comment={q(c_rule)}]", ""))
-            # trasy cesty: při změně celé znovu (stav vypnuto/zapnuto obnoví skript hlídání)
+            # path routes: on change all of them again (the monitoring script restores the disabled/enabled state)
             c_r = f"{COMMENT} {i}"
             want_r = sorted((n, p["peer_ip"], str(p["distance"]), "ping" if e["monitor"] == "standard" else "")
                             for n in e["remote"])
@@ -586,7 +587,7 @@ def reconcile(inv: dict, ends: list[dict], members: set) -> tuple[list[tuple[str
                     pairs.append((f"/ip route remove [find comment={q(c_r)}]", ""))
                 for ln in _route_lines(e, p):
                     pairs.append((ln, ""))
-                # návrat běží v opačném pořadí: nové trasy pryč, pak původní
+                # revert runs in reverse order: new routes out, then the original ones
                 for ln in rv:
                     pairs.append(("", ln))
                 pairs.append(("", f"/ip route remove [find comment={q(c_r)}]"))
@@ -596,7 +597,7 @@ def reconcile(inv: dict, ends: list[dict], members: set) -> tuple[list[tuple[str
                 fast_peer[i] = p["peer_ip"]
                 fast_lim[i] = max(1, -(-e["loss"] * e["probe_s"] // step))
                 fast_back[i] = e["back_s"]
-        # pojistka: když neběží žádná cesta, vnitřní provoz do sítí protistrany zahodit (ne do internetu)
+        # safety net: when no path works, drop internal traffic to the peer networks (not to the internet)
         c_bh = f"{COMMENT} {e['slug']} stop"
         want_bh = sorted(e["remote"])
         cur_bh = sorted(str(x.get("dst-address")) for x in routes.get(c_bh, []))
@@ -618,7 +619,7 @@ def reconcile(inv: dict, ends: list[dict], members: set) -> tuple[list[tuple[str
                 pairs.append((f"/ip firewall mangle add chain=forward action=change-mss new-mss=clamp-to-pmtu protocol=tcp "
                               f"tcp-flags=syn {d}-interface-list={q(e['zone'])} passthrough=yes comment={q(c_mss)}", ""))
             pairs.append(("", f"/ip firewall mangle remove [find comment={q(c_mss)}]"))
-    # seznamy adres: při změně obsah znovu
+    # address lists: on change the contents again
     for name, nets in sorted(want_lists.items()):
         if set(nets) != alists.get(name, set()):
             tag = f"{COMMENT} {name}"
@@ -629,7 +630,7 @@ def reconcile(inv: dict, ends: list[dict], members: set) -> tuple[list[tuple[str
             for a in sorted(alists.get(name, set())):
                 pairs.append(("", f"/ip firewall address-list add list={q(name)} address={a} comment={q(tag)}"))
             pairs.append(("", f"/ip firewall address-list remove [find list={q(name)}]"))
-    # zrušené spoje / cesty
+    # removed links / paths
     slugs = {e["slug"] for e in ends}
     for i in sorted(set(wg) - set(want_if)):
         c_in, c_r = f"{FW_PREFIX}s2s {i}", f"{COMMENT} {i}"
@@ -675,7 +676,7 @@ def reconcile(inv: dict, ends: list[dict], members: set) -> tuple[list[tuple[str
 # --- pohled a stav ------------------------------------------------------------------------------------------
 
 def _age_s(v: Any) -> int | None:
-    """last-handshake z RouterOS (`1m23s`, `2d3h`…) → sekundy; None = nikdy."""
+    """last-handshake from RouterOS (`1m23s`, `2d3h`…) → seconds; None = never."""
     s = str(v or "").strip()
     if not s:
         return None
@@ -693,7 +694,7 @@ def _age_s(v: Any) -> int | None:
 
 
 def path_state(inv: dict, ifc: str) -> dict:
-    """Stav cesty na jedné bráně: handshake, aktivní trasa, vypnutá skriptem hlídání."""
+    """Path state on one gateway: handshake, active route, disabled by the monitoring script."""
     peer = next((p for p in _rows(inv, "wg_peers") if str(p.get("interface")) == ifc), None)
     rs = [r for r in _rows(inv, "routes_static") if str(r.get("comment") or "") == f"{COMMENT} {ifc}"]
     hs = _age_s(peer.get("last-handshake")) if peer else None
@@ -705,7 +706,7 @@ def path_state(inv: dict, ifc: str) -> dict:
 
 
 def view(tx: Tx, site_id: Any) -> dict:
-    """Pro Nastavení → VPN → Mezi lokalitami: spoje lokality se stavem obou stran, lokality pro nový spoj."""
+    """For Settings → VPN → Site to site: the site's links with the state of both sides, sites for a new link."""
     from . import inventory
     from .wanscen import link_tables
 
@@ -748,7 +749,7 @@ def view(tx: Tx, site_id: Any) -> dict:
 
 
 def alerts(tx: Tx) -> list[dict]:
-    """Spoj dole (žádná cesta nemá handshake do 3 min) / jede po záložní cestě. Hlásí se u brány strany A."""
+    """Link down (no path has a handshake within 3 min) / running over the backup path. Reported on the side A gateway."""
     from . import inventory
 
     out = []
@@ -759,7 +760,7 @@ def alerts(tx: Tx) -> list[dict]:
         ia = inventory.load(tx, ga["id"], ["wg_peers", "routes_static"])
         paths = [(iface(r["slug"], i), path_state(ia, iface(r["slug"], i))) for i in range(len(r["paths"] or []))]
         if not any(s["peer"] for _i, s in paths):
-            continue            # spoj se teprve zakládá (peer čeká na klíč protistrany)
+            continue            # the link is still being set up (the peer waits for the other side's key)
         base = {"tenant_id": r["tenant_id"], "device_id": str(ga["id"]), "subject": str(r["id"])}
         if not any(s["up"] for _i, s in paths):
             out.append({**base, "kind": "s2s_down", "severity": "critical",

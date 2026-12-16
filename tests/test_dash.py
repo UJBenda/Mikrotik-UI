@@ -1,4 +1,4 @@
-"""Přehled lokality: měření internetu z brány a souhrn pro úvodní obrazovku."""
+"""Site overview: internet measurement from the gateway and the summary for the home screen."""
 from test_wlink import FakeApi
 
 
@@ -16,13 +16,13 @@ def test_dash_and_wan_probe(monkeypatch):
         ap = _adopted(db, box, tid, sid, "AP1", "10.200.1.3", "ap-sklad")
         c = _login(app)
         url = f"/api/admin/tenants/{tid}/sites/{sid}/dash"
-        r = c.get(url).json()                                         # bez brány a bez dat: nic nespadne
+        r = c.get(url).json()                                         # no gateway and no data: nothing crashes
         assert r["gateway"] is None and r["probe"]["points"] == [] and r["probe"]["availability"] is None
         assert r["counts"]["clients"] == 0 and r["todo"] == [] and r["top_aps"] == []
 
         state = {"loss": 0}
         monkeypatch.setattr(services, "device_api", lambda tx, b, dev, timeout=10.0: FakeApi("-", -50, loss=state["loss"]))
-        assert wanprobe.sample(db, box) == 0                          # žádné zařízení nemá roli brány
+        assert wanprobe.sample(db, box) == 0                          # no device has the gateway role
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET role = 'gateway' WHERE id = %(d)s", {"d": gw})
             tx.execute("UPDATE device SET role = 'ap' WHERE id = %(d)s", {"d": ap})
@@ -31,7 +31,7 @@ def test_dash_and_wan_probe(monkeypatch):
             "addresses": [{"address": "193.165.120.202/24", "interface": "ether1"}],
             "routes_default": [{"dst-address": "0.0.0.0/0", "gateway": "193.165.120.1", "immediate-gw": "193.165.120.1%ether1",
                                 "active": "true", "distance": "1"}]}, [])
-        assert wanprobe.sample(db, box) == 1 and wanprobe.sample(db, box) == 0   # další až za 5 minut
+        assert wanprobe.sample(db, box) == 1 and wanprobe.sample(db, box) == 0   # next only after 5 minutes
         state["loss"] = 10
         with operator_scope(db) as tx:
             tx.execute("UPDATE wan_probe SET at = at - interval '10 minutes'")
@@ -62,11 +62,11 @@ def test_dash_and_wan_probe(monkeypatch):
         assert pr["samples"] == 2 and pr["availability"] == 50.0 and len(pr["points"]) >= 1
         assert {t["target"] for t in pr["targets"]} == {"1.1.1.1", "8.8.8.8"} and pr["targets"][0]["loss"] == 100.0
         assert r["top_aps"] == [{"device_id": ap, "name": "ap-sklad", "bytes": 1600000 * 450, "clients": 2}]
-        assert r["top_switches"] == [{"device_id": gw, "name": "gw-hala", "bytes": 9600000 * 450 // 2, "ports": 2}]   # Wi-Fi se nepočítá
+        assert r["top_switches"] == [{"device_id": gw, "name": "gw-hala", "bytes": 9600000 * 450 // 2, "ports": 2}]   # Wi-Fi does not count
         assert [(x["name"], x["port"], x["bytes"]) for x in r["top_clients"]] == [("pc-vera", "ether5", 800000 * 450)]
         assert r["signal"] == [{"device_id": ap, "name": "ap-sklad", "signal": -66, "clients": 2}]
         assert r["top_clients"][0]["device_id"] == gw and r["top_clients"][0]["mac"] == "50:00:00:00:00:01"
-        # konec rádiového spoje bez Wi-Fi klientů není AP (i když se jeho rozhraní ve spoji jmenuje jinak)
+        # the end of a radio link without Wi-Fi clients is not an AP (even when its interface in the link is named differently)
         with operator_scope(db) as tx:
             tx.execute(f"""INSERT INTO interface_hourly (tenant_id, device_id, hour, name, rx_bps_avg, tx_bps_avg, samples)
                            VALUES (%(t)s, %(g)s, date_trunc('hour', now()), 'wlan60-1', 99000000, 0, 12)""", {"t": tid, "g": gw})
@@ -74,7 +74,7 @@ def test_dash_and_wan_probe(monkeypatch):
                           VALUES (%(t)s, %(s)s, 'w60g', %(g)s, 'wlan60-station-1', '-', %(a)s, 'wlan60-9', '-')""",
                        {"t": tid, "s": sid, "g": gw, "a": ap})
         r2 = c.get(url + "?hours=24").json()
-        assert [x["name"] for x in r2["top_aps"]] == ["ap-sklad"]            # AP s klienty zůstává, i když je koncem spoje
+        assert [x["name"] for x in r2["top_aps"]] == ["ap-sklad"]            # an AP with clients stays even when it is the end of a link
         with operator_scope(db) as tx:
             tx.execute("DELETE FROM wlink")
             tx.execute("DELETE FROM interface_hourly WHERE name = 'wlan60-1'")
@@ -119,6 +119,6 @@ def test_site_dash_health_signal_services():
         assert [b["clients"] for b in d["signal_hist"]] == [1, 1, 0, 0, 2]
         svc = d["services"]
         assert [s["name"] for s in svc] == ["HTTPS", "QUIC", "SMB", "SSH", ""]
-        assert svc[-1]["bytes"] == 40 + 30 + 7          # zbytek + řádek „ostatní“ z toků
+        assert svc[-1]["bytes"] == 40 + 30 + 7          # the rest + an "other" row from flows
     finally:
         drop_db(name)

@@ -1,4 +1,4 @@
-"""LACP a MLAG: skripty s návratem, přenos VLAN z portů na bond."""
+"""LACP and MLAG: scripts with revert, moving VLANs from ports to the bond."""
 
 import pytest
 
@@ -39,7 +39,7 @@ def test_lacp_moves_vlans_to_bond_and_reverts():
 
 def test_lacp_guards():
     with pytest.raises(portcfg.PortError):
-        bondcfg.lacp_plan(INV, ["ether1", "ether2"])  # ether1 je v řádku "40,41"
+        bondcfg.lacp_plan(INV, ["ether1", "ether2"])  # ether1 is in the row "40,41"
     with pytest.raises(portcfg.PortError):
         bondcfg.lacp_plan(INV, ["ether2"])  # jeden port
     with pytest.raises(portcfg.PortError):
@@ -57,11 +57,11 @@ def test_mlag_new_and_old_syntax():
     a = p["apply"]
     assert '/interface bridge set [find name="bridge"] mlag-peer-port="sfp1" mlag-priority=50' in a
     assert '/interface bridge vlan set [find bridge="bridge" vlan-ids=20 dynamic=no] tagged="ether1,ether5,ether6,sfp1"' in a
-    assert 'vlan add bridge="bridge" vlan-ids=10 tagged="sfp1" comment="mtc"' in a  # PVID 10 bez řádku
+    assert 'vlan add bridge="bridge" vlan-ids=10 tagged="sfp1" comment="mtc"' in a  # PVID 10 without a row
     assert 'name="bond-mtc-mlag10" slaves="ether7" mode=802.3ad lacp-rate=1sec' in a and "mlag-id=10" in a
     assert any("40,41" in w for w in p["warnings"])
     r = p["revert"].splitlines()
-    # nejdřív pryč bond, pak MLAG z bridge, nakonec VLAN peer portu
+    # first remove the bond, then MLAG from the bridge, finally the peer port VLAN
     i_bond = r.index('/interface bonding remove [find name="bond-mtc-mlag10" comment="mtc"]')
     i_mlag = next(i for i, x in enumerate(r) if "mlag-peer-port=" in x)
     i_vlan = r.index('/interface bridge vlan remove [find bridge="bridge" vlan-ids=10 comment="mtc"]')
@@ -89,7 +89,7 @@ def test_mlag_guards_and_pair():
         bondcfg.mlag_plan(l3, "7.22", "sfp1", [{"ports": ["ether7"], "mlag_id": 1}], primary=True)
     b = dict(INV, bridges=[dict(INV["bridges"][0], priority="0x1000")], neighbors=[])
     w = bondcfg.pair_checks(INV, "sfp1", b, "sfp1", "SW-A", "SW-B")
-    assert any("priorita" in x for x in w) and not any("spojení" in x for x in w)  # A vidí B na sfp1
+    assert any("priorita" in x for x in w) and not any("spojení" in x for x in w)  # A sees B on sfp1
     assert any("spojení" in x for x in bondcfg.pair_checks(b, "sfp1", b, "sfp1", "SW-A", "SW-B"))
 
 
@@ -107,8 +107,8 @@ def test_remove_bond():
 
 
 def test_lacp_trunk_on_non_adjacent_ports_with_vlans():
-    """Porty nemusí být vedle sebe (ether2 + ether7 + sfp1); bond rovnou jako trunk:
-    porty z bridge → bonding 802.3ad → bond do bridge → VLAN na bondu. Návrat v opačném pořadí."""
+    """Ports need not be adjacent (ether2 + ether7 + sfp1); the bond straight as a trunk:
+    ports out of the bridge → bonding 802.3ad → bond into the bridge → VLANs on the bond. Revert in reverse order."""
     p = bondcfg.lacp_plan(INV, ["sfp1", "ether7", "ether2"], vlan={"pvid": 99, "tagged": ["20", "30", "50"]})
     a = p["apply"].splitlines()
     i_rm = max(i for i, x in enumerate(a) if x.startswith("/interface bridge port remove"))
@@ -117,7 +117,7 @@ def test_lacp_trunk_on_non_adjacent_ports_with_vlans():
     i_vlan = next(i for i, x in enumerate(a) if "pvid=99" in x)
     assert i_rm < i_bond < i_bp < i_vlan
     assert 'slaves="ether2,ether7,sfp1" mode=802.3ad' in a[i_bond]
-    # VLAN 30 měl sfp1 → přešla na bond; 20 a 50 se přidají; 50 je nová řádka
+    # sfp1 had VLAN 30 → moved to the bond; 20 and 50 are added; 50 is a new row
     assert '/interface bridge vlan set [find bridge="bridge" vlan-ids=20 dynamic=no] tagged="ether1,ether5,ether6,bond-mtc1"' in a
     assert '/interface bridge vlan add bridge="bridge" vlan-ids=50 tagged="bond-mtc1" comment="mtc"' in a
     r = p["revert"].splitlines()
@@ -128,7 +128,7 @@ def test_lacp_trunk_on_non_adjacent_ports_with_vlans():
 
 
 def test_bond_edited_like_port():
-    """Existující bond: PVID / tagované VLAN / vypnutí jako u portu; PoE a popis ne."""
+    """Existing bond: PVID / tagged VLANs / disabling like a port; PoE and description not."""
     inv = dict(INV)
     inv["interfaces"] = INV["interfaces"] + [{"name": "bond-mtc1", "type": "bond"}]
     inv["bonds"] = [{"name": "bond-mtc1", "slaves": "ether3,ether4", "comment": "mtc", "mode": "802.3ad"}]

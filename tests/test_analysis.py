@@ -58,15 +58,15 @@ def test_migration_plan_for_per_vlan_bridges():
     assert plan.ok, plan.blockers
     assert plan.target_bridge == "bridge"
     s = plan.script
-    # přístupové porty dostanou pvid, trunk je tagovaný v obou VLAN
+    # access ports get a pvid, the trunk is tagged in both VLANs
     assert '/interface bridge port set [find interface="ether3"] bridge="bridge" pvid=10' in s
     assert 'vlan-ids=10 tagged="bridge,ether1" untagged="ether3"' in s
     assert 'vlan-ids=20 tagged="bridge,ether1" untagged="ether4"' in s
-    # L3 a DHCP se přesunou na nové VLAN rozhraní na bridge
+    # L3 and DHCP move to the new VLAN interface on the bridge
     assert '/interface vlan add name="vlan10" interface="bridge" vlan-id=10' in s
     assert '/ip address set [find address="10.0.10.1/24" interface="br-vlan10"] interface="vlan10"' in s
     assert '/ip dhcp-server set [find name="dhcp-v10"] interface="vlan10"' in s
-    # staré objekty pryč, vlan-filtering až úplně nakonec
+    # old objects gone, vlan-filtering at the very end
     assert '/interface bridge remove [find name="br-vlan10"]' in s
     assert s.rstrip().splitlines()[-2].startswith('/interface bridge set [find name="bridge"] vlan-filtering=yes')
     s.encode("ascii")
@@ -100,7 +100,7 @@ def test_ntp_primary_and_client():
     assert '/system ntp server set enabled=yes' in sc and 'time-zone-name="Europe/Prague"' in sc
     dc, err = ntp.desired_for(policy, "C", client, primary)
     assert err is None and dc.client_servers == ["10.0.10.2", "tik.cesnet.cz"]
-    assert dc.server_enabled is None  # u klienta NTP server neměníme
+    assert dc.server_enabled is None  # we do not change the NTP server on a client
     assert "ntp_server" not in {c["what"] for c in ntp.changes(dc, client)}
 
 
@@ -149,31 +149,31 @@ def test_topology_matches_neighbors_by_mac():
 def test_pvid_against_bridge_vlan_table():
     inv = modern()
     assert analysis.vlan_conflicts(inv) == []
-    # port netagovaný ve VLAN 10, ale pvid ukazuje jinam (nebo zůstal výchozí 1)
+    # port untagged in VLAN 10, but the pvid points elsewhere (or stayed the default 1)
     inv["bridge_ports"][1]["pvid"] = "20"
     got = analysis.vlan_conflicts(inv)
     assert [(g["code"], g["object"]) for g in got] == [("pvid_mismatch", "ether2 (bridge)")]
     assert "pvid 20" in got[0]["text"] and "VLAN 10" in got[0]["text"]
-    assert analysis.analyze_vlan(inv).status == "conforming"            # je to chyba nastavení, ne starý způsob VLAN
-    # pvid ve VLAN, kde je port tagovaný
+    assert analysis.analyze_vlan(inv).status == "conforming"            # it is a configuration error, not the old VLAN style
+    # pvid in a VLAN where the port is tagged
     inv = modern()
     inv["bridge_ports"][0]["pvid"] = "10"
     assert [g["code"] for g in analysis.vlan_conflicts(inv)] == ["pvid_tagged"]
-    # port jen pro tagovaný provoz pvid nepoužívá; řádek, který si RouterOS přidal sám, se nepočítá
+    # a port only for tagged traffic does not use the pvid; a row RouterOS added by itself does not count
     inv["bridge_ports"][0]["frame-types"] = "admit-only-vlan-tagged"
     assert analysis.vlan_conflicts(inv) == []
     inv = modern()
     inv["bridge_ports"][1]["pvid"] = "20"
     inv["bridge_vlans"][0]["dynamic"] = "true"
     assert not [g for g in analysis.vlan_conflicts(inv) if g["code"].startswith("pvid")]
-    # netagovaný ve dvou VLAN najednou; bridge bez filtrování se nekontroluje
+    # untagged in two VLANs at once; a bridge without filtering is not checked
     inv = modern()
     inv["bridge_vlans"].append({"bridge": "bridge", "vlan-ids": "30-31", "tagged": "bridge", "untagged": "ether2",
                                 "disabled": "false", "dynamic": "false"})
     assert [g["code"] for g in analysis.vlan_conflicts(inv)] == ["untagged_multiple"]
     inv["bridges"][0]["vlan-filtering"] = "false"
     assert not [g for g in analysis.vlan_conflicts(inv) if g["code"] in ("pvid_mismatch", "untagged_multiple")]
-    # samotný bridge (pvid bridge proti tabulce)
+    # the bridge itself (bridge pvid against the table)
     inv = modern()
     inv["bridges"][0]["pvid"] = "1"
     inv["bridge_vlans"].append({"bridge": "bridge", "vlan-ids": "99", "tagged": "", "untagged": "bridge", "disabled": "false", "dynamic": "false"})

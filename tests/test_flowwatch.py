@@ -1,4 +1,4 @@
-"""Zjištění z provozu: skenování, hádání hesel, pravidlo skupiny, nezvyklý objem."""
+"""Findings from traffic: scanning, password guessing, group rule, unusual volume."""
 from __future__ import annotations
 
 from helpers import drop_db
@@ -11,17 +11,17 @@ H = "hodina"
 
 def test_detect_scan_sweep_bruteforce():
     agg = {}
-    for port in range(1000, 1150):                                   # 150 portů na dvou adresách, drobné pokusy
+    for port in range(1000, 1150):                                   # 150 ports on two addresses, small attempts
         agg[("gw", H, "192.168.10.57", f"192.168.20.{port % 2 + 1}", 6, port)] = [60, 0, 1, 1]
-    for i in range(1, 221):                                          # jeden port na 220 adresách
+    for i in range(1, 221):                                          # one port on 220 addresses
         agg[("gw", H, "192.168.10.58", f"10.9.{i // 200}.{i % 200 + 1}", 6, 445)] = [60, 0, 1, 1]
-    agg[("gw", H, "192.168.10.5", "91.240.118.7", 6, 22)] = [9000, 9000, 300, 180]       # hádání hesla na SSH
-    agg[("gw", H, "192.168.10.5", "8.8.8.8", 6, 22)] = [900, 900, 30, 12]                # pár spojení není útok
-    for i in range(1, 400):                                          # DNS server s mnoha cíli není procházení sítě
+    agg[("gw", H, "192.168.10.5", "91.240.118.7", 6, 22)] = [9000, 9000, 300, 180]       # password guessing on SSH
+    agg[("gw", H, "192.168.10.5", "8.8.8.8", 6, 22)] = [900, 900, 30, 12]                # a few connections are not an attack
+    for i in range(1, 400):                                          # a DNS server with many destinations is not network sweeping
         agg[("gw", H, "192.168.10.2", f"9.9.{i // 250}.{i % 250}", 17, 53)] = [80, 120, 2, 1]
-    for port in range(2000, 2200):                                   # torrent: mnoho portů, ale velká data
+    for port in range(2000, 2200):                                   # torrent: many ports, but big data
         agg[("gw", H, "192.168.10.9", f"5.5.5.{port % 250}", 6, port)] = [500_000, 2_000_000, 900, 3]
-    for port in range(49152, 49152 + 900):                           # server s mnoha klienty na dočasných portech není sken
+    for port in range(49152, 49152 + 900):                           # a server with many clients on ephemeral ports is not a scan
         agg[("gw", H, "192.168.10.3", f"172.20.2.{port % 20 + 1}", 17, port)] = [90, 0, 1, 1]
     agg[("gw", H, "192.168.10.9", "0.0.0.0", 0, 0)] = [1, 1, 1, 1]
     got = {(f["kind"], f["client"]): f for f in flowwatch.detect(agg)}
@@ -30,7 +30,7 @@ def test_detect_scan_sweep_bruteforce():
     assert got[("sweep", "192.168.10.58")]["port"] == 445 and got[("sweep", "192.168.10.58")]["detail"]["peers"] == 220
     assert got[("brute", "192.168.10.5")]["peer"] == "91.240.118.7" and got[("brute", "192.168.10.5")]["detail"] == {"flows": 180, "service": "SSH"}
     assert flowwatch.detect({}) == []
-    # prahy a vypínače z nastavení lokality
+    # thresholds and switches from the site settings
     strict = {"gw": flowwatch.settings({"scan_ports": 200, "brute": False})}
     assert {(f["kind"], f["client"]) for f in flowwatch.detect(agg, strict)} == {("sweep", "192.168.10.58")}
     assert flowwatch.detect(agg, {"gw": flowwatch.settings({"scan": False, "brute_flows": 500})}) == []
@@ -58,14 +58,14 @@ def test_findings_group_rule_volume_and_alerts():
                            %(p)s::inet, 6, %(port)s, %(u)s, 0, 1)""",
                 {"t": tid, "s": sid, "d": gw, "a": ago, "c": client, "p": peer, "port": port, "u": up})
             ins(0, "192.168.30.17", "47.91.72.14", 443, 5_000_000)        # kamera ven
-            ins(0, "192.168.30.17", "192.168.30.2", 554, 9_000_000)       # do NVR v síti: v pořádku
-            ins(0, "192.168.30.17", "195.113.144.201", 123, 9_000_000)    # čas se nepočítá
+            ins(0, "192.168.30.17", "192.168.30.2", 554, 9_000_000)       # to an NVR in the network: fine
+            ins(0, "192.168.30.17", "195.113.144.201", 123, 9_000_000)    # time does not count
             ins(1, "192.168.10.8", "5.9.1.1", 443, 6_000_000_000)         # NAS: dnes 6 GB…
             for day in (2, 3, 4, 5):
                 ins(24 * day, "192.168.10.8", "5.9.1.1", 443, 500_000_000)    # …obvykle 0,5 GB
             flowwatch.store(tx, tid, sid, [{"device": gw, "kind": "scan", "client": "192.168.10.57", "peer": "0.0.0.0", "port": 0,
                                             "detail": {"ports": 412, "peers": 38}}])
-            assert [f["kind"] for f in flowwatch.site_findings(tx, sid)] == ["flow_scan", "flow_volume"]   # skupina zatím bez pravidla
+            assert [f["kind"] for f in flowwatch.site_findings(tx, sid)] == ["flow_scan", "flow_volume"]   # group without a rule yet
         g = groups.create(db, tid, "Kamery", members=[{"kind": "client", "ref": "AC:CC:8E:11:22:55"}])
         assert g["rule"] == "none" and groups.update(db, tid, g["id"], {"rule": "no_internet"})["rule"] == "no_internet"
         with tenant_scope(db, tid) as tx:
@@ -74,7 +74,7 @@ def test_findings_group_rule_volume_and_alerts():
         assert got["flow_scan"]["text"] == "192.168.10.57 zkouší 412 různých portů na 38 adresách – vypadá to na skenování portů"
         assert got["flow_group"]["text"].startswith("kamera-dvur (192.168.30.17) ze skupiny Kamery mluví do internetu (5 MB") and "47.91.72.14" in got["flow_group"]["text"]
         assert got["flow_volume"]["text"] == "nas (192.168.10.8) odeslal za 24 hodin 6,0 GB, obvykle 500 MB za den"
-        # nastavení lokality: přísnější práh objemu zjištění zruší, vypínač také; zápis jde do auditu
+        # site settings: a stricter volume threshold clears the finding, the switch too; the write goes to the audit
         from test_flow import _login
         c = _login(app)
         url = f"/api/admin/tenants/{tid}/sites/{sid}/flow-watch"
@@ -94,7 +94,7 @@ def test_findings_group_rule_volume_and_alerts():
         alerts.reconcile(db)
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM alert WHERE kind LIKE %(k)s AND resolved_at IS NULL", {"k": "flow_%"})["n"] == 3
-            tx.execute("UPDATE flow_finding SET last_at = now() - interval '2 hours'")     # skenování přestalo
+            tx.execute("UPDATE flow_finding SET last_at = now() - interval '2 hours'")     # scanning stopped
         with tenant_scope(db, tid) as tx:
             assert "flow_scan" not in [f["kind"] for f in flowwatch.site_findings(tx, sid)]
     finally:

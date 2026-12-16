@@ -5,7 +5,7 @@ from mtcontroller.rosapi import PinMismatch, RosApiError
 
 
 class FakeApi:
-    """Napodobenina RosApi: odpovědi podle cesty, volitelné chyby."""
+    """Imitation of RosApi: responses by path, optional errors."""
 
     def __init__(self, responses: dict, errors: dict | None = None):
         self.responses = responses
@@ -38,7 +38,7 @@ def test_collect_skips_missing_menus_and_scrubs_secrets():
     data, errors = inventory.collect(api)
     assert "routerboard" not in data and errors == []
     assert "auth-key-password" not in data["ntp_client"]
-    # proplist se posílá
+    # proplist is sent
     assert any(c[3] and ".proplist" in c[3] for c in api.calls)
 
 
@@ -92,7 +92,7 @@ def test_normalize_and_diff_redacts():
     assert backup.normalize(a) != backup.normalize(b)
     d = backup.diff(a, b)
     assert "tajne123" not in d and "jine456" not in d and "password=***" in d
-    assert "-/user add" in d and "+/user add" in d  # změna hesla je vidět
+    assert "-/user add" in d and "+/user add" in d  # the password change is visible
     assert backup.diff(a, a.replace("2026-10-17", "2026-10-19")) == ""
 
 
@@ -110,9 +110,9 @@ def test_collect_link_and_poe_monitor():
     posts = {c[1]: c[2] for c in api.calls if c[0] == "POST"}
     assert posts["/interface/ethernet/monitor"]["numbers"] == "ether1,sfp1,ether2"
     assert posts["/interface/ethernet/monitor"]["once"] == "true"
-    assert posts["/interface/ethernet/poe/monitor"]["numbers"] == "ether1"  # jen porty s PoE
+    assert posts["/interface/ethernet/poe/monitor"]["numbers"] == "ether1"  # only ports with PoE
     assert [m["name"] for m in data["ethernet_monitor"]] == ["ether1", "sfp1", "ether2"]
-    # zařízení bez PoE / starší RouterOS: 400 se tiše přeskočí
+    # a device without PoE / older RouterOS: 400 is skipped quietly
     api = FakeApi(responses, {"/interface/ethernet/poe/monitor": RosApiError(400, "no such command")})
     data, errors = inventory.collect(api)
     assert errors == [] and "poe_monitor" not in data
@@ -138,11 +138,11 @@ def test_port_info_merges_link_poe_vlan():
     assert p["ether2"]["pvid"] == "10" and p["ether2"]["untagged"] == ["10"] and p["ether2"]["tagged"] == ["20,30"]
     assert p["ether1"]["tagged"] == ["10", "20,30"]
     assert p["bridge"]["tagged"] == ["10"]  # VLAN do CPU
-    assert p["ether3"]["link"] == "no-link" and p["ether3"]["pvid"] is None  # vypnutý bridge port
+    assert p["ether3"]["link"] == "no-link" and p["ether3"]["pvid"] is None  # disabled bridge port
 
 
 def test_collect_stops_on_network_error():
-    """Nedostupné zařízení: po prvním timeoutu konec, ne 60 sekcí × timeout."""
+    """Unreachable device: stop after the first timeout, not 60 sections × timeout."""
     import pytest
 
     from mtcontroller import inventory
@@ -157,14 +157,14 @@ def test_collect_stops_on_network_error():
     with pytest.raises(RosApiError):
         inventory.collect(api)
     assert len(api.calls) == 1
-    # chybějící menu (404) dál jen přeskočí
+    # a missing menu (404) is still just skipped
     api = FakeApi({}, {"/system/routerboard": RosApiError(404, "no such command")})
     data, errors = inventory.collect(api)
     assert "routerboard" not in data and errors == []
 
 
 def test_partial_inventory_skips_slow_sections():
-    """Mezi plnými inventurami se čtou jen rychle se měnící sekce – méně než polovina dotazů."""
+    """Between full inventories only fast-changing sections are read – less than half of the queries."""
     responses = {s.path: [] for s in inventory.SECTIONS}
     full = FakeApi(dict(responses)); inventory.collect(full)
     part = FakeApi(dict(responses)); data, errors = inventory.collect(part, full=False)
@@ -190,17 +190,17 @@ def test_partial_store_keeps_slow_sections_and_cpu_comes_from_checkin():
             r = tx.fetchone("SELECT inventory_full_at, inventory_error FROM device WHERE id = %(d)s", {"d": d})
             assert r["inventory_full_at"] is not None and r["inventory_error"] == "switch_rules: RouterOS API 500"
             tx.execute("UPDATE device SET inventory_full_at = now() - interval '30 minutes', last_status = %(st)s WHERE id = %(d)s", {"d": d, "st": {"cpu": 12}})
-        # částečná inventura: sekce `users` zůstane, chyba pomalé sekce zůstane zapsaná, čas plné se nehýbe
+        # partial inventory: the `users` section stays, the error of a slow section stays recorded, the full time does not move
         inventory.store(db, tid, d, {"resource": {"cpu-load": "97"}, "interfaces": []}, [], full=False)
         with operator_scope(db) as tx:
             r = tx.fetchone("SELECT inventory_full_at < now() - interval '29 minutes' AS old, inventory_error FROM device WHERE id = %(d)s", {"d": d})
             assert r["old"] is True and r["inventory_error"] == "switch_rules: RouterOS API 500"
             inv = {x["section"]: x["data"] for x in tx.fetchall("SELECT section, data FROM device_inventory WHERE device_id = %(d)s", {"d": d})}
             assert inv["users"] == [{"name": "admin"}]
-            # zátěž z ohlášení zařízení (12 %) má přednost před hodnotou změřenou během inventury (97 %)
+            # the load from the device check-in (12 %) takes precedence over the value measured during the inventory (97 %)
             assert inv["resource"]["cpu-load"] == "12" and inv["resource"]["cpu-load-inventory"] == "97"
             tx.execute("UPDATE device SET last_checkin_at = now() - interval '10 minutes' WHERE id = %(d)s", {"d": d})
-        # zařízení se dlouho neohlásilo → platí hodnota z inventury; plná inventura chybu pomalé sekce smaže
+        # the device has not reported for long → the inventory value applies; a full inventory clears the error of a slow section
         inventory.store(db, tid, d, {"resource": {"cpu-load": "40"}, "interfaces": []}, [])
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT data->>'cpu-load' AS c FROM device_inventory WHERE device_id = %(d)s AND section = 'resource'", {"d": d})["c"] == "40"

@@ -1,4 +1,4 @@
-"""Skupiny (štítky) zařízení a klientů: založení, členové, rozsah lokalita/zákazník, hlídání klientů."""
+"""Groups (tags) of devices and clients: creation, members, site/customer scope, client monitoring."""
 from __future__ import annotations
 
 from helpers import drop_db
@@ -21,7 +21,7 @@ def test_groups_api_scope_and_members():
         assert (g["name"], g["site_id"], g["color"], g["watch"], g["clients"]) == ("Kamery", None, "blue", False, [MAC])
         local = c.post(url, json_body={"name": "Výroba", "site_id": sid, "color": "orange", "watch": True}).json()
         assert local["site_id"] == sid and local["watch"] is True
-        # jméno je jedinečné bez ohledu na velikost písmen, i mezi rozsahem zákazníka a lokality
+        # the name is unique regardless of case, also between the customer and site scope
         assert c.post(url, json_body={"name": "kamery", "site_id": sid}).status_code == 400
         assert c.post(url, json_body={"name": "VÝROBA"}).status_code == 400
         assert c.post(url, json_body={"name": ""}).status_code == 400
@@ -39,7 +39,7 @@ def test_groups_api_scope_and_members():
         assert [x["name"] for x in c.get(url).json()] == ["Kamery venku", "Výroba"]
         assert c.delete(f"{url}/{g['id']}").json() == {"ok": True} and c.delete(f"{url}/{g['id']}").status_code == 404
         with operator_scope(db) as tx:
-            assert tx.fetchone("SELECT count(*) AS n FROM grp_member")["n"] == 1          # členové smazané skupiny zmizeli
+            assert tx.fetchone("SELECT count(*) AS n FROM grp_member")["n"] == 1          # members of a deleted group are gone
             acts = [r["action"] for r in tx.fetchall("SELECT action FROM audit_log WHERE action LIKE 'group.%%' ORDER BY id")]
         assert acts.count("group.create") == 2 and "group.members" in acts and "group.update" in acts and acts[-1] == "group.delete"
     finally:
@@ -57,7 +57,7 @@ def test_watched_group_alerts_on_silent_client():
                        {"t": tid, "s": sid, "m": MAC, "d": sw})
         g = groups.create(db, tid, "Kamery", members=[{"kind": "client", "ref": MAC}, {"kind": "client", "ref": "AC:CC:8E:11:22:44"}])
         with operator_scope(db) as tx:
-            assert groups.alerts(tx) == []                                         # skupina se nehlídá
+            assert groups.alerts(tx) == []                                         # the group is not monitored
         groups.update(db, tid, g["id"], {"watch": True})
         with operator_scope(db) as tx:
             got = groups.alerts(tx)
@@ -71,6 +71,6 @@ def test_watched_group_alerts_on_silent_client():
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM alert WHERE kind = 'group_client_offline' AND resolved_at IS NULL")["n"] == 0
             tx.execute("UPDATE client SET last_seen = now() - interval '30 days' WHERE mac = %(m)s", {"m": MAC})
-            assert groups.alerts(tx) == []                                         # dávno vyřazený kus se nehlásí
+            assert groups.alerts(tx) == []                                         # a long retired unit is not reported
     finally:
         drop_db(name)

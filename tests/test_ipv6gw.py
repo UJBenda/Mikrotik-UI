@@ -1,4 +1,4 @@
-"""IPv6 na WAN řízené brány (ipv6gw.py): nastavení, model, sladění, bootstrap, API."""
+"""IPv6 on the WAN of a managed gateway (ipv6gw.py): settings, model, reconcile, bootstrap, API."""
 from __future__ import annotations
 
 import pytest
@@ -33,7 +33,7 @@ def test_validate():
                 {"mode": "static", "prefix": "2a00:1028:9000::/56", "address": "2a00:1028:1::2/64", "gateway": "2a00:9::1"}):
         with pytest.raises(ipv6gw.Ipv6Error):
             ipv6gw.validate(bad)
-    # přes gwcfg.validate: zachová se, když formulář IPv6 neposílá; síť bez IPv6
+    # via gwcfg.validate: kept when the form does not send IPv6; a network without IPv6
     v = gwcfg.validate({"wan": {"mode": "dhcp"}, "ipv6": {"mode": "pd"}, "dhcp": {"10": {"ipv6": False}}})
     assert v["ipv6"] == {"mode": "pd", "request_address": False} and v["dhcp"]["10"]["ipv6"] is False
     assert gwcfg.validate({"wan": {"mode": "dhcp"}}, v)["ipv6"]["mode"] == "pd"
@@ -53,9 +53,9 @@ def test_fw_v6_follows_zones():
     assert 'in-interface-list="LAN" out-interface-list="WAN" comment="mtc-fw: v6 LAN -> WAN"' in a
     assert "GUEST -> LAN" not in a and a.rstrip().endswith('comment="mtc-fw: v6 forward vychozi zakaz"')
     assert 'chain=input action=drop comment="mtc-fw: v6 input vychozi zakaz"' in a
-    # router z vnitřních zón jen služby (DNS, NTP), správa ne
+    # router from internal zones only services (DNS, NTP), no management
     assert 'in-interface-list="GUEST" protocol=udp dst-port=53,67,123' in a and "8291" not in a
-    # bootstrap má stejnou sadu
+    # the bootstrap has the same set
     r = fwmatrix.render(zones, pol, ["10.99.0.0/24"])
     assert all(ln in r for ln in L)
 
@@ -79,9 +79,9 @@ def test_reconcile_pd_and_steady_state():
     assert 'comment="mtc v6 v20"' not in a and "advertise-dns=yes" in a
     assert a.index('firewall filter remove [find comment~"^mtc-fw: v6"]') < a.index("dhcp-client add")
     rv = [r for _x, r in pairs if r]
-    # návrat vrátí původní pravidlo IPv6
+    # revert restores the original IPv6 rule
     assert '/ipv6 firewall filter add chain=input action=accept protocol=icmpv6 comment="mtc-fw: v6 ICMP"' in rv
-    # stav po nasazení
+    # state after deployment
     done = dict(inv)
     done["ipsix_fw_filter"] = [{"comment": ln.rsplit('comment="', 1)[1].rstrip('"')} for ln in v6["fw"]]
     done["ipsix_dhcp_client"] = [{"interface": "ether1", "request": "prefix", "pool-name": "mtc-v6", "comment": "mtc WAN v6",
@@ -93,10 +93,10 @@ def test_reconcile_pd_and_steady_state():
     assert ipv6gw.reconcile(done, v6) == ([], [])
     st = ipv6gw.status(done, v6)
     assert st["prefix"] == "2a00:1028:9000::/56" and st["client"] == "bound" and st["nets"]["10"].startswith("2a00")
-    # přes celé sladění brány
+    # through the whole gateway reconcile
     r = switchcfg.reconcile(inv, m)
     assert "/ipv6 dhcp-client add" in r["apply"]
-    # vypnutí: klient a adresy pryč, firewall zůstane
+    # disabling: client and addresses gone, firewall stays
     off = {**v6, "mode": "off", "nets": []}
     pairs, _ch = ipv6gw.reconcile(done, off)
     a = "\n".join(x for x, _r in pairs if x)
@@ -118,10 +118,10 @@ def test_static_pppoe_and_capacity():
     # bootstrap
     cl = gwcfg.config_lines(m)
     assert any(ln.startswith("/ipv6 pool add name=mtc-v6") for ln in cl) and any("mtc v6 v10" in ln for ln in cl)
-    # /64 prefix na víc sítí nestačí
+    # a /64 prefix is not enough for more networks
     m2 = _build(gw=_gw({**v, "prefix": "2a00:1028:9000::/64"}))
     assert any("jen 1 sítí /64" in b for b in m2["blockers"])
-    # bez nastavení IPv6 se nic nespravuje
+    # without IPv6 settings nothing is managed
     m3 = _build()
     assert m3["gw"]["ipv6"] is None and "/ipv6 dhcp-client" not in switchcfg.reconcile(managed_inv(m3), m3)["apply"]
 

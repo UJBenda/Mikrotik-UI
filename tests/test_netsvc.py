@@ -1,4 +1,4 @@
-"""Čas a DNS pro řízená zařízení: NTP vždy z controlleru (chrony), DNS z administrace."""
+"""Time and DNS for managed devices: NTP always from the controller (chrony), DNS from the administration."""
 
 import copy
 from types import SimpleNamespace
@@ -13,7 +13,7 @@ from mtcontroller.services import ServiceError
 def test_validate_and_render():
     v = netsvc.validate({"ntp_upstream": "tik.cesnet.cz, tak.cesnet.cz", "dns": ["192.168.77.1"]})
     assert v == {"ntp_upstream": ["tik.cesnet.cz", "tak.cesnet.cz"], "dns": ["192.168.77.1"]}
-    assert netsvc.validate({})["ntp_upstream"]  # regionální výchozí
+    assert netsvc.validate({})["ntp_upstream"]  # regional default
     for bad in ({"ntp_upstream": []}, {"ntp_upstream": ["a;rm -rf /"]}, {"dns": ["dns.google"]}, {"dns": ["1.1.1.1"] * 4}):
         with pytest.raises(ServiceError):
             netsvc.validate(bad)
@@ -26,7 +26,7 @@ def test_validate_and_render():
     main = "# x\npool 2.debian.pool.ntp.org iburst\nsourcedir /etc/chrony/sources.d\n"
     out = netsvc.disable_default_pool(main)
     assert out.count(netsvc.MARK) == 1 and "sourcedir /etc/chrony/sources.d\n" in out
-    assert netsvc.disable_default_pool(out) == out  # podruhé beze změny
+    assert netsvc.disable_default_pool(out) == out  # second time unchanged
 
 
 def test_managed_switch_uses_controller_ntp_and_admin_dns():
@@ -35,7 +35,7 @@ def test_managed_switch_uses_controller_ntp_and_admin_dns():
     body = switchcfg.config_body(m)
     assert '/system ntp client set enabled=yes servers="10.10.0.10"' in body
     assert "use-peer-dns=no" in body and '/ip dns set servers="192.168.77.53"' in body
-    # sladění: zařízení s NTP z internetu a DNS z DHCP → controller a DNS z administrace (s návratem)
+    # reconcile: a device with NTP from the internet and DNS from DHCP → the controller and DNS from the administration (with revert)
     inv = _managed_inv()
     inv["ntp_client"] = {"enabled": "true", "servers": "tik.cesnet.cz"}
     inv["dns"] = {"servers": "", "allow-remote-requests": "false"}
@@ -48,7 +48,7 @@ def test_managed_switch_uses_controller_ntp_and_admin_dns():
     assert '/system ntp client set enabled=yes servers="tik.cesnet.cz"' in r["revert"]
     assert '/ip dns set servers="192.168.77.53"' in r["apply"] and 'use-peer-dns=no' in r["apply"]
     assert any(c.startswith("NTP → controller") for c in r["changes"]) and r["apply"].isascii()
-    # bez nastavení controlleru (starý náhled) se NTP ani DNS nesladí
+    # without the controller settings (old preview) neither NTP nor DNS is reconciled
     r = switchcfg.reconcile(inv, switchcfg.build(inv, INTENT, {}, model_name="CRS326"))
     assert "ntp client" not in r["apply"] and "/ip dns set" not in r["apply"]
     b = switchcfg.basis(inv)
@@ -76,7 +76,7 @@ def test_api_and_root_apply(tmp_path):
         assert netsvc.request_path(settings.paths.data_dir).exists()
         assert netsvc.device_view(db, settings) == {"ntp": [settings.tunnel.controller_ip], "dns": ["10.0.0.53"],
                                                     "isolate": settings.tunnel.local}
-        # root: chrony podle DB, výchozí pool vypnutý, restart; stav pro web
+        # root: chrony by the DB, default pool off, restart; state for the web
         main = tmp_path / "chrony.conf"
         main.write_text("pool 2.debian.pool.ntp.org iburst\nconfdir /etc/chrony/conf.d\n")
         calls = []

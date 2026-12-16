@@ -1,4 +1,4 @@
-"""Chybovost portů: přírůstky čítačů, hodnocení poměrem k provozu, alerty a pokles výkonu SFP."""
+"""Port error rates: counter increments, rating by ratio to traffic, alerts and SFP power drop."""
 
 
 def _inv(rxp, fcs, late=0, rxerr=None, sfp=None, reset=False):
@@ -22,16 +22,16 @@ def test_counters_deltas_and_evaluate():
     assert "bridge" not in a and a["ether2"]["fcs"] == 5 and a["ether2"]["rx_packets"] == 1000
     d = ph.deltas(a, b)["ether2"]
     assert d["fcs"] == 40 and d["late_collision"] == 2 and d["rx_packets"] == 50000 and "pause" not in d
-    # vynulování čítačů (restart) → port se přeskočí, žádné záporné ani nesmyslné přírůstky
+    # counter reset (restart) → the port is skipped, no negative or nonsensical increments
     assert ph.deltas(b, ph.counters(_inv(10, 0))) == {}
     assert ph.deltas({}, b) == {}
 
     ev = ph.evaluate({"rx_packets": 50000, "tx_packets": 50000, "fcs": 40, "late_collision": 2, "generic": 40})
     assert ev["errors"] == 42 and ev["level"] == "warning" and ev["top"] == "fcs"
-    # stejný počet chyb na vytíženém uplinku je pod prahem
+    # the same number of errors on a busy uplink is below the threshold
     assert ph.evaluate({"rx_packets": 5_000_000, "tx_packets": 5_000_000, "fcs": 42})["level"] == "ok"
     assert ph.evaluate({"rx_packets": 4000, "tx_packets": 4000, "fcs": 300})["level"] == "critical"
-    # bez podrobných čítačů zůstává souhrn; bez počtu rámců absolutní práh
+    # without detailed counters the summary stays; without a frame count an absolute threshold
     g = ph.evaluate({"generic": 150})
     assert g["level"] == "warning" and g["top"] == "generic" and g["ratio"] is None
     assert ph.evaluate({"generic": 50})["level"] == "ok"
@@ -51,7 +51,7 @@ def test_record_alert_site_and_api():
         sw = _adopted(db, box, tid, sid, "SW1", "10.200.1.2", "sw-hala")
         inventory.store(db, tid, sw, _inv(1000, 5, sfp=-4.0), [])
         with operator_scope(db) as tx:
-            # první inventura nemá s čím porovnat – jen výkon SFP
+            # the first inventory has nothing to compare with – only the SFP power
             rows = tx.fetchall("SELECT name, fcs, sfp_rx FROM port_error_hourly ORDER BY name")
             assert [(r["name"], r["fcs"]) for r in rows] == [("sfp-sfpplus1", 0)] and rows[0]["sfp_rx"] == -4.0
         inventory.store(db, tid, sw, _inv(51000, 45, late=2, sfp=-8.5), [])
@@ -60,7 +60,7 @@ def test_record_alert_site_and_api():
             r = tx.fetchone("SELECT * FROM port_error_hourly WHERE name = 'ether2'")
             assert r["fcs"] == 80 and r["late_collision"] == 2 and r["rx_packets"] == 100000 and r["generic"] == 80
             assert r["pause"] == 0
-            # týden historie SFP kolem −4 dBm → poslední hodnota −8,5 je pokles
+            # a week of SFP history around −4 dBm → the last value −8.5 is a drop
             tx.execute("""INSERT INTO port_error_hourly (tenant_id, device_id, name, hour, sfp_rx)
                           SELECT %(t)s, %(d)s, 'sfp-sfpplus1', date_trunc('hour', now()) - make_interval(hours => h), -4.0
                           FROM generate_series(3, 40) h""", {"t": tid, "d": sw})
@@ -82,7 +82,7 @@ def test_record_alert_site_and_api():
         c = _login(app)
         r = c.get(f"/api/admin/tenants/{tid}/devices/{sw}/port-errors?interface=ether2").json()
         assert len(r["points"]) == 1 and r["points"][0]["errors"] == 82 and r["points"][0]["kinds"]["late_collision"] == 2
-        # starý předchozí stav (zařízení bylo dlouho pryč) se nezapočítá do aktuální hodiny
+        # an old previous state (the device was away for long) does not count into the current hour
         with operator_scope(db) as tx:
             tx.execute("UPDATE device_inventory SET collected_at = now() - interval '5 hours'")
         inventory.store(db, tid, sw, _inv(900000, 5000), [])

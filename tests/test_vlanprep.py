@@ -1,4 +1,4 @@
-"""VLAN lokality na adoptovaném switchi: plán s návratem, uplink podle brány, profil „všechny VLAN“."""
+"""Site VLANs on an adopted switch: plan with revert, uplink by the gateway, profile "all VLANs"."""
 
 import pytest
 
@@ -35,7 +35,7 @@ def test_plan_tags_uplink_and_enables_filtering_last():
     a = p["apply"].splitlines()
     assert a[0] == '/interface bridge vlan add bridge="bridge" vlan-ids=20 tagged="ether1,ether9" comment="mtc"'
     assert '/interface bridge vlan set [find bridge="bridge" vlan-ids=30 dynamic=no] tagged="ether5,ether1,ether9"' in a
-    # správa jde přes VLAN rozhraní → bridge sám je tagovaný člen
+    # management goes via a VLAN interface → the bridge itself is a tagged member
     assert '/interface bridge vlan add bridge="bridge" vlan-ids=99 tagged="ether1,ether9,bridge" comment="mtc"' in a
     assert not any("vlan-ids=1 " in x for x in a)
     assert a[-1] == '/interface bridge set [find name="bridge"] vlan-filtering=yes'
@@ -56,7 +56,7 @@ def test_plan_guards_and_no_uplink():
     p = vlanprep.plan(inv, INTENT)
     assert '/interface bridge vlan add bridge="bridge" vlan-ids=20 tagged="" comment="mtc"' in p["apply"].splitlines()
     assert "vlan-filtering" not in p["apply"] and any("uplink nepoznán" in w for w in p["warnings"])
-    # vše už je → plán by nic neudělal
+    # everything is already there → the plan would do nothing
     done = {**inv, "bridge_vlans": [{"bridge": "bridge", "vlan-ids": str(v)} for v in (20, 30, 99)]}
     with pytest.raises(portcfg.PortError):
         vlanprep.plan(done, INTENT)
@@ -104,7 +104,7 @@ def test_api_detail_banner_and_plan():
             sc = tx.fetchone("SELECT script FROM config_plan WHERE id = %(i)s", {"i": r.json()["plan_id"]})["script"]
         # ether1 = STP root port → uplink
         assert 'vlan add bridge="bridge" vlan-ids=60 tagged="ether1" comment="mtc"' in sc
-        # vestavěný trunk na portu: PVID 1 + všechny sítě kromě 1
+        # built-in trunk on a port: PVID 1 + all networks except 1
         trunk = c.get(f"{T}/port-profiles").json()[0]
         r = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether2"]}], "profile_id": trunk["id"]})
         res = r.json()["results"][0]

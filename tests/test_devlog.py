@@ -1,4 +1,4 @@
-"""Logy ze zařízení (syslog přes tunel) a test rychlosti mezi zařízeními."""
+"""Logs from devices (syslog over the tunnel) and the speed test between devices."""
 
 import copy
 import re
@@ -32,7 +32,7 @@ def test_parse():
     assert devlog.parse("<14>dhcp,info přiřazeno".encode()) == (6, "dhcp,info", "přiřazeno")
 
 
-class _S:  # nastavení pro Collector bez DB
+class _S:  # settings for the Collector without a DB
     class syslog:
         max_lines_per_minute = 3
         forward = ""
@@ -41,9 +41,9 @@ class _S:  # nastavení pro Collector bez DB
 def test_collector_rate_and_source():
     col = devlog.Collector(None, _S)
     col.devices = {"10.200.1.2": {"id": "d1", "tenant": "t1", "name": "SW"}}
-    assert col.receive(b"<30>system,info x", "10.9.9.9", now=60.0) is False  # cizí zdroj
+    assert col.receive(b"<30>system,info x", "10.9.9.9", now=60.0) is False  # foreign source
     assert [col.receive(b"<30>system,info x", "10.200.1.2", now=61.0 + i) for i in range(5)] == [True, True, True, False, False]
-    assert col.receive(b"<30>system,info y", "10.200.1.2", now=125.0) is True   # nová minuta
+    assert col.receive(b"<30>system,info y", "10.200.1.2", now=125.0) is True   # new minute
     st = col.stats[("t1", "d1", "1970-01-01")]
     assert st[0] == 4 and st[2] == 2 and len(col.buf) == 4
 
@@ -65,7 +65,7 @@ def test_flow_level_logs_and_volume():
         s = _device_post(app, "/api/checkin", "key-SW1", {"sstp": "up"}).text
         assert "remote=10.200.0.1 remote-port=5514 src-address=10.200.1.2" in s
         s.encode("ascii")
-        # příjem: jen od zařízení se zapnutými logy, zápis po tenantech, objem po dnech
+        # receiving: only from devices with logs enabled, writes per tenant, volume per day
         col = devlog.Collector(db, settings)
         col.refresh(force=True)
         assert "10.200.1.2" in col.devices
@@ -77,7 +77,7 @@ def test_flow_level_logs_and_volume():
         assert v["volume"]["days"][0]["lines"] == 2 and v["volume"]["avg_bytes_per_day"] > 100
         assert [x["message"] for x in c.get(T + f"/devices/{sw}/logs?q=ether3").json()["logs"]] == ["ether3 link down"]
         assert len(c.get(T + f"/devices/{sw}/logs?sev=3").json()["logs"]) == 1
-        # celá lokalita najednou; vypnutí
+        # the whole site at once; disabling
         assert c.post(T + f"/sites/{sid}/syslog", json_body={"level": "off"}).json()["devices"] == 1
         col.refresh(force=True)
         assert col.devices == {}
@@ -155,12 +155,12 @@ def test_bwtest_runs_and_cleans_up():
     db, name, settings, box, app, tid, sid, a, b, log, orig, operator_scope = _bw_env()
     try:
         with pytest.raises(Exception):
-            bwtest.start(db, box, tid, a, b, "10.9.9.9", run_async=False)   # adresa nepatří cíli
+            bwtest.start(db, box, tid, a, b, "10.9.9.9", run_async=False)   # the address does not belong to the target
         out = bwtest.start(db, box, tid, a, b, "192.168.77.5", 10, "both", "tcp", run_async=False)
         test_call = next(x for x in log if x[2] == "/tool/bandwidth-test")
         assert test_call[0] == "A" and test_call[3]["address"] == "192.168.77.5" and test_call[3]["duration"] == "10s"
         pw = test_call[3]["password"]
-        # dočasný uživatel jen ze zdrojové adresy, server zapnutý jen na dobu testu a vrácený
+        # temporary user only from the source address, server enabled only for the duration of the test and restored
         assert ("B", "PUT", "/user", "mtc-btest", "192.168.77.2/32") in log
         b_posts = [x for x in log if x[0] == "B" and x[1] == "POST"]
         assert b_posts[-2] == ("B", "POST", "/user/remove", {"numbers": "mtc-btest"})
@@ -195,7 +195,7 @@ def test_bwtest_failure_still_cleans_up():
 
 
 def test_render_local_mode_targets_controller(tmp_path):
-    """Lokální režim: syslog rovnou na adresu controlleru (bez koncentrátoru)."""
+    """Local mode: syslog straight to the controller address (without a concentrator)."""
     from helpers import make_settings
 
     cmd = {"params": {"level": "errors"}}

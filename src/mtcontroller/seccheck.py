@@ -1,11 +1,11 @@
-"""Kontrola zabezpečení lokality (jen čtení).
+"""Site security check (read-only).
 
-Skládá nálezy z toho, co controller už ví: audit nastavení zařízení (`hardening.py`, sekce inventury
-`hardening`), verze RouterOS (`ros_versions.py`, sekce `update`), zálohy zařízení, synchronizace času
-a účty controlleru bez dvoufázového ověření. Z nálezů počítá skóre zařízení a lokality.
+Composes findings from what the controller already knows: the device settings audit (`hardening.py`, inventory
+section `hardening`), RouterOS version (`ros_versions.py`, section `update`), device backups, time synchronization
+and controller accounts without two-factor authentication. From the findings it computes a device and site score.
 
-Skóre je orientační: 100 bodů minus srážky za nálezy (kritický 30, varování 10, informace 2).
-Zařízení s kritickým nálezem nedostane víc než 40, lokalita s kritickým nálezem víc než 49.
+The score is indicative: 100 points minus deductions for findings (critical 30, warning 10, information 2).
+A device with a critical finding gets no more than 40, a site with a critical finding no more than 49.
 """
 
 from __future__ import annotations
@@ -18,10 +18,10 @@ from .db import Tx
 PENALTY = {"critical": 30, "warning": 10, "info": 2}
 ORDER = {"critical": 0, "warning": 1, "info": 2}
 BACKUP_STALE_DAYS = 8
-# o kolik vedlejších verzí (7.x) smí být zařízení pozadu, než je to varování místo informace
+# how many minor versions (7.x) a device may be behind before it is a warning instead of information
 STALE_MINORS = 4
 
-# kód nálezu z hardening.py → oblast
+# finding code from hardening.py → area
 _EXPOSURE = {"no_input_firewall", "open_resolver", "socks_enabled", "proxy_enabled", "upnp_enabled", "smb_enabled",
              "snmp_public", "bw_server"}
 CATEGORIES = ["exposure", "access", "updates", "backup", "time", "controller"]
@@ -47,7 +47,7 @@ def _f(sev: str, code: str, text: str, cat: str, fix: str = "") -> dict:
 
 
 def version_findings(version: str | None, update: Any) -> list[dict]:
-    """Nálezy k verzi RouterOS: nepodporovaná, se známou chybou, zastaralá proti kanálu."""
+    """Findings about the RouterOS version: unsupported, with a known bug, outdated against the channel."""
     out: list[dict] = []
     v = str(version or "")
     if not v:
@@ -97,7 +97,7 @@ _SECTIONS = ("hardening", "update", "ntp_client", "resource")
 
 
 def site_check(tx: Tx, tenant_id: Any, site_id: Any) -> dict:
-    """Nálezy a skóre zařízení lokality + nálezy controlleru (účty zákazníka bez dvoufázového ověření)."""
+    """Findings and score of the site devices + controller findings (customer accounts without two-factor authentication)."""
     devs = tx.fetchall(
         """SELECT d.id, coalesce(nullif(d.identity, ''), d.serial) AS name, d.serial, d.model, d.role, d.state,
                   d.ros_version, d.backup_enabled, d.backup_error,
@@ -129,7 +129,7 @@ def site_check(tx: Tx, tenant_id: Any, site_id: Any) -> dict:
         s = score(f)
         out_devs.append({"id": str(d["id"]), "name": d["name"], "serial": d["serial"], "model": d["model"],
                          "role": d["role"], "state": d["state"], "ros_version": d["ros_version"],
-                         # bez inventury nevíme nic o nastavení – skóre by bylo nezasloužené
+                         # without an inventory we know nothing about the settings – the score would be undeserved
                          "checked": "hardening" in di, "score": s if "hardening" in di else None,
                          "level": level(s if "hardening" in di else None),
                          "findings": f, "plan_open": str(d["id"]) in plans_open})

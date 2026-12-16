@@ -1,4 +1,4 @@
-"""mtc-admin doctor: kontroly instalace hlásí srozumitelné chyby."""
+"""mtc-admin doctor: installation checks report understandable errors."""
 
 from helpers import drop_db, fresh_db, make_settings, owner_db
 
@@ -65,7 +65,7 @@ def test_master_key_and_config(tmp_path):
     key.write_text(SecretBox.generate_master_key())
     key.chmod(0o644)
     s.security.master_key_file = key
-    assert doctor.check_master_key(s)[0].status == doctor.FAIL  # čitelný pro všechny
+    assert doctor.check_master_key(s)[0].status == doctor.FAIL  # readable by everyone
     key.chmod(0o640)
     assert doctor.check_master_key(s)[0].status == doctor.OK
     s.web.ui_host = "mtc-admin.example.cz"
@@ -92,13 +92,13 @@ def test_run_never_raises(tmp_path):
 
 def test_routes_check(tmp_path):
     s = make_settings(tmp_path, concentrators=2)
-    assert doctor.check_routes(s)[0].status == doctor.WARN  # dva koncentrátory bez manage_routes
+    assert doctor.check_routes(s)[0].status == doctor.WARN  # two concentrators without manage_routes
     s.tunnel.manage_routes = True
     assert doctor.check_routes(s, caps=lambda: "")[0].status == doctor.FAIL
     assert doctor.check_routes(s, caps=lambda: "cap_net_admin")[0].status == doctor.OK
     one = tmp_path / "one"
     one.mkdir()
-    assert doctor.check_routes(make_settings(one)) == []  # jeden koncentrátor: nic k hlášení
+    assert doctor.check_routes(make_settings(one)) == []  # one concentrator: nothing to report
 
 
 def test_oui_check(tmp_path):

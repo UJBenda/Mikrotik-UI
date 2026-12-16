@@ -1,4 +1,4 @@
-"""Nespravované switche (evidence, alert na nový, schválení) a cizí úseky měřené pingem."""
+"""Unmanaged switches (records, alert on a new one, approval) and foreign segments measured by ping."""
 from test_wlink import FakeApi
 
 
@@ -31,16 +31,16 @@ def test_find_foreign_and_measure():
     devs = [{"id": "sw", "identity": "sw", "serial": "S1", "model": "CRS", "role": "gateway", "state": "adopted", "ros_version": "7.16"},
             {"id": "ap", "identity": "ap", "serial": "S2", "model": "cAP", "role": "ap", "state": "adopted", "ros_version": "7.16"}]
     invs = {"sw": _sw(), "ap": _ap()}
-    assert w.find_foreign(devs, invs, set(), set()) == []                      # přímý kabel = žádný cizí úsek
+    assert w.find_foreign(devs, invs, set(), set()) == []                      # a direct cable = no foreign segment
     f = w.find_foreign(devs, invs, {("sw", "ether7")}, set())
     assert len(f) == 1 and f[0]["kind"] == "foreign" and f[0]["a"] == {"device": "sw", "iface": "ether7", "mac": "-"}
     assert f[0]["b"]["device"] == "ap" and f[0]["ping_ip"] == "10.9.0.3"
-    assert w.find_foreign(devs, invs, {("sw", "ether7")}, {("sw", "ether7")}) == []   # bezdrátový spoj mezi našimi
+    assert w.find_foreign(devs, invs, {("sw", "ether7")}, {("sw", "ether7")}) == []   # a wireless link between ours
     ln = {"kind": "foreign", "a_iface": "ether7", "b_iface": "ether1", "a_mac": "-", "b_mac": "-", "ping_ip": "10.9.0.3"}
     s = w.measure(FakeApi("-", -50, loss=2), None, ln)
     assert s["up"] and s["loss"] == 20.0 and s["rtt_avg"] == 2.4 and s["signal_a"] is None
     assert w.measure(FakeApi("-", -50, loss=10), None, ln)["up"] is False
-    assert w.measure(FakeApi("-", -50, fail=True), None, ln) is None            # A nedostupné – řeší alert offline
+    assert w.measure(FakeApi("-", -50, fail=True), None, ln) is None            # A unreachable – handled by the offline alert
     assert w.measure(FakeApi("-", -50), None, {**ln, "ping_ip": None}) is None
     us = {}
     assert w.state_of(w.score(s, us), w.deviations(s, us), 0) == "bad"
@@ -60,27 +60,27 @@ def test_unmanaged_record_alert_approve_and_foreign_link(monkeypatch):
         ap = _adopted(db, box, tid, sid, "AP1", "10.200.1.3", "ap-sklad")
         key = lambda tx: {(r["port"], r["baseline"], r["approved"]) for r in tx.fetchall(  # noqa: E731
             "SELECT port, baseline, approved FROM unmanaged_port")}
-        # první průchod: co v síti je, je výchozí stav a nehlásí se
+        # first pass: what is in the network is the baseline and is not reported
         with tenant_scope(db, tid) as tx:
             assert unmanaged.record(tx, tid, sid, {}, have_clients=False) == 0
             assert unmanaged.record(tx, tid, sid, {(sw, "ether2"): {"clients": 4, "shared": False}}) == 1
             assert key(tx) == {("ether2", True, False)}
         with operator_scope(db) as tx:
-            # po náběhu lokality už se nové nálezy hlásí
+            # after the site warms up new findings are reported
             tx.execute("UPDATE site SET unmanaged_scanned_at = now() - interval '2 days'")
             tx.execute("UPDATE device SET role = 'gateway' WHERE id = %(d)s", {"d": sw})
         inventory.store(db, tid, sw, _sw(), [])
         inventory.store(db, tid, ap, _ap(), [])
         clients.record(db)
         with tenant_scope(db, tid) as tx:
-            # poloha klientů vydržela jen jednu inventuru: mapa zatím switch neodhaduje
+            # the client location lasted only one inventory: the map does not guess the switch yet
             assert tx.fetchone("SELECT max(loc_runs) AS r FROM client")["r"] == 1
         clients.record(db)
         clients.record(db)
         with tenant_scope(db, tid) as tx:
             assert tx.fetchone("SELECT max(loc_runs) AS r FROM client WHERE loc = 'shared'")["r"] == 3
             assert ("ether7", False, False) in key(tx)
-            assert unmanaged.alerts(tx) == []                                   # ještě nevydržel 10 minut
+            assert unmanaged.alerts(tx) == []                                   # has not lasted 10 minutes yet
             tx.execute("UPDATE unmanaged_port SET first_seen = now() - interval '20 minutes' WHERE port = 'ether7'")
             found = unmanaged.alerts(tx)
             assert len(found) == 1 and found[0]["kind"] == "unmanaged_switch" and found[0]["subject"] == "ether7"
@@ -99,14 +99,14 @@ def test_unmanaged_record_alert_approve_and_foreign_link(monkeypatch):
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'site.unmanaged_approve'")["n"] == 1
             assert tx.fetchone("SELECT count(*) AS n FROM alert WHERE kind = 'unmanaged_switch'")["n"] == 1
-            # neschválený nález, který zmizel, se zapomene; schválený zůstává
+            # an unapproved finding that disappeared is forgotten; an approved one stays
             tx.execute("UPDATE unmanaged_port SET last_seen = now() - interval '2 days'")
         with tenant_scope(db, tid) as tx:
             unmanaged.record(tx, tid, sid, {})
             assert key(tx) == {("ether7", False, True)}
             tx.execute("UPDATE unmanaged_port SET last_seen = now()")
 
-        # úsek přes nespravované zařízení se sám nezakládá – hlídat ho musí správce ručně
+        # a segment over an unmanaged device is not created by itself – the admin must watch it manually
         state = {"loss": 0, "fail": False}
         monkeypatch.setattr(services, "device_api", lambda tx, b, dev, timeout=10.0: FakeApi("-", -50, loss=state["loss"]))
         assert w.sample(db, box, force=True) == 0
@@ -125,7 +125,7 @@ def test_unmanaged_record_alert_approve_and_foreign_link(monkeypatch):
         with tenant_scope(db, tid) as tx:
             found = w.alerts(tx)
             assert [a["kind"] for a in found] == ["link_down"] and "úsek přes nespravované zařízení sw-hala ↔ ap-sklad" in found[0]["message"]
-        # protistraně se změnila adresa (DHCP): úsek začne pingat na novou
+        # the peer's address changed (DHCP): the segment starts pinging the new one
         with tenant_scope(db, tid) as tx:
             cur = inventory.load(tx, ap, ["addresses"])
         inventory.store(db, tid, ap, {"addresses": [{"address": "10.9.0.77/24", "interface": "bridge"}]}, [])
@@ -136,7 +136,7 @@ def test_unmanaged_record_alert_approve_and_foreign_link(monkeypatch):
         w.discover(db)
         with tenant_scope(db, tid) as tx:
             assert w.site_links(tx, sid)[0]["ping_ip"] == "10.9.0.3"
-        # dva úseky dole ke stejné protistraně = jedna příčina, jeden alert u protistrany
+        # two segments down to the same peer = one cause, one alert on the peer
         with tenant_scope(db, tid) as tx:
             l2 = w.watch(tx, tid, sid, sw, "ether8", ap)
         assert w.sample(db, box, force=True) == 2
@@ -145,7 +145,7 @@ def test_unmanaged_record_alert_approve_and_foreign_link(monkeypatch):
             assert len(found) == 1 and found[0]["kind"] == "link_down" and str(found[0]["device_id"]) == ap
             assert "ap-sklad (10.9.0.3) neodpovídá na ping na 2 hlídaných úsecích (z sw-hala)" in found[0]["message"]
             assert w.unwatch(tx, tid, l2)
-        # mapa: uzel nespravovaného switche zůstává (není to bezdrátový spoj mezi našimi)
+        # map: the unmanaged switch node stays (it is not a wireless link between ours)
         tree = c.get(f"/api/admin/tenants/{tid}/sites/{sid}/infra").json()
         assert any(n.get("kind") == "hub" and n.get("guess") for n in tree["nodes"])
         lid = c.get(url).json()["links"][0]["id"]

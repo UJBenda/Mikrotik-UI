@@ -1,4 +1,4 @@
-"""Zálohy controlleru: šifrování, obsah, retence, obnova a kontrola verzí."""
+"""Controller backups: encryption, contents, retention, restore and version checks."""
 
 import io
 import json
@@ -28,10 +28,10 @@ def test_encrypt_roundtrip_and_tamper():
     raw = enc.getvalue()
     with pytest.raises(sysbackup.BackupError, match="heslo"):
         sysbackup.decrypt_stream(io.BytesIO(raw), io.BytesIO(), "spatne-heslo-123")
-    with pytest.raises(sysbackup.BackupError):  # zkrácený soubor (chybí poslední blok)
+    with pytest.raises(sysbackup.BackupError):  # truncated file (the last block is missing)
         sysbackup.decrypt_stream(io.BytesIO(raw[: len(raw) - 30]), io.BytesIO(), PW)
     bad = bytearray(raw)
-    bad[len(sysbackup.MAGIC) + 24 + 4 + sysbackup.CHUNK + 40] ^= 1  # druhý blok
+    bad[len(sysbackup.MAGIC) + 24 + 4 + sysbackup.CHUNK + 40] ^= 1  # second block
     with pytest.raises(sysbackup.BackupError, match="poškozená"):
         sysbackup.decrypt_stream(io.BytesIO(bytes(bad)), io.BytesIO(), PW)
     with pytest.raises(sysbackup.BackupError, match="není záloha"):
@@ -40,7 +40,7 @@ def test_encrypt_roundtrip_and_tamper():
 
 
 def test_compatibility():
-    sysbackup.check_compatible({"format": 1, "schema": 10}, 19)  # starší záloha → migrace
+    sysbackup.check_compatible({"format": 1, "schema": 10}, 19)  # older backup → migration
     with pytest.raises(sysbackup.BackupError, match="novější verze"):
         sysbackup.check_compatible({"format": 1, "schema": 25, "app_version": "0.3"}, 19)
     with pytest.raises(sysbackup.BackupError, match="formát"):
@@ -57,7 +57,7 @@ def _etc(tmp: Path) -> sysbackup.Paths:
     (ssl / "ca.key").write_text("KEY")
     (ssl / "ca.crt").write_text("CRT")
     (ssl / "server.key").write_text("ne")
-    (ssl / "admin.crt").write_text("ADMIN-CRT")  # certifikát nginx (např. koupený)
+    (ssl / "admin.crt").write_text("ADMIN-CRT")  # nginx certificate (e.g. a purchased one)
     (ssl / "admin.key").write_text("ADMIN-KEY")
     pub = tmp / "pub"
     pub.mkdir()
@@ -85,7 +85,7 @@ def test_create_content_and_prune(tmp_path):
         assert oct(made[0].stat().st_mode & 0o777) == "0o640"
         assert sysbackup.prune(out, 2) == [made[0].name]
         assert [b["name"] for b in sysbackup.listing(out)] == [made[2].name, made[1].name]
-        assert not [p for p in out.iterdir() if p.name.startswith(".")]  # žádné dočasné soubory
+        assert not [p for p in out.iterdir() if p.name.startswith(".")]  # no temporary files
         work = tmp_path / "w"
         work.mkdir()
         man = sysbackup.open_backup(made[2], PW, work)
@@ -115,7 +115,7 @@ def test_open_rejects_unexpected_members(tmp_path):
 
 
 def test_check_report(tmp_path):
-    """Kontrola nanečisto: verze schématu, PostgreSQL, adresy pro zařízení, přenos na jiný server."""
+    """Dry-run check: schema version, PostgreSQL, addresses for devices, transfer to another server."""
     import socket
 
     from pgwire import PgWireDatabase
@@ -133,10 +133,10 @@ def test_check_report(tmp_path):
         assert r["problems"] == [] and r["migrations"] == 0 and r["moved"] is False and r["backup_pg"] == m["pg_major"]
         assert [h["host"] for h in r["hosts"]] == ["checkin.test", "admin.test", "vpn1.test"] and r["hosts"][0]["here"]
         assert any("vpn1.test" in w and "nepřekládá" in w for w in r["warnings"])
-        # starší PostgreSQL novější dump nenačte; novější schéma starší aplikace taky ne
+        # an older PostgreSQL does not load a newer dump; a newer schema into an older application neither
         r = sysbackup.inspect(f, PW, local_pg=m["pg_major"] - 1, known_schema=known - 3, resolve=lambda h: ["x"])
         assert len(r["problems"]) == 2 and "PostgreSQL" in r["problems"][1] and "novější verze" in r["problems"][0]
-        # starší záloha bez údajů v manifestu: verze PG z hlavičky dumpu, adresy z config.toml v záloze
+        # an older backup without manifest data: PG version from the dump header, addresses from config.toml in the backup
         import json as _json
         with __import__("tempfile").TemporaryDirectory() as td:
             x = Path(td) / "x"
@@ -160,7 +160,7 @@ def test_check_report(tmp_path):
 
 
 def test_real_dump_and_restore(tmp_path):
-    """Skutečný pg_dump / pg_restore: data přežijí, starší schéma se domigruje."""
+    """Real pg_dump / pg_restore: data survive, an older schema is migrated forward."""
     if not shutil.which("pg_dump"):
         pytest.skip("pg_dump není")
     from pgwire import PgConnection, PgWireDatabase
@@ -172,7 +172,7 @@ def test_real_dump_and_restore(tmp_path):
         s.database.migrate_dsn = f"dbname={name} user=mtc_owner host=/var/run/postgresql"
         with operator_scope(db) as tx:
             tx.execute("INSERT INTO tenant (name, tunnel_block) VALUES ('Zálohovaná', '10.200.9.0/24')")
-        # simulace zálohy ze starší verze: poslední migrace „ještě nebyla“
+        # simulating a backup from an older version: the last migration "had not happened yet"
         last, up = migrate.available()[-1]
         owner = PgWireDatabase("mtc_owner", name)
         with owner.transaction() as tx:
@@ -198,20 +198,20 @@ def test_real_dump_and_restore(tmp_path):
         assert res["manifest"]["schema"] == last - 1 and res["migrated"] == [last]
         assert (dest.etc / "master.key").read_text() == "MK" and not (dest.etc / "backup.key").exists()
         assert oct((dest.ssl / "ca.key").stat().st_mode & 0o777) == "0o600"
-        # certifikát nginx a jeho druh se obnoví (vlastní certifikát přežije přenos na nový server)
+        # the nginx certificate and its kind are restored (an own certificate survives the move to a new server)
         assert oct((dest.ssl / "admin.key").stat().st_mode & 0o777) == "0o600"
         assert (dest.public / "admin.crt").read_text() == "ADMIN-CRT"
         assert json.loads((dest.public / "active.json").read_text())["admin"]["kind"] == "custom"
         app = PgWireDatabase("mtc_app", target)
         with operator_scope(app) as tx:
             assert tx.fetchone("SELECT name FROM tenant")["name"] == "Zálohovaná"
-        # novější záloha do starší instalace se odmítne dřív, než se sáhne na DB
+        # a newer backup into an older install is refused before the DB is touched
         touched = []
         with pytest.raises(sysbackup.BackupError, match="novější"):
             sysbackup.restore(f, PW, s2, paths=dest, recreate_db=lambda: touched.append(1),
                               migrate_db=lambda: [], known_schema=last - 2)
         assert not touched
-        # záloha z novějšího PostgreSQL se pozná předem, ne až uprostřed obnovy
+        # a backup from a newer PostgreSQL is recognized in advance, not in the middle of the restore
         with pytest.raises(sysbackup.BackupError, match="PostgreSQL"):
             sysbackup.restore(f, PW, s2, paths=dest, recreate_db=lambda: touched.append(1), migrate_db=lambda: [], local_pg=9)
         assert not touched and sysbackup.dump_pg_major(tmp_path / "nic") is None

@@ -1,9 +1,9 @@
-"""Šablony SNMP: co se z daného výrobce a modelu čte.
+"""SNMP templates: what is read from a given vendor and model.
 
-Šablona = výrobce, model, verze a obsah: jestli číst porty (IF-MIB) a seznam hodnot (OID, popis, jednotka,
-násobitel, meze pro upozornění). Šablony jsou společné pro všechny zákazníky; mění je jen provozovatel
-(superadmin), každá změna obsahu zvedne verzi a zapíše se do auditu. Cizí zařízení (extdev, druh `snmp`) si
-šablonu vybere při přidání a čte vždy podle její aktuální verze.
+Template = vendor, model, version and contents: whether to read ports (IF-MIB) and a list of values (OID,
+description, unit, multiplier, alert limits). Templates are shared by all customers; only the operator
+(superadmin) changes them, every content change bumps the version and is audited. A third-party device (extdev,
+kind `snmp`) picks a template when added and always reads by its current version.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ def _num(v: Any, what: str) -> float | None:
 
 
 def clean(data: dict) -> dict:
-    """Ověří a srovná obsah šablony z formuláře."""
+    """Validates and normalizes the template contents from the form."""
     vendor, model = str(data.get("vendor") or "").strip(), str(data.get("model") or "").strip()
     if not vendor or not model or len(vendor) > 60 or len(model) > 60:
         raise ServiceError("vyplň výrobce a model (nejvýš 60 znaků)")
@@ -93,7 +93,7 @@ def get(tx: Any, template_id: Any) -> dict | None:
 
 
 def suggest(templates: list[dict], object_id: str) -> str | None:
-    """Šablona, jejíž `match_oid` nejlépe (nejdelším začátkem) sedí na sysObjectID zařízení."""
+    """The template whose `match_oid` best (longest prefix) matches the device's sysObjectID."""
     best = None
     for t in templates:
         m = t.get("match_oid")

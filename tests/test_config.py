@@ -37,9 +37,9 @@ def test_invalid_values_rejected(tmp_path):
         {"MTC_TUNNEL__POOL": "8.8.0.0/16"},
         {"MTC_TUNNEL__PROVIDER": "openvpn"},
         {"MTC_WEB__UI_HOST": "bad host"},
-        {"MTC_TUNNEL__CONTROLLER_IP": "10.200.0.5"},  # uvnitř poolu
+        {"MTC_TUNNEL__CONTROLLER_IP": "10.200.0.5"},  # inside the pool
         {"MTC_SECURITY__DEVICE_CHECK_CERTIFICATE": "maybe"},
-        {"MTC_TUNNEL__PROVIDER": "none", "MTC_TUNNEL__MANAGE_ROUTES": "true"},  # lokální režim nemá tunely
+        {"MTC_TUNNEL__PROVIDER": "none", "MTC_TUNNEL__MANAGE_ROUTES": "true"},  # local mode has no tunnels
     ]
     for env in bad:
         with pytest.raises(ValidationError):

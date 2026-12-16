@@ -1,10 +1,10 @@
-"""Servisní okna lokality: během okna se neposílají notifikace nových alertů.
+"""Site maintenance windows: during a window notifications of new alerts are not sent.
 
-Alerty dál vznikají a jsou vidět v rozhraní – jen se neposílají ven (e-mail, webhook…).
-Co po skončení okna ještě trvá, se odešle; co během okna vzniklo i zaniklo, se neodešle vůbec.
-Za servisní okno se počítá i běžící postupná aktualizace lokality (restarty jsou očekávané).
+Alerts are still created and visible in the interface – they are just not sent out (e-mail, webhook…).
+What is still ongoing after the window ends is sent; what started and ended during the window is not sent at all.
+A running staged site update also counts as a maintenance window (restarts are expected).
 
-Okna jsou v `site_policy` modul `maintenance`: {"windows": [{id, from, to, note, by}]} (časy UTC, ISO).
+Windows are in `site_policy` module `maintenance`: {"windows": [{id, from, to, note, by}]} (UTC times, ISO).
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ def _ts(v: Any) -> dt.datetime | None:
 
 
 def _windows(data: Any, now: dt.datetime) -> list[dict]:
-    """Platná okna, která ještě neskončila, podle začátku."""
+    """Valid windows that have not ended yet, by start."""
     out = []
     for w in (data or {}).get("windows") or []:
         a, b = _ts(w.get("from")), _ts(w.get("to"))
@@ -46,7 +46,7 @@ def _windows(data: Any, now: dt.datetime) -> list[dict]:
 
 
 def status(tx: Tx, site_id: Any, now: dt.datetime | None = None) -> dict:
-    """{active: okno|None, windows: [...], upgrade: běží postupná aktualizace}"""
+    """{active: window|None, windows: [...], upgrade: a staged update is running}"""
     now = now or _now()
     r = tx.fetchone("SELECT data FROM site_policy WHERE site_id = %(s)s AND module = %(m)s", {"s": str(site_id), "m": MODULE})
     ws = _windows(r["data"] if r else None, now)
@@ -55,7 +55,7 @@ def status(tx: Tx, site_id: Any, now: dt.datetime | None = None) -> dict:
 
 
 def quiet_sites(tx: Tx, now: dt.datetime | None = None) -> set[str]:
-    """Lokality, kde se teď notifikace nových alertů neposílají (operator scope)."""
+    """Sites where notifications of new alerts are not sent now (operator scope)."""
     now = now or _now()
     out = {str(r["site_id"]) for r in tx.fetchall("SELECT site_id FROM upgrade_job WHERE status = 'running'")}
     for r in tx.fetchall("SELECT site_id, data FROM site_policy WHERE module = %(m)s", {"m": MODULE}):
@@ -75,7 +75,7 @@ def _save(tx: Tx, tenant_id: Any, site_id: Any, windows: list[dict], user_id: An
 
 def add(db: Database, tenant_id: Any, site_id: Any, params: dict, user_id: Any = None, ip: str | None = None,
         now: dt.datetime | None = None) -> dict:
-    """params: {minutes} (od teď) nebo {from, to}; volitelně note."""
+    """params: {minutes} (from now) or {from, to}; optionally note."""
     now = now or _now()
     if params.get("minutes") not in (None, ""):
         try:
@@ -113,7 +113,7 @@ def add(db: Database, tenant_id: Any, site_id: Any, params: dict, user_id: Any =
 
 def end(db: Database, tenant_id: Any, site_id: Any, window_id: str, user_id: Any = None, ip: str | None = None,
         now: dt.datetime | None = None) -> dict:
-    """Ukončí běžící okno nebo zruší naplánované."""
+    """Ends a running window or cancels a scheduled one."""
     now = now or _now()
     with tenant_scope(db, tenant_id) as tx:
         r = tx.fetchone("SELECT data FROM site_policy WHERE site_id = %(s)s AND module = %(m)s FOR UPDATE",

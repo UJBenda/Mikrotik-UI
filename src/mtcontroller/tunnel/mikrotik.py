@@ -1,4 +1,4 @@
-"""TunnelProvider nad REST API fyzického MikroTiku (RouterOS v7)."""
+"""TunnelProvider on top of the REST API of a physical MikroTik (RouterOS v7)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Kontrola v konfiguraci po změně (planverify): potvrzení zařízení nestačí, po plné inventuře se plán spočítá znovu."""
+"""Check in the configuration after a change (planverify): the device's confirmation is not enough, after a full inventory the plan is computed again."""
 import copy
 import datetime as dt
 import re
@@ -30,7 +30,7 @@ def _plan(db, pid):
 
 
 def _fresh_inventory(db, tid, sw, inv):
-    """Plná inventura načtená až po aplikaci (SETTLE)."""
+    """Full inventory read only after applying (SETTLE)."""
     inventory.store(db, tid, sw, inv, [])
     with operator_scope(db) as tx:
         tx.execute("UPDATE device SET inventory_full_at = now() + interval '2 minutes' WHERE id = %(d)s", {"d": sw})
@@ -46,19 +46,19 @@ def test_change_verified_or_not_applied():
         p = _plan(db, pid)
         assert p["status"] == "applied" and p["verify_status"] == "pending" and p["verify"]["k"] == "port"
         now = dt.datetime.now(dt.timezone.utc)
-        # inventura ještě nepřišla: po SETTLE se vynutí plná inventura (inventory_full_at = NULL), výsledek čeká
+        # the inventory has not arrived yet: after SETTLE a full inventory is forced (inventory_full_at = NULL), the result waits
         assert planverify.run(db, now) == 0
         assert planverify.run(db, now + dt.timedelta(minutes=2)) == 0
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT inventory_full_at FROM device WHERE id = %(d)s", {"d": sw})["inventory_full_at"] is None
-        # konfigurace změnu opravdu má → ověřeno
+        # the configuration really has the change → verified
         inv = copy.deepcopy(INV)
         next(b for b in inv["bridge_ports"] if b["interface"] == "ether3")["pvid"] = "10"
         _fresh_inventory(db, tid, sw, inv)
         assert planverify.run(db, now + dt.timedelta(minutes=3)) == 1
         assert _plan(db, pid)["verify_status"] == "ok"
 
-        # druhá změna: zařízení potvrdí, ale konfigurace zůstane stará → neprojevila se, alert, audit, historie
+        # second change: the device confirms, but the configuration stays old → not applied, alert, audit, history
         pid2 = _apply(app, c, base, "ether4", {"pvid": 10})
         _fresh_inventory(db, tid, sw, inv)
         assert planverify.run(db, now + dt.timedelta(minutes=3)) == 1
@@ -74,7 +74,7 @@ def test_change_verified_or_not_applied():
             acts = [r["action"] for r in tx.fetchall("SELECT action FROM audit_log WHERE action LIKE 'plan.verif%%' ORDER BY id")]
         assert acts == ["plan.verified", "plan.verify_failed"]
 
-        # bez inventury do 30 min → neověřeno
+        # no inventory within 30 min → unverified
         pid3 = _apply(app, c, base, "ether2", {"pvid": 10})
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET inventory_full_at = now() - interval '1 hour' WHERE id = %(d)s", {"d": sw})
@@ -85,7 +85,7 @@ def test_change_verified_or_not_applied():
 
 
 def test_remaining_specs():
-    """Každý druh kontroly spočítá zbytek ze stejného požadovaného stavu; neznámý druh se neověřuje."""
+    """Each check kind computes the remainder from the same desired state; an unknown kind is not verified."""
     inv = copy.deepcopy(INV)
     assert planverify.remaining(planverify.spec_port("ether3", {"pvid": 1}, None), inv) == []
     assert planverify.remaining(planverify.spec_port("ether3", {"pvid": 10}, None), inv)

@@ -1,7 +1,7 @@
-"""Známé problémy verzí RouterOS, které se týkají controlleru.
+"""Known issues of RouterOS versions that affect the controller.
 
-Udržuje se ručně podle changelogů a fóra MikroTiku. Controller zobrazuje
-upozornění u zařízení a při adopci.
+Maintained by hand from MikroTik changelogs and the forum. The controller shows a warning on devices and at
+adoption.
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class KnownIssue:
-    first: str  # první postižená verze (včetně)
-    fixed: str | None  # první opravená verze; None = zatím neopraveno
+    first: str  # first affected version (inclusive)
+    fixed: str | None  # first fixed version; None = not fixed yet
     severity: str  # "critical" | "warning" | "info"
     text: str
     source: str
@@ -34,8 +34,9 @@ MIN_SUPPORTED = "7.12"
 
 
 def parse(version: str) -> tuple[int, ...]:
-    """'7.20.1 (stable)' -> (7, 20, 1). Beta/rc se řadí STEJNĚ jako finální verze ('7.22rc1' == '7.22'):
-    hranice verzí tu hlídají, od kdy něco v RouterOS je (syntaxe, menu), a to má už beta/rc té verze."""
+    """'7.20.1 (stable)' -> (7, 20, 1). Beta/rc sort the SAME as the final version ('7.22rc1' == '7.22'):
+    the version boundaries here watch since when something is in RouterOS (syntax, menus), and the beta/rc of that
+    version already has it."""
     m = re.match(r"^\s*(\d+)\.(\d+)(?:\.(\d+))?", version or "")
     if not m:
         return (0,)

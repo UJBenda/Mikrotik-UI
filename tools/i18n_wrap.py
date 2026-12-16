@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Jednorázový pomocník: obalí české texty v JS voláním __() / tagem __`…`.
+"""One-off helper: wraps Czech texts in JS with a __() call / the __`…` tag.
 
-Projde zdroják tokenizerem (komentáře, řetězce, šablony s vnořenými ${…}, regulární výrazy)
-a obalí literály, které vypadají jako text rozhraní. Nové texty už piš rovnou s __().
-Použití: i18n_wrap.py soubor.js [--list] [--include soubor_se_slovy]
+Walks the source with a tokenizer (comments, strings, templates with nested ${…}, regular expressions) and wraps
+literals that look like interface text. Write new texts with __() right away.
+Usage: i18n_wrap.py file.js [--list] [--include file_with_words]
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def is_text(s: str, include: set[str]) -> bool:
 
 
 def skip_string(src: str, k: int) -> int:
-    """k = index úvodní uvozovky; vrací index za koncovou."""
+    """k = index of the opening quote; returns the index after the closing one."""
     q = src[k]
     k += 1
     while src[k] != q:
@@ -43,7 +43,7 @@ def skip_string(src: str, k: int) -> int:
 
 
 def skip_template(src: str, k: int) -> int:
-    """k = index úvodního `; vrací index za koncovým."""
+    """k = index of the opening `; returns the index after the closing one."""
     k += 1
     while src[k] != "`":
         if src[k] == "\\":
@@ -56,7 +56,7 @@ def skip_template(src: str, k: int) -> int:
 
 
 def skip_expr(src: str, k: int) -> int:
-    """k = index za `${`; vrací index za odpovídající `}`."""
+    """k = index after `${`; returns the index after the matching `}`."""
     depth = 1
     prev = "("
     while depth:
@@ -94,7 +94,7 @@ def skip_expr(src: str, k: int) -> int:
 def transform(src: str, include: set[str], found: list | None = None, skipped: list | None = None) -> str:
     out: list[str] = []
     i, n = 0, len(src)
-    prev_sig = ""          # poslední významný znak (kvůli regexům a klíčům objektů)
+    prev_sig = ""          # last significant character (because of regexes and object keys)
 
     def emit(x: str) -> None:
         nonlocal prev_sig
@@ -142,9 +142,9 @@ def transform(src: str, include: set[str], found: list | None = None, skipped: l
                 emit(lit)
             i = j + 1
         elif c == "`":
-            # šablona: statické části + rekurzivně zpracované výrazy
+            # template: static parts + recursively processed expressions
             j = i + 1
-            parts: list[str] = []      # střídavě text, výraz, text…
+            parts: list[str] = []      # alternating text, expression, text…
             cur = []
             while src[j] != "`":
                 if src[j] == "\\":
@@ -186,7 +186,7 @@ def transform(src: str, include: set[str], found: list | None = None, skipped: l
                 elif src[j] == "\n":
                     break
                 j += 1
-            if src[j] == "\n":           # nebyl to regex (dělení)
+            if src[j] == "\n":           # it was not a regex (division)
                 emit(c)
                 i += 1
             else:

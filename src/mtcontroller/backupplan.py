@@ -1,9 +1,9 @@
-"""Plán záloh controlleru nastavitelný v administraci (Systém → Zálohy).
+"""Controller backup schedule configurable in the administration (System → Backups).
 
-Uložený v `system_setting` (klíč `backup`), jen provozovatel. Timer `mtc-backup.timer` běží
-každých 15 minut a `mtc-admin backup --scheduled` podle plánu sám pozná, jestli je čas –
-root tak při změně plánu nemusí přepisovat systemd. Čas je místní čas serveru (průvodce
-nastaví časovou zónu). Zmeškaný termín (server byl vypnutý) se dožene týž den.
+Stored in `system_setting` (key `backup`), operator only. The `mtc-backup.timer` timer runs every 15 minutes and
+`mtc-admin backup --scheduled` decides by the schedule whether it is time – so root does not have to rewrite
+systemd when the schedule changes. The time is the server's local time (the wizard sets the time zone). A missed
+deadline (the server was off) is caught up the same day.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from .db import Database, operator_scope
 from .services import ServiceError, audit
 
 KEY = "backup"
-DAYS = (1, 2, 3, 4, 5, 6, 7)  # ISO: 1 = pondělí
+DAYS = (1, 2, 3, 4, 5, 6, 7)  # ISO: 1 = Monday
 _TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 RETRY_AFTER = dt.timedelta(hours=1)
 
@@ -43,7 +43,7 @@ def validate(data: dict, keep_default: int = 14) -> dict:
         if not days or any(d not in DAYS for d in days):
             raise ServiceError("vyber aspoň jeden den v týdnu")
         out["days"] = days
-    # retence: posledních N + volitelně týdenní a měsíční zálohy (viz retention.py)
+    # retention: last N + optionally weekly and monthly backups (see retention.py)
     for k in ("keep", "weekly", "monthly"):
         if k in data:
             out[k] = retention.number(k, data[k])
@@ -72,7 +72,7 @@ def save(db: Database, data: dict, user_id: Any = None, ip: str | None = None, k
 
 
 def slot(plan: dict, now: dt.datetime) -> dt.datetime | None:
-    """Dnešní termín zálohy (místní čas `now`), pokud je dnes den zálohy a už nastal."""
+    """Today's backup deadline (local time `now`) if today is a backup day and it has passed."""
     if not plan["enabled"] or now.isoweekday() not in plan["days"]:
         return None
     h, m = (int(x) for x in plan["time"].split(":"))
@@ -81,8 +81,8 @@ def slot(plan: dict, now: dt.datetime) -> dt.datetime | None:
 
 
 def due(plan: dict, now: dt.datetime, last_backup: dt.datetime | None, last_error_at: dt.datetime | None = None) -> bool:
-    """Je čas na plánovanou zálohu? Hotová záloha po termínu (i ruční) ho splní;
-    po chybě se zkouší znovu nejdřív za hodinu."""
+    """Is it time for a scheduled backup? A finished backup after the deadline (even a manual one) fulfils it;
+    after an error it retries at the earliest in an hour."""
     s = slot(plan, now)
     if s is None:
         return False
@@ -94,7 +94,7 @@ def due(plan: dict, now: dt.datetime, last_backup: dt.datetime | None, last_erro
 
 
 def max_gap_hours(plan: dict) -> int:
-    """Nejdelší očekávaná pauza mezi zálohami (pro hlídání stáří poslední zálohy)."""
+    """The longest expected gap between backups (for watching the age of the last backup)."""
     if not plan["enabled"]:
         return 0
     days = plan["days"]

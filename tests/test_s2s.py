@@ -1,4 +1,4 @@
-"""WireGuard mezi lokalitami (s2s.py): sladění brány, skripty, model, API, upozornění."""
+"""WireGuard between sites (s2s.py): gateway reconcile, scripts, model, API, alerts."""
 from __future__ import annotations
 
 import base64
@@ -44,9 +44,9 @@ def test_reconcile_new_link_without_keys():
     assert '/ip address add address=10.255.0.5/30 interface="s2s-brno-b" comment="mtc-s2s"' in a
     assert '/interface list member add list="S2S-BRNO" interface="s2s-brno-a"' in a
     assert 'dst-port=51831 comment="mtc-fw: s2s s2s-brno-b" place-before=[find comment="mtc-fw: input vychozi zakaz"]' in a
-    # bez klíče protistrany žádný peer – jen zmínka
+    # without the peer's key no peer – only a mention
     assert "peers add" not in a and any("čeká na klíč" in c for c in ch)
-    # trasy po cestách, pojistka blackhole, seznamy, NAT před maškarádou, MSS
+    # routes per path, blackhole safety net, lists, NAT before masquerade, MSS
     assert '/ip route add dst-address=10.30.0.0/16 gateway=10.255.0.2 distance=1 comment="mtc-s2s s2s-brno-a"' in a
     assert 'gateway=10.255.0.6 distance=2 comment="mtc-s2s s2s-brno-b"' in a and "check-gateway" not in a
     assert 'blackhole=yes distance=254 comment="mtc-s2s brno stop"' in a
@@ -55,10 +55,10 @@ def test_reconcile_new_link_without_keys():
     assert ('nat add chain=srcnat action=accept src-address-list="s2s-local-brno" dst-address-list="s2s-brno" '
             'comment="mtc-s2s brno" place-before=0') in a
     assert 'out-interface-list="S2S-BRNO" passthrough=yes comment="mtc-s2s mss brno"' in a
-    # skripty: hlídání adresy (DDNS) a rychlé hlídání cest
+    # scripts: address watching (DDNS) and fast path monitoring
     assert 'system script add name="mtc-s2s-watch"' in a and 'scheduler add name="mtc-s2s-watch" interval=30s' in a
     assert 'system script add name="mtc-s2s"' in a and 'scheduler add name="mtc-s2s" interval=1s' in a
-    # návrat nových tras: pryč podle komentáře
+    # revert of new routes: removed by comment
     rv = [r for _x, r in pairs if r]
     assert '/ip route remove [find comment="mtc-s2s s2s-brno-a"]' in rv
 
@@ -67,7 +67,7 @@ def test_reconcile_peer_and_steady_state():
     e = _end()
     for p in e["paths"]:
         p["peer_key"] = KEY_B
-    e["paths"][1]["host"] = ""          # druhá protistrana za CGNAT – jen volá sem
+    e["paths"][1]["host"] = ""          # the second peer behind CGNAT – it only calls here
     e["paths"][1]["host_wanted"] = False
     inv = {"fw_filter": [], "fw_nat": [], "fw_mangle": [], "wg": [], "wg_peers": [], "routes_static": []}
     pairs, _ch = s2s.reconcile(inv, [e], set())
@@ -75,7 +75,7 @@ def test_reconcile_peer_and_steady_state():
     assert (f'peers add interface="s2s-brno-a" public-key="{KEY_B}" allowed-address=10.255.0.0/30,10.30.0.0/16 '
             'endpoint-address="gw-brno.firma.cz" endpoint-port=51830 persistent-keepalive=25s comment="mtc-s2s brno ') in a
     assert 'peers add interface="s2s-brno-b"' in a and "endpoint-address=\"\"" not in a
-    # stav po nasazení: nic dalšího
+    # state after deployment: nothing more
     fp = {p["iface"]: f"mtc-s2s brno {s2s._peer_fp(p, ','.join([p['net']] + e['remote']))}" for p in e["paths"]}
     src_w = s2s.watch_script({"s2s-brno-a": "gw-brno.firma.cz"}, {})
     src_f = s2s.fail_script({"s2s-brno-a": "10.255.0.2", "s2s-brno-b": "10.255.0.6"},
@@ -97,7 +97,7 @@ def test_reconcile_peer_and_steady_state():
     members = {("S2S-BRNO", p["iface"]) for p in e["paths"]}
     pairs, ch = s2s.reconcile(done, [e], members)
     assert pairs == [], pairs
-    # standardní hlídání: trasy s check-gateway, skript rychlého hlídání pryč
+    # standard monitoring: routes with check-gateway, the fast monitoring script removed
     e2 = copy.deepcopy(e)
     e2["monitor"] = "standard"
     pairs, _ch = s2s.reconcile(done, [e2], members)
@@ -105,11 +105,11 @@ def test_reconcile_peer_and_steady_state():
     a = "\n".join(x for x, _r in pairs if x)
     assert 'check-gateway=ping comment="mtc-s2s s2s-brno-a"' in a and 'script remove [find name="mtc-s2s"]' in a
     rv = [r for _x, r in pairs if r]
-    # návrat běží pozpátku: nové trasy pryč, pak původní zpět
+    # revert runs backwards: new routes out, then the original ones back
     i_rm = rv.index('/ip route remove [find comment="mtc-s2s s2s-brno-a"]')
     i_add = next(k for k, r in enumerate(rv) if r.startswith("/ip route add") and "s2s-brno-a" in r)
     assert i_add < i_rm
-    # zrušený spoj: vše pryč
+    # removed link: everything gone
     pairs, ch = s2s.reconcile(done, [], members)
     _ascii(pairs)
     a = "\n".join(x for x, _r in pairs if x)
@@ -140,7 +140,7 @@ def test_gateway_model_zone_and_cloud():
     a = r["apply"]
     assert '/interface list add name="S2S-BRNO"' in a and "/ip cloud set ddns-enabled=yes" in a
     assert a.index('list add name="S2S-BRNO"') < a.index('member add list="S2S-BRNO"')
-    # model bez spojů (None) sladění spojů nechá být
+    # a model without links (None) leaves the links reconcile alone
     m0 = _build()
     assert m0["gw"]["s2s"] is None and "s2s" not in switchcfg.reconcile(inv, m0)["apply"]
 
@@ -155,7 +155,7 @@ def test_age_and_state():
 
 
 def _site_b(db, box, tid):
-    """Druhá lokalita s řízenou bránou a sítěmi 10.30.x."""
+    """Second site with a managed gateway and networks 10.30.x."""
     from test_modules import _adopted
     from test_vpn import _gw
 
@@ -219,7 +219,7 @@ def test_api_link_both_gateways_and_alerts():
         assert 'wireguard add name="s2s-centralab-a" listen-port=51830' in sa and '"S2S-CENTRALAB"' in sa
         assert 'address=10.255.0.1/30' in sa and "dst-address=10.30.0.0/24 gateway=10.255.0.2" in sa
         assert 'address=10.255.0.2/30' in _script(db, pb)
-        # obě brány rozhraní nahlásí s veřejným klíčem → při dalším sladění peer s adresou protistrany
+        # both gateways report the interface with a public key → at the next reconcile a peer with the peer address
         for dev, key in ((gw, KEY_B), (gb, base64.b64encode(os.urandom(32)).decode())):
             with operator_scope(db) as tx:
                 inv = inventory.load(tx, dev)
@@ -231,11 +231,11 @@ def test_api_link_both_gateways_and_alerts():
         pb2 = (r.json()["apply"][sb]["devices"][0] or {}).get("plan_id")
         sb2 = _script(db, pb2)
         assert f'public-key="{KEY_B}"' in sb2 and 'endpoint-address="gw.firma.cz" endpoint-port=51830' in sb2
-        # port VPN serveru nesmí kolidovat se spojem
+        # the VPN server port must not collide with the link
         rv = c.post(f"/api/admin/tenants/{tid}/sites/{sid}/vpn/servers",
                     json_body={"name": "X", "port": 51830, "pool": "10.250.9.0/26", "endpoint": "gw.firma.cz"})
         assert rv.status_code == 400 and "spoj" in rv.json()["detail"]
-        # spoj dole: peer na straně A bez handshake → upozornění
+        # link down: the peer on side A without a handshake → alert
         with operator_scope(db) as tx:
             inv = inventory.load(tx, gw)
         inv["wg_peers"] = [{"interface": "s2s-centralab-a", "public-key": "x", "comment": "mtc-s2s centralab x"}]
@@ -245,7 +245,7 @@ def test_api_link_both_gateways_and_alerts():
         assert al and al[0].subject == link["id"]
         v = c.get(f"/api/admin/tenants/{tid}/sites/{sb}/s2s").json()
         assert v["links"][0]["me"] == "b" and v["links"][0]["status"] == "down"
-        # smazání jen z lokality spoje; audit
+        # deletion only from a site of the link; audit
         assert c.delete(f"{B}/{link['id']}").status_code == 200
         with operator_scope(db) as tx:
             n = tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action LIKE 's2s.%%'")["n"]

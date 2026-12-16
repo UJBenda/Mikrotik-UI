@@ -1,4 +1,4 @@
-"""WinBox přes controller: dočasný uživatel na zařízení, relay jen z adresy žadatele, konec relace."""
+"""WinBox through the controller: temporary user on the device, relay only from the requester's address, session end."""
 
 import asyncio
 import datetime as dt
@@ -45,7 +45,7 @@ def test_clock_and_settings():
     assert winbox.device_clock_plus({"date": "dec/31/2026", "time": "23:00:00"}, dt.timedelta(hours=2)) == ("jan/01/2027", "01:00:00")
     with pytest.raises(winbox.ServiceError):
         winbox.device_clock_plus({"date": "?", "time": "1"}, dt.timedelta(hours=1))
-    assert winbox.validate({})["enabled"] is False                       # výchozí vypnuto
+    assert winbox.validate({})["enabled"] is False                       # off by default
     with pytest.raises(winbox.ServiceError):
         winbox.validate({"session_min": 600, "max_hours": 4})
     with pytest.raises(winbox.ServiceError):
@@ -67,7 +67,7 @@ def test_winbox_session_flow():
         r = c.post(url, json_body={"reason": "kontrola VPN"})
         assert r.status_code == 400 and "vypnutý" in r.json()["detail"]
         assert c.put("/api/admin/system/winbox", json_body={"enabled": True, "port_from": 40000, "port_to": 40001}).status_code == 200
-        # bez důvodu ne
+        # not without a reason
         assert c.post(url, json_body={"reason": ""}).status_code == 400
         r = c.post(url, json_body={"reason": "kontrola VPN"})
         assert r.status_code == 200, r.text
@@ -79,7 +79,7 @@ def test_winbox_session_flow():
         assert u["address"] == f"{settings.tunnel.controller_ip}/32" and u["group"] == "full" and u["password"] == s["password"]
         sch = api.sched[user]
         assert sch["start-date"] == "2026-12-06" and sch["start-time"] == "00:15:00" and "mtc" in sch["comment"]
-        # heslo v DB jen zapečetěné; v auditu ani v seznamu není
+        # the password in the DB only sealed; not in the audit nor in the list
         with operator_scope(db) as tx:
             row = tx.fetchone("SELECT ciphertext FROM winbox_session")
             assert s["password"].encode() not in bytes(row["ciphertext"])
@@ -87,20 +87,20 @@ def test_winbox_session_flow():
             assert tx.fetchone("SELECT 1 FROM audit_log WHERE action = 'winbox.open' AND after->>'reason' = 'kontrola VPN'")
         st = c.get(url).json()
         assert st["mine"] == s["id"] and "password" not in st["live"][0]
-        # druhé otevření téhož uživatele = stejná relace
+        # opening the same user again = the same session
         assert c.post(url, json_body={"reason": "znovu"}).json()["id"] == s["id"]
         assert c.get(f"/api/admin/tenants/{tid}/winbox/{s['id']}").json()["password"] == s["password"]
-        # prodloužení do max
+        # extension up to max
         r = c.post(f"/api/admin/tenants/{tid}/winbox/{s['id']}/extend")
         assert r.status_code == 200
-        # druhé zařízení dostane další port; třetí už ne (rozsah 2 porty)
+        # a second device gets another port; a third one no more (range of 2 ports)
         dev2 = _adopted(db, box, tid, sid, "SW1", "10.200.1.2", "sw")
         r = c.post(f"/api/admin/tenants/{tid}/devices/{dev2}/winbox", json_body={"reason": "switch sw"})
         assert r.status_code == 200 and r.json()["port"] == 40001, r.text
         dev3 = _adopted(db, box, tid, sid, "SW2", "10.200.1.3", "sw2")
         r = c.post(f"/api/admin/tenants/{tid}/devices/{dev3}/winbox", json_body={"reason": "switch sw2"})
         assert r.status_code == 400 and "obsazené" in r.json()["detail"]
-        # ukončení: uživatel i pojistka pryč, heslo smazané, záloha vyžádaná
+        # end: user and safety net gone, password deleted, backup requested
         assert c.delete(f"/api/admin/tenants/{tid}/winbox/{s['id']}").json()["ok"]
         assert user not in api.users and user not in api.sched
         with operator_scope(db) as tx:
@@ -109,7 +109,7 @@ def test_winbox_session_flow():
             assert tx.fetchone("SELECT backup_at FROM device WHERE id = %(d)s", {"d": dev})["backup_at"] is None
             assert tx.fetchone("SELECT 1 FROM audit_log WHERE action = 'winbox.closed'")
         assert "password" not in c.get(f"/api/admin/tenants/{tid}/winbox/{s['id']}").json()
-        # vypršelá relace: worker ji ukončí
+        # expired session: the worker ends it
         with operator_scope(db) as tx:
             tx.execute("UPDATE winbox_session SET expires_at = now() - interval '1 minute' WHERE status = 'open'")
         assert winbox.reap(db, box) == 1 and not api.users
@@ -155,11 +155,11 @@ def test_relay_only_from_allowed_ip():
             await w.drain()
             assert await asyncio.wait_for(r.read(100), 3) == b"winbox"
             assert rel.conns["s1"]
-            # jiná povolená adresa: spojení se hned zavře
+            # another allowed address: the connection closes at once
             rel.meta["s1"]["allow_ip"] = "192.0.2.9"
             r2, w2 = await asyncio.open_connection("127.0.0.1", rport)
             assert await asyncio.wait_for(r2.read(100), 3) == b""
-            # relace skončila: port i běžící spojení pryč
+            # the session ended: the port and the running connection gone
             rel._s = []
             await rel.sync()
             assert await asyncio.wait_for(r.read(100), 3) == b""

@@ -1,12 +1,12 @@
-"""QR kód (model 2, bajtový režim, úroveň opravy M, verze 1–10) bez závislostí.
+"""QR code (model 2, byte mode, error correction level M, versions 1–10) without dependencies.
 
-Slouží k zobrazení otpauth:// URI při nastavení MFA – stačí do ~210 bajtů.
-`matrix(data)` vrací čtvercovou matici (seznam řádků, True = tmavý modul) bez tichého okraje.
+Used to show the otpauth:// URI during MFA setup – up to ~210 bytes is enough.
+`matrix(data)` returns a square matrix (list of rows, True = dark module) without the quiet zone.
 """
 
 from __future__ import annotations
 
-# verze → (EC kódových slov na blok, [(počet bloků, datových slov v bloku), …]) pro úroveň M
+# version → (EC codewords per block, [(number of blocks, data words per block), …]) for level M
 _BLOCKS = {
     1: (10, [(1, 16)]), 2: (16, [(1, 28)]), 3: (26, [(1, 44)]), 4: (18, [(2, 32)]), 5: (24, [(2, 43)]),
     6: (16, [(4, 27)]), 7: (18, [(4, 31)]), 8: (22, [(2, 38), (2, 39)]), 9: (22, [(3, 36), (2, 37)]),
@@ -30,7 +30,7 @@ for _i in range(255, 512):
 
 
 def _rs(data: list[int], n: int) -> list[int]:
-    """Reed–Solomon: n opravných slov k datům."""
+    """Reed–Solomon: n correction words for the data."""
     gen = [1]
     for i in range(n):
         nxt = [0] * (len(gen) + 1)
@@ -50,7 +50,7 @@ def _rs(data: list[int], n: int) -> list[int]:
 
 
 def capacity(version: int) -> int:
-    """Kolik bajtů dat se do verze vejde (bajtový režim, úroveň M)."""
+    """How many data bytes fit into the version (byte mode, level M)."""
     total = sum(n * k for n, k in _BLOCKS[version][1])
     return (total * 8 - 4 - (8 if version < 10 else 16)) // 8
 
@@ -150,27 +150,27 @@ def matrix(data: bytes | str) -> list[list[bool]]:
             m[r][c] = v
             fixed[r][c] = True
 
-    for r0, c0 in ((0, 0), (0, n - 7), (n - 7, 0)):           # vyhledávací vzory + oddělovače
+    for r0, c0 in ((0, 0), (0, n - 7), (n - 7, 0)):           # finder patterns + separators
         for r in range(-1, 8):
             for c in range(-1, 8):
                 inside = 0 <= r <= 6 and 0 <= c <= 6
                 dark = inside and (r in (0, 6) or c in (0, 6) or (2 <= r <= 4 and 2 <= c <= 4))
                 put(r0 + r, c0 + c, dark)
     al = _ALIGN[version]
-    for r0 in al:                                               # zarovnávací vzory
+    for r0 in al:                                               # alignment patterns
         for c0 in al:
             if fixed[r0][c0]:
                 continue
             for r in range(-2, 3):
                 for c in range(-2, 3):
                     put(r0 + r, c0 + c, max(abs(r), abs(c)) != 1)
-    for i in range(8, n - 8):                                   # časování
+    for i in range(8, n - 8):                                   # timing
         if not fixed[6][i]:
             put(6, i, i % 2 == 0)
         if not fixed[i][6]:
             put(i, 6, i % 2 == 0)
-    put(n - 8, 8, True)                                         # tmavý modul
-    for i in range(9):                                          # rezervace formátu
+    put(n - 8, 8, True)                                         # dark module
+    for i in range(9):                                          # format reservation
         for r, c in ((8, i), (i, 8)):
             if not fixed[r][c]:
                 put(r, c, False)
@@ -178,7 +178,7 @@ def matrix(data: bytes | str) -> list[list[bool]]:
         for r, c in ((8, n - 1 - i), (n - 1 - i, 8)):
             if not fixed[r][c]:
                 put(r, c, False)
-    if version >= 7:                                            # informace o verzi
+    if version >= 7:                                            # version information
         vi = _bch(version, 12, 0x1F25)
         for i in range(18):
             bit = bool((vi >> i) & 1)
@@ -190,7 +190,7 @@ def matrix(data: bytes | str) -> list[list[bool]]:
     k = 0
     c = n - 1
     up = True
-    while c > 0:                                                # klikatý zápis dat
+    while c > 0:                                                # zigzag data placement
         if c == 6:
             c -= 1
         for r in (range(n - 1, -1, -1) if up else range(n)):
@@ -204,10 +204,10 @@ def matrix(data: bytes | str) -> list[list[bool]]:
     best, best_score = None, None
     for mi, fn in enumerate(_MASKS):
         t = [[(bool(m[r][c]) ^ fn(r, c)) if not fixed[r][c] else bool(m[r][c]) for c in range(n)] for r in range(n)]
-        fmt = _bch(mi, 10, 0x537) ^ 0x5412                      # úroveň M = 00, pak maska
+        fmt = _bch(mi, 10, 0x537) ^ 0x5412                      # level M = 00, then the mask
         for i in range(15):
             bit = bool((fmt >> i) & 1)
-            # kopie 1: kolem levého horního vzoru
+            # copy 1: around the top-left pattern
             if i < 6:
                 t[i][8] = bit
             elif i < 8:
@@ -216,7 +216,7 @@ def matrix(data: bytes | str) -> list[list[bool]]:
                 t[8][7] = bit
             else:
                 t[8][14 - i] = bit
-            # kopie 2: pravý horní a levý dolní vzor
+            # copy 2: top-right and bottom-left pattern
             if i < 8:
                 t[8][n - 1 - i] = bit
             else:
@@ -229,5 +229,5 @@ def matrix(data: bytes | str) -> list[list[bool]]:
 
 
 def rows(data: bytes | str) -> list[str]:
-    """Matice jako řádky znaků 1/0 (pro JSON)."""
+    """Matrix as rows of 1/0 characters (for JSON)."""
     return ["".join("1" if x else "0" for x in row) for row in matrix(data)]

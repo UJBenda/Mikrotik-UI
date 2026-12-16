@@ -1,7 +1,8 @@
-"""Odezva a ztrátovost internetu z brány lokality (ping na veřejné cíle), řada pro Přehled.
+"""Internet latency and loss from the site gateway (ping to public targets), series for the Overview.
 
-Brána = spravované zařízení s rolí gateway. Lokalita bez spravované brány se neměří – z jiného zařízení
-by ping měřil i vnitřní síť. Měří se každých 5 minut, 5 paketů na cíl; řada se drží 30 dní.
+Gateway = a managed device with the gateway role. A site without a managed gateway is not measured – from another
+device the ping would also measure the internal network. Measured every 5 minutes, 5 packets per target; the series
+is kept 30 days.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ _last_prune = 0.0
 
 
 def measure(api: Any) -> list[dict]:
-    """[{target, loss, rtt_avg}] – cíl, na který se ping nepodařilo ani spustit, se vynechá."""
+    """[{target, loss, rtt_avg}] – a target the ping could not even start for is skipped."""
     from .wlink import ping_summary
 
     out = []
@@ -36,7 +37,7 @@ def measure(api: Any) -> list[dict]:
 
 
 def sample(db: Database, box: Any, limit: int = 50, force: bool = False) -> int:
-    """Krok workeru: změří brány lokalit, které jsou na řadě. Vrací počet změřených lokalit."""
+    """Worker step: measures the gateways of sites that are due. Returns the number of measured sites."""
     from concurrent.futures import ThreadPoolExecutor
 
     from .services import device_api
@@ -87,8 +88,8 @@ def sample(db: Database, box: Any, limit: int = 50, force: bool = False) -> int:
 
 
 def series(tx: Tx, site_id: Any, hours: int = 24) -> dict:
-    """Řada pro graf: po okamžicích měření nejlepší cíl (internet funguje, když odpoví aspoň jeden),
-    poslední hodnoty po cílech a dostupnost za období."""
+    """Series for the chart: per measurement moment the best target (the internet works when at least one answers),
+    last values per target and availability over the period."""
     p = {"s": str(site_id), "h": int(hours)}
     step = 300 if hours <= 48 else 3600
     pts = tx.fetchall(

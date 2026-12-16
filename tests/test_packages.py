@@ -1,4 +1,4 @@
-"""Hlídání Wi-Fi ovladače (wifi-qcom / wifi-qcom-ac / wireless) a verzí balíčků."""
+"""Watching the Wi-Fi driver (wifi-qcom / wifi-qcom-ac / wireless) and package versions."""
 
 import pytest
 

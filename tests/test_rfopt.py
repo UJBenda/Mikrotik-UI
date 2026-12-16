@@ -1,4 +1,4 @@
-"""Optimalizace kanálů a výkonu Wi-Fi podle měření okolí (rfopt)."""
+"""Wi-Fi channel and power optimization from neighbourhood measurements (rfopt)."""
 
 from mtcontroller import rfopt, wificfg
 
@@ -18,7 +18,7 @@ def _obs(*bss):
 def test_moves_away_from_neighbors_and_keeps_good_channel():
     radios = [_radio("ap01", "wifi2", "2ghz", 2412), _radio("ap02", "wifi2", "2ghz", 2462)]
     obs = {
-        # ap01 slyší na kanálu 1 dva silné sousedy, kanál 6 je volný; ap02 má na 11 klid
+        # ap01 hears two strong neighbours on channel 1, channel 6 is free; ap02 has calm on 11
         "ap01": _obs(("11:11:11:11:11:01", 2412, -48), ("11:11:11:11:11:02", 2417, -55), ("11:11:11:11:11:03", 2462, -60)),
         "ap02": _obs(("11:11:11:11:11:04", 2412, -80)),
     }
@@ -32,7 +32,7 @@ def test_moves_away_from_neighbors_and_keeps_good_channel():
 
 
 def test_own_aps_that_hear_each_other_split_and_tx_drops():
-    # dvě AP na stejném 80 MHz bloku se slyší −55 dBm; třetí je daleko (neslyší nikoho)
+    # two APs on the same 80 MHz block hear each other at −55 dBm; the third is far (hears nobody)
     radios = [_radio("ap01", "wifi1", "5ghz", 5180, 80), _radio("ap02", "wifi1", "5ghz", 5180, 80),
               _radio("ap03", "wifi1", "5ghz", 5180, 80)]
     obs = {"ap01": _obs(("AA:BB:CC:00:02:01", 5180, -55, "own")), "ap02": _obs(("AA:BB:CC:00:01:01", 5180, -57, "own")),
@@ -41,14 +41,14 @@ def test_own_aps_that_hear_each_other_split_and_tx_drops():
     by = {i["device_id"]: i for i in p["items"]}
     assert by["ap01"]["new"]["freq"] != by["ap02"]["new"]["freq"], p["items"]
     assert p["after"] == 0 and p["before"] > 0
-    # ap03 nikoho neslyší → může zůstat, kde je, a výkon se nesnižuje
+    # ap03 hears nobody → it can stay where it is and the power is not lowered
     assert by["ap03"]["change"] is False
     assert all("slyší" not in i["tx_reason"] for i in p["items"])
-    # bez DFS a jen 80 MHz je jediný blok: zúží se na 40 MHz, aby se AP rozešla
+    # without DFS and only 80 MHz there is a single block: narrowed to 40 MHz so the APs separate
     p = rfopt.plan(radios[:2], {k: obs[k] for k in ("ap01", "ap02")}, dfs=False, lower_tx=True)
     assert sorted((i["new"]["freq"], i["new"]["width"]) for i in p["items"]) == [(5180, 40), (5220, 40)], p["items"]
     assert not any(i["new"]["dfs"] for i in p["items"])
-    # tři AP v 2,4 GHz, čtvrté musí sdílet kanál s tím, které slyší nejslabší → sníží se mu výkon
+    # three APs in 2.4 GHz, the fourth must share a channel with the one it hears weakest → its power is lowered
     r24 = [_radio(f"ap0{n}", "wifi2", "2ghz", f) for n, f in ((1, 2412), (2, 2437), (3, 2462), (4, 2412))]
     m = lambda n: f"AA:BB:CC:00:0{n}:02"  # noqa: E731
     f = {1: 2412, 2: 2437, 3: 2462, 4: 2412}
@@ -61,7 +61,7 @@ def test_own_aps_that_hear_each_other_split_and_tx_drops():
     assert a4["new"]["channel"] == 1 and "AP01" in a4["tx_reason"] and "−4 dB" in a4["tx_reason"], a4
     full = rfopt.plan(r24, o24, lower_tx=False)
     assert next(i for i in full["items"] if i["device_id"] == "ap04")["tx_power"] == a4["tx_power"] + 4
-    # klienti daleko → výkon se nesnižuje
+    # clients far → power is not lowered
     r24[3]["signals"] = [-75, -78, -80]
     a4 = next(i for i in rfopt.plan(r24, o24, lower_tx=True)["items"] if i["device_id"] == "ap04")
     assert "nesnížen" in a4["tx_reason"]
@@ -71,14 +71,14 @@ def test_missing_scan_is_reported_and_pins_validated():
     radios = [_radio("ap01", "wifi1", "5ghz", 5180, 80), _radio("ap02", "wifi1", "5ghz", 5180, 80)]
     p = rfopt.plan(radios, {"ap01": _obs()})
     assert p["missing"] == ["AP02"] and any("Bez měření" in n for n in p["notes"])
-    # bez měření dvojice počítá s odhadem → přesto se rozejdou
+    # without a pair measurement an estimate is used → they separate anyway
     assert len({i["new"]["freq"] for i in p["items"]}) == 2
     rf = {"radios": {"ap01/wifi1": {"freq": 5500, "width": 80, "tx": 14}, "ap02/wifi1": {"freq": 2412, "width": 20},
                      "ap03/wifi1": "x"}}
     assert rfopt.pin_for(rf, "ap01", "wifi1", "5", {"dfs": True}) == {"freq": 5500, "width": 80, "tx": 14}
-    assert rfopt.pin_for(rf, "ap01", "wifi1", "5", {"dfs": False}) is None          # DFS mezitím zakázané
+    assert rfopt.pin_for(rf, "ap01", "wifi1", "5", {"dfs": False}) is None          # DFS forbidden in the meantime
     assert rfopt.pin_for(rf, "ap01", "wifi1", "5", {"max_width": 40})["width"] == 40
-    assert rfopt.pin_for(rf, "ap02", "wifi1", "5", {}) is None                        # jiné pásmo
+    assert rfopt.pin_for(rf, "ap02", "wifi1", "5", {}) is None                        # another band
     assert rfopt.pin_for(rf, "ap03", "wifi1", "5", {}) is None and rfopt.pin_for(None, "a", "b", "5", {}) is None
 
 

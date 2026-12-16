@@ -1,4 +1,4 @@
-"""Routy /32 na zařízení přes koncentrátor, ke kterému jsou připojená."""
+"""/32 routes to devices via the concentrator they are connected to."""
 
 import json
 
@@ -19,7 +19,7 @@ class _Prov:
 
 
 class _Ip:
-    """Podvržený příkaz ip: drží routy proto 186 a zaznamenává batch."""
+    """Fake ip command: keeps proto 186 routes and records the batch."""
 
     def __init__(self, routes_):
         self.routes, self.batches = dict(routes_), []
@@ -43,10 +43,10 @@ def test_failover_moves_route_and_keeps_unknown(tmp_path):
     ip = _Ip({"10.200.1.5": "10.10.0.1", "10.200.1.6": "10.10.0.1", "10.200.1.9": "10.10.0.2"})
     provs = [_Prov("vpn1", {"mtc-A": "10.200.1.6"}), _Prov("vpn2", {"mtc-B": "10.200.1.5", "mtc-C": "10.200.1.7"})]
     assert routes.sync(s, provs, run=ip) == 3
-    # .5 přešlo na vpn2, .7 nová, .9 už nikde není → smazána, .6 beze změny
+    # .5 moved to vpn2, .7 new, .9 is nowhere any more → deleted, .6 unchanged
     assert ip.routes == {"10.200.1.5": "10.10.0.2", "10.200.1.6": "10.10.0.1", "10.200.1.7": "10.10.0.2"}
-    assert routes.sync(s, provs, run=ip) == 0  # idempotentní
-    # vpn2 neodpovídá: jeho routy zůstanou, nic se nemaže
+    assert routes.sync(s, provs, run=ip) == 0  # idempotent
+    # vpn2 does not answer: its routes stay, nothing is deleted
     provs[1] = _Prov("vpn2", fail=True)
     assert routes.sync(s, provs, run=ip) == 0
     assert ip.routes["10.200.1.5"] == "10.10.0.2"

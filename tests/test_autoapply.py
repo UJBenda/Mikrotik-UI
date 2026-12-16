@@ -1,4 +1,4 @@
-"""Uložit = nasadit: změny záměru a portů řízeného switche jdou rovnou na zařízení (s návratem)."""
+"""Save = deploy: changes of the intent and ports of a managed switch go straight to the device (with revert)."""
 
 import copy
 
@@ -12,7 +12,7 @@ def test_override_for_profiles():
     vids = [10, 20, 99]
     assert autoapply.override_for({"pvid": 10, "tagged": [], "disabled": False}, st, vids) is None
     assert autoapply.override_for({"pvid": 20, "tagged": []}, st, vids) == {"mode": "access", "vlan": 20}
-    # všechny sítě lokality tagovaně (vestavěný trunk) → trunk podle záměru
+    # all site networks tagged (built-in trunk) → trunk by the intent
     assert autoapply.override_for({"pvid": 10, "tagged": ["20", "99"]}, st, vids) == {"mode": "trunk"}
     assert autoapply.override_for({"pvid": 10, "tagged": ["20"]}, st, vids) == {"mode": "hybrid", "vlan": 10, "tagged": [20]}
     assert autoapply.override_for({"disabled": True}, st, vids) == {"mode": "off"}
@@ -61,7 +61,7 @@ def test_save_applies_and_port_edit_goes_to_intent():
         base = f"/api/admin/tenants/{tid}"
         r = c.put(base + f"/sites/{sid}/intent", json_body=INTENT_RAW)
         assert r.status_code == 200 and r.json()["apply"]["devices"][0]["result"] == "ok", r.text
-        # nová síť → sladění se rovnou nasadí (bez ručního schválení)
+        # new network → the reconcile is deployed at once (no manual approval)
         more = dict(INTENT_RAW, networks=INTENT_RAW["networks"] + [{"name": "Kamery", "vlan_id": 30, "purpose": "kamery"}])
         ap = c.put(base + f"/sites/{sid}/intent", json_body=more).json()["apply"]
         d0 = ap["devices"][0]
@@ -71,7 +71,7 @@ def test_save_applies_and_port_edit_goes_to_intent():
         stt = c.get(base + f"/plans/status?ids={d0['plan_id']},abc").json()
         assert stt == [{"id": d0["plan_id"], "status": "queued", "device": "SW-sklad"}], stt
         assert c.get(base + "/plans/status").json() == []
-        # port řízeného switche: VLAN do záměru zařízení, PoE/popis plánem portu
+        # port of a managed switch: VLAN into the device intent, PoE/description via a port plan
         r = c.post(base + f"/devices/{sw}/ports/ether2/plan",
                    json_body={"desired": {"pvid": 20, "tagged": [], "disabled": False, "comment": "tiskarna"}, "apply": True})
         assert r.status_code == 201, r.text
@@ -82,13 +82,13 @@ def test_save_applies_and_port_edit_goes_to_intent():
             acts = [x["action"] for x in tx.fetchall("SELECT action FROM audit_log ORDER BY id")]
         assert di["ether2"] == {"mode": "access", "vlan": 20}
         assert "device.intent" in acts and acts.count("plan.approve") >= 3
-        # uplink nesmí být přístupový port – nic se neuloží
+        # the uplink must not be an access port – nothing is saved
         r = c.post(base + f"/devices/{sw}/ports/ether1/plan", json_body={"desired": {"pvid": 10, "tagged": []}, "apply": True})
         assert r.status_code == 400 and "uplink" in r.json()["detail"]
-        # LACP a „Připravit VLAN“ na řízeném zařízení ne (porty určuje záměr)
+        # no LACP and "Prepare VLAN" on a managed device (the intent decides the ports)
         r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "site_vlans"})
         assert r.status_code == 400 and "řízené" in r.json()["detail"]
-        # LACP na řízeném zařízení: nesousední porty, bond jde do záměru a rovnou se nasadí
+        # LACP on a managed device: non-adjacent ports, the bond goes into the intent and is deployed at once
         r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether2", "sfp1"]})
         assert r.status_code == 201, r.text
         out = r.json()
@@ -98,17 +98,17 @@ def test_save_applies_and_port_edit_goes_to_intent():
         with operator_scope(db) as tx:
             row = tx.fetchone("SELECT ports, bonds FROM device_intent WHERE device_id = %(d)s", {"d": sw})
             sc = tx.fetchone("SELECT script FROM config_plan WHERE id = %(i)s", {"i": d0["plan_id"]})["script"]
-        # VLAN bondu se převezme z prvního portu (ether2 = přístupový ve VLAN 10 podle inventury)
+        # the bond VLAN is taken from the first port (ether2 = access in VLAN 10 by the inventory)
         assert row["bonds"] == [{"name": "bond-mtc1", "ports": ["ether2", "sfp1"], "mode": "access", "vlan": 10,
                                  "lacp_rate": "30secs", "hash": "layer-2-and-3"}]
-        assert "ether2" not in row["ports"], row  # člen bondu nemá vlastní výjimku
+        assert "ether2" not in row["ports"], row  # a bond member has no exception of its own
         assert 'bonding add name="bond-mtc1" slaves="ether2,sfp1" mode=802.3ad' in sc
-        # port nesmí být ve dvou bondech; uplink s jiným režimem než trunk ne
+        # a port may not be in two bonds; an uplink with a mode other than trunk not
         r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether2", "ether4"]})
         assert r.status_code == 400 and "jiném bondu" in r.json()["detail"], r.text
         r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether4"]})
         assert r.status_code == 400 and "2 až 8" in r.json()["detail"]
-        # zrušení bondu
+        # bond removal
         r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "bond_remove", "name": "bond-mtc1"})
         assert r.status_code == 201 and r.json()["summary"] == "LACP zrušeno", r.text
         with operator_scope(db) as tx:
@@ -116,7 +116,7 @@ def test_save_applies_and_port_edit_goes_to_intent():
         r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "bond_remove", "name": "bond-mtc1"})
         assert r.status_code == 400
         assert c.get(base + f"/devices/{sw}").json()["site_vlans"] is None
-        # čtyři oči: modul v seznamu → plán zůstane ke schválení jiným správcem
+        # four eyes: module in the list → the plan stays for approval by another admin
         settings.security.four_eyes_modules = ["switch"]
         cams = dict(INTENT_RAW, networks=INTENT_RAW["networks"] + [{"name": "Sklad", "vlan_id": 40, "purpose": "lan"}])
         ap = c.put(base + f"/sites/{sid}/intent", json_body=cams).json()["apply"]

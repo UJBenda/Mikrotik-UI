@@ -1,4 +1,4 @@
-"""Profily portů: validace, shoda s portem, API a audit."""
+"""Port profiles: validation, match with a port, API and audit."""
 
 import pytest
 from helpers import drop_db
@@ -24,7 +24,7 @@ def test_clean_and_matching():
     assert profiles.matching(profs, {"pvid": 1, "tagged": ["40", "10"], "poe": "auto-on"})["id"] == 2
     assert profiles.matching(profs, {"pvid": 10, "tagged": ["40"], "poe": "forced-on"}) is None
     assert profiles.desired(profs[0]) == ({"pvid": 10, "tagged": [], "poe": "forced-on"}, None)
-    # PoE hlídač: s cílem se zapne, bez cíle varování
+    # PoE watchdog: enabled with a target, a warning without one
     wd = dict(profs[0], poe_watchdog=True, poe_watchdog_timeout=90)
     assert profiles.desired(wd, "192.168.1.5")[0]["poe_watchdog"] == {"enabled": True, "address": "192.168.1.5", "timeout": 90}
     d, w = profiles.desired(wd)
@@ -47,7 +47,7 @@ def test_api_flow():
         lst = c.get(base + "/port-profiles").json()
         assert [x["name"] for x in lst] == [profiles.TRUNK_NAME, "Trunk 40"]
         assert lst[0]["builtin"] and lst[0]["all_vlans"] and lst[0]["pvid"] == 1
-        # vestavěný trunk nejde smazat; „*“ jde uložit i do vlastního profilu
+        # the built-in trunk cannot be deleted; "*" can also be saved into a custom profile
         assert c.request("DELETE", f"{base}/port-profiles/{lst[0]['id']}").status_code == 400
         assert c.post(base + "/port-profiles", json_body={"name": "Vše", "tagged": "*"}).json()["all_vlans"]
         st = c.get(f"{base}/devices/{sw}/ports/ether3").json()  # ether3: pvid 1, tagged 40

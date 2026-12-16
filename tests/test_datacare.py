@@ -1,4 +1,4 @@
-"""Nastavení sběru provozu (uchování, soukromí) a čištění dat lokality."""
+"""Traffic collection settings (retention, privacy) and cleaning site data."""
 from __future__ import annotations
 
 import ipaddress
@@ -55,18 +55,18 @@ def test_settings_api_retention_audit_and_purge():
             tx.execute("""INSERT INTO device_log (tenant_id, device_id, severity, topics, message, at)
                           VALUES (%(t)s, %(d)s, 6, 'system', 'starý', now() - interval '20 days'),
                                  (%(t)s, %(d)s, 6, 'system', 'nový', now())""", {"t": tid, "d": gw})
-        # úklid podle nastavení lokality: hodinové 3 dny, pětiminutové 6 hodin
+        # cleanup by the site settings: hourly 3 days, five-minute 6 hours
         assert flow.retention(db, 30) == 2
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM flow_5min")["n"] == 1
-        # nahlížení na provoz klienta jde do auditu, dokud to lokalita nevypne
+        # viewing a client's traffic goes to the audit until the site disables it
         url = base + "/traffic?hours=24&client=192.168.10.5"
         assert c.get(url).json()["retention_days"] == 3 and c.get(base + "/traffic?hours=24").status_code == 200
         c.put(base + "/flow-conf", json_body={"audit_views": False})
         c.get(url)
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'flow.view_client'")["n"] == 1
-        # čištění dat: přehled, smazání podle stáří, vše; audit
+        # data cleanup: overview, deletion by age, everything; audit
         ov = {x["type"]: x for x in c.get(base + "/data").json()["types"]}
         assert ov["flow"]["rows"] == 2 and ov["device_log"]["rows"] == 2 and ov["device_log"]["oldest"] and ov["alerts"]["rows"] == 0
         assert set(ov) == set(datacare.TYPES)

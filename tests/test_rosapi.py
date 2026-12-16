@@ -1,5 +1,5 @@
-"""REST klient s pinningem a provider koncentrátoru proti skutečnému lokálnímu
-HTTPS serveru, který napodobuje REST API RouterOS."""
+"""REST client with pinning and the concentrator provider against a real local HTTPS server imitating the
+RouterOS REST API."""
 
 import datetime as dt
 import hashlib
@@ -128,7 +128,7 @@ def test_pinned_request_and_provider_roundtrip():
         p = MikrotikProvider("vpn1", api)
         acc = TunnelAccount("mtc-SER1", "pw1", "10.200.1.5", "t/s")
         p.ensure_account(acc)
-        p.ensure_account(TunnelAccount("mtc-SER1", "pw2", "10.200.1.5", "t/s"))  # idempotentní update
+        p.ensure_account(TunnelAccount("mtc-SER1", "pw2", "10.200.1.5", "t/s"))  # idempotent update
         assert len(state.secrets) == 1
         row = next(iter(state.secrets.values()))
         assert row["password"] == "pw2" and row["profile"] == "mtc-tunnel" and row["service"] == "sstp"
@@ -146,8 +146,8 @@ def test_wrong_fingerprint_never_sends_credentials():
         api = RosApi(url, "mtc-controller", "secret", "00" * 32)
         with pytest.raises(PinMismatch) as e:
             api.get("/system/identity")
-        assert fp in str(e.value)  # chyba ukáže skutečný otisk pro diagnostiku
-        assert state.auth_seen == []  # heslo neodešlo
+        assert fp in str(e.value)  # the error shows the actual fingerprint for diagnostics
+        assert state.auth_seen == []  # the password was not sent
     finally:
         srv.shutdown()
 
@@ -179,11 +179,11 @@ def test_keepalive_reuses_connection_and_survives_server_close():
             for _ in range(5):
                 assert api.get("/system/identity") == {"name": "vpn1"}
             assert api.connections_opened == 1
-            # server spojení zavře – klient otevře nové (s novou kontrolou otisku)
+            # the server closes the connection – the client opens a new one (with a new fingerprint check)
             api._conn.sock.close()
             assert api.get("/system/identity") == {"name": "vpn1"}
             assert api.connections_opened == 2
-            # zápis jde vždy po čerstvém spojení a po chybě spojení se neopakuje (zařízení ho mohlo stihnout provést)
+            # a write always goes over a fresh connection and is not repeated after a connection error (the device may have done it)
             n = api.connections_opened
             try:
                 api.request("POST", "/system/identity/print", {})

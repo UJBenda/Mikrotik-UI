@@ -1,4 +1,4 @@
-"""Plán kanálů Wi-Fi (obdoba Channel AI)."""
+"""Wi-Fi channel plan (counterpart of Channel AI)."""
 
 from mtcontroller import channels, wifi
 
@@ -21,11 +21,11 @@ def R(dev, iface, freq, width=None, **kw):
 def test_plan_spreads_and_keeps_good_channels():
     radios = [R("ap1", "wifi1", 5180, 80), R("ap2", "wifi1", 5180, 80), R("ap3", "wifi1", 5260, 80),
               R("ap1", "wifi2", 2412, 20), R("ap2", "wifi2", 2412, 40), R("ap3", "wifi2", 2442, 20),
-              R("ap4", "wifi1", 5180, 20, mode="station-bridge"),        # PtP klient – neplánuje se
-              R("ap1", "wifi3", None, master="wifi1")]                   # virtuální AP
+              R("ap4", "wifi1", 5180, 20, mode="station-bridge"),        # PtP client – not planned
+              R("ap1", "wifi3", None, master="wifi1")]                   # virtual AP
     p = channels.plan(radios)
     five = [i for i in p["items"] if i["band"] == "5"]
-    assert [i["new"]["freq"] for i in five] == [5180, 5500, 5260]      # ap1 a ap3 zůstávají, ap2 jinam
+    assert [i["new"]["freq"] for i in five] == [5180, 5500, 5260]      # ap1 and ap3 stay, ap2 moves elsewhere
     assert [i["change"] for i in five] == [False, True, False]
     assert five[1]["new"]["dfs"] and five[1]["reasons"] == ["rozložení AP na různé kanály"]
     two = [i for i in p["items"] if i["band"] == "2.4"]
@@ -59,7 +59,7 @@ def test_site_wifi_uses_monitor():
 def test_no_widening_and_off_plan_channels():
     p = channels.plan([R("ap1", "wifi1", 5180, 20), R("ap2", "wifi1", 5745, 80), R("ap3", "wifi1", 5600, 40)])
     a, b, c = p["items"]
-    assert not a["change"] and a["new"]["width"] == 20                 # 20 MHz se nerozšiřuje
+    assert not a["change"] and a["new"]["width"] == 20                 # 20 MHz is not widened
     assert b["change"] and "149" in b["reasons"][0] and b["new"]["freq"] in channels.CH5[80]
     assert c["change"] and "120–128" in c["reasons"][0] and c["new"]["width"] == 40
 

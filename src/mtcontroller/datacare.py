@@ -1,8 +1,9 @@
-"""Čištění dat lokality z rozhraní: kolik čeho v databázi je a smazání záznamů starších než zvolená doba.
+"""Cleaning site data from the interface: how much of what is in the database and deleting records older than a
+chosen age.
 
-Druhy dat (`TYPES`) jsou provozní záznamy, které controller sbírá sám a umí je nasbírat znovu. Nejde smazat
-konfigurace, zálohy ani **audit** – ten je záznamem o tom, kdo co udělal, včetně samotného čištění.
-Každé smazání se do auditu zapíše (druh, stáří, počet řádků).
+Data kinds (`TYPES`) are operational records the controller collects by itself and can collect again. It is not
+possible to delete configuration, backups or the **audit** – that is the record of who did what, including the
+cleanup itself. Every deletion is written to the audit (kind, age, number of rows).
 """
 
 from __future__ import annotations
@@ -12,8 +13,8 @@ from typing import Any
 from .db import Database, Tx, tenant_scope
 from .services import NotFound, ServiceError, audit
 
-# druh → [(tabulka, sloupec času, vazba na lokalitu, další podmínka)]
-#   vazba: "site" = tabulka má site_id; "device" = přes device.site_id; "ext" = přes ext_device.site_id
+# kind → [(table, time column, link to the site, extra condition)]
+# link: "site" = the table has site_id; "device" = via device.site_id; "ext" = via ext_device.site_id
 TYPES: dict[str, list[tuple[str, str, str, str]]] = {
     "flow": [("flow_hourly", "hour", "site", ""), ("flow_5min", "at", "site", ""), ("flow_finding", "last_at", "site", ""),
              ("dns_seen", "seen_at", "site", "")],
@@ -35,7 +36,7 @@ def _where(link: str, extra: str) -> str:
 
 
 def overview(tx: Tx, site_id: Any) -> list[dict]:
-    """[{type, rows, oldest}] pro lokalitu – počet řádků a nejstarší záznam každého druhu."""
+    """[{type, rows, oldest}] for a site – row count and the oldest record of each kind."""
     if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": str(site_id)}):
         raise NotFound("lokalita neexistuje")
     out = []
@@ -53,7 +54,7 @@ def overview(tx: Tx, site_id: Any) -> list[dict]:
 
 def purge(db: Database, tenant_id: Any, site_id: Any, kind: Any, older_than_days: Any, user_id: Any = None,
           ip: str | None = None) -> dict:
-    """Smaže záznamy druhu `kind` starší než `older_than_days` dní (0 = všechny). Vrací {type, deleted}."""
+    """Deletes records of kind `kind` older than `older_than_days` days (0 = all). Returns {type, deleted}."""
     if kind not in TYPES:
         raise ServiceError("neznámý druh dat")
     if not isinstance(older_than_days, int) or isinstance(older_than_days, bool) or not 0 <= older_than_days <= MAX_DAYS:

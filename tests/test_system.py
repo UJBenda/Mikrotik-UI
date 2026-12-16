@@ -1,4 +1,4 @@
-"""Stav systému: heartbeat workeru, endpoint pro superadmina, kontrola v doctor."""
+"""System state: worker heartbeat, endpoint for the superadmin, check in doctor."""
 
 import json
 import tempfile
@@ -38,7 +38,7 @@ def test_worker_writes_heartbeat_and_system_endpoint():
         c = _login(app2)
         s = c.get("/api/admin/system").json()
         assert s["worker"]["tick"] >= 1 and s["tenants"] == 1 and s["db_bytes"] > 0
-        # ne-superadmin systém nevidí
+        # a non-superadmin does not see the system
         r = c.post(f"/api/admin/tenants/{tid}/users", json_body={"email": "t@firma.cz", "role": "tenant_admin"})
         t = _login(app2, "t@firma.cz", r.json()["temp_password"])
         assert t.get("/api/admin/system").status_code == 404
@@ -51,7 +51,7 @@ def test_doctor_worker_check(tmp_path):
 
     s = make_settings(tmp_path)
     s.paths.data_dir = tmp_path
-    assert doctor.check_worker(s)[0].status == doctor.WARN  # ještě nezapsal
+    assert doctor.check_worker(s)[0].status == doctor.WARN  # has not written yet
     heartbeat.write(tmp_path, {"at_epoch": time.time(), "tick": 5, "steps": {"inventory": {"ms": 3, "error": None}}})
     assert doctor.check_worker(s)[0].status == doctor.OK
     heartbeat.write(tmp_path, {"at_epoch": time.time(), "tick": 6, "steps": {"backup": {"ms": 3, "error": "Timeout"}}})
@@ -61,7 +61,7 @@ def test_doctor_worker_check(tmp_path):
 
 
 def test_backup_endpoints_and_regional_defaults():
-    """Zálohy controlleru v UI (jen superadmin) a výchozí region z config.toml v /me."""
+    """Controller backups in the UI (superadmin only) and the default region from config.toml in /me."""
     from mtcontroller import regional, sysbackup
     from mtcontroller.db import operator_scope
 
@@ -93,7 +93,7 @@ def test_backup_endpoints_and_regional_defaults():
         with operator_scope(db) as tx:
             acts = [r["action"] for r in tx.fetchall("SELECT action FROM audit_log")]
         assert "system.backup_request" in acts and "system.backup_download" in acts
-        # výchozí země pro Wi-Fi politiku lokality
+        # default country for the site Wi-Fi policy
         from mtcontroller import intent
         assert intent.validate_wifi({})["country"] == "Slovakia"
     finally:

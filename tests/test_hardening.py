@@ -1,4 +1,4 @@
-"""Bezpečnostní audit konfigurace: nálezy, sběr bez tajemství, alert, počty v seznamu."""
+"""Configuration security audit: findings, collection without secrets, alert, counts in the list."""
 
 from helpers import drop_db
 from test_flow import _login
@@ -8,7 +8,7 @@ from test_modules import _adopted, _env
 from mtcontroller import alerts, hardening, inventory
 from mtcontroller.db import operator_scope
 
-DEFCONF = {  # výchozí domácí konfigurace RouterOS v7 (zjednodušeně)
+DEFCONF = {  # default home configuration of RouterOS v7 (simplified)
     "addresses": [{"address": "192.168.88.1/24", "interface": "bridge"},
                   {"address": "81.2.3.4/24", "interface": "ether1", "dynamic": "true"}],
     "fw_filter": [{"chain": "input", "action": "accept", "connection-state": "established,related,untracked"},
@@ -34,8 +34,8 @@ def test_defconf_has_no_critical():
     assert not any(v == "critical" for v in c.values())
     assert c["service_telnet"] == "warning" and c["service_www"] == "warning" and c["service_api"] == "warning"
     assert c["default_admin"] == "info" and c["bw_server"] == "info"
-    assert "service_www-ssl_open" not in c  # omezené na správu
-    assert c["service_ssh_open"] == "info"  # veřejná IP, ssh odkudkoli
+    assert "service_www-ssl_open" not in c  # limited to management
+    assert c["service_ssh_open"] == "info"  # public IP, ssh from anywhere
 
 
 def test_exposed_router_is_critical():
@@ -49,8 +49,8 @@ def test_exposed_router_is_critical():
     c = _codes(inv)
     assert c["no_input_firewall"] == "critical" and c["open_resolver"] == "critical"
     assert c["mac_server_all"] == "warning" and c["snmp_public"] == "warning" and c["socks_enabled"] == "warning"
-    assert hardening.audit(inv)[0]["severity"] == "critical"  # kritické první
-    # bez veřejné IP (za NATem) to kritické není
+    assert hardening.audit(inv)[0]["severity"] == "critical"  # critical first
+    # without a public IP (behind NAT) it is not critical
     priv = dict(inv, addresses=[{"address": "192.168.88.1/24", "interface": "bridge"},
                                 {"address": "100.64.1.2/10", "interface": "ether1"}])
     assert "no_input_firewall" not in _codes(priv)
@@ -77,7 +77,7 @@ def test_alert_and_device_list_count():
         assert ("security_exposed", "no_input_firewall") in found and ("security_exposed", "open_resolver") in found
         c = _login(app)
         d = c.get(f"/api/admin/tenants/{tid}/devices").json()[0]
-        assert d["security_issues"] == 2 + 4  # 2 kritické + telnet, ftp, www, api
+        assert d["security_issues"] == 2 + 4  # 2 critical + telnet, ftp, www, api
         det = c.get(f"/api/admin/tenants/{tid}/devices/{gw}").json()
         assert det["security"][0]["code"] == "no_input_firewall" and det["security"][0]["fix"]
         inventory.store(db, tid, gw, DEFCONF, [])
@@ -93,14 +93,14 @@ def test_fix_scripts():
     assert apply == "/ip service set telnet disabled=yes\n/tool bandwidth-server set enabled=no\n"
     assert revert == "/tool bandwidth-server set enabled=yes\n/ip service set telnet disabled=no\n"
     assert labels == ["vypnout Telnet", "vypnout bandwidth-test server"]
-    # jen nálezy, které zařízení opravdu má; nic opravitelného = chyba
+    # only findings the device really has; nothing fixable = error
     import pytest
 
     with pytest.raises(ValueError):
         hardening.fix_scripts(["socks_enabled", "default_admin"], f)
     marked = {x["code"]: x["fixable"] for x in hardening.fixable(f)}
     assert marked["service_telnet"] is True and marked["default_admin"] is False
-    # nikdy nevypnout cestu controlleru (www-ssl, ssh, winbox)
+    # never disable the controller's path (www-ssl, ssh, winbox)
     assert not any(c in hardening.FIXES for c in ("service_www-ssl", "service_ssh", "service_winbox"))
 
 
@@ -124,7 +124,7 @@ def test_security_overview_and_fix_plan():
         assert r.status_code == 201, r.text
         pid = r.json()["plan_id"]
         assert c.get(base + "/security").json()[0]["plan_open"] is True
-        # schválení bez režimu „správa“ modulu; doručení s automatickým návratem
+        # approval without the module's "manage" mode; delivery with automatic revert
         assert c.post(base + f"/plans/{pid}/approve", json_body={}).status_code == 200
         s = _device_post(app, "/api/checkin", "key-GW1", {"sstp": "up"}).text
         assert "/ip service set telnet disabled=yes" in s and "mtc-revert" in s
@@ -134,7 +134,7 @@ def test_security_overview_and_fix_plan():
 
 
 def test_device_mode():
-    """device-mode: prázdná hodnota = výchozí stav režimu; home zakazuje fetch i scheduler; flagged = kritické."""
+    """device-mode: an empty value = the mode's default state; home forbids fetch and scheduler; flagged = critical."""
     assert hardening.device_mode({}) is None
     adv = hardening.device_mode({"device_mode": {"mode": "advanced", "fetch": "", "flagged": "false"}})
     assert adv == {"mode": "advanced", "flagged": False,
@@ -143,7 +143,7 @@ def test_device_mode():
     f = {x["code"]: x for x in hardening.audit(home)}
     assert f["device_mode_mgmt"]["severity"] == "warning" and "fetch, scheduler" in f["device_mode_mgmt"]["text"]
     assert "fetch=yes scheduler=yes" in f["device_mode_mgmt"]["fix"]
-    # home s povoleným fetch a scheduler (jak radí pojistka adopce) je v pořádku; basic nemá bandwidth-test
+    # home with fetch and scheduler allowed (as the adoption safeguard advises) is fine; basic has no bandwidth-test
     ok = {"device_mode": {"mode": "home", "fetch": "true", "scheduler": "yes"}}
     assert "device_mode_mgmt" not in {x["code"] for x in hardening.audit(ok)}
     assert hardening.device_mode({"device_mode": {"mode": "basic"}})["features"]["bandwidth-test"] is False

@@ -1,4 +1,4 @@
-"""Více linek podle scénáře: kontrola konfigurace a generované skripty (nic neověřeno na skutečné bráně)."""
+"""Multiple uplinks by scenario: configuration check and generated scripts (nothing verified on a real gateway)."""
 from __future__ import annotations
 
 import copy
@@ -43,11 +43,11 @@ def test_failover_a_script():
     assert "dst-address=1.0.0.1/32 blackhole distance=250" in a
     assert '/tool netwatch add host=8.8.4.4 type=icmp interval=10s thr-loss-percent=60 comment="mtc-wan wan1"' in a
     assert '/system scheduler add name="mtc-wan" interval=10s' in a
-    assert "mangle add" not in a and "routing rule add" not in a      # A bez značek a pravidel
-    assert "mtc-wan-off " in a and "action=masquerade" not in a     # maškaráda na seznamu WAN už je
-    # návrat: klienti zpět, ruční trasy zapnout, úklid
+    assert "mangle add" not in a and "routing rule add" not in a      # A without marks and rules
+    assert "mtc-wan-off " in a and "action=masquerade" not in a     # masquerade on the WAN list already exists
+    # revert: clients back, manual routes enabled, cleanup
     assert 'add-default-route=yes script=""' in r and "/system scheduler remove" in r and "mtc-wan-off " in r
-    # skript vyhodnocení: hystereze a úklid spojení
+    # evaluation script: hysteresis and connection cleanup
     assert "mtcWanOk" in a and "connection remove" in a
     assert g["original"]["dhcp"] == {"ether1": "yes", "ether2": "yes"}
     assert all(not re.search(r"[^\x20-\x7e\n]", x) for x in (a, r))
@@ -113,7 +113,7 @@ def test_blockers():
 
 
 def test_detect_after_apply_keeps_down_link():
-    """Linka vypnutá scénářem (bez aktivní trasy, klient bez vlastní trasy) zůstává mezi linkami."""
+    """An uplink disabled by the scenario (no active route, client without its own route) stays among the uplinks."""
     inv = two()
     for c in inv["dhcp_client"]:
         c["add-default-route"] = "no"
@@ -140,7 +140,7 @@ def test_api_scenario_plan_and_approve():
     try:
         c = _login(app)
         U = f"/api/admin/tenants/{tid}/sites/{sid}/wan/scenario"
-        assert c.get(U).status_code == 400            # bez brány
+        assert c.get(U).status_code == 400            # without a gateway
         gw = _adopted(db, box, tid, sid, "GW1", "10.200.1.2", "gw")
         inv = two()
         with operator_scope(db) as tx:
@@ -166,11 +166,11 @@ def test_api_scenario_plan_and_approve():
             assert p["status"] == "queued" and "mtc-wan" in p["revert_script"]
             a = tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'plan.create'")
             assert a["n"] >= 1
-        # odebrání / zkouška jen když je scénář na bráně
+        # removal / test only when the scenario is on the gateway
         assert c.post(U, json_body={"action": "remove"}).status_code == 400
         assert c.post(U, json_body={"action": "test", "tag": "wan1"}).status_code == 400
         assert c.post(U, json_body={"action": "test", "tag": "x; rm"}).status_code == 400
-        # scénář na bráně: zkouška přepnutí a odebrání (návrat = nasazení znovu)
+        # scenario on the gateway: switchover test and removal (revert = deploy again)
         with operator_scope(db) as tx:
             tx.execute("UPDATE config_plan SET status = 'applied' WHERE id = %(i)s", {"i": pid})
             tx.execute("""UPDATE device_inventory SET data = %(v)s WHERE device_id = %(d)s AND section = 'routes_static'""",
@@ -226,7 +226,7 @@ def test_addons_d_to_g():
     assert 'dst-address=10.10.0.0/16 gateway="wg-vf" distance=2 comment="mtc-wan vpn2 dflt"' in a
     assert 'src-port=13232 action=mark-routing new-routing-mark="mtc-wan2s"' in a
     assert 'host=10.255.2.1 type=icmp' in a and 'vpn2\\"=180' in a
-    assert 'list="mtc-wan-lan" address=10.10.0.0/16' in a        # centrála se nedělí do internetu
+    assert 'list="mtc-wan-lan" address=10.10.0.0/16' in a        # the headquarters is not split into the internet
     assert any("vlastní trasy do centrály" in w for w in g["warnings"])
     assert "/queue simple remove" in g["revert"]
     fields = [x["field"] for x in g["changes"]]

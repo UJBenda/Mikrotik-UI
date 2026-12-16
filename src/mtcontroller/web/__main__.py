@@ -1,4 +1,4 @@
-"""Spuštění webové služby: `python3 -m mtcontroller.web` (systemd: mtc-web.service)."""
+"""Starting the web service: `python3 -m mtcontroller.web` (systemd: mtc-web.service)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def main() -> None:
 
     from uvicorn.config import LOGGING_CONFIG
 
-    # přístupový log bez adopčních tokenů a klíčů lokalit (jsou v cestě URL)
+    # access log without adoption tokens and site keys (they are in the URL path)
     log_config = copy.deepcopy(LOGGING_CONFIG)
     log_config.setdefault("filters", {})["mtc_redact"] = {"()": "mtcontroller.web.app.RedactTokens"}
     log_config["handlers"]["access"].setdefault("filters", []).append("mtc_redact")

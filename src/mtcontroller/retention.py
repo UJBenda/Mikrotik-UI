@@ -1,13 +1,13 @@
-"""Stupňovaná retence záloh controlleru (lokálně i v cloudu).
+"""Tiered retention of controller backups (locally and in the cloud).
 
-Tři stupně, které se sčítají:
-- `keep`    – posledních N záloh (krátká historie pro rychlý návrat),
-- `weekly`  – po jedné záloze z každého z posledních W týdnů, kde nějaká je,
-- `monthly` – po jedné záloze z každého z posledních M měsíců, kde nějaká je.
+Three tiers that add up:
+- `keep`    – the last N backups (a short history for a quick revert),
+- `weekly`  – one backup from each of the last W weeks that have one,
+- `monthly` – one backup from each of the last M months that have one.
 
-Z období se nechává **nejstarší** záloha (první v týdnu / měsíci): jakmile jednou vznikne, už se nemění,
-takže se v cloudu zbytečně nepřepisuje. Příklad „14 záloh zpět a měsíční po dobu roku“ = keep 14, monthly 12.
-Čas zálohy se bere z názvu souboru `mtc-<server>-YYYYmmdd-HHMMSS.mtcbak` (mtime se při kopírování mění).
+The **oldest** backup of a period is kept (the first in the week / month): once it exists it no longer changes,
+so it is not needlessly rewritten in the cloud. Example "14 backups back and monthly for a year" = keep 14, monthly 12.
+The backup time is taken from the file name `mtc-<server>-YYYYmmdd-HHMMSS.mtcbak` (mtime changes when copying).
 """
 
 from __future__ import annotations
@@ -40,14 +40,14 @@ def number(key: str, v: Any) -> int:
 
 
 def select_dated(items: Iterable[tuple[dt.datetime, Any]], keep: int, weekly: int = 0, monthly: int = 0) -> set:
-    """Jádro výběru nad dvojicemi (čas, klíč): vrací klíče, které zůstanou."""
-    dated = sorted(items, key=lambda x: x[0], reverse=True)   # nejnovější první
+    """Selection core over (time, key) pairs: returns the keys that stay."""
+    dated = sorted(items, key=lambda x: x[0], reverse=True)   # newest first
     kept = {k for _, k in dated[:max(1, keep)]}
     for count, key in ((weekly, lambda d: tuple(d.isocalendar()[:2])), (monthly, lambda d: (d.year, d.month))):
         if count <= 0:
             continue
         first: dict[tuple, Any] = {}
-        for d, k in dated:                 # jde od nejnovější → poslední zápis období je jeho nejstarší záloha
+        for d, k in dated:                 # goes from the newest → the last write of a period is its oldest backup
             first[key(d)] = k
         for period in sorted(first, reverse=True)[:count]:
             kept.add(first[period])
@@ -55,7 +55,7 @@ def select_dated(items: Iterable[tuple[dt.datetime, Any]], keep: int, weekly: in
 
 
 def select(names: Iterable[str], keep: int, weekly: int = 0, monthly: int = 0) -> set[str]:
-    """Které zálohy zůstanou. Soubory bez času v názvu se nikdy nemažou (nejsou naše)."""
+    """Which backups stay. Files without a time in the name are never deleted (they are not ours)."""
     names = list(names)
     kept = {n for n in names if not stamp(n)}
     return kept | select_dated([(stamp(n), n) for n in names if stamp(n)], keep, weekly, monthly)

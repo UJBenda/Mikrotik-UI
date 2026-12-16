@@ -1,18 +1,18 @@
-"""Kontrola příkazů plánu proti slovníku konzole RouterOS (vlákno „MikroTik Config Validator“).
+"""Checking plan commands against the RouterOS console dictionary (the "MikroTik Config Validator" thread).
 
-Před schválením plánu (a na tlačítko v náhledu) projde skript i návratový skript: každý příkaz začínající
-`/` se rozloží na cestu, příkaz a jména parametrů a ověří proti stromu `/console/inspect request=child`
-toho zařízení. Strom se čte jen pro cesty, které plán použije, a ukládá se podle zařízení a verze RouterOS
-(`console_dict`) – další plány už se zařízení neptají. Kontroluje se syntaxe, ne záměr: překlep v cestě,
-neexistující příkaz nebo parametr (jiná verze, chybějící balíček).
+Before a plan is approved (and on a button in the preview) both the script and the revert script are walked: every
+command starting with `/` is split into a path, a command and parameter names and verified against the
+`/console/inspect request=child` tree of that device. The tree is read only for paths the plan uses and stored per
+device and RouterOS version (`console_dict`) – later plans no longer ask the device. Syntax is checked, not intent:
+a typo in a path, a non-existent command or parameter (other version, missing package).
 
-- Nekontroluje se: hodnoty parametrů, podmínky ve `[find where …]`, obsah řetězců (zdroj skriptu
-  v `source=`/`on-event=`), příkazy relativní k cestě (bez `/`) a skriptovací příkazy `:if`, `:foreach`…
-  (jejich bloky `{ … }` se ale procházejí).
-- Když zařízení neodpoví a slovník v mezipaměti není, plán projde s poznámkou „nezkontrolováno“
-  (zařízení offline dostane plán stejně až po připojení).
-- Režim nastavuje provozovatel (Nastavení → Stav systému): `block` (výchozí) chyby zastaví schválení,
-  `warn` je jen uloží k plánu, `off` kontrolu vypne. Nic se nestahuje z internetu.
+- Not checked: parameter values, conditions in `[find where …]`, string contents (script source in
+  `source=`/`on-event=`), commands relative to the path (without `/`) and scripting commands `:if`, `:foreach`…
+  (their `{ … }` blocks are walked though).
+- When the device does not answer and the dictionary is not cached, the plan passes with an "unchecked" note
+  (an offline device gets the plan only after it connects anyway).
+- The mode is set by the operator (Settings → System status): `block` (default) errors stop the approval,
+  `warn` only stores them with the plan, `off` disables the check. Nothing is downloaded from the internet.
 """
 from __future__ import annotations
 
@@ -27,9 +27,9 @@ log = logging.getLogger(__name__)
 KEY = "cmdcheck"
 MODES = ("block", "warn", "off")
 DEFAULT = {"mode": "block"}
-MAX_FETCH = 300          # dotazů na zařízení při jedné kontrole (nové cesty); zbytek = nezkontrolováno
-FETCH_ENABLED = True     # testy vypínají (zařízení neexistují)
-# testy: náhrada čtení ze zařízení – (cesta jako n-tice) → {jméno: node-type} nebo None
+MAX_FETCH = 300          # queries to the device in one check (new paths); the rest = unchecked
+FETCH_ENABLED = True     # tests disable it (devices do not exist)
+# tests: replacement for reading from the device – (path as a tuple) → {name: node-type} or None
 FETCH: Callable[[tuple[str, ...]], dict[str, str] | None] | None = None
 
 
@@ -39,7 +39,7 @@ _OPEN = {"[": "]", "(": ")", "{": "}"}
 
 
 def _skip_string(src: str, i: int) -> int:
-    """i ukazuje na `"`; vrátí index za koncovou uvozovkou."""
+    """i points at `"`; returns the index after the closing quote."""
     i += 1
     while i < len(src):
         c = src[i]
@@ -53,7 +53,7 @@ def _skip_string(src: str, i: int) -> int:
 
 
 def _match(src: str, i: int) -> int:
-    """i ukazuje na otevírací závorku; vrátí index párové zavírací (uvnitř řetězce se nepočítá)."""
+    """i points at an opening bracket; returns the index of the matching closing one (inside a string it does not count)."""
     stack = [_OPEN[src[i]]]
     i += 1
     while i < len(src) and stack:
@@ -72,8 +72,8 @@ def _match(src: str, i: int) -> int:
 
 
 def statements(src: str) -> list[list[str]]:
-    """Skript → příkazy (seznamy slov). Obsah bloků `{ … }` se rozloží zvlášť a přidá jako další příkazy;
-    řetězce a `[ … ]`, `( … )` zůstávají jedním slovem."""
+    """Script → commands (lists of words). The contents of `{ … }` blocks are split separately and added as further
+    commands; strings and `[ … ]`, `( … )` stay one word."""
     out: list[list[str]] = []
     cur: list[str] = []
     blocks: list[str] = []
@@ -123,10 +123,10 @@ def statements(src: str) -> list[list[str]]:
     return out
 
 
-# --- slovník -----------------------------------------------------------------------------------------------
+# --- dictionary ----------------------------------------------------------------------------------------------
 
 class Dict:
-    """Strom konzole jednoho zařízení: mezipaměť v DB + čtení ze zařízení po cestách."""
+    """Console tree of one device: cache in the DB + reading from the device per path."""
 
     def __init__(self, db: Database, tenant_id: Any, dev: dict, box: Any = None) -> None:
         self.db, self.tenant_id, self.dev, self.box = db, tenant_id, dev, box
@@ -157,7 +157,7 @@ class Dict:
                     d = tx.fetchone("""SELECT id, host(tunnel_ip) AS tunnel_ip, api_cert_fingerprint AS fp FROM device
                                        WHERE id = %(d)s""", {"d": str(self.dev["id"])})
                     self._api = device_api(tx, self.box, d, timeout=5.0)
-            except Exception as e:     # noqa: BLE001 – bez tunelu / otisku
+            except Exception as e:     # noqa: BLE001 – no tunnel / fingerprint
                 self.unreachable = str(e)
                 return None
         body: dict[str, str] = {"request": "child"}
@@ -165,7 +165,7 @@ class Dict:
             body["path"] = ",".join(path)
         try:
             rows = self._api.request("POST", "/console/inspect", body, read=True)
-        except Exception as e:         # noqa: BLE001 – zařízení neodpovídá
+        except Exception as e:         # noqa: BLE001 – the device does not answer
             self.unreachable = str(e)
             return None
         return {str(r.get("name")): str(r.get("node-type")) for r in rows or []
@@ -198,7 +198,7 @@ class Dict:
 # --- kontrola ----------------------------------------------------------------------------------------------
 
 def check_statement(words: list[str], kids: Callable[[tuple[str, ...]], dict[str, str] | None]) -> tuple[str, Any]:
-    """→ ("ok" | "error" | "unknown" | "skip", chyba jako (druh, cesta, jméno))."""
+    """→ ("ok" | "error" | "unknown" | "skip", error as (kind, path, name))."""
     if not words or not words[0].startswith("/"):
         return "skip", None
     head = [w for w in words[0].split("/") if w]
@@ -207,7 +207,7 @@ def check_statement(words: list[str], kids: Callable[[tuple[str, ...]], dict[str
     seq = head + rest
     for idx, w in enumerate(seq):
         if idx >= len(head) and ("=" in w or w[:1] in '["($!'):
-            return "skip", None      # jen přepnutí kontextu (cesta bez příkazu) – nic k ověření
+            return "skip", None      # only a context switch (path without a command) – nothing to verify
         k = kids(tuple(path))
         if k is None:
             return "unknown", None
@@ -281,7 +281,7 @@ def save_settings(db: Database, data: Any, user_id: Any = None, ip: str | None =
 
 
 def check_plan(db: Database, tenant_id: Any, plan_id: int, box: Any = None) -> dict:
-    """Zkontroluje skript i návrat plánu, výsledek uloží k plánu a vrátí."""
+    """Checks the plan script and revert, stores the result with the plan and returns it."""
     with tenant_scope(db, tenant_id) as tx:
         p = tx.fetchone("""SELECT p.id, p.script, p.revert_script, d.id AS device_id, d.ros_version
                            FROM config_plan p JOIN device d ON d.id = p.device_id WHERE p.id = %(i)s""", {"i": plan_id})
@@ -304,7 +304,7 @@ def check_plan(db: Database, tenant_id: Any, plan_id: int, box: Any = None) -> d
 
 
 def gate(db: Database, tenant_id: Any, plan_id: int, user_id: Any = None, ip: str | None = None, box: Any = None) -> dict | None:
-    """Před schválením: režim block a chyby → audit (commit) a výjimka; jinak výsledek (None = vypnuto)."""
+    """Before approval: block mode and errors → audit (committed) and an exception; otherwise the result (None = off)."""
     mode = load_settings(db)["mode"]
     if mode == "off":
         return None
@@ -312,7 +312,7 @@ def gate(db: Database, tenant_id: Any, plan_id: int, user_id: Any = None, ip: st
         res = check_plan(db, tenant_id, plan_id, box)
     except ServiceError:
         raise
-    except Exception as e:      # noqa: BLE001 – kontrola nesmí shodit schválení kvůli vlastní chybě
+    except Exception as e:      # noqa: BLE001 – the check must not break approval because of its own error
         log.warning("kontrola příkazů plánu %s selhala: %s", plan_id, e)
         return {"errors": [], "checked": 0, "unchecked": 0, "reason": str(e)}
     if res["errors"] and mode == "block":

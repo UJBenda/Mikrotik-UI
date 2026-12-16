@@ -1,8 +1,8 @@
-"""Kontrola instalace: `mtc-admin doctor`.
+"""Installation check: `mtc-admin doctor`.
 
-Projde konfiguraci, master klíč, databázi, migrace, koncentrátory a síť
-(IP controlleru, routa na tunelový pool) a u každé chyby napíše, co s ní.
-Nic nemění – jen čte. Spouští se jako root (stejně jako ostatní mtc-admin).
+Goes through the configuration, master key, database, migrations, concentrators and network (controller IP,
+route to the tunnel pool) and for every error says what to do about it.
+Changes nothing – only reads. Runs as root (like the rest of mtc-admin).
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ class Check:
 
 
 def _readable(path: Path) -> str | None:
-    """None = v pořádku, jinak popis problému."""
+    """None = fine, otherwise a description of the problem."""
     try:
         st = path.stat()
     except FileNotFoundError:
@@ -62,7 +62,7 @@ def check_master_key(s: Settings) -> list[Check]:
         box = SecretBox.from_file(s.security.master_key_file)
         if box.open(box.seal(b"doctor", b"doctor"), b"doctor") != b"doctor":
             raise ValueError("šifrování nefunguje")
-    except Exception as e:  # noqa: BLE001 – hlásíme cokoliv
+    except Exception as e:  # noqa: BLE001 – we report anything
         return [Check(FAIL, "master klíč", f"{type(e).__name__}: {e}")]
     return [Check(OK, "master klíč", f"{s.security.master_key_file} (nezapomeň na offline zálohu)")]
 
@@ -132,7 +132,7 @@ def check_network(s: Settings, route_get: Callable[[str], dict | None] = _route_
         out.extend(_check_dns(s))
         return out
     pool = ipaddress.ip_network(s.tunnel.pool)
-    probe = str(pool.network_address + 256 + 2)  # první adresa v bloku prvního tenanta
+    probe = str(pool.network_address + 256 + 2)  # first address in the first tenant's block
     r = route_get(probe)
     gws = {urlsplit(c.api_url).hostname for c in s.tunnel.concentrators}
     if r is None:
@@ -254,7 +254,7 @@ def check_worker(s: Settings) -> list[Check]:
 
 
 def check_backup_targets(db) -> list[Check]:
-    """Kopie záloh mimo server (Systém → Zálohy)."""
+    """Off-site backup copies (System → Backups)."""
     from . import cloudbackup
 
     targets = cloudbackup.listing(db)
@@ -279,7 +279,7 @@ def check_backup_targets(db) -> list[Check]:
 
 
 def check_tls(s: Settings, public: Path | None = None) -> list[Check]:
-    """Certifikáty nginx (veřejné kopie slotů): existují, pokrývají jméno, nevyprší."""
+    """nginx certificates (public copies of the slots): they exist, cover the name, do not expire."""
     from . import tlscfg
 
     st = tlscfg.status(public)
@@ -342,7 +342,7 @@ def check_backup(s: Settings) -> list[Check]:
 
 
 def check_ntp_server(conf: Path | None = None) -> list[Check]:
-    """NTP server pro řízená zařízení (chrony s povolenými sítěmi zařízení)."""
+    """NTP server for managed devices (chrony with the device networks allowed)."""
     from . import netsvc
 
     conf = conf or netsvc.CHRONY_CONF
@@ -360,7 +360,7 @@ def run(s: Settings, app_db, owner_db, providers=None) -> list[Check]:
                lambda: check_tls(s), lambda: check_backup_targets(app_db), check_ntp_server):
         try:
             checks.extend(fn())
-        except Exception as e:  # noqa: BLE001 – jedna rozbitá kontrola nesmí shodit ostatní
+        except Exception as e:  # noqa: BLE001 – one broken check must not break the others
             checks.append(Check(FAIL, "kontrola", f"{type(e).__name__}: {e}"))
     return checks
 

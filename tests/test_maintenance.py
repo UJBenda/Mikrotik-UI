@@ -1,4 +1,4 @@
-"""Servisní okna lokality: během okna se notifikace nových alertů neposílají."""
+"""Site maintenance windows: during a window notifications of new alerts are not sent."""
 
 import datetime as dt
 import json
@@ -33,13 +33,13 @@ def test_window_holds_notifications():
             assert maintenance.quiet_sites(tx) == {str(sid)}
             tx.execute("UPDATE device SET state = 'offline' WHERE id IN (%(a)s, %(b)s)", {"a": a, "b": b})
         alerts.reconcile(db)
-        assert notify.deliver(db, st, post=post) == 0 and out == []        # drží se
-        # gw se během okna vrátí → o něm se nepošle nic (vznik ani vyřešení)
+        assert notify.deliver(db, st, post=post) == 0 and out == []        # holds
+        # gw comes back during the window → nothing is sent about it (neither start nor resolution)
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET state = 'adopted' WHERE id = %(a)s", {"a": a})
         alerts.reconcile(db)
         assert notify.deliver(db, st, post=post) == 0 and out == []
-        # okno skončí, sw je pořád offline → teď se pošle
+        # the window ends, sw is still offline → now it is sent
         s = maintenance.end(db, tid, sid, s["active"]["id"])
         assert s["active"] is None and s["windows"] == []
         assert notify.deliver(db, st, post=post) == 1 and len(out) == 1 and "sw" in out[0]
@@ -47,7 +47,7 @@ def test_window_holds_notifications():
             acts = [r["action"] for r in tx.fetchall("SELECT action FROM audit_log ORDER BY id")]
         assert "site.maintenance_add" in acts and "site.maintenance_end" in acts
 
-        # naplánované okno zatím neplatí; platnost podle času
+        # a scheduled window does not apply yet; validity by time
         s = maintenance.add(db, tid, sid, {"from": (now + dt.timedelta(hours=2)).isoformat(),
                                           "to": (now + dt.timedelta(hours=3)).isoformat()})
         assert s["active"] is None and s["windows"][0]["active"] is False
@@ -55,7 +55,7 @@ def test_window_holds_notifications():
             assert maintenance.quiet_sites(tx) == set()
             assert maintenance.quiet_sites(tx, now + dt.timedelta(hours=2, minutes=30)) == {str(sid)}
             assert maintenance.quiet_sites(tx, now + dt.timedelta(hours=4)) == set()
-        # běžící postupná aktualizace = servisní okno
+        # a running staged update = maintenance window
         with operator_scope(db) as tx:
             tx.execute("INSERT INTO upgrade_job (tenant_id, site_id, steps) VALUES (%(t)s, %(s)s, '[]')", {"t": tid, "s": sid})
             assert maintenance.quiet_sites(tx) == {str(sid)}

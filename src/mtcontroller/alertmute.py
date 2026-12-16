@@ -1,9 +1,9 @@
-"""Ztlumení upozornění na čas.
+"""Muting alerts for a time.
 
-Ztlumené upozornění zůstává vidět (ve skupině „Ztlumené“), ale nepočítá se do zvonku ani do „K řešení“
-a neposílá se (e-mail, webhook, Talk). Když po skončení ztlumení ještě trvá, odešle se – stejně jako
-u servisního okna. Ztlumení je pravidlo (druh + volitelně zařízení a předmět), takže platí i pro alert,
-který se mezitím zavřel a znovu otevřel.
+A muted alert stays visible (in the "Muted" group), but does not count into the bell or "To resolve" and is
+not sent (e-mail, webhook, Talk). When it is still ongoing after the mute ends, it is sent – the same as for a
+maintenance window. A mute is a rule (kind + optionally device and subject), so it also applies to an alert that
+closed and reopened in the meantime.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from .services import NotFound, ServiceError, audit
 HOURS = (1, 8, 24, 168, 720)
 SCOPES = ("alert", "device", "kind")
 
-# podmínka „alert a je právě ztlumený“ / čas, do kdy (pro SELECT nad alert a)
+# condition "alert a is muted right now" / time until when (for a SELECT over alert a)
 MATCH = """m.tenant_id = a.tenant_id AND m.until > now() AND m.kind = a.kind
            AND (m.device_id IS NULL OR m.device_id = a.device_id) AND (m.subject IS NULL OR m.subject = a.subject)"""
 IS_MUTED = f"EXISTS (SELECT 1 FROM alert_mute m WHERE {MATCH})"
@@ -25,7 +25,7 @@ MUTE_ID = f"(SELECT m.id FROM alert_mute m WHERE {MATCH} ORDER BY m.until DESC L
 
 
 def create(tx: Tx, tenant_id: str, alert_id: int, scope: str, hours: int, *, user_id: Any, ip: str | None) -> dict:
-    """Ztlumí podle existujícího alertu: jen tenhle (zařízení + druh + předmět), druh na zařízení, nebo druh všude."""
+    """Mutes by an existing alert: just this one (device + kind + subject), the kind on the device, or the kind everywhere."""
     if scope not in SCOPES:
         raise ServiceError("rozsah ztlumení musí být alert, device nebo kind")
     if hours not in HOURS:

@@ -1,4 +1,4 @@
-"""DHCP pooly a NTP: výpočty a alerty."""
+"""DHCP pools and NTP: computations and alerts."""
 
 from helpers import drop_db
 from test_modules import _adopted, _env
@@ -32,7 +32,7 @@ def test_uptime_and_ntp():
     assert health.uptime_seconds("5d") == 5 * 86400 and health.uptime_seconds("00:10:00") == 600
     inv = {"ntp_client": {"enabled": "true", "status": "waiting"}, "resource": {"uptime": "3h"}}
     assert health.ntp_unsynced(inv) == "waiting"
-    assert health.ntp_unsynced({**inv, "resource": {"uptime": "00:20:00"}}) is None  # těsně po startu
+    assert health.ntp_unsynced({**inv, "resource": {"uptime": "00:20:00"}}) is None  # right after boot
     assert health.ntp_unsynced({**inv, "ntp_client": {"enabled": "true", "status": "synchronized"}}) is None
     assert health.ntp_unsynced({**inv, "ntp_client": {"enabled": "false"}}) is None
 
@@ -49,7 +49,7 @@ def test_alerts_pool_full_and_ntp():
         with operator_scope(db) as tx:
             kinds = {(a.kind, a.subject): a.message for a in alerts.conditions(tx)}
         assert "90 %" in kinds[("dhcp_pool_full", "dhcp1")] and ("ntp_unsynced", "") in kinds
-        # práh a vypínač zaplněného poolu se nastavují u lokality (Hlídání)
+        # the full-pool threshold and switch are set per site (Monitoring)
         with operator_scope(db) as tx:
             tx.execute("""UPDATE site SET flow_watch = '{"pool_full_pct": 95}' WHERE id = %(s)s""", {"s": sid})
             assert ("dhcp_pool_full", "dhcp1") not in {(a.kind, a.subject) for a in alerts.conditions(tx)}

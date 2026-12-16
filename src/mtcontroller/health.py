@@ -1,5 +1,5 @@
-"""Zdravotní kontroly z inventury, které nejsou vidět na první pohled:
-zaplnění DHCP poolů a synchronizace hodin (NTP)."""
+"""Health checks from the inventory that are not visible at first sight:
+DHCP pool usage and clock synchronization (NTP)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 POOL_FULL_PCT = 90
-POOL_MIN_SIZE = 8  # malé pooly (pár adres pro VPN apod.) neřešíme
+POOL_MIN_SIZE = 8  # small pools (a few addresses for VPN etc.) are ignored
 
 
 def _rows(inv: dict, key: str) -> list[dict]:
@@ -21,7 +21,7 @@ def _true(v: Any) -> bool:
 
 
 def pool_ranges(ranges: Any) -> list[tuple[int, int]]:
-    """"10.0.0.10-10.0.0.254,10.0.1.0/24" → [(start, end), …] jako čísla IPv4."""
+    """"10.0.0.10-10.0.0.254,10.0.1.0/24" → [(start, end), …] as IPv4 numbers."""
     out = []
     for part in str(ranges or "").split(","):
         part = part.strip()
@@ -42,7 +42,7 @@ def pool_ranges(ranges: Any) -> list[tuple[int, int]]:
 
 
 def dhcp_pools(inv: dict) -> list[dict]:
-    """Využití poolů DHCP serverů: [{server, pool, size, used, pct}]."""
+    """Usage of DHCP server pools: [{server, pool, size, used, pct}]."""
     pools = {str(p.get("name")): p for p in _rows(inv, "ip_pools")}
     leases = [l for l in _rows(inv, "dhcp_leases") if str(l.get("status", "")) in ("bound", "offered")]
     out = []
@@ -51,7 +51,7 @@ def dhcp_pools(inv: dict) -> list[dict]:
             continue
         ranges: list[tuple[int, int]] = []
         name, seen = str(srv["address-pool"]), set()
-        while name in pools and name not in seen:  # řetěz next-pool
+        while name in pools and name not in seen:  # next-pool chain
             seen.add(name)
             ranges += pool_ranges(pools[name].get("ranges"))
             name = str(pools[name].get("next-pool") or "")
@@ -74,7 +74,7 @@ def dhcp_pools(inv: dict) -> list[dict]:
 
 
 def uptime_seconds(v: Any) -> int:
-    """RouterOS uptime "2w3d04:05:06" / "5d" / "00:10:00" → sekundy."""
+    """RouterOS uptime "2w3d04:05:06" / "5d" / "00:10:00" → seconds."""
     s = str(v or "")
     total = 0
     for n, unit in re.findall(r"(\d+)([wdhms])", s):
@@ -86,8 +86,8 @@ def uptime_seconds(v: Any) -> int:
 
 
 def ntp_unsynced(inv: dict) -> str | None:
-    """Stav NTP klienta, pokud je zapnutý a hodiny nejsou synchronizované
-    (déle než hodinu po startu – po bootu chvíli trvá)."""
+    """State of the NTP client if it is enabled and the clock is not synchronized
+    (more than an hour after boot – it takes a while after boot)."""
     c = inv.get("ntp_client") if isinstance(inv.get("ntp_client"), dict) else {}
     res = inv.get("resource") if isinstance(inv.get("resource"), dict) else {}
     if not _true(c.get("enabled")) or uptime_seconds(res.get("uptime")) < 3600:

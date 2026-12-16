@@ -1,15 +1,15 @@
-"""Modul NTP – první modul, který zapisuje.
+"""NTP module – the first module that writes.
 
-Politika lokality (site_policy, module='ntp'):
-    {"primary_device_id": "<uuid>", "upstream": ["tik.cesnet.cz", "tak.cesnet.cz"],
-     "timezone": "Europe/Prague"}
+Site policy (site_policy, module='ntp'):
+{"primary_device_id": "<uuid>", "upstream": ["tik.cesnet.cz", "tak.cesnet.cz"],
+"timezone": "Europe/Prague"}
 
-Požadovaný stav:
-- primární zařízení: NTP klient na upstream servery, NTP server zapnutý,
-- ostatní zařízení lokality: NTP klient na adresu primárního zařízení ve
-  stejné síti (+ první upstream jako záloha),
-- všude stejná časová zóna.
-Z rozdílu proti inventuře vzniká plán (skript + popis), který admin schválí.
+Desired state:
+- primary device: NTP client to the upstream servers, NTP server enabled,
+- other devices of the site: NTP client to the address of the primary device in the same network
+  (+ the first upstream as a fallback),
+- the same time zone everywhere.
+The difference against the inventory produces a plan (script + description) that the admin approves.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ def validate_policy(data: dict) -> dict:
 @dataclass
 class Desired:
     client_servers: list[str]
-    server_enabled: bool | None  # None = neměnit (u klientů necháváme NTP server, jak je)
+    server_enabled: bool | None  # None = do not change (on clients we leave the NTP server as it is)
     timezone: str
 
 

@@ -50,7 +50,7 @@ def test_secretbox_roundtrip_and_context_binding():
     assert b"heslo-k-zarizeni" not in sealed.ciphertext
     assert box.open(sealed, b"device:1:sstp") == b"heslo-k-zarizeni"
     with pytest.raises(Exception):
-        box.open(sealed, b"device:2:sstp")  # blob nejde přesunout k jinému záznamu
+        box.open(sealed, b"device:2:sstp")  # a blob cannot be moved to another record
 
 
 def test_secretbox_wrong_master_key_fails():

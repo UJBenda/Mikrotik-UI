@@ -1,8 +1,8 @@
-"""Alerty provozovatele (ne tenanta): zálohy controlleru a jejich kopie v cloudu.
+"""Operator alerts (not tenant ones): controller backups and their cloud copies.
 
-Alerty v tabulce `alert` patří zařízením tenantů; tyhle jsou o controlleru samotném, proto
-jen stav v souboru workeru (`system-alerts.json`) a notifikace cílům bez omezení na tenanty
-(`[[notify]]` s prázdným `tenants`). Otevření i vyřešení se pošle jednou.
+Alerts in the `alert` table belong to tenant devices; these are about the controller itself, therefore only state
+in a worker file (`system-alerts.json`) and notifications to targets without tenant restriction
+(`[[notify]]` with an empty `tenants`). Opening and resolution are sent once.
 """
 
 from __future__ import annotations
@@ -20,12 +20,12 @@ from .db import Database, operator_scope
 
 log = logging.getLogger("mtcontroller.sysalerts")
 FILE = "system-alerts.json"
-GRACE_HOURS = 6       # rezerva nad plánovanou pauzou mezi zálohami
-TARGET_FAILS = 2      # cíl hlásit až po druhém neúspěšném pokusu
+GRACE_HOURS = 6       # reserve above the planned gap between backups
+TARGET_FAILS = 2      # report a target only after the second failed attempt
 
 
 def conditions(db: Database, settings, now: dt.datetime | None = None) -> dict[str, dict]:
-    """{klíč: {severity, message}} aktuálně platných problémů."""
+    """{key: {severity, message}} of currently valid problems."""
     now = now or dt.datetime.now(dt.timezone.utc)
     out: dict[str, dict] = {}
     plan = backupplan.load(db, settings.backup.keep)
@@ -38,7 +38,7 @@ def conditions(db: Database, settings, now: dt.datetime | None = None) -> dict[s
         limit = backupplan.max_gap_hours(plan) + GRACE_HOURS
         last = dt.datetime.fromisoformat(files[0]["at"]) if files else None
         if last is None:
-            # čerstvá instalace: hlásit až když měla první záloha dávno proběhnout
+            # fresh install: report only when the first backup should have happened long ago
             st_at = dt.datetime.fromisoformat(st["at"]) if st.get("at") else None
             if st_at and now - st_at > dt.timedelta(hours=limit):
                 out["backup_stale"] = {"severity": "critical", "message": "Controller nemá žádnou zálohu"}
@@ -94,12 +94,12 @@ def _send(settings, key: str, a: dict, resolved: bool, post, smtp, targets=None)
 
 def reconcile(db: Database, settings, now: dt.datetime | None = None, post=notify._post,
               smtp=notify._smtp_send, box=None) -> dict[str, Any]:
-    """Krok workeru: otevře/uzavře alerty provozovatele a pošle notifikace. Vrací aktivní."""
+    """Worker step: opens/closes operator alerts and sends notifications. Returns the active ones."""
     now = now or dt.datetime.now(dt.timezone.utc)
     path = settings.paths.data_dir / FILE
     state = _load(path)
     active = conditions(db, settings, now)
-    targets = notify.all_targets(db, settings, box)        # i cíle nastavené v administraci
+    targets = notify.all_targets(db, settings, box)        # also targets set in the administration
     for key, a in active.items():
         cur = state.get(key)
         if cur and not cur.get("resolved_at"):
@@ -114,7 +114,7 @@ def reconcile(db: Database, settings, now: dt.datetime | None = None, post=notif
         cur["resolved_at"] = now.isoformat()
         if cur.get("notified"):
             _send(settings, key, cur, True, post, smtp, targets)
-    # vyřešené držet den (UI), pak zahodit
+    # keep resolved ones for a day (UI), then drop
     state = {k: v for k, v in state.items()
              if not v.get("resolved_at") or now - dt.datetime.fromisoformat(v["resolved_at"]) < dt.timedelta(days=1)}
     try:

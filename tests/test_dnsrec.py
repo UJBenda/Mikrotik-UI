@@ -1,4 +1,4 @@
-"""Statické záznamy DNS na bráně (dnsrec.py): validace, sladění, kontrola sítí, API a upozornění."""
+"""Static DNS records on the gateway (dnsrec.py): validation, reconcile, network check, API and alerts."""
 from __future__ import annotations
 
 import pytest
@@ -25,11 +25,11 @@ def test_reconcile():
     want = [{"name": "server.firma.local", "type": "A", "value": "10.20.95.10"},
             {"name": "tisk.firma.local", "type": "CNAME", "value": "server.firma.local"},
             {"name": "nas.firma.local", "type": "A", "value": "10.20.95.12"}]
-    assert dnsrec.reconcile({}, want) == ([], [])                         # bez inventury nic
+    assert dnsrec.reconcile({}, want) == ([], [])                         # without an inventory nothing
     inv = {"dns_static": [
-        {"name": "nas.firma.local", "address": "10.20.95.12", "comment": "ruční"},                  # převzít
+        {"name": "nas.firma.local", "address": "10.20.95.12", "comment": "ruční"},                  # adopt
         {"name": "stary.firma.local", "address": "10.0.0.9", "comment": "mtc-dns"},                 # odebrat
-        {"name": "server.firma.local", "address": "10.20.95.9", "comment": "mtc-dns"},              # změnit
+        {"name": "server.firma.local", "address": "10.20.95.9", "comment": "mtc-dns"},              # change
         {"name": "router.lan", "address": "192.168.88.1", "comment": ""},                           # nechat
         {"name": "dyn.lan", "address": "10.0.0.5", "dynamic": "true"}]}
     pairs, ch = dnsrec.reconcile(inv, want)
@@ -42,9 +42,9 @@ def test_reconcile():
     assert "router.lan" not in a and "dyn.lan" not in a and len(ch) == 4
     for x, r in pairs:
         (x + r).encode("ascii")
-    # návrat změny vrátí starou hodnotu
+    # revert of the change restores the old value
     assert any('address="10.20.95.9"' in r for _x, r in pairs)
-    # hotovo = nic
+    # done = nothing
     done = {"dns_static": [{"name": w["name"], "type": w["type"], "address": w["value"] if w["type"] == "A" else "",
                             "cname": w["value"] if w["type"] == "CNAME" else "", "comment": "mtc-dns"} for w in want]}
     assert dnsrec.reconcile(done, want) == ([], [])
@@ -74,7 +74,7 @@ def test_api_and_alerts():
         assert c.put(B, json_body={"records": [{"name": "bad", "value": "1.2.3.4"}]}).status_code == 400
         r = c.put(B, json_body={"records": [{"name": "server.firma.local", "value": "10.10.0.5", "note": "souborový server"}]})
         assert r.status_code == 200, r.text
-        # záznamy jsou v modelu brány; plán vznikne, až brána nahlásí dns_static
+        # records are in the gateway model; the plan is created once the gateway reports dns_static
         with operator_scope(db) as tx:
             inv = inventory.load(tx, gw)
         inv["dns_static"] = [{"name": "router.lan", "address": "192.168.88.1"}]
@@ -86,7 +86,7 @@ def test_api_and_alerts():
         assert 'ip dns static add name="server.firma.local" type=A address="10.10.0.5" comment="mtc-dns"' in script
         v = c.get(B).json()
         assert v["manual"] == [{"name": "router.lan", "type": "A", "value": "192.168.88.1", "comment": "", "disabled": False}]
-        # kontrola: síť s DNS jinde než na bráně → upozornění, potvrzení záměru ho zruší
+        # check: a network with DNS elsewhere than on the gateway → alert, confirming the intent clears it
         rows = v["check"]["rows"]
         nets = inv.get("dhcp_networks") or []
         assert rows and nets, (rows, nets)

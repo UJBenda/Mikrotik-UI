@@ -1,9 +1,9 @@
-"""ASGI aplikace (Starlette).
+"""ASGI application (Starlette).
 
-Jedna aplikace obsluhuje dva hostname a routy jsou podle nich striktně oddělené:
-- admin UI a API (`/`, `/static/…`, `/api/admin/…`) jen na web.ui_host,
-- check-in, adopce a ohlášení (`/api/checkin…`, `/adopt/…`, `/enroll/…`) jen na web.checkin_host.
-Cokoli jiného je 404. nginx navíc pouští admin hostname jen z admin sítě.
+One application serves two hostnames and the routes are strictly separated by them:
+- admin UI and API (`/`, `/static/…`, `/api/admin/…`) only on web.ui_host,
+- check-in, adoption and enrollment (`/api/checkin…`, `/adopt/…`, `/enroll/…`) only on web.checkin_host.
+Anything else is 404. nginx additionally lets the admin hostname in only from the admin network.
 """
 
 from __future__ import annotations
@@ -55,12 +55,12 @@ _TOKEN_PATH = re.compile(r"^(/(?:adopt|enroll|vpn/i)/)[^/?\s]+")
 
 
 def redact_path(path: str) -> str:
-    """Adopční token a klíč lokality jsou v cestě (RouterOS fetch jinak neumí) – do logu nepatří."""
+    """The adoption token and the site key are in the path (RouterOS fetch cannot do otherwise) – they do not belong in the log."""
     return _TOKEN_PATH.sub(r"\1***", path)
 
 
 class RedactTokens(logging.Filter):
-    """Filtr přístupového logu uvicornu: args = (klient, metoda, cesta, verze HTTP, stav)."""
+    """uvicorn access log filter: args = (client, method, path, HTTP version, status)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         a = record.args
@@ -93,7 +93,7 @@ def create_app(state: AppState) -> Starlette:
                 return json_response({"detail": "not found"}, 404)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
-        # výjimka jen pro obrázky (loga klientů): soukromá cache a vlastní přísnější CSP
+        # exception only for images (client logos): private cache and its own stricter CSP
         if "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -110,8 +110,8 @@ def create_app(state: AppState) -> Starlette:
         return json_response({"status": "ok", "version": __version__})
 
     async def internal_error(request: Request, exc: Exception) -> Response:
-        # Neošetřená chyba: uživatel dostane kód, podle kterého se dá v logu dohledat (journalctl -u mtc-web | grep KÓD).
-        # Traceback vypíše uvicorn hned za tímhle řádkem; text výjimky do odpovědi nepatří (může nést data).
+        # Unhandled error: the user gets a code that can be found in the log (journalctl -u mtc-web | grep CODE).
+        # uvicorn prints the traceback right after this line; the exception text does not belong in the response (it may carry data).
         code = secrets.token_hex(4)
         log.error("mtc-error %s %s %s: %s", code, request.method, redact_path(request.url.path), type(exc).__name__)
         return json_response({"detail": f"Vnitřní chyba controlleru (kód {code})", "error_id": code, "kind": "internal"},

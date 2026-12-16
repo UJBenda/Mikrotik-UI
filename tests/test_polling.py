@@ -1,4 +1,4 @@
-"""Intervaly čtení: samostatné čtení provozu, hlídání zátěže, nastavení lokality."""
+"""Polling intervals: separate traffic polling, load watching, site settings."""
 from __future__ import annotations
 
 from helpers import drop_db
@@ -35,7 +35,7 @@ def test_traffic_is_read_separately_only_when_faster_than_inventory(monkeypatch)
         n = lambda: operator_scope(db).__enter__().fetchone("SELECT count(*) AS n FROM interface_sample")["n"]
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET inventory_at = now() - interval '2 minutes', last_checkin_at = now(), last_status = %(s)s", {"s": {"cpu": "7"}})
-        assert worker.poll_traffic(db, box) == 0 and api.calls == []            # výchozí 5/5 min: provoz jde s inventurou
+        assert worker.poll_traffic(db, box) == 0 and api.calls == []            # default 5/5 min: traffic goes with the inventory
         c = _login(app)
         url = f"/api/admin/tenants/{tid}/sites/{sid}/polling"
         v = c.get(url).json()
@@ -46,12 +46,12 @@ def test_traffic_is_read_separately_only_when_faster_than_inventory(monkeypatch)
         assert v["separate"] and v["reads_per_hour"] == 6 + 120
         assert worker.poll_traffic(db, box) == 1
         assert api.calls == [("GET", "/interface", {".proplist": polling.TRAFFIC_PROPLIST})]
-        assert worker.poll_traffic(db, box) == 0                                 # interval ještě neuběhl
+        assert worker.poll_traffic(db, box) == 0                                 # the interval has not elapsed yet
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM interface_sample WHERE name = 'ether1'")["n"] == 1
             assert tx.fetchone("SELECT count(*) AS n FROM interface_sample WHERE name = 'lo'")["n"] == 0
             assert tx.fetchone("SELECT traffic_ms FROM device")["traffic_ms"] is not None
-            # vytížené zařízení: další čtení ho z častějšího režimu vyřadí
+            # a busy device: the next poll drops it out of the more frequent mode
             tx.execute("UPDATE device SET traffic_at = now() - interval '1 minute', last_status = %(s)s", {"s": {"cpu": "97"}})
         assert worker.poll_traffic(db, box) == 1
         with operator_scope(db) as tx:
@@ -59,11 +59,11 @@ def test_traffic_is_read_separately_only_when_faster_than_inventory(monkeypatch)
         assert worker.poll_traffic(db, box) == 0
         d = c.get(url).json()["devices"][0]
         assert d["slowed"] and "procesor zařízení je na 97" in d["why"] and d["cpu"] == 97
-        # nové nastavení dává zařízení novou šanci; audit zapsán
+        # a new setting gives the device a new chance; audit written
         assert c.put(url, json_body={"traffic_s": 60, "inventory_min": 5}).json()["devices"][0]["slowed"] is False
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'site.polling'")["n"] == 2
-            # inventura se řídí intervalem lokality
+            # the inventory follows the site interval
             tx.execute("UPDATE site SET poll_inventory_min = 10")
             tx.execute("UPDATE device SET inventory_at = now() - interval '7 minutes', inventory_full_at = now()")
             due = lambda: len(worker._due(db, box, "inventory_at IS NULL OR inventory_at < now() - make_interval(mins => coalesce("

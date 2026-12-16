@@ -1,4 +1,4 @@
-"""Wi-Fi diagnostika klientů: události z logů, vzorky z registrační tabulky, časová osa a nálezy."""
+"""Wi-Fi client diagnostics: events from logs, samples from the registration table, timeline and findings."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -22,7 +22,7 @@ def test_parse_event():
 
 
 INVS = {
-    # CAPsMAN: rozhraní CAP s MAC rádií AP
+    # CAPsMAN: CAP interfaces with the MACs of the AP radios
     "host": {"wifi": [{"name": "cap-wifi1", "mac-address": "48:A9:8A:00:00:01"}, {"name": "cap-wifi2", "mac-address": "48:A9:8A:00:00:11"}]},
     "ap1": {"wifi": [{"name": "wifi1", "mac-address": "48:A9:8A:00:00:01"}],
             "wifi_radios": [{"interface": "wifi1", "bands": "5ghz-a,5ghz-ax"}]},
@@ -52,7 +52,7 @@ def test_journey_and_findings():
     m = wifidiag.iface_map(DEVS, INVS)
     names = {d["id"]: d["identity"] for d in DEVS}
     events = [_ev(0, "host", "cap-wifi1", "connected", -50),
-              # ping-pong mezi AP (události od CAPsMANu, rozhraní CAP)
+              # ping-pong between APs (events from CAPsMAN, CAP interfaces)
               *[_ev(10 + i, "host", "cap-wifi2" if i % 2 == 0 else "cap-wifi1", "roamed", -68, ft=True) for i in range(5)],
               _ev(30, "host", "cap-wifi1", "disconnected", -82, reason="connection lost"),
               _ev(31, "host", "cap-wifi1", "connected", -80),
@@ -64,10 +64,10 @@ def test_journey_and_findings():
     assert {l["ap"] for l in j["lanes"]} == {"AP-chodba", "AP-sklad"}
     assert j["segments"][0]["lane"] == "ap1|wifi1" and j["segments"][0]["start"] == T0
     assert sum(1 for r in j["roams"] if r["how"] == "ft") >= 4
-    assert any(r["how"] == "reconnect" for r in j["roams"])   # 40→41: plné přihlášení na jiném AP
+    assert any(r["how"] == "reconnect" for r in j["roams"])   # 40→41: full association on another AP
     codes = {f["code"] for f in wifidiag.diagnose(j)}
     assert {"pingpong", "disconnects", "no_ft", "sticky", "low_rate"} <= codes
-    # jen vzorky (bez logů): roaming odvozený, rada zapnout události
+    # samples only (no logs): derived roaming, advice to enable events
     j2 = wifidiag.journey([], [_smp(0, "ap1", "wifi1", -55), _smp(5, "ap2", "wifi1", -58)], m, names, T0 + timedelta(hours=1))
     assert j2["roams"][0]["how"] == "inferred"
     assert "no_logs" in {f["code"] for f in wifidiag.diagnose(j2)}
@@ -91,7 +91,7 @@ def test_flow_events_samples_journey():
         ap = _adopted(db, box, tid, sid, "AP1", "10.200.1.3", "AP-chodba")
         c = _login(app)
         T = f"/api/admin/tenants/{tid}"
-        # Wi-Fi události na celé lokalitě (jen zařízení s Wi-Fi)
+        # Wi-Fi events across the whole site (only devices with Wi-Fi)
         inventory.store(db, tid, ap, {"wifi": [{"name": "wifi1", "mac-address": "48:A9:8A:00:00:01"}],
                                       "wifi_clients": [{"interface": "wifi1", "mac-address": MAC, "ssid": "Firma",
                                                         "signal": "-61", "tx-rate": "433.3Mbps-80MHz/1S"}]}, [])
@@ -110,7 +110,7 @@ def test_flow_events_samples_journey():
         assert r["clients"][0]["mac"] == MAC and r["clients"][0]["disconnects"] == 1 and r["has_events"]
         assert r["logging"]["on_"] == 1
         assert c.get(T + f"/sites/{sid}/wifi/journey?mac=xx").status_code == 400
-        # posuvná osa: úsek končící dřív než události je prázdný, budoucí konec se ořízne na teď
+        # sliding axis: a window ending before the events is empty, a future end is cut to now
         old = c.get(T + f"/sites/{sid}/wifi/journey?mac=aa-bb-cc-00-00-01&hours=6&until=2020-01-01T00:00:00Z").json()
         assert old["events"] == [] and old["until"].startswith("2020-01-01")
         fut = c.get(T + f"/sites/{sid}/wifi/journey?mac=aa-bb-cc-00-00-01&hours=6&until=2999-01-01T00:00:00Z").json()

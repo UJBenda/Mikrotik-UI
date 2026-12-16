@@ -1,4 +1,4 @@
-"""Bod–více bodů (ptmp.py): kanály po vysílačích, klienti vysílače, výpadek klienta, mapa, páteř mimo plán Wi-Fi."""
+"""Point-to-multipoint (ptmp.py): channels per transmitter, transmitter clients, client outage, map, backbone outside the Wi-Fi plan."""
 from __future__ import annotations
 
 import copy
@@ -15,7 +15,7 @@ STA2 = "68:D7:9A:BE:0A:E2"
 
 
 def multi(stations=(STA_MAC, STA2), mode="ap-ptmp", freq=5180):
-    """AP airOS se dvěma stanicemi (PtMP)."""
+    """airOS AP with two stations (PtMP)."""
     st = status("ap", freq=freq)
     one = st["wireless"]["sta"][0]
     out = []
@@ -33,19 +33,19 @@ def multi(stations=(STA_MAC, STA2), mode="ap-ptmp", freq=5180):
 
 def test_channels_per_transmitter():
     b = extdev.build([_row("a", multi())])
-    assert len(b["links"]) == 2 and not any(f["code"] == "channel" for f in b["findings"])   # klienti jednoho AP se neruší
+    assert len(b["links"]) == 2 and not any(f["code"] == "channel" for f in b["findings"])   # clients of one AP do not interfere
     other = _row("c", status("ap", name="Kravin-AP", essid="KRtoCL", own="B4:FB:E4:68:AF:C5", peer="68:D7:9A:BE:0C:E0",
                              peer_name="Statek-CL"), address="192.168.93.52")
     b = extdev.build([_row("a", multi()), other])
-    assert [f["code"] for f in b["findings"]].count("channel") == 1                           # dva vysílače = jedno hlášení
+    assert [f["code"] for f in b["findings"]].count("channel") == 1                           # two transmitters = one report
 
 
 def test_role_and_lost():
     rl = {"ext:x": {"role": "auto"}}
     assert ptmp.ap_role("ext:x", rl, {"mode": "ap", "ptp": True}, 1) == "ptp"
-    assert ptmp.ap_role("ext:x", rl, {"mode": "ap", "ptp": True}, 2) == "ptmp_ap"           # PtP se dvěma klienty
+    assert ptmp.ap_role("ext:x", rl, {"mode": "ap", "ptp": True}, 2) == "ptmp_ap"           # PtP with two clients
     assert ptmp.ap_role("ext:x", rl, {"mode": "ap", "ptp": False}, 1) == "ptmp_ap"
-    assert ptmp.ap_role("ext:x", {"ext:x": {"role": "ptp"}}, {"mode": "ap"}, 3) == "ptp"     # zvolený režim má přednost
+    assert ptmp.ap_role("ext:x", {"ext:x": {"role": "ptp"}}, {"mode": "ap"}, 3) == "ptp"     # the chosen mode takes precedence
     v = {"aps": [{"ref": "ext:x", "name": "Dvůr", "role": "ptmp_ap", "lost_min": 5, "stations": [
         {"mac": "A", "sta_name": "Kůlna", "connected": True, "ago_min": 0},
         {"mac": "B", "sta_name": "Dílna", "connected": False, "ago_min": 12},
@@ -89,7 +89,7 @@ def test_ptmp_flow_api_alerts_and_map(monkeypatch):
         ap = next(a for a in v["aps"] if a["ref"] == ref)
         assert ap["role"] == "ptmp_ap" and [s["sta_name"] for s in ap["stations"]] == ["Dilna", "Kulna"]
         assert all(s["connected"] for s in ap["stations"])
-        # mapa: jeden uzel vysílače, pod ním dva klienti
+        # map: one transmitter node, two clients under it
         with tenant_scope(db, tid) as tx:
             mv, tv = infra.site_view(tx, sid), infra.topology_view(tx, sid)
         apn = next(n for n in mv["nodes"] if (n.get("xt") or {}).get("ptmp"))
@@ -97,7 +97,7 @@ def test_ptmp_flow_api_alerts_and_map(monkeypatch):
         sts = [n for n in mv["nodes"] if n.get("parent") == apn["id"]]
         assert sorted(n["label"] for n in sts) == ["Dilna", "Kulna"] and all(n["xt"]["type"] == "sta" for n in sts)
         assert sum(1 for n in tv["nodes"] if (n.get("xt") or {}).get("type") == "sta") == 2
-        # klient odpadne: po lost_min upozornění
+        # a client drops: alert after lost_min
         states["192.168.93.50"] = multi(stations=(STA_MAC,))
         assert extdev.poll(db, box, force=True) == 1
         with operator_scope(db) as tx:
@@ -105,11 +105,11 @@ def test_ptmp_flow_api_alerts_and_map(monkeypatch):
             tx.execute("UPDATE wstation SET last_seen = now() - interval '7 minutes' WHERE sta_mac = %(m)s", {"m": STA2})
             lost = [a for a in alerts.conditions(tx) if a.kind == "ptmp_lost"]
         assert len(lost) == 1 and "Dilna odpadl od vysílače MICH-AP-MLYN" in lost[0].message
-        # delší tolerance: nic
+        # longer tolerance: nothing
         assert c.put(base + "/ptmp/role", json_body={"ref": ref, "role": "ptmp_ap", "lost_min": 30}).status_code == 200
         with operator_scope(db) as tx:
             assert not [a for a in alerts.conditions(tx) if a.kind == "ptmp_lost"]
-        # ruční klient a odebrání; neplatné vstupy
+        # manual client and removal; invalid inputs
         r = c.post(base + "/ptmp/stations", json_body={"ap_ref": ref, "mac": "aa:bb:cc:00:11:22", "name": "Domek"})
         assert r.status_code == 201, r.text
         ap = next(a for a in c.get(base + "/ptmp").json()["aps"] if a["ref"] == ref)
@@ -120,7 +120,7 @@ def test_ptmp_flow_api_alerts_and_map(monkeypatch):
         assert c.delete(base + f"/ptmp/stations?ap_ref={ref}&mac=AA:BB:CC:00:11:22").status_code == 200
         assert c.put(base + "/ptmp/role", json_body={"ref": ref, "role": "nic"}).status_code == 400
         assert c.put(base + "/ptmp/role", json_body={"ref": "dev:" + "0" * 36 + ":wlan1", "role": "ptp"}).status_code == 404
-        # zvolený režim PtP: mapa kreslí obyčejné spoje
+        # chosen PtP mode: the map draws ordinary links
         c.put(base + "/ptmp/role", json_body={"ref": ref, "role": "ptp"})
         with tenant_scope(db, tid) as tx:
             mv = infra.site_view(tx, sid)

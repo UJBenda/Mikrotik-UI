@@ -1,4 +1,4 @@
-"""Cestování v čase: snímky topologie, poloha klientů v čase a přeskakování MAC mezi porty."""
+"""Time travel: topology snapshots, client location over time and MAC flapping between ports."""
 import datetime as dt
 
 from test_unmanaged import _ap, _host, _sw
@@ -12,9 +12,9 @@ def test_slim_and_signature():
     s = tm.slim(view)
     assert "cpu" not in s["nodes"][0] and "clients" not in s["nodes"][0] and s["nodes"][0]["ports"][0]["cls"] == "gbe"
     sig = tm.signature(s)
-    view["nodes"][0].update(cpu=90, poe_w=9.9, clients=[])                 # vytížení a klienti snímek nemění
+    view["nodes"][0].update(cpu=90, poe_w=9.9, clients=[])                 # load and clients do not change the snapshot
     assert tm.signature(tm.slim(view)) == sig
-    view["nodes"][0]["ports"][0]["cls"] = "down"                           # výpadek linky ano
+    view["nodes"][0]["ports"][0]["cls"] = "down"                           # a link outage does
     assert tm.signature(tm.slim(view)) != sig
 
 
@@ -44,17 +44,17 @@ def test_time_travel_and_mac_flap(monkeypatch):
             clients.record(db)
 
         cycle("ether2")
-        assert tm.snapshot(db, force=True) == 1 and tm.snapshot(db, force=True) == 0     # beze změny druhý snímek není
+        assert tm.snapshot(db, force=True) == 1 and tm.snapshot(db, force=True) == 0     # without a change there is no second snapshot
         with tenant_scope(db, tid) as tx:
             assert tx.fetchone("SELECT count(*) AS n FROM client_move")["n"] == 1
             assert tm.at(tx, sid, dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)) is None
         with operator_scope(db) as tx:
-            # posunout první stav o hodinu zpět, ať je na co se vracet
+            # move the first state an hour back so there is something to go back to
             tx.execute("UPDATE infra_snapshot SET at = at - interval '60 minutes'")
             tx.execute("UPDATE client_move SET at = at - interval '60 minutes'")
             tx.execute("UPDATE client_session SET started_at = started_at - interval '60 minutes'")
             tx.execute("UPDATE device SET state = 'offline' WHERE id = %(d)s", {"d": ap})
-        cycle("ether3")                                                    # klient přepojen, AP mezitím offline
+        cycle("ether3")                                                    # client moved, AP offline in the meantime
         assert tm.snapshot(db, force=True) == 1
         c = _login(app)
         url = f"/api/admin/tenants/{tid}/sites/{sid}/infra-at?at="
@@ -70,7 +70,7 @@ def test_time_travel_and_mac_flap(monkeypatch):
         assert nodes["ap-sklad"]["state"] == "offline" and [(x["mac"], x["port"]) for x in nodes["sw-hala"]["clients"]] == [(pc, "ether3")]
         assert "vendor" in nodes["sw-hala"]["clients"][0] and nodes["sw-hala"]["cpu"] is None
 
-        # přeskakování: klient střídá ether2 a ether3
+        # flapping: the client alternates ether2 and ether3
         with tenant_scope(db, tid) as tx:
             assert tm.alerts(tx) == []
         for port in ("ether2", "ether3", "ether2"):
@@ -79,10 +79,10 @@ def test_time_travel_and_mac_flap(monkeypatch):
             found = tm.alerts(tx)
             assert [a["kind"] for a in found] == ["mac_flap"] and found[0]["subject"] == pc
             assert "sw-hala ether2" in found[0]["message"] and "sw-hala ether3" in found[0]["message"] and "4× za hodinu" in found[0]["message"]
-            # klient, který se jen jednou přestěhoval, nepřeskakuje; Wi-Fi roaming se nepočítá vůbec
+            # a client that moved only once does not flap; Wi-Fi roaming does not count at all
             tx.execute("DELETE FROM client_move WHERE at > now() - interval '50 minutes' AND port = 'ether2'")
             assert tm.alerts(tx) == []
-            # poloha odhadnutá na páteřních portech (uplink, bonding, spoj) se mění sama – smyčka to není
+            # a location guessed on backbone ports (uplink, bonding, link) changes by itself – that is not a loop
             for i, port in enumerate(("bonding1", "ether8", "bonding1", "ether8", "bonding1")):
                 tx.execute("""INSERT INTO client_move (tenant_id, site_id, mac, device_id, port, firm, at)
                               VALUES (%(t)s, %(s)s, '50:00:00:00:00:09', %(d)s, %(p)s, false, now() - make_interval(mins => %(m)s))""",

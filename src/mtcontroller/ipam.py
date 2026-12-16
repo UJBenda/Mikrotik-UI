@@ -1,8 +1,8 @@
-"""Přidělování tunelových adres.
+"""Allocation of tunnel addresses.
 
-Pool (např. 10.200.0.0/16) se dělí na bloky pro tenanty (výchozí /24).
-Zařízení dostane první volnou adresu z bloků svého tenanta. První adresa
-celého poolu je rezervovaná pro koncentrátor (local-address PPP).
+The pool (e.g. 10.200.0.0/16) is split into blocks for tenants (default /24).
+A device gets the first free address from its tenant's blocks. The first address of the whole pool is reserved for
+the concentrator (PPP local-address).
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def next_tenant_block(pool: str, prefix: int, used: Iterable[str]) -> Net:
     for block in net.subnets(new_prefix=prefix):
         if any(block.overlaps(t) for t in taken):
             continue
-        # první blok obsahuje adresu koncentrátoru – přeskočit
+        # the first block contains the concentrator address – skip
         if concentrator_address(pool) in block:
             continue
         return block

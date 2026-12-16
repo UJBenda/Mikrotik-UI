@@ -1,5 +1,5 @@
-"""TOTP (RFC 6238) pro MFA – SHA-1, 6 číslic, 30 s, kompatibilní s běžnými
-aplikacemi (Google Authenticator, Aegis, FreeOTP, Bitwarden)."""
+"""TOTP (RFC 6238) for MFA – SHA-1, 6 digits, 30 s, compatible with common apps
+(Google Authenticator, Aegis, FreeOTP, Bitwarden)."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def totp(secret: str, at: float | None = None) -> str:
 
 
 def verify(secret: str, code: str, at: float | None = None, window: int = 1) -> int | None:
-    """Vrátí použitý časový krok (pro ochranu proti opakovanému použití), nebo None."""
+    """Returns the used time step (for replay protection), or None."""
     code = code.strip().replace(" ", "")
     if not (code.isdigit() and len(code) == DIGITS):
         return None

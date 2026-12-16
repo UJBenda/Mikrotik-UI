@@ -1,9 +1,9 @@
-"""Kontrola příkazů plánu proti slovníku konzole (cmdcheck.py)."""
+"""Checking plan commands against the console dictionary (cmdcheck.py)."""
 from __future__ import annotations
 
 from mtcontroller import cmdcheck
 
-# zmenšený strom konzole: cesta → {jméno: node-type}
+# reduced console tree: path → {name: node-type}
 TREE = {
     (): {"ip": "dir", "interface": "dir", "system": "dir", "routing": "dir"},
     ("ip",): {"address": "path", "route": "path", "firewall": "dir", "cloud": "path"},
@@ -63,15 +63,15 @@ def test_errors_found():
     assert errs == ["/ip: neznámá položka „adress“", "/ip/address/add: neznámý parametr „adress“",
                     "/ip/route/add: neznámý parametr „gatway“", "/ip/route: neznámá položka „flush“"], errs
     assert r["errors"][1]["kind"] == "arg" and r["errors"][1]["path"] == "/ip/address/add" and r["errors"][1]["name"] == "adress"
-    # obsah řetězců (zdroj skriptu) se nekontroluje; přepnutí kontextu bez příkazu taky ne
+    # string contents (script source) are not checked; a context switch without a command neither
     assert r["ok"] == 1
-    # cesta, kterou slovník nezná (zařízení neodpovědělo), je „nezkontrolováno“, ne chyba
+    # a path the dictionary does not know (the device did not answer) is "unchecked", not an error
     r = cmdcheck.check_script("/interface wireguard add name=x", lambda p: None if p else TREE[()], "x")
     assert r["errors"] == [] and r["unknown"] == 1
 
 
 def test_s2s_and_gateway_scripts_parse():
-    """Skutečné skripty controlleru se rozloží bez chyb tokenizéru (každý příkaz začíná cestou nebo `:`)."""
+    """Real controller scripts are split without tokenizer errors (every command starts with a path or `:`)."""
     from mtcontroller import s2s
     from test_s2s import _end
 
@@ -109,12 +109,12 @@ def test_api_check_and_gate():
             assert j["errors"][0]["where"] == "change" and "adress" in j["errors"][0]["error"] and j["checked"] == 2
             lst = c.get(f"/api/admin/tenants/{tid}/plans?status=draft").json()
             assert next(x for x in lst if x["id"] == pid)["cmd_check"]["errors"]
-            # slovník se uložil podle zařízení a verze
+            # the dictionary was stored per device and version
             with operator_scope(db) as tx:
                 n = tx.fetchone("SELECT count(*) AS n FROM console_dict WHERE device_id = %(d)s AND version = '7.20.1'",
                                 {"d": gw})["n"]
             assert n >= 3
-            # režim block: schválení selže, audit zůstane
+            # block mode: approval fails, the audit stays
             try:
                 plans.approve_plan(db, settings, tid, pid, None)
                 raise AssertionError("schválení mělo selhat")
@@ -123,14 +123,14 @@ def test_api_check_and_gate():
             with operator_scope(db) as tx:
                 assert tx.fetchone("SELECT count(*) AS n FROM audit_log WHERE action = 'plan.check_failed'")["n"] == 1
                 assert tx.fetchone("SELECT status::text AS s FROM config_plan WHERE id = %(i)s", {"i": pid})["s"] == "draft"
-            # nastavení: jen provozovatel; warn propustí
+            # settings: operator only; warn lets it pass
             assert c.put("/api/admin/system/cmdcheck", json_body={"mode": "nesmysl"}).status_code == 400
             assert c.put("/api/admin/system/cmdcheck", json_body={"mode": "warn"}).json()["mode"] == "warn"
             assert c.get("/api/admin/system/cmdcheck").json()["mode"] == "warn"
             assert cmdcheck.gate(db, tid, pid)["errors"]
         finally:
             cmdcheck.FETCH = None
-        # bez slovníku (zařízení nedostupné) plán projde jako nezkontrolovaný
+        # without a dictionary (device unreachable) the plan passes as unchecked
         with operator_scope(db) as tx:
             tx.execute("DELETE FROM console_dict")
         res = cmdcheck.check_plan(db, tid, pid)

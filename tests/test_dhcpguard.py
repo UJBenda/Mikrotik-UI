@@ -1,4 +1,4 @@
-"""Sítě lokality a DHCP snooping s důvěryhodnými porty podle cesty k DHCP serveru."""
+"""Site networks and DHCP snooping with trusted ports by the path to the DHCP server."""
 
 import copy
 
@@ -66,7 +66,7 @@ INVS = {
         "neighbors": [{"interface": "ether1", "identity": "SW2", "mac-address": "C0:00:00:00:00:02"}],
     },
 }
-# Windows DHCP server ve VLAN 30 na SW2 ether5 (z korelace klientů)
+# Windows DHCP server in VLAN 30 on SW2 ether5 (from client correlation)
 CLIENTS = {"192.168.30.10": {"ip": "192.168.30.10", "device_id": "sw2", "port": "ether5"}}
 
 
@@ -97,15 +97,15 @@ def test_trusted_ports_follow_path_to_dhcp():
     gw = by["gw"]
     assert gw["alerts"] == ["vlan10"] and "DHCP alert na vlan10" in gw["summary"]
     a = gw["apply"].splitlines()
-    # nejdřív trusted, pak snooping, pak alert
+    # first trusted, then snooping, then the alert
     assert a[0].endswith("trusted=yes") and "dhcp-snooping=yes" in a[1] and a[2].startswith("/ip dhcp-server alert add")
     assert 'valid-server=A0:00:00:00:00:02' in a[2] and 'comment="mtc"' in a[2]
     r = gw["revert"].splitlines()
     assert r[0].startswith("/ip dhcp-server alert remove") and "dhcp-snooping=no" in r[1] and r[2].endswith("trusted=no")
-    # proč je port trusted
+    # why the port is trusted
     sw2 = by["sw2"]["trusted"]
     assert any("192.168.30.10" in w for w in sw2[1]["why"])
-    # HW snooping jen CRS3xx/5xx/CCR2116/2216
+    # HW snooping only CRS3xx/5xx/CCR2116/2216
     assert by["sw1"]["warnings"] == [] and "CRS3xx" in by["sw2"]["warnings"][0]
     assert all(d["apply"].isascii() and d["revert"].isascii() for d in by.values())
 
@@ -163,7 +163,7 @@ def test_basis_and_policy_validation():
 
 
 def test_api_generate_approve(tmp_path=None):
-    """Celý tok přes API a DB: politika, analýza, plány, schválení jen v režimu manage, alert."""
+    """The whole flow via the API and DB: policy, analysis, plans, approval only in manage mode, alert."""
     from helpers import drop_db
     from test_flow import _login
     from test_modules import _adopted, _env
@@ -204,7 +204,7 @@ def test_api_generate_approve(tmp_path=None):
             pl = tx.fetchone("SELECT status::text AS s, revert_script, confirm_minutes FROM config_plan WHERE id = %(i)s",
                              {"i": pid})
         assert pl["s"] == "queued" and "dhcp-snooping=no" in pl["revert_script"] and pl["confirm_minutes"]
-        # cizí DHCP server nahlášený DHCP alertem → kritický alert
+        # a foreign DHCP server reported by the DHCP alert → critical alert
         inventory.store(db, tid, ids["gw"], dict(INVS["gw"], dhcp_alerts=[
             {"interface": "vlan10", "valid-server": "A0:00:00:00:00:02", "unknown-server": "E4:5F:01:00:00:09"}]), [])
         with operator_scope(db) as tx:

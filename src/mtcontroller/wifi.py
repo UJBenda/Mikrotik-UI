@@ -1,9 +1,8 @@
-"""Wi-Fi lokality (jen čtení): rádia, SSID, kanály, klienti a signál, CAPsMAN.
+"""Site Wi-Fi (read-only): radios, SSIDs, channels, clients and signal, CAPsMAN.
 
-Podporuje nový balík `wifi` (/interface/wifi, RouterOS 7.13+) i starý
-`wireless` (/interface/wireless). Hodnoty v REST výpisu /interface/wifi jsou
-ploché klíče s tečkou ("configuration.ssid", "channel.frequency").
-Konfigurované hodnoty mohou chybět (auto, profil) – pak se zobrazí „auto“.
+Supports the new `wifi` package (/interface/wifi, RouterOS 7.13+) and the old `wireless` (/interface/wireless).
+Values in the REST listing of /interface/wifi are flat keys with a dot ("configuration.ssid", "channel.frequency").
+Configured values may be missing (auto, profile) – then "auto" is shown.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from .channels import parse_channel
 from .channels import plan as channel_plan
 from .channels import width_mhz
 
-WEAK_SIGNAL = -75  # dBm; slabší klienti zpomalují celé rádio
+WEAK_SIGNAL = -75  # dBm; weaker clients slow down the whole radio
 
 
 def _rows(inv: dict, key: str) -> list[dict]:
@@ -52,7 +51,7 @@ def _radio(d: dict, w: dict, driver: str, regs: list[dict], mon: dict | None = N
         ssid, mode, band = w.get("ssid"), w.get("mode"), w.get("band")
         freq, width = w.get("frequency"), w.get("channel-width")
         capsman = False
-    # skutečný kanál: monitor (wifi), jinak pevně nastavená frekvence
+    # actual channel: monitor (wifi), otherwise the fixed frequency
     f_now, w_now = parse_channel((mon or {}).get("channel"))
     if not f_now:
         f_now = _first_freq(freq)
@@ -73,8 +72,8 @@ def _radio(d: dict, w: dict, driver: str, regs: list[dict], mon: dict | None = N
 
 
 def site_wifi(devices: list[dict], invs: dict[str, dict], backbone: set[tuple[str, str]] | None = None) -> dict:
-    """`backbone` = rádia bezdrátových spojů (ptmp.backbone): v přehledu zůstanou s příznakem, ale nepatří do plánu
-    kanálů ani do kontroly stejného kanálu na více AP."""
+    """`backbone` = radios of wireless links (ptmp.backbone): they stay in the overview with a flag, but do not belong
+    to the channel plan nor to the same-channel-on-several-APs check."""
     radios: list[dict] = []
     caps: list[dict] = []
     for d in devices:
@@ -110,7 +109,7 @@ def site_wifi(devices: list[dict], invs: dict[str, dict], backbone: set[tuple[st
         f = _first_freq(r["frequency"])
         if f and f < 3000 and r["width"] and "40" in str(r["width"]):
             warnings.append({"severity": "info", "text": f"{label}: 40 MHz v pásmu 2,4 GHz ruší sousední sítě"})
-    # stejný pevný kanál na více AP lokality (jen přístupové body, ne stanice/PtP klienti)
+    # the same fixed channel on several APs of the site (access points only, not stations/PtP clients)
     same: dict[int, list[tuple[str, str]]] = defaultdict(list)
     for r in access:
         f = _first_freq(r["frequency"])

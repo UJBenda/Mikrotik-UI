@@ -1,4 +1,4 @@
-"""Panel portů: připojená zařízení s ikonou, skóre anomálie, jména VLAN."""
+"""Port panel: connected devices with an icon, anomaly score, VLAN names."""
 
 from mtcontroller import portview
 
@@ -92,7 +92,7 @@ def test_vlan_names():
 
 
 def test_device_detail_api():
-    """Detail zařízení přes API (i skutečný psycopg): připojení, anomálie, profil, VLAN."""
+    """Device detail via the API (also real psycopg): connections, anomalies, profile, VLAN."""
     import copy
 
     from helpers import drop_db
@@ -136,7 +136,7 @@ def test_device_detail_api():
 
 
 def test_loop_protect():
-    """Smyčka: skóre, panel portů, editor (plán s návratem), historie a alert."""
+    """Loop: score, port panel, editor (plan with revert), history and alert."""
     from mtcontroller import portcfg, porthistory, ports
 
     inv = {"interfaces": [{"name": "ether1", "type": "ether", "running": "true"}],
@@ -158,7 +158,7 @@ def test_loop_protect():
     ev = porthistory.diff(ok, inv)
     assert ev == [{"port": "ether1", "field": "loop", "old": "ne", "new": "ano"}]
     assert porthistory.describe(ev[0]).startswith("smyčka")
-    # starší inventura bez stavu loop protect nevyrobí falešnou změnu
+    # an older inventory without the loop protect state does not produce a false change
     old = {**inv, "ethernet": [{"name": "ether1"}]}
     assert porthistory.diff(old, inv) == []
 

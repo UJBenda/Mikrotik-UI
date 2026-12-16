@@ -1,4 +1,4 @@
-"""Okamžité doručení příkazu (kick přes REST v tunelu) a stav průběhu změny pro UI."""
+"""Immediate command delivery (kick via REST in the tunnel) and change progress state for the UI."""
 
 import threading
 
@@ -25,7 +25,7 @@ class FakeApi:
 
 
 def _kick_sync(db, settings, box, tid, did):
-    """kick() běží ve vlákně – v testu počkáme na dokončení."""
+    """kick() runs in a thread – the test waits for it to finish."""
     before = set(threading.enumerate())
     services.kick(db, settings, box, tid, did)
     for t in set(threading.enumerate()) - before:
@@ -40,7 +40,7 @@ def test_kick():
         services.KICK_ENABLED = True
         services.device_api = lambda tx, box, d, timeout=10.0: FakeApi()
         FakeApi.calls = []
-        # nic ve frontě → nic se neposílá
+        # nothing in the queue → nothing is sent
         _kick_sync(db, settings, box, tid, sw)
         assert FakeApi.calls == []
         with tenant_scope(db, tid) as tx:
@@ -52,12 +52,12 @@ def test_kick():
         src = body["script"]
         assert 'dst-path="mtc-kick.rsc"' in src and "mtc-cmd.rsc" not in src and "Bearer key-SW1" in src
         src.encode("ascii")
-        # provision mění heslo vlastního účtu – jen schedulerem
+        # provision changes the password of its own account – only via the scheduler
         with tenant_scope(db, tid) as tx:
             tx.execute("UPDATE device_command SET status = 'done' WHERE device_id = %(d)s", {"d": sw})
             services.enqueue(tx, tid, sw, "provision", {})
             assert not services.kick_needed(tx, sw)
-        # offline zařízení se nešťouchá
+        # an offline device is not poked
         FakeApi.calls = []
         with tenant_scope(db, tid) as tx:
             tx.execute("UPDATE device_command SET status = 'done' WHERE device_id = %(d)s", {"d": sw})
@@ -91,7 +91,7 @@ def test_activity_and_confirm_kick():
         _device_post(app, f"/api/checkin/ack?id={cid}&status=done", "key-SW1")
         a = c.get(base + "/activity").json()
         assert a["busy"] is False and a["commands"][0]["status"] == "done"
-        # potvrzení změny s návratem čeká na check-in → kick ho má doručit
+        # confirmation of a change with revert waits for a check-in → the kick should deliver it
         with tenant_scope(db, tid) as tx:
             pid = tx.fetchone(
                 """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, revert_script,
@@ -100,6 +100,6 @@ def test_activity_and_confirm_kick():
                 {"t": tid, "d": sw})["id"]
             assert services.kick_needed(tx, sw)
             tx.execute("UPDATE config_plan SET module = 'takeover' WHERE id = %(i)s", {"i": pid})
-            assert not services.kick_needed(tx, sw)  # převzetí se potvrzuje až po resetu
+            assert not services.kick_needed(tx, sw)  # a takeover is confirmed only after the reset
     finally:
         drop_db(name)

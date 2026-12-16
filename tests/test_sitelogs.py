@@ -1,4 +1,4 @@
-"""Logy a diagnostika celé lokality: filtry, počty, časová osa, nálezy VLAN."""
+"""Logs and diagnostics of the whole site: filters, counts, timeline, VLAN findings."""
 
 from helpers import drop_db
 from test_flow import _login
@@ -32,7 +32,7 @@ def test_site_logs_filters_facets_axis():
         assert [x["message"][:5] for x in r["logs"]][:5] == ["login", "pppoe", "dhcp-", "4C:EB", "ether"]
         assert [x["grp"] for x in r["logs"]][:5] == ["login", "iface", "dhcp", "wifi", "iface"]
         assert [x["level"] for x in r["logs"]][:2] == ["err", "warn"] and r["logs"][0]["device"] == "gw"
-        # počty za 24 h: stará chyba se nepočítá
+        # counts for 24 h: an old error does not count
         assert r["facets"]["level"] == {"err": 1, "warn": 2, "info": 2} and r["facets"]["device"][gw] == 2
         assert {d["name"] for d in r["devices"]} == {"gw", "sw"}
         # filtry
@@ -40,15 +40,15 @@ def test_site_logs_filters_facets_axis():
         assert len(c.get(url + "?lvl=err,warn").json()["logs"]) == 4
         assert [x["grp"] for x in c.get(url + "?grp=login").json()["logs"]] == ["login"]
         assert len(c.get(url + "?q=PPPOE").json()["logs"]) == 1
-        assert c.get(url + "?q=100%25").json()["logs"] == []                      # % v hledání je znak, ne zástupka
+        assert c.get(url + "?q=100%25").json()["logs"] == []                      # % in the search is a character, not a wildcard
         first = r["logs"][0]["id"]
         assert r["logs"][1]["id"] in [x["id"] for x in c.get(url + f"?before={first}").json()["logs"]]
         assert len(c.get(url + "?until=" + "2000-01-01T00:00:00Z").json()["logs"]) == 0
-        # osa: chyby a varování po dnech
+        # axis: errors and warnings per day
         ax = c.get(url + "?axis=1&hours=24").json()
         assert len(ax["events"]) == 3 and ax["total"] == 5 and ax["events"][0]["sev"] == "critical"
         assert len(c.get(url + "?axis=1&hours=24&back=24").json()["events"]) == 1
-        # jiný tenant nic
+        # another tenant gets nothing
         assert c.get(f"/api/admin/tenants/{tid}/sites/00000000-0000-0000-0000-000000000000/logs").status_code == 404
     finally:
         drop_db(name)

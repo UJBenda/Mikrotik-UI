@@ -1,13 +1,13 @@
-"""Generátor konfigurace koncentrátoru (RouterOS v7) – `mtc-admin concentrator-script NAME`.
+"""Concentrator configuration generator (RouterOS v7) – `mtc-admin concentrator-script NAME`.
 
-Předpoklady na koncentrátoru (ručně, jednou):
-1. certifikát pro SSTP s **RSA** klíčem (SSTP server RouterOS nabízí jen RSA šifry –
-   s ECDSA certifikátem spojení skončí „no common ciphers“): v produkci
-   `/certificate enable-ssl-certificate dns-name=<connect_host>` (Let's Encrypt,
-   potřebuje dočasně port 80 z internetu), v labu RSA 2048 podepsaný lokální CA,
-2. soubor api_password_file na controlleru (vytvoří install.sh); heslo se vloží do skriptu.
+Prerequisites on the concentrator (manually, once):
+1. a certificate for SSTP with an **RSA** key (the RouterOS SSTP server offers only RSA ciphers – with an ECDSA
+   certificate the connection ends with "no common ciphers"): in production
+   `/certificate enable-ssl-certificate dns-name=<connect_host>` (Let's Encrypt, temporarily needs port 80 from
+   the internet), in a lab RSA 2048 signed by a local CA,
+2. the api_password_file on the controller (created by install.sh); the password is put into the script.
 
-Skript je idempotentní: lze ho pustit znovu po změně konfigurace.
+The script is idempotent: it can be run again after a configuration change.
 """
 
 from __future__ import annotations

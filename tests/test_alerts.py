@@ -45,11 +45,11 @@ def test_alert_lifecycle_and_api():
         assert ("config_drift", "") in k and ("ros_issue", "7.24") in k
         assert len(opened) == len(k) and not closed
 
-        # druhé vyhodnocení nic nového neotevře
+        # a second evaluation opens nothing new
         opened2, closed2 = alerts.reconcile(db)
         assert not opened2 and not closed2
 
-        # podmínka zmizí → alert se uzavře
+        # the condition disappears → the alert closes
         inventory.store(db, tid, a, {"resource": {"cpu-load": "5", "free-memory": "900", "total-memory": "1000",
                                                   "version": "7.24.5 (stable)"}}, [])
         _, closed3 = alerts.reconcile(db)
@@ -57,7 +57,7 @@ def test_alert_lifecycle_and_api():
         assert ("cpu_high", "") not in k and ("memory_high", "") not in k and ("ros_issue", "7.24") not in k
         assert len(closed3) == 3
 
-        # API: seznam a potvrzení; tenant B nic nevidí
+        # API: list and acknowledgement; tenant B sees nothing
         c = _login(app)
         lst = c.get(f"/api/admin/tenants/{tid}/alerts").json()
         assert lst[0]["severity"] == "critical" and lst[0]["kind"] == "offline"
@@ -124,8 +124,8 @@ def test_deliver_retries_and_filters():
             assert tx.fetchone("SELECT notify_attempts FROM alert")["notify_attempts"] == 1
         ok = []
         assert notify.deliver(db, st, post=lambda u, b, h: ok.append(json.loads(b)["message"])) == 1
-        assert notify.deliver(db, st, post=lambda u, b, h: ok.append("dup")) == 0  # už odesláno
-        # uzavření → notifikace o vyřešení
+        assert notify.deliver(db, st, post=lambda u, b, h: ok.append("dup")) == 0  # already sent
+        # closing → resolution notification
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET state = 'adopted' WHERE id = %(d)s", {"d": a})
         alerts.reconcile(db)
@@ -152,7 +152,7 @@ def test_half_duplex_alert():
 
 
 def test_stp_flapping_alert_from_inventory_counters():
-    """Dvě inventury po sobě: přírůstek počítadla změn topologie → sekce stp_health → alert u brány lokality."""
+    """Two inventories in a row: increment of the topology change counter → section stp_health → alert on the site gateway."""
     from mtcontroller import stp
 
     db, name, settings, box, app, tid, sid = _env()
@@ -217,7 +217,7 @@ def test_email_config_validation():
         NotifyTarget(name="m", kind="json", url="smtp://mail.test", secret_file=tmp / "s")
     with pytest.raises(Exception):
         NotifyTarget(name="m", kind="email", url="smtps://mail.test", secret_file=tmp / "s",
-                     mail_from="a@b.cz", mail_to=["c@d.cz\nBcc: x@y.cz"])  # vložení hlavičky
+                     mail_from="a@b.cz", mail_to=["c@d.cz\nBcc: x@y.cz"])  # header injection
     with pytest.raises(Exception):
         NotifyTarget(name="m", kind="email", url="smtps://mail.test", secret_file=tmp / "s", mail_to=["c@d.cz"])
 
@@ -237,7 +237,7 @@ def test_email_starttls_before_login(monkeypatch=None):
             log.append(("ehlo",))
 
         def starttls(self, context=None):
-            assert context is not None and context.verify_mode != 0  # ověřený certifikát
+            assert context is not None and context.verify_mode != 0  # verified certificate
             log.append(("starttls",))
 
         def login(self, user, pw):
@@ -284,7 +284,7 @@ def test_email_deliver_uses_smtp_hook():
 
 
 def test_mute():
-    """Ztlumení: alert zůstává v seznamu s muted_until, neposílá se a nepočítá do „K řešení“; po zrušení se odešle."""
+    """Muting: the alert stays in the list with muted_until, is not sent and does not count into "To resolve"; after unmuting it is sent."""
     from mtcontroller import dash
 
     db, name, settings, box, app, tid, sid = _env()
@@ -309,12 +309,12 @@ def test_mute():
             d = dash.site_dash(tx, sid, 24)
         assert all(t["device_id"] != a for t in d["todo"]) and any(t["device_id"] == b for t in d["todo"])
         assert d["todo_total"] == len(c.get(base + "/alerts").json()) - 1
-        # notifikace: ztlumený se neposílá, druhý ano
+        # notifications: the muted one is not sent, the second one is
         st = Settings.model_validate({**settings.model_dump(), "notify": [_talk_target(Path(tempfile.mkdtemp())).model_dump()]})
         sent = []
         notify.deliver(db, st, post=lambda u, bd, h: sent.append(json.loads(bd)["message"]))
         assert len(sent) == 1
-        # ztlumení platí i pro alert, který se zavře a znovu otevře
+        # the mute also applies to an alert that closes and reopens
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET state = 'adopted' WHERE id = %(a)s", {"a": a})
         alerts.reconcile(db)
@@ -323,7 +323,7 @@ def test_mute():
         alerts.reconcile(db)
         again = [x for x in c.get(base + "/alerts").json() if x["kind"] == "offline" and x["device_id"] == a][0]
         assert again["id"] != off[a]["id"] and again["muted_until"]
-        # zrušení ztlumení → trvající alert se odešle; audit obojího
+        # unmuting → the ongoing alert is sent; audit of both
         assert c.request("DELETE", f"{base}/alert-mutes/{again['mute_id']}").status_code == 200
         assert c.request("DELETE", f"{base}/alert-mutes/{again['mute_id']}").status_code == 404
         n = len(sent)
@@ -332,7 +332,7 @@ def test_mute():
         with operator_scope(db) as tx:
             acts = {r["action"] for r in tx.fetchall("SELECT action FROM audit_log WHERE action LIKE 'alert.%%'")}
         assert {"alert.mute", "alert.unmute"} <= acts
-        # druh všude: ztlumí offline na obou zařízeních; cizí tenant na alert nedosáhne
+        # kind everywhere: mutes offline on both devices; a foreign tenant cannot reach the alert
         assert c.post(f"{base}/alerts/{again['id']}/mute", json_body={"scope": "kind", "hours": 1}).status_code == 200
         assert all(x["muted_until"] for x in c.get(base + "/alerts").json() if x["kind"] == "offline")
         other = services.create_tenant(db, settings, "Jiná firma")

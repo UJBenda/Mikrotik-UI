@@ -1,7 +1,7 @@
-"""Jednoduchý migrátor: aplikuje src/mtcontroller/sql/NNNN_*.up.sql v pořadí.
+"""Simple migrator: applies src/mtcontroller/sql/NNNN_*.up.sql in order.
 
-Běží rolí vlastníka schématu (database.migrate_dsn), každá migrace ve vlastní
-transakci. `{app_role}` v SQL se nahradí jménem aplikační role.
+Runs as the schema owner role (database.migrate_dsn), each migration in its own transaction.
+`{app_role}` in the SQL is replaced by the name of the application role.
 """
 
 from __future__ import annotations
