@@ -449,6 +449,21 @@ async def system_winbox(request: Request, p: Principal, _t) -> Response:
 
 
 @endpoint(None)
+async def system_cmdcheck(request: Request, p: Principal, _t) -> Response:
+    """Kontrola příkazů proti slovníku konzole (superadmin): block / warn / off."""
+    from .. import cmdcheck
+
+    if not p.superadmin:
+        return _err(404, "nenalezeno")
+    st = get_state(request)
+    if request.method == "PUT":
+        data = await _json(request)
+        return json_response({"ok": True, **await run_in_threadpool(cmdcheck.save_settings, st.db, data, p.user_id,
+                                                                     client_ip(request))})
+    return json_response(await run_in_threadpool(cmdcheck.load_settings, st.db))
+
+
+@endpoint(None)
 async def system_netsvc(request: Request, p: Principal, _t) -> Response:
     """Čas a DNS pro řízená zařízení (superadmin): NTP controlleru (odkud si bere čas), DNS zařízení."""
     from .. import netsvc
@@ -1076,6 +1091,7 @@ def routes() -> list[Route]:
         Route("/api/admin/system/tls", system_tls, methods=["GET", "POST"]),
         Route("/api/admin/system/netsvc", system_netsvc, methods=["GET", "PUT"]),
         Route("/api/admin/system/winbox", system_winbox, methods=["GET", "PUT"]),
+        Route("/api/admin/system/cmdcheck", system_cmdcheck, methods=["GET", "PUT"]),
         Route("/api/admin/system/backups/{name}", system_backup_download, methods=["GET"]),
         Route("/api/admin/users/{user_id}/reset-mfa", user_mfa_reset, methods=["POST"]),
         Route(t + "/users", tenant_users, methods=["GET", "POST"]),

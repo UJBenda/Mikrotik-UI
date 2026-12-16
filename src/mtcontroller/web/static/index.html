@@ -852,6 +852,11 @@
       <p id="system-summary"></p>
       <table><thead><tr><th>Krok workeru</th><th>Trvání</th><th>Výsledek</th></tr></thead><tbody id="system-steps"></tbody></table>
     </div>
+    <div class="card" id="cmdcheck-card" hidden>
+      <h2>Kontrola příkazů</h2>
+      <p class="muted">Před odesláním plánu controller ověří každý příkaz změny i návratu proti slovníku konzole daného zařízení (/console/inspect, jen cesty, které plán použije; pamatuje si je podle verze RouterOS). Zachytí překlep v cestě, neexistující příkaz nebo parametr – třeba kvůli jiné verzi nebo chybějícímu balíčku. Hodnoty a záměr nekontroluje. Nic se nestahuje z internetu.</p>
+      <div class="seg" id="cmdcheck-seg"></div>
+    </div>
       </div>
       <div id="setnt-wrap" class="pane" hidden>
     <div class="card" id="notify-card" hidden>

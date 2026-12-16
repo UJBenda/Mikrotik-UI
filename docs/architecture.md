@@ -2857,6 +2857,21 @@ klíčem `s2s` (None = model bez spojů, sladění je nechá být) a ve sladěn�
   skutečných branách: `:resolve` a přepis endpointu, `/ping` ve skriptu po 1 s, `blackhole=yes`, pořadí
   NAT `place-before=0` vedle dynamických pravidel.
 
+## Kontrola příkazů proti slovníku konzole (`cmdcheck.py`, migrace 0071)
+
+Před schválením každého plánu (`plans.approve_plan` → `cmdcheck.gate`) a na tlačítko „Zkontrolovat příkazy“
+v náhledu plánu se skript i návratový skript rozloží na příkazy (bloky `{ … }` rekurzivně, řetězce a `[ … ]`
+jako jedno slovo). Příkaz začínající `/` se projde stromem `/console/inspect request=child` zařízení: cesta
+(dir/path) → příkaz (cmd) → jména parametrů (arg). Strom se čte jen pro použité cesty a ukládá do `console_dict`
+podle zařízení a verze RouterOS (RLS, kontrola 36). Výsledek je u plánu v `config_plan.cmd_check`.
+
+- Režim (Nastavení → Stav systému, `system_setting` `cmdcheck`, jen provozovatel): `block` (výchozí) chyba
+  zastaví schválení – audit `plan.check_failed` se zapíše dřív než výjimka; `warn` jen uloží; `off`.
+- Nekontroluje hodnoty, `[find where …]`, obsah řetězců (`source=`), relativní příkazy ani záměr.
+- Bez slovníku (zařízení neodpovídá, nic v mezipaměti) plán projde jako „nezkontrolováno“.
+- Zdroj je jen vlastní zařízení – hotové výpisy (tikoci/restraml) se nestahují.
+- Neověřeno na skutečném zařízení: tvar odpovědi REST `/console/inspect` a oprávnění účtu `mtc-ctl` k ní.
+
 ## Statické záznamy DNS a kontrola DNS v sítích (`dnsrec.py`, maketa 47)
 
 Nastavení → Čas a DNS (u lokality s řízenou bránou). Záznamy A / CNAME jsou v `site_policy` (modul `dns_static`,

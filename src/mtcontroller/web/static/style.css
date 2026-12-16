@@ -2704,3 +2704,7 @@ tr.fw-mark td { background: var(--accent-weak); }
 /* VPN: záložky Klienti / Mezi lokalitami, strana spoje ve formuláři */
 .vpn-tabs { margin-bottom: 10px; align-self: flex-start; }
 .s2s-side { min-width: 120px; align-self: center; }
+/* kontrola příkazů u plánu */
+.plan-check { margin: 4px 0 8px; }
+.plan-check ul { margin: 4px 0; padding-left: 18px; }
+.plan-check code { display: block; color: var(--muted); word-break: break-all; }

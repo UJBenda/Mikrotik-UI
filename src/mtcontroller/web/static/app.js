@@ -1251,6 +1251,13 @@ async function loadPlans() {
     div.appendChild(el("strong", `${p.identity || p.serial} (${p.site || "–"}) – ${(PLAN_MODULE[p.module] || p.module).toUpperCase()}`));
     div.appendChild(el("div", p.summary));
     div.appendChild(el("pre", p.script));
+    const chk = cmdcheckBox(p.cmd_check);
+    div.appendChild(chk);
+    const ck = el("button", __("Zkontrolovat příkazy"), "small secondary");
+    ck.onclick = async () => {
+      try { const r = await api("POST", `/tenants/${tenantId}/plans/${p.id}/check`); chk.replaceWith(cmdcheckBox(r)); }
+      catch (e) { msg(e.message, true); }
+    };
     const ok = el("button", __("Schválit a aplikovat"), "small");
     ok.onclick = async () => {
       if (!(await ask(__("Aplikovat plán na zařízení? Controller ho pošle hned (když zařízení přes tunel neodpoví, nejpozději při dalším check-inu do minuty).")))) return;
@@ -1259,7 +1266,7 @@ async function loadPlans() {
     };
     const no = el("button", __("Zahodit"), "small secondary");
     no.onclick = async () => { try { await api("POST", `/tenants/${tenantId}/plans/${p.id}/discard`); loadPlans(); } catch (e) { msg(e.message, true); } };
-    div.append(ok, " ", no);
+    div.append(ok, " ", ck, " ", no);
     withCtx(div, __`Plán #${p.id} · ${p.identity || p.serial}`, () => [
       { label: __("Schválit a aplikovat"), act: () => ok.onclick() },
       { label: __("Zahodit"), danger: true, act: () => no.onclick() },
@@ -2808,6 +2815,41 @@ async function loadSystem() {
 
 $("system-refresh").addEventListener("click", () => loadSystem());
 
+// kontrola příkazů proti slovníku konzole (cmdcheck.py) – režim nastavuje provozovatel
+const CMDCHECK_MODE = { block: __("zastavit plán s chybou"), warn: __("jen upozornit"), off: __("vypnuto") };
+async function loadCmdcheck() {
+  let c;
+  try { c = await api("GET", "/system/cmdcheck"); } catch (_e) { return; }
+  $("cmdcheck-card").hidden = false;
+  const seg = $("cmdcheck-seg"); seg.textContent = "";
+  for (const [k, lab] of Object.entries(CMDCHECK_MODE)) {
+    const b = el("button", lab, c.mode === k ? "active" : ""); b.type = "button";
+    b.addEventListener("click", async () => {
+      try { await api("PUT", "/system/cmdcheck", { mode: k }); msg(__("Kontrola příkazů uložena")); loadCmdcheck(); } catch (e) { msg(e.message, true); }
+    });
+    seg.appendChild(b);
+  }
+}
+// výsledek kontroly u plánu
+function cmdcheckBox(r) {
+  const box = el("div", null, "plan-check");
+  if (!r) return box;
+  if (r.errors && r.errors.length) {
+    box.appendChild(el("b", __`Kontrola příkazů: ${r.errors.length} ${r.errors.length === 1 ? __("chyba") : __("chyb")}`, "sev-error"));
+    const ul = el("ul");
+    for (const e of r.errors.slice(0, 20)) {
+      const what = e.kind === "arg" ? __`${e.path}: neznámý parametr „${e.name}“` : e.kind === "node" ? __`${e.path}: „${e.name}“ není menu ani příkaz` : __`${e.path}: neznámá položka „${e.name}“`;
+      const li = el("li"); li.append(el("span", `${e.where === "revert" ? __("návrat") : __("změna")}: ${what}`), el("code", e.line)); ul.appendChild(li);
+    }
+    box.appendChild(ul);
+  } else if (r.unchecked) {
+    box.appendChild(el("span", __`Kontrola příkazů: ${r.checked} v pořádku, ${r.unchecked} nezkontrolováno (slovník zařízení není k dispozici${r.reason ? ": " + r.reason : ""})`, "muted"));
+  } else {
+    box.appendChild(el("span", __`Kontrola příkazů: ${r.checked} příkazů v pořádku (RouterOS ${r.version || "?"})`, "sev-ok"));
+  }
+  return box;
+}
+
 // --- zálohy controlleru (superadmin) ------------------------------------------------------
 
 const BK_DAYS = [__("Po"), __("Út"), __("St"), __("Čt"), __("Pá"), __("So"), __("Ne")];
@@ -3797,7 +3839,7 @@ const SUBTABS = {
     ["timedns", "settime-btn", "timedns-wrap", () => { loadNetsvc(); if (siteId()) { loadNtpPolicy(); loadDnsSite(); } }],
     ["remote", "setwb-btn", "setwb-wrap", () => loadWinboxSettings()],
     ["snmpt", "setsnmp-btn", "snmpt-wrap", () => loadSnmpTpl()],
-    ["sysst", "setsys-btn", "view-system", () => loadSystem()]]);
+    ["sysst", "setsys-btn", "view-system", () => { loadSystem(); loadCmdcheck(); }]]);
 }
 // záložky nastavení, které nepotřebují vybranou lokalitu (správa controlleru a zákazníka)
 const SUB_GLOBAL = new Set(["setnt", "users", "sites", "cbk", "tls", "timedns", "remote", "snmpt", "sysst"]);

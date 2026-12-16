@@ -212,6 +212,10 @@ def generate_snooping_plans(db: Database, tenant_id: Any, site_id: Any, user_id:
 
 def approve_plan(db: Database, settings: Settings, tenant_id: Any, plan_id: int, user_id: Any,
                  ip: str | None = None) -> int:
+    from . import cmdcheck
+
+    # kontrola příkazů proti slovníku konzole zařízení (chyba v režimu block plán zastaví, audit už je zapsaný)
+    cmdcheck.gate(db, tenant_id, plan_id, user_id, ip)
     superseded = False
     with tenant_scope(db, tenant_id) as tx:
         p = tx.fetchone(

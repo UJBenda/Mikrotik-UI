@@ -212,6 +212,9 @@ def _no_kick() -> None:
     from mtcontroller import services
 
     services.KICK_ENABLED = False
+    from mtcontroller import cmdcheck
+
+    cmdcheck.FETCH_ENABLED = False      # slovník konzole se ze zařízení nečte
 
 
 _no_kick()

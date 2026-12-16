@@ -1234,5 +1234,27 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 36) slovník konzole zařízení izolovaný mezi tenanty
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM pg_class WHERE relname = 'console_dict' AND relrowsecurity AND relforcerowsecurity) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: console_dict bez FORCE RLS'; END IF;
+END $$;
+INSERT INTO console_dict (tenant_id, device_id, version, path, kids)
+  SELECT tenant_id, id, '7.20', 'ip', '{}'::jsonb FROM device WHERE tenant_id = '00000000-0000-0000-0000-0000000000b1' LIMIT 1;
+DO $$ BEGIN
+  IF (SELECT count(*) FROM console_dict WHERE version = '7.20') <> 1 THEN RAISE EXCEPTION 'FAIL: test 36 bez zařízení'; END IF;
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM console_dict WHERE version = '7.20') <> 0 THEN
+    RAISE EXCEPTION 'FAIL: tenant A vidí slovník konzole tenanta B'; END IF;
+  RAISE NOTICE 'OK 36 slovník konzole izolovaný';
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

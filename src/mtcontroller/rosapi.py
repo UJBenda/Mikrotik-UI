@@ -91,7 +91,7 @@ class RosApi:
         self.close()
 
     def request(self, method: str, path: str, body: Any = None,
-                params: dict[str, str] | None = None) -> Any:
+                params: dict[str, str] | None = None, read: bool = False) -> Any:
         """Jeden dotaz. Spojení se drží otevřené (keep-alive) a znovu použije;
         při jeho ztrátě se jednou otevře nové – vždy s novou kontrolou otisku."""
         url = "/rest" + quote(path, safe="/*-._~")
@@ -104,7 +104,7 @@ class RosApi:
         # Zápis se po chybě spojení nikdy neopakuje – zařízení ho mohlo stihnout provést a druhý pokus by ho udělal
         # dvakrát (druhý záznam, druhé spuštění skriptu). Aby zápis neselhal jen kvůli spojení, které server mezitím
         # zavřel, jde vždy po čerstvém spojení; znovupoužití a opakování zůstává jen pro čtení.
-        write = method != "GET"
+        write = method != "GET" and not read      # read=True: POST jen na čtení (např. /console/inspect)
         if write:
             self.close()
         for attempt in (1, 2):

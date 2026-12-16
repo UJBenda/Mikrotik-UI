@@ -1245,7 +1245,7 @@ async def plan_list(request: Request, p: Principal, tid: str) -> Response:
     def q():
         with tenant_scope(st.db, tid) as tx:
             return tx.fetchall(
-                """SELECT pl.id, pl.module, pl.summary, pl.changes, pl.script, pl.status, pl.created_at,
+                """SELECT pl.id, pl.module, pl.summary, pl.changes, pl.script, pl.status, pl.created_at, pl.cmd_check,
                           d.id AS device_id, d.serial, d.identity, s.name AS site
                    FROM config_plan pl JOIN device d ON d.id = pl.device_id LEFT JOIN site s ON s.id = d.site_id
                    WHERE pl.status::text = %(s)s ORDER BY pl.id DESC LIMIT 200""", {"s": status})
@@ -1278,6 +1278,16 @@ async def plan_approve(request: Request, p: Principal, tid: str) -> Response:
 
     await run_in_threadpool(kick_for_command, st.db, st.settings, st.box, tid, cid)
     return json_response({"ok": True, "command_id": cid})
+
+
+@endpoint(OPERATE)
+async def plan_check(request: Request, p: Principal, tid: str) -> Response:
+    """Kontrola příkazů plánu proti slovníku konzole zařízení (cmdcheck.py) – jen čtení, nic se neposílá."""
+    from .. import cmdcheck
+
+    st = get_state(request)
+    pid = _int(request.path_params["plan_id"], 0, 0, 2**62)
+    return json_response(await run_in_threadpool(cmdcheck.check_plan, st.db, tid, pid, st.box))
 
 
 @endpoint(OPERATE)
@@ -3378,4 +3388,5 @@ def routes() -> list[Route]:
         Route(T + "/alert-mutes/{mute_id}", alert_unmute, methods=["DELETE"]),
         Route(T + "/plans/{plan_id}/approve", plan_approve, methods=["POST"]),
         Route(T + "/plans/{plan_id}/discard", plan_discard, methods=["POST"]),
+        Route(T + "/plans/{plan_id}/check", plan_check, methods=["POST"]),
     ]
