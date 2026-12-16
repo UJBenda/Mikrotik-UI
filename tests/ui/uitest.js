@@ -885,6 +885,27 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const ft = byId["vpn-body"].textContent;
         for (const want of ["Nový spoj WireGuard mezi lokalitami", "S lokalitou", "Hlavní cesta", "+ Záložní cesta (druhá linka)", "Uložit a nasadit na obě brány", "výchozí trasa"])
           if (!ft.includes(want)) errors.push("nastavení: VPN nový spoj – chybí " + want);
+        // VPN → IPsec: tunnels with state, the reason of a failure, weak choices, the form with presets and pairs
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "IPsec").fire("click");
+        const ip = byId["vpn-body"].textContent;
+        for (const want of ["Tunely IPsec", "brána gw-praha", "Partner – účetní", "vpn.ucetni.cz · Fortigate", "certifikáty", "částečně · 2/3", "běží · 6d2h",
+          "IKEv1 main", "neběží", "algoritmy se neshodují", "slabé: 3des", "hc7084a1b2c3.sn.mynetname.net", "Stáhnout naši CA (.crt)", "+ Nový tunel"])
+          if (!ip.includes(want)) errors.push("nastavení: IPsec – chybí " + want);
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "+ Nový tunel").fire("click");
+        let ff = byId["vpn-body"].textContent;
+        for (const want of ["Nový tunel IPsec", "Protistrana a ověření", "vygeneruje controller", "Fáze 1 (IKE · profil)", "Fáze 2 (ESP · návrh)",
+          "GCM a ChaCha20 ověřují samy", "Páry sítí a směrování", "10.20.95.0/24", "NAT a firewall", "Uložit a nasadit na bránu", "Životnost fáze 1 1 d, fáze 2 8 h"])
+          if (!ff.includes(want)) errors.push("nastavení: IPsec nový tunel – chybí " + want);
+        // a preset fills both phases; a weak choice asks for consent; a second pair
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Cisco ASA").fire("click");
+        ff = byId["vpn-body"].textContent;
+        if (!ff.includes("Ověření (u CBC / CTR)") || !ff.includes("Životnost fáze 1 1 d, fáze 2 8 h")) errors.push("nastavení: IPsec předvolba Cisco ASA");
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "3des ⚠").fire("click");
+        if (!byId["vpn-body"].textContent.includes("Slabé volby: 3des")) errors.push("nastavení: IPsec slabá volba bez varování");
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "+ Přidat pár sítí").fire("click");
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "certifikáty").fire("click");
+        if (!byId["vpn-body"].textContent.includes("CA protistrany (zatím žádná)")) errors.push("nastavení: IPsec certifikáty");
+        await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Zrušit").fire("click");
         await fnd(byId["vpn-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Klienti (WireGuard)").fire("click");
         if (!byId["vpn-body"].textContent.includes("Servery WireGuard")) errors.push("nastavení: VPN – zpět na klienty");
       }

@@ -4636,7 +4636,11 @@ async function loadSetVpn() {
   try { [v, l] = await Promise.all([api("GET", `/tenants/${tenantId}/sites/${site}/vpn`), api("GET", `/tenants/${tenantId}/sites/${site}/s2s`)]); }
   catch (e) { box.textContent = ""; box.appendChild(el("p", e.message, "dz-bad")); return; }
   if (site !== siteId()) return;
-  vpnSt = v; s2sSt = l; renderVpn();
+  // IPsec separately – its failure must not hide the WireGuard part
+  let ip;
+  try { ip = await api("GET", `/tenants/${tenantId}/sites/${site}/ipsec`); } catch (e) { ip = { error: e.message }; }
+  if (site !== siteId()) return;
+  vpnSt = v; s2sSt = l; ipsecSt = ip; renderVpn();
 }
 // --- WireGuard between sites (s2s.py, mockup 48) ---
 let vpnTab = "clients", s2sSt = null, s2sEdit = null;
@@ -4644,7 +4648,7 @@ const S2S_MODE = { ddns: __("DDNS (IP Cloud)"), name: __("jméno DNS"), ip: __("
 const S2S_STATUS = { up: [__("běží"), "ok"], backup: [__("po záložní cestě"), "warn"], down: [__("neběží"), "bad"], off: [__("vypnutý"), "muted"] };
 function vpnTabs(box) {
   const seg = el("div", null, "seg vpn-tabs");
-  for (const [k, lab] of [["clients", __("Klienti (WireGuard)")], ["s2s", __("Mezi lokalitami")]]) {
+  for (const [k, lab] of [["clients", __("Klienti (WireGuard)")], ["s2s", __("Mezi lokalitami")], ["ipsec", "IPsec"]]) {
     const b = el("button", lab, vpnTab === k ? "active" : ""); b.type = "button";
     b.addEventListener("click", () => { vpnTab = k; renderVpn(); }); seg.appendChild(b);
   }
@@ -4775,6 +4779,239 @@ async function s2sDelete(l) {
   try { await api("DELETE", `/tenants/${tenantId}/sites/${siteId()}/s2s/${l.id}`); msg(__("Spoj zrušen – posílám na brány")); loadPlans(); loadSetVpn(); }
   catch (e) { msg(e.message, true); }
 }
+// --- IPsec to third-party peers (ipsec.py, mockup 49) ---
+let ipsecSt = null, ipsecEdit = null, ipsecPsk = null;
+const IPSEC_EXCH = { ike2: "IKEv2", main: __("IKEv1 main"), aggressive: __("IKEv1 aggressive") };
+const IPSEC_AUTH = { psk: "PSK", cert: __("certifikáty"), psk_xauth: __("PSK + XAuth") };
+const IPSEC_ID = { auto: __("automaticky"), address: __("adresa"), fqdn: __("jméno (FQDN)"), email: __("e-mail") };
+const IPSEC_PRESET = { modern: __("moderní"), compatible: __("kompatibilní"), azure: "Azure", aws: "AWS", fortigate: "Fortigate", cisco_asa: "Cisco ASA" };
+const IPSEC_STATUS = { up: [__("běží"), "ok"], partial: [__("částečně"), "warn"], down: [__("neběží"), "bad"], waiting: [__("čeká na bránu"), "warn"], off: [__("vypnutý"), "muted"] };
+function ipsecSeg(opts, v, on) {
+  const seg = el("div", null, "seg");
+  for (const [k, lab] of opts) {
+    const b = el("button", lab, String(v) === String(k) ? "active" : ""); b.type = "button";
+    b.addEventListener("click", () => { on(k); renderVpn(); }); seg.appendChild(b);
+  }
+  return seg;
+}
+function ipsecChips(all, sel, weak, on) {
+  const box = el("div", null, "chips");
+  for (const k of all) {
+    const b = el("button", k + (weak.includes(k) ? " ⚠" : ""), "gchip" + (sel.includes(k) ? " on" : "")); b.type = "button";
+    if (weak.includes(k)) b.title = __("slabá volba – jen pro starou protistranu");
+    b.addEventListener("click", () => { on(sel.includes(k) ? sel.filter((x) => x !== k) : [...sel, k]); renderVpn(); });
+    box.appendChild(b);
+  }
+  return box;
+}
+function ipsecFld(lab, inp) { const f = el("label", null, "ws-fld"); f.append(el("span", lab, "muted"), inp); return f; }
+function ipsecChk(lab, v, on) {
+  const i = el("input"); i.type = "checkbox"; i.checked = !!v; i.addEventListener("change", () => { on(i.checked); renderVpn(); });
+  const l = el("label", null, "ws-chk"); l.append(i, el("span", lab)); return l;
+}
+function ipsecHours(s) { s = Number(s) || 0; return s % 86400 === 0 ? __`${s / 86400} d` : s % 3600 === 0 ? __`${s / 3600} h` : __`${Math.round(s / 60)} min`; }
+function ipsecWeak(t) {
+  const w = new Set(ipsecSt.choices.weak), out = [];
+  for (const x of [...t.p1.enc, t.p1.hash, ...t.p1.dh, ...t.p2.enc, ...t.p2.auth, t.p2.pfs]) if (w.has(x) && !out.includes(x)) out.push(x);
+  if (t.exchange === "aggressive" && t.auth !== "cert") out.push("aggressive");
+  return out;
+}
+function ipsecNew() {
+  const p = ipsecSt.presets[ipsecSt.default_preset];
+  return { name: "", peer_host: "", vendor: "", exchange: p.exchange, passive: false, auth: "psk", psk_mode: "new", psk: "",
+    my_id_type: "auto", my_id: "", their_id_type: "auto", their_id: "", xauth_user: "", xauth_password: "", their_ca: null,
+    p1: JSON.parse(JSON.stringify(p.p1)), p2: JSON.parse(JSON.stringify(p.p2)), pairs: [{ local: ipsecSt.site_nets[0] || "", remote: "", as: null }],
+    allow_weak: false, mss: true, enabled: true, preset: ipsecSt.default_preset };
+}
+function ipsecApplyPreset(t, k) {
+  const p = ipsecSt.presets[k];
+  if (!p) { t.preset = "custom"; return; }
+  t.preset = k; t.vendor = k; t.exchange = p.exchange; t.p1 = JSON.parse(JSON.stringify(p.p1)); t.p2 = JSON.parse(JSON.stringify(p.p2));
+}
+function renderIpsec(box) {
+  const v = ipsecSt;
+  const blk = el("section", null, "so-block ws-block"), h = el("div", null, "so-h");
+  h.append(navIcon("globe"), el("b", __("Tunely IPsec")), el("span", v && v.gateway ? __`brána ${v.gateway.name}` : __("k cizím routerům a cloudům"), "muted"));
+  blk.appendChild(h);
+  if (!v) { blk.appendChild(el("p", __("Načítám…"), "muted")); box.appendChild(blk); return; }
+  if (v.error) { blk.appendChild(el("p", v.error, "dz-bad")); box.appendChild(blk); return; }
+  if (!v.managed) { blk.appendChild(el("p", __("IPsec jde jen na bráně, kterou controller řídí (převzetí v roli Brána)."), "ws-note")); box.appendChild(blk); return; }
+  if (ipsecPsk) {
+    const pb = el("div", null, "ws-note ipsec-psk");
+    pb.append(el("b", __`PSK tunelu ${ipsecPsk.name}:`), el("code", ipsecPsk.psk),
+      actBtn(__("Kopírovat"), () => copyText(ipsecPsk.psk, "PSK"), "small secondary"),
+      el("span", __("Předej ho protistraně bezpečnou cestou. Ukáže se jen teď – v controlleru je uložený šifrovaně."), "muted small"),
+      actBtn(__("Mám ho"), () => { ipsecPsk = null; renderVpn(); }, "small"));
+    blk.appendChild(pb);
+  }
+  if (!v.tunnels.length) blk.appendChild(el("p", __("Zatím žádný tunel IPsec."), "muted"));
+  else {
+    const rows = v.tunnels.map((t) => {
+      const [lab, cls] = IPSEC_STATUS[t.status] || [t.status, "muted"];
+      const st = el("span", null, "ws-where");
+      const extra = t.status === "partial" ? ` · ${t.state.pairs_up}/${t.state.pairs}` : t.status === "up" && t.state.uptime ? ` · ${t.state.uptime}` : "";
+      st.appendChild(el("span", lab + extra, "pill ws-" + cls));
+      if (t.why) st.appendChild(el("span", t.why, "muted small"));
+      if (t.weak.length) st.appendChild(el("span", __`slabé: ${t.weak.join(", ")}`, "pill ws-warn"));
+      const acts = el("button", "⋯", "icon-btn ws-more"); acts.type = "button"; acts.title = __("Akce");
+      acts.addEventListener("click", (ev) => ctxMenu(ev, t.name, [
+        { label: __("Upravit…"), act: () => { ipsecEdit = { ...JSON.parse(JSON.stringify(t)), psk_mode: "keep", psk: "", xauth_password: "", their_ca: null, preset: t.vendor || "custom" }; renderVpn(); } },
+        t.auth === "cert" ? { label: __("Obnovit certifikát brány"), act: () => ipsecRenew(t) } : null,
+        { sep: true },
+        { label: __("Zrušit tunel"), danger: true, act: () => ipsecDelete(t) }]));
+      const auth = IPSEC_AUTH[t.auth] + (t.exchange !== "ike2" ? " · " + IPSEC_EXCH[t.exchange] : "");
+      return [el("b", t.name), `${t.peer_host}${t.vendor ? " · " + (IPSEC_PRESET[t.vendor] || t.vendor) : ""}`, auth, String(t.pairs.length), st, acts];
+    });
+    blk.appendChild(wsTable([__("Tunel"), __("Protistrana"), __("Ověření"), __("Páry sítí"), __("Stav"), ""], rows));
+  }
+  const our = v.our_address.ddns || v.our_address.public;
+  const info = el("p", null, "muted small");
+  info.append(el("span", !our ? __("Naši veřejnou adresu brána zatím nehlásí (IP Cloud vypnutý).")
+    : v.our_address.ddns ? __`Naše adresa pro protistranu: ${our} (IP Cloud).` : __`Naše adresa pro protistranu: ${our}.`));
+  if (v.ca.on_gateway) info.append(" ", actBtn(__("Stáhnout naši CA (.crt)"), ipsecCaDownload, "small secondary"));
+  blk.appendChild(info);
+  if (ipsecEdit) blk.appendChild(ipsecForm(ipsecEdit));
+  else blk.appendChild(actBtn(__("+ Nový tunel"), () => { ipsecEdit = ipsecNew(); renderVpn(); }, "small secondary"));
+  blk.appendChild(el("p", __("Pro spoj MikroTik ↔ MikroTik je jednodušší WireGuard (záložka Mezi lokalitami); IPsec je pro cizí routery, firewally a cloudy. Vše na bráně má komentář mtc-ipsec a jde přes náhled s pojistkou."), "muted small"));
+  box.appendChild(blk);
+}
+function ipsecForm(t) {
+  const v = ipsecSt, f = el("div", null, "ws-add-box");
+  f.appendChild(el("b", t.id ? __`Upravit tunel ${t.name}` : __("Nový tunel IPsec")));
+  // peer and authentication
+  f.appendChild(el("h4", __("Protistrana a ověření"), "wc-h"));
+  let row = el("div", null, "ws-row");
+  row.append(ipsecFld(__("Název"), wsInput(t.name, (x) => { t.name = x; })),
+    ipsecFld(__("Adresa protistrany"), wsInput(t.peer_host, (x) => { t.peer_host = x; }, "ws-in ws-wide")),
+    ipsecFld(__("Režim"), ipsecSeg(Object.entries(IPSEC_EXCH), t.exchange, (x) => { t.exchange = x; t.preset = "custom"; })),
+    ipsecFld(__("Kdo navazuje"), ipsecSeg([["no", __("obě strany")], ["yes", __("jen oni (pasivně)")]], t.passive ? "yes" : "no", (x) => { t.passive = x === "yes"; })));
+  f.appendChild(row);
+  row = el("div", null, "ws-row");
+  row.appendChild(ipsecFld(__("Ověření"), ipsecSeg(Object.entries(IPSEC_AUTH), t.auth, (x) => { t.auth = x; })));
+  const idf = (lab, tk, vk) => {
+    const w = el("div", null, "ws-row");
+    w.appendChild(ipsecFld(lab, ipsecSeg(Object.entries(IPSEC_ID), t[tk], (x) => { t[tk] = x; })));
+    if (t[tk] !== "auto") w.appendChild(ipsecFld(__("hodnota"), wsInput(t[vk], (x) => { t[vk] = x; })));
+    return w;
+  };
+  f.append(row, idf(__("Naše ID"), "my_id_type", "my_id"), idf(__("Jejich ID"), "their_id_type", "their_id"));
+  if (t.auth !== "cert") {
+    row = el("div", null, "ws-row");
+    const modes = t.id ? [["keep", __("ponechat")], ["new", __("vygenerovat nový")], ["own", __("vložit jejich")]] : [["new", __("vygeneruje controller")], ["own", __("vložit jejich")]];
+    row.appendChild(ipsecFld("PSK", ipsecSeg(modes, t.psk_mode, (x) => { t.psk_mode = x; })));
+    if (t.psk_mode === "own") row.appendChild(ipsecFld(__("PSK (8–128 znaků)"), wsInput(t.psk, (x) => { t.psk = x; }, "ws-in ws-wide", "password")));
+    if (t.auth === "psk_xauth") row.append(ipsecFld(__("XAuth uživatel"), wsInput(t.xauth_user, (x) => { t.xauth_user = x; })),
+      ipsecFld(t.has_xauth ? __("XAuth heslo (prázdné = ponechat)") : __("XAuth heslo"), wsInput(t.xauth_password, (x) => { t.xauth_password = x; }, "ws-in", "password")));
+    f.appendChild(row);
+  } else {
+    const cbox = el("div", null, "ws-row");
+    const ta = el("textarea", null, "ws-in ipsec-pem"); ta.rows = 4; ta.placeholder = "-----BEGIN CERTIFICATE-----";
+    ta.value = t.their_ca || ""; ta.addEventListener("change", () => { t.their_ca = ta.value.trim(); });
+    const file = el("input"); file.type = "file"; file.accept = ".crt,.pem,.cer";
+    file.addEventListener("change", async () => { const x = file.files[0]; if (x) { t.their_ca = (await x.text()).trim(); renderVpn(); } });
+    const have = t.peer_ca ? __`nahraná: ${t.peer_ca.subject}, platí do ${String(t.peer_ca.not_after).slice(0, 10)}` : __("zatím žádná");
+    cbox.append(ipsecFld(__`CA protistrany (${have})`, ta), ipsecFld(__("nebo soubor"), file));
+    f.appendChild(cbox);
+    f.appendChild(el("p", __("CA lokality a certifikát brány vzniknou na bráně – soukromé klíče ji neopustí. Protistraně dej naši CA (tlačítko Stáhnout naši CA), jejich CA nahraj sem. Upozornění přijde 30 dní před koncem platnosti."), "muted small"));
+  }
+  // encryption
+  f.appendChild(el("h4", __("Šifrování"), "wc-h"));
+  f.appendChild(ipsecFld(__("Předvolba (vyplní obě fáze)"), ipsecSeg([...Object.entries(IPSEC_PRESET), ["custom", __("vlastní")]], t.preset || "custom", (x) => ipsecApplyPreset(t, x))));
+  const c = v.choices, weak = c.weak, cust = () => { t.preset = "custom"; };
+  const p1 = el("div", null, "ipsec-phase");
+  p1.append(el("b", __("Fáze 1 (IKE · profil)")),
+    ipsecFld(__("Šifrování"), ipsecChips(c.p1_enc, t.p1.enc, weak, (x) => { t.p1.enc = x; cust(); })),
+    ipsecFld(__("Skupina DH"), ipsecChips(c.p1_dh, t.p1.dh, weak, (x) => { t.p1.dh = x; cust(); })));
+  let r1 = el("div", null, "ws-row");
+  r1.append(ipsecFld(__("Hash"), wsSelect(c.p1_hash.map((x) => [x, x + (weak.includes(x) ? " ⚠" : "")]), t.p1.hash, (x) => { t.p1.hash = x; cust(); renderVpn(); })),
+    ipsecFld("PRF", wsSelect(c.p1_prf.map((x) => [x, x === "auto" ? __("auto (podle hashe)") : x]), t.p1.prf, (x) => { t.p1.prf = x; cust(); })),
+    ipsecFld(__("Životnost (s)"), wsInput(t.p1.lifetime_s, (x) => { t.p1.lifetime_s = x; cust(); }, "ws-in ws-num", "number")),
+    ipsecFld(__("DPD každých (s, 0 = vypnuto)"), wsInput(t.p1.dpd_s, (x) => { t.p1.dpd_s = x; cust(); }, "ws-in ws-num", "number")),
+    ipsecFld(__("DPD výpadek po"), wsInput(t.p1.dpd_fail, (x) => { t.p1.dpd_fail = x; cust(); }, "ws-in ws-num", "number")),
+    ipsecChk("NAT-T", t.p1.natt, (x) => { t.p1.natt = x; cust(); }));
+  p1.appendChild(r1);
+  const aeadOnly = t.p2.enc.length && t.p2.enc.every((x) => c.aead.includes(x));
+  const p2 = el("div", null, "ipsec-phase");
+  p2.append(el("b", __("Fáze 2 (ESP · návrh)")), ipsecFld(__("Šifrování"), ipsecChips(c.p2_enc, t.p2.enc, weak, (x) => { t.p2.enc = x; cust(); })));
+  if (!aeadOnly) p2.appendChild(ipsecFld(__("Ověření (u CBC / CTR)"), ipsecChips(c.p2_auth, t.p2.auth, weak, (x) => { t.p2.auth = x; cust(); })));
+  else p2.appendChild(el("p", __("GCM a ChaCha20 ověřují samy – další ověření se nepoužije."), "muted small"));
+  let r2 = el("div", null, "ws-row");
+  r2.append(ipsecFld("PFS", wsSelect(c.pfs.map((x) => [x, x === "none" ? __("vypnuto") : x + (weak.includes(x) ? " ⚠" : "")]), t.p2.pfs, (x) => { t.p2.pfs = x; cust(); renderVpn(); })),
+    ipsecFld(__("Životnost (s)"), wsInput(t.p2.lifetime_s, (x) => { t.p2.lifetime_s = x; cust(); }, "ws-in ws-num", "number")),
+    ipsecFld(__("Úroveň politiky"), ipsecSeg([["unique", __("unique (pár = vlastní SA)")], ["require", "require"], ["use", "use"]], t.p2.level, (x) => { t.p2.level = x; cust(); })));
+  p2.appendChild(r2);
+  const ph = el("div", null, "ipsec-phases"); ph.append(p1, p2); f.appendChild(ph);
+  f.appendChild(el("p", __`Životnost fáze 1 ${ipsecHours(t.p1.lifetime_s)}, fáze 2 ${ipsecHours(t.p2.lifetime_s)}. Více voleb = brána nabídne všechny a domluví se na první společné. Fáze 1 umí na RouterOS jen AES-CBC a 3DES/DES; GCM a ChaCha20 jsou jen ve fázi 2. Předvolby jsou výchozí nastavení dodavatele – ověř je s protistranou.`, "muted small"));
+  const wk = ipsecWeak(t);
+  if (wk.length) {
+    const w = el("div", null, "ws-note");
+    w.append(el("span", __`Slabé volby: ${wk.join(", ")}. Jen pro starou protistranu – tunel dostane varování.`), ipsecChk(__("Povolit slabé volby"), t.allow_weak, (x) => { t.allow_weak = x; }));
+    f.appendChild(w);
+  }
+  // network pairs
+  f.appendChild(el("h4", __("Páry sítí a směrování"), "wc-h"));
+  const prow = t.pairs.map((p, i) => {
+    const loc = wsSelect([...v.site_nets.map((n) => [n, n]), ...(p.local && !v.site_nets.includes(p.local) ? [[p.local, p.local]] : [])], p.local, (x) => { p.local = x; });
+    const mode = p.as ? (p.as === "auto" ? "auto" : "own") : "none";
+    const tr = el("span", null, "ws-where");
+    tr.appendChild(wsSelect([["none", "–"], ["auto", __("automaticky (10.99.x)")], ["own", __("vlastní…")]], mode, (x) => { p.as = x === "none" ? null : x === "auto" ? "auto" : (p.as && p.as !== "auto" ? p.as : ""); renderVpn(); }));
+    if (mode === "own") tr.appendChild(wsInput(p.as, (x) => { p.as = x; }, "ws-in ws-num"));
+    const rm = el("button", "×", "icon-btn"); rm.type = "button"; rm.title = __("Odebrat pár");
+    rm.addEventListener("click", () => { t.pairs.splice(i, 1); renderVpn(); });
+    const st = t.state && t.state.pair_state ? t.state.pair_state[`${p.as || p.local}>${p.remote}`] : null;
+    return [loc, "↔", wsInput(p.remote, (x) => { p.remote = x; }), tr, st ? el("span", st, "pill ws-" + (st === "established" ? "ok" : "warn")) : "", t.pairs.length > 1 ? rm : ""];
+  });
+  f.appendChild(wsTable([__("Naše síť"), "", __("Jejich síť"), __("Překlad (při překryvu)"), __("Stav"), ""], prow));
+  f.appendChild(actBtn(__("+ Přidat pár sítí"), () => { t.pairs.push({ local: v.site_nets[0] || "", remote: "", as: null }); renderVpn(); }, "small secondary"));
+  f.appendChild(el("p", __("Každý pár = jedna politika. Překlad: naši síť ukážeme protistraně pod jiným rozsahem (netmap) – když se jejich sítě překrývají s našimi. Adresní listy ipsec-…-local a -remote se plní samy."), "muted small"));
+  // NAT and firewall
+  f.appendChild(el("h4", __("NAT a firewall"), "wc-h"));
+  f.appendChild(wsTable([__("Pravidlo (vznikne samo)"), __("Proč")], [
+    [__("NAT: výjimka pár → pár před maškarádou"), __("jinak IPsec nejede")],
+    [__("forward: provoz párů s ipsec-policy před FastTrackem"), __("šifrovaný provoz mimo FastTrack")],
+    [__("input: UDP 500 / 4500 a ESP jen z adresy protistrany"), __("IKE nikdo jiný nezkouší")],
+    [__("forward: z jejich sítí jen do našich sítí z párů"), __("úzký přístup")]]));
+  row = el("div", null, "ws-row");
+  row.append(ipsecChk(__("MSS clamp (1360) – proti zaseknutým spojením"), t.mss, (x) => { t.mss = x; }), ipsecChk(__("Tunel zapnutý"), t.enabled !== false, (x) => { t.enabled = x; }));
+  f.appendChild(row);
+  const acts = el("div", null, "ws-acts");
+  acts.append(actBtn(__("Uložit a nasadit na bránu"), () => ipsecSave(t), ""), actBtn(__("Zrušit"), () => { ipsecEdit = null; renderVpn(); }, "secondary"));
+  f.appendChild(acts);
+  return f;
+}
+async function ipsecSave(t) {
+  const body = { name: t.name, peer_host: t.peer_host, vendor: t.preset && t.preset !== "custom" ? t.preset : (t.vendor || ""), exchange: t.exchange, passive: !!t.passive,
+    auth: t.auth, my_id_type: t.my_id_type, my_id: t.my_id, their_id_type: t.their_id_type, their_id: t.their_id, p1: t.p1, p2: t.p2,
+    pairs: t.pairs.map((p) => ({ local: p.local, remote: p.remote, as: p.as || null })), allow_weak: !!t.allow_weak, mss: t.mss !== false, enabled: t.enabled !== false };
+  if (t.auth !== "cert") body.psk = t.psk_mode === "own" ? t.psk : t.psk_mode === "new" ? "new" : null;
+  if (t.auth === "psk_xauth") { body.xauth_user = t.xauth_user; body.xauth_password = t.xauth_password || null; }
+  if (t.auth === "cert" && t.their_ca != null) body.their_ca = t.their_ca;
+  try {
+    const r = await api(t.id ? "PUT" : "POST", `/tenants/${tenantId}/sites/${siteId()}/ipsec${t.id ? "/" + t.id : ""}`, body);
+    const go = ((r.apply || {}).devices || []).filter((d) => d && d.result === "applying");
+    msg(go.length ? __("Tunel uložen – posílám na bránu") : __("Tunel uložen"));
+    for (const d of go) watchDevice(d.device_id, d.device || "");
+    if (r.psk) ipsecPsk = { name: t.name, psk: r.psk };
+    ipsecEdit = null; loadPlans(); loadSetVpn();
+  } catch (e) { msg(e.message, true); }
+}
+async function ipsecDelete(t) {
+  if (!(await ask(__`Zrušit tunel ${t.name}? Z brány zmizí profil, návrh, protistrana, politiky, adresní listy a pravidla tunelu.`, __("Zrušit tunel")))) return;
+  try { await api("DELETE", `/tenants/${tenantId}/sites/${siteId()}/ipsec/${t.id}`); msg(__("Tunel zrušen – posílám na bránu")); loadPlans(); loadSetVpn(); }
+  catch (e) { msg(e.message, true); }
+}
+async function ipsecRenew(t) {
+  if (!(await ask(__`Vytvořit nový certifikát brány pro tunel ${t.name}? Tunel se krátce přeruší; protistrana certifikát ověří podle naší CA, takže u ní se nic měnit nemusí.`, __("Obnovit certifikát")))) return;
+  try { await api("POST", `/tenants/${tenantId}/sites/${siteId()}/ipsec/${t.id}/renew-cert`); msg(__("Nový certifikát – posílám na bránu")); loadPlans(); loadSetVpn(); }
+  catch (e) { msg(e.message, true); }
+}
+async function ipsecCaDownload() {
+  try {
+    const r = await fetch(`/api/admin/tenants/${tenantId}/sites/${siteId()}/ipsec/ca`, { credentials: "same-origin" });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(trServer(d.detail) || ("HTTP " + r.status)); }
+    const a = el("a"); a.href = URL.createObjectURL(await r.blob()); a.download = "mtc-ipsec-ca.crt"; a.click();
+  } catch (e) { msg(e.message, true); }
+}
 function vpnSecs(t) {
   // RouterOS duration "1d2h3m4s" → seconds (null = never)
   if (!t) return null;
@@ -4796,6 +5033,7 @@ function renderVpn() {
   box.textContent = "";
   vpnTabs(box);
   if (vpnTab === "s2s") { renderS2s(box); return; }
+  if (vpnTab === "ipsec") { renderIpsec(box); return; }
   const blk = el("section", null, "so-block ws-block"), h = el("div", null, "so-h");
   h.append(navIcon("globe"), el("b", __("Servery WireGuard")), el("span", v.gateway ? __`brána ${v.gateway.name}` : "", "muted"));
   blk.appendChild(h);

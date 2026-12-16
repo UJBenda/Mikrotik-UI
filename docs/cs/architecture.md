@@ -2877,6 +2877,45 @@ klíčem `s2s` (None = model bez spojů, sladění je nechá být) a ve sladěn�
   skutečných branách: `:resolve` a přepis endpointu, `/ping` ve skriptu po 1 s, `blackhole=yes`, pořadí
   NAT `place-before=0` vedle dynamických pravidel.
 
+## IPsec k cizím protistranám (`ipsec.py`, maketa 49, migrace 0072)
+
+Jedna sekce pro všechny tunely IPsec řízené brány lokality k cizím routerům, firewallům a cloudům (tabulka
+`ipsec_tunnel`, RLS, kontrola 37). Model brány má klíč `ipsec` (None = model bez tunelů, sladění je nechá být);
+`ipsec.reconcile` běží po serverech VPN a IPv6. Pro MikroTik ↔ MikroTik rozhraní odkazuje na WireGuard (výše).
+
+- **Objekty**: profil IKE, návrh ESP, protistrana (peer), identita a jedna politika na pár sítí, vše `mtc-ipsec-<slug>`,
+  komentář `mtc-ipsec <slug>`. IKEv2, IKEv1 main / aggressive; pasivně = navazuje jen protistrana. Komentář protistrany nese
+  otisk celého tunelu; při rozdílu (nebo chybějící politice) se objekty tunelu smažou a vzniknou znovu. Návrat takové změny
+  jen odebere nové objekty – tunel počká na další sladění (správa jde tunelem controlleru, kterého se politika nesmí
+  dotknout: sítě protistrany se nesmí překrývat s poolem a adresou controlleru, sítěmi lokality, VPN pooly, sítěmi spojů
+  WireGuard ani jinými tunely; nejvýš /8).
+- **Volby** přesně podle RouterOS v7: fáze 1 jen AES-CBC / 3DES / DES, jeden hash, PRF, DH včetně x25519; fáze 2
+  GCM / ChaCha20 / CBC / CTR…, návrh jen s AEAD dostane `auth-algorithms=""`, PFS bez x25519. Předvolby (moderní,
+  kompatibilní, Azure, AWS, Fortigate, Cisco ASA) jen vyplní pole – výchozí nastavení dodavatele k ověření s protistranou.
+  Slabé volby (DES, 3DES, MD5, SHA-1, MODP768/1024, Blowfish) a agresivní režim s PSK potřebují `allow_weak`; tunel pak
+  nese varování.
+- **Tajemství**: PSK (vygenerovaných 32 znaků nebo protistrany) a heslo XAuth jen přes `SecretBox` (kontext
+  `ipsec_tunnel:<id>:psk|xauth`). Plán má tokeny `__MTC_IPSEC_PSK|XAUTH_<id>__`; `services` je dosadí až při doručení
+  (`ipsec.fill_secrets`). API vrátí PSK jednou – po vygenerování nebo změně.
+- **Certifikáty**: CA `mtc-ipsec-ca` a certifikát tunelu `mtc-ipsec-<slug>-g<N>` vzniknou a podepíšou se na bráně
+  (klíče ji neopustí); obnova = nová generace N, starý certifikát se smaže až po přepnutí identity. CA protistrany
+  (veřejné PEM, nikdy soukromý klíč, CA:TRUE) je v DB a nahraje se jako důvěryhodná (`/file add contents=` +
+  `/certificate import name= trusted=yes`). Naše CA pro protistranu: `GET …/ipsec/ca` ji na požádání vyexportuje z brány.
+- **Páry sítí** → politiky; pár může mít překlad (netmap, naše síť pod aliasem z 10.99.0.0/16 nebo zadaným, stejná
+  maska): srcnat netmap nad výjimkou z NAT, dstnat netmap zpět, politika používá alias.
+- **Firewall**: výjimka z NAT pro každý nepřekládaný pár `place-before=0`; `mtc-fw: ipsec <slug>` – input UDP 500/4500
+  a ESP jen z adresního listu `ipsec-<slug>-peer` (adresa nebo jméno – RouterOS ho přeloží), forward accept
+  s `ipsec-policy=in|out,ipsec` mezi `ipsec-<slug>-remote` a `-local` před FastTrackem; volitelně MSS clamp 1360.
+- **Stav a upozornění**: inventura čte `/ip/ipsec/peer` (+ zvlášť `current-address`), `/policy` (`ph2-state`),
+  `/active-peers` a `/certificate` – nikdy `installed-sa` (vypisuje klíče; `auth-key` / `enc-key` jsou i v seznamu pro
+  vymazání). `ipsec_down` (kritické, když neběží žádný pár, varování, když jen některé), `ipsec_cert` (náš certifikát nebo
+  CA protistrany do 30 dní). Příčinu selhání odhadne ze syslogu brány (`device_log`, téma ipsec, 2 h): návrh, ověření,
+  ID, certifikát, selektory provozu, žádná odpověď.
+- **Neověřeno** na skutečné bráně ani proti cizímu routeru: `/file add contents=` a `/certificate import name=`
+  (kontrola příkazů proti slovníku zařízení plán zastaví, když je verze nezná), export naší CA přes REST, přesné texty
+  v logu IPsec, předvolby proti skutečnému výchozímu nastavení Azure / AWS / Fortigate / Cisco ASA. Z makety se nestavělo:
+  GRE / IPIP přes IPsec (směrování podle tras) a přepínač fragmentace IKE (profil RouterOS v7 ho nemá).
+
 ## Kontrola příkazů proti slovníku konzole (`cmdcheck.py`, migrace 0071)
 
 Před schválením každého plánu (`plans.approve_plan` → `cmdcheck.gate`) a na tlačítko „Zkontrolovat příkazy“

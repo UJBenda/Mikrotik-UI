@@ -2879,6 +2879,45 @@ the key `s2s` (None = a model without links, the reconcile leaves them alone) an
   real gateways: `:resolve` and rewriting the endpoint, `/ping` in the script every 1 s, `blackhole=yes`, the order of
   NAT `place-before=0` next to dynamic rules.
 
+## IPsec to third-party peers (`ipsec.py`, mockup 49, migration 0072)
+
+One section for all IPsec tunnels of the site's managed gateway to third-party routers, firewalls and clouds (table
+`ipsec_tunnel`, RLS, check 37). The gateway model has the key `ipsec` (None = a model without tunnels, the reconcile leaves them
+alone); `ipsec.reconcile` runs after the VPN servers and IPv6. For MikroTik ↔ MikroTik the UI points to WireGuard (above).
+
+- **Objects**: IKE profile, ESP proposal, peer, identity and one policy per network pair, all `mtc-ipsec-<slug>`, comment
+  `mtc-ipsec <slug>`. IKEv2, IKEv1 main / aggressive; passive = only the peer initiates. The peer comment carries a fingerprint
+  of the whole tunnel; on a difference (or a missing policy) the tunnel objects are removed and created again. The revert
+  of such a change only removes the new objects – the tunnel waits for the next reconcile (management goes through the
+  controller tunnel, which a policy may not touch: peer networks must not overlap the controller pool and address, the site
+  networks, VPN pools, WireGuard link networks or other tunnels; at most /8).
+- **Choices** exactly as RouterOS v7 offers them: phase 1 only AES-CBC / 3DES / DES, one hash, PRF, DH incl. x25519;
+  phase 2 GCM / ChaCha20 / CBC / CTR…, an AEAD-only proposal gets `auth-algorithms=""`, PFS without x25519. Presets
+  (modern, compatible, Azure, AWS, Fortigate, Cisco ASA) only fill the fields – vendor defaults to be checked with the peer.
+  Weak choices (DES, 3DES, MD5, SHA-1, MODP768/1024, Blowfish) and the aggressive mode with a PSK need `allow_weak`; the tunnel
+  then carries a warning.
+- **Secrets**: the PSK (generated 32 characters or the peer's) and the XAuth password only via `SecretBox` (context
+  `ipsec_tunnel:<id>:psk|xauth`). The plan holds the tokens `__MTC_IPSEC_PSK|XAUTH_<id>__`; `services` substitutes them
+  only on delivery (`ipsec.fill_secrets`). The API returns the PSK once – after it was generated or changed.
+- **Certificates**: the CA `mtc-ipsec-ca` and the tunnel certificate `mtc-ipsec-<slug>-g<N>` are created and signed on the
+  gateway (keys never leave it); renewal = a new generation N, the old certificate is removed after the identity switched.
+  The peer CA (public PEM, never a private key, CA:TRUE) is in the DB and is imported as trusted (`/file add contents=` +
+  `/certificate import name= trusted=yes`). Our CA for the peer: `GET …/ipsec/ca` exports it from the gateway on demand.
+- **Network pairs** → policies; a pair may be translated (netmap, our network shown under an alias from 10.99.0.0/16 or a given one,
+  same mask): srcnat netmap above the NAT exemption, dstnat netmap back, the policy uses the alias.
+- **Firewall**: NAT exemption per untranslated pair `place-before=0`; `mtc-fw: ipsec <slug>` – input UDP 500/4500 and ESP
+  only from the address list `ipsec-<slug>-peer` (the address or the name – RouterOS resolves it), forward accept with
+  `ipsec-policy=in|out,ipsec` between `ipsec-<slug>-remote` and `-local` before FastTrack; optional MSS clamp 1360.
+- **State and alerts**: the inventory reads `/ip/ipsec/peer` (+ `current-address` separately), `/policy` (`ph2-state`),
+  `/active-peers` and `/certificate` – never `installed-sa` (it lists keys; `auth-key` / `enc-key` are also in the scrub list).
+  `ipsec_down` (critical when no pair runs, warning when only some), `ipsec_cert` (our certificate or the peer CA within
+  30 days). The reason of a failure is guessed from the gateway syslog (`device_log`, topic ipsec, 2 h): proposal, authentication,
+  ID, certificate, traffic selectors, no answer.
+- **Not verified** on a real gateway or against a third-party router: `/file add contents=` and `/certificate import name=`
+  (the command check against the device dictionary stops the plan if the version lacks them), the export of our CA via REST,
+  the exact strings in the IPsec log, the presets against real Azure / AWS / Fortigate / Cisco ASA defaults. Not built from the
+  mockup: GRE / IPIP over IPsec (route-based) and the IKE fragmentation switch (not in the RouterOS v7 profile).
+
 ## Checking commands against the console dictionary (`cmdcheck.py`, migration 0071)
 
 Before every plan is approved (`plans.approve_plan` → `cmdcheck.gate`) and on the "Check commands" button

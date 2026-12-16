@@ -162,6 +162,11 @@ def conditions(tx: Tx) -> list[Active]:
 
     for r in s2s.alerts(tx):
         out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
+    # IPsec: tunnel down / partly down, certificates expiring
+    from . import ipsec
+
+    for r in ipsec.alerts(tx):
+        out.append(Active(r["tenant_id"], r["device_id"], r["kind"], r["subject"], r["severity"], r["message"]))
     # static DNS records: a network / VPN that does not get the gateway DNS (records do not work there)
     from . import dnsrec
 

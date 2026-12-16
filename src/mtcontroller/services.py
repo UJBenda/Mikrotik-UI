@@ -867,6 +867,12 @@ def render_command(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: d
 
             body = vpn.fill_secrets(tx, box, body)
             revert = vpn.fill_secrets(tx, box, revert) if revert else revert
+        if "__MTC_IPSEC_" in body or "__MTC_IPSEC_" in (revert or ""):
+            # IPsec PSK / XAuth password only on delivery (the DB has the script with tokens)
+            from . import ipsec
+
+            body = ipsec.fill_secrets(tx, box, body)
+            revert = ipsec.fill_secrets(tx, box, revert) if revert else revert
         if revert:
             body = routeros.safe_apply_body(body, revert, f"{ack_url}&status=reverted", key, opts,
                                             int(pl["confirm_minutes"] or 5))

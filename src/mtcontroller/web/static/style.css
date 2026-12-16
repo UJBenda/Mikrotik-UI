@@ -2714,3 +2714,9 @@ tr.fw-mark td { background: var(--accent-weak); }
 .map-ctl.map-view button[aria-pressed="false"]#infra-tl-btn { color: var(--muted); }
 .infra.full { position: fixed; top: 53px; left: 0; right: 0; bottom: 0; z-index: 37; height: auto; margin: 0; border: 0; border-radius: 0; }
 @media (max-width: 760px) { .infra.full { top: 0; z-index: 46; } }
+/* IPsec (mockup 49): phases side by side, PEM field, the PSK shown once */
+.ipsec-phases { display: flex; gap: 16px; flex-wrap: wrap; }
+.ipsec-phase { flex: 1; min-width: 280px; display: flex; flex-direction: column; gap: 8px; }
+.ipsec-pem { width: 100%; min-width: 260px; box-sizing: border-box; font-family: var(--mono, monospace); font-size: 12px; }
+.ipsec-psk { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ipsec-psk code { user-select: all; word-break: break-all; }

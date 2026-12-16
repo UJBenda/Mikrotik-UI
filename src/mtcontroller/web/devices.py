@@ -2086,6 +2086,68 @@ async def site_s2s_link(request: Request, p: Principal, tid: str) -> Response:
     return json_response({**res, "apply": apply}, 201 if request.method == "POST" else 200)
 
 
+@endpoint(READ)
+async def site_ipsec(request: Request, p: Principal, tid: str) -> Response:
+    """IPsec tunnels to third-party peers (ipsec.py): tunnels with state, our CA, presets and allowed choices."""
+    from .. import ipsec
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": sid}):
+                raise NotFound("lokalita neexistuje")
+            return ipsec.view(tx, sid)
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(MANAGE)
+async def site_ipsec_tunnel(request: Request, p: Principal, tid: str) -> Response:
+    """A new (POST), edited (PUT) or removed (DELETE) tunnel; then the gateway reconcile (plan with a safeguard).
+    The PSK comes back only when it was just generated or changed – it is shown once."""
+    from .. import ipsec
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    t = request.path_params.get("tunnel_id")
+    t = _uuid(t) if t else None
+    ip = client_ip(request)
+    if request.method == "DELETE":
+        res = await run_in_threadpool(ipsec.delete, st.db, tid, sid, t, p.user_id, ip)
+    else:
+        data = await _json(request)
+        res = await run_in_threadpool(ipsec.save, st.db, st.settings, st.box, tid, sid, data, t, p.user_id, ip)
+    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False) if res.get("device_id") else {}
+    return json_response({**res, "apply": apply}, 201 if request.method == "POST" else 200)
+
+
+@endpoint(MANAGE)
+async def site_ipsec_renew(request: Request, p: Principal, tid: str) -> Response:
+    """A new certificate of the tunnel (created on the gateway at the reconcile)."""
+    from .. import ipsec
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    t = _uuid(request.path_params["tunnel_id"])
+    res = await run_in_threadpool(ipsec.renew_cert, st.db, tid, sid, t, p.user_id, client_ip(request))
+    apply = await _autoapply(st, p, tid, sid, request, only={res["device_id"]}, wifi=False) if res.get("device_id") else {}
+    return json_response({**res, "apply": apply})
+
+
+@endpoint(READ)
+async def site_ipsec_ca(request: Request, p: Principal, tid: str) -> Response:
+    """Our CA (public certificate) for the peer – exported from the gateway on demand."""
+    from .. import ipsec
+
+    st = get_state(request)
+    sid = _uuid(request.path_params["site_id"])
+    pem = await run_in_threadpool(ipsec.export_ca, st.db, st.box, tid, sid)
+    return Response(pem, media_type="application/x-pem-file",
+                    headers={"Content-Disposition": 'attachment; filename="mtc-ipsec-ca.crt"', "Cache-Control": "no-store"})
+
+
 @endpoint(MANAGE)
 async def site_vpn_client(request: Request, p: Principal, tid: str) -> Response:
     """A new client {server_id, person, device, public_key, psk, expires} – the keys were created in the browser.
@@ -3331,6 +3393,11 @@ def routes() -> list[Route]:
         Route(s + "/s2s", site_s2s, methods=["GET"]),
         Route(s + "/s2s", site_s2s_link, methods=["POST"]),
         Route(s + "/s2s/{link_id}", site_s2s_link, methods=["PUT", "DELETE"]),
+        Route(s + "/ipsec", site_ipsec, methods=["GET"]),
+        Route(s + "/ipsec", site_ipsec_tunnel, methods=["POST"]),
+        Route(s + "/ipsec/ca", site_ipsec_ca, methods=["GET"]),
+        Route(s + "/ipsec/{tunnel_id}", site_ipsec_tunnel, methods=["PUT", "DELETE"]),
+        Route(s + "/ipsec/{tunnel_id}/renew-cert", site_ipsec_renew, methods=["POST"]),
         Route(s + "/ptmp", site_ptmp, methods=["GET"]),
         Route(s + "/ptmp/role", site_ptmp_role, methods=["PUT"]),
         Route(s + "/ptmp/stations", site_ptmp_station, methods=["POST", "DELETE"]),

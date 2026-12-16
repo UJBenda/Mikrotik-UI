@@ -275,8 +275,10 @@ def plan(intent: dict, gw: dict | None, wan_port: str | None, mg_vid: int,
         blockers.append(f"IPv6: přidělený prefix má jen {ipv6['capacity']} sítí /64, sítí s IPv6 je {len(ipv6['nets'])}")
     # static DNS records (dnsrec.py); None = the model without them – the reconcile then leaves them alone
     dns_records = [dict(r) for r in gw["dns_records"]] if isinstance(gw.get("dns_records"), list) else None
+    # IPsec tunnels (ipsec.py); None = the model without them – the reconcile leaves them alone
+    ipsec = [dict(t) for t in gw["ipsec"]] if isinstance(gw.get("ipsec"), list) else None
     return ({"wan": w, "nets": nets, "zones": zones, "policies": policies, "admin": admin, "vpn": vpn,
-             "admin_zone": admin_zone, "dns_records": dns_records, "s2s": s2s, "ipv6": ipv6,
+             "admin_zone": admin_zone, "dns_records": dns_records, "s2s": s2s, "ipsec": ipsec, "ipv6": ipv6,
              "cells": {policy_key(s, d): {"action": c["action"], "exceptions": c["exceptions"],
                                           "default": defaults[(s, d)], "custom": bool(c.get("custom"))}
                        for (s, d), c in cells.items()}}, blockers, warnings)
@@ -653,6 +655,12 @@ def reconcile(inv: dict, model: dict) -> tuple[list[str], list[str], list[str]]:
         sp, sc = s2s.reconcile(inv, g["s2s"], members)
         pairs += sp
         changes += sc
+    if g.get("ipsec") is not None:
+        from . import ipsec
+
+        ip_p, ip_c = ipsec.reconcile(inv, g["ipsec"])
+        pairs += ip_p
+        changes += ip_c
     if g.get("dns_records") is not None:
         from . import dnsrec
 

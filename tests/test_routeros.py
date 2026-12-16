@@ -526,6 +526,26 @@ def test_s2s_scripts():
                 assert "mtc-s2s" in ln or "mtc-fw" in ln or "s2s-" in ln, ln
 
 
+def test_ipsec_scripts():
+    """IPsec (ipsec.py): tunnel objects, certificates on the gateway, peer CA import – ASCII, balanced, everything marked
+    mtc-ipsec / mtc-fw / ipsec-…; the secret only as a token."""
+    from mtcontroller import ipsec
+    from test_ipsec import _ca_pem, _t
+
+    pem = _ca_pem()
+    cert = _t(slug="az", auth="cert", secret=None, cert={"name": "mtc-ipsec-az-g1", "cn": "gw.firma.cz", "san": "DNS:gw.firma.cz"},
+              peer_ca={"name": ipsec.peer_ca_name("az", pem), "pem": pem})
+    for ts in ([_t()], [cert], [_t(auth="psk_xauth", xauth_user="u", xauth_secret="__MTC_IPSEC_XAUTH_" + "b" * 32 + "__")]):
+        pairs, _ch = ipsec.reconcile({}, ts)
+        for a, r in pairs:
+            for ln in (a, r):
+                ln.encode("ascii")
+                assert _balanced(ln), ln
+                if ln:
+                    assert "mtc-ipsec" in ln or "mtc-fw" in ln or "ipsec-" in ln, ln
+    assert _balanced(ipsec.CA_LINE) and ipsec.CA_LINE.startswith(":if (") and "private-key=yes" in ipsec.CA_LINE
+
+
 def test_ipv6gw_lines():
     """Gateway IPv6: bootstrap and reconcile – ASCII, balanced."""
     from mtcontroller import ipv6gw

@@ -1256,5 +1256,31 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- 37) IPsec tunnels isolated between tenants
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO ipsec_tunnel (tenant_id, site_id, name, slug, peer_host, p1, p2, pairs) VALUES
+  ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-00000000b5b1', 'Partner', 'partner', 'vpn.partner.cz',
+   '{}'::jsonb, '{}'::jsonb, '[]'::jsonb);
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM ipsec_tunnel) <> 0 THEN
+    RAISE EXCEPTION 'FAIL: tenant A vidí tunely IPsec tenanta B'; END IF;
+  DELETE FROM ipsec_tunnel;
+  RAISE NOTICE 'OK 37 tunely IPsec izolované';
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM ipsec_tunnel) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: tenant A smazal tunel IPsec tenanta B'; END IF;
+  IF (SELECT count(*) FROM pg_class WHERE relname = 'ipsec_tunnel' AND relrowsecurity AND relforcerowsecurity) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: ipsec_tunnel bez FORCE RLS'; END IF;
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

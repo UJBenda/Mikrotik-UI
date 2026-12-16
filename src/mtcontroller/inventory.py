@@ -44,7 +44,7 @@ SLOW = frozenset({
     "fw_filter", "fw_nat", "fw_admin", "fw_addrlists", "if_lists", "if_list_members", "scripts", "wifi_prov",
     "wifi_capsman", "wifi_cap", "bridge_cost", "routes_static", "routing_tables", "routing_rules", "fw_mangle",
     "dhcp_client_tables", "pppoe_client_tables", "dns_static", "ipsix_pools", "ipsix_routes", "ipsix_settings", "ipsix_nd",
-    "ipsix_fw_filter"})
+    "ipsix_fw_filter", "ipsec_peers", "ipsec_peer_addr", "certificates"})
 
 SECTIONS: list[Section] = [
     Section("identity", "/system/identity"),
@@ -194,6 +194,15 @@ SECTIONS: list[Section] = [
     # VPN clients (peers): only public data and state – the preshared key is not read
     Section("wg_peers", "/interface/wireguard/peers", "interface,public-key,allowed-address,current-endpoint-address,"
             "current-endpoint-port,last-handshake,rx,tx,disabled,comment,persistent-keepalive"),
+    # IPsec (ipsec.py): peers and policies of the tunnels, active peers, certificates – never secrets or SA keys
+    # (installed-sa is not read: it lists auth-key / enc-key). current-address separately – older v7 may not know it.
+    Section("ipsec_peers", "/ip/ipsec/peer", "name,address,exchange-mode,passive,profile,disabled,dynamic,comment"),
+    Section("ipsec_peer_addr", "/ip/ipsec/peer", "name,current-address"),
+    Section("ipsec_policies", "/ip/ipsec/policy", "peer,src-address,dst-address,level,ph2-state,active,invalid,disabled,"
+            "dynamic,comment"),
+    Section("ipsec_active", "/ip/ipsec/active-peers", "remote-address,local-address,state,side,uptime,ph2-total,rx-bytes,"
+            "tx-bytes"),
+    Section("certificates", "/certificate", "name,common-name,issuer,invalid-after,fingerprint,trusted"),
     # Netwatch without .proplist (fields differ by probe type and version); the script source is not stored – it may contain
     # a token or a password. Only what the script concerns remains (`_netwatch_scripts`).
     Section("netwatch", "/tool/netwatch"),
@@ -214,7 +223,7 @@ _SKIP_TYPES = {"pppoe-in", "sstp-in", "l2tp-in", "ovpn-in", "pptp-in", "loopback
 
 # keys that must never get into the DB (a safeguard in case RouterOS adds them to the listing)
 _FORBIDDEN_KEYS = {"password", "passphrase", "secret", "private-key", "psk", "authentication-key",
-                   "pre-shared-key", "wps"}
+                   "pre-shared-key", "wps", "auth-key", "enc-key"}
 
 
 def _scrub(obj: Any) -> Any:
