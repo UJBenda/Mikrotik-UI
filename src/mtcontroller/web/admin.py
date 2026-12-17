@@ -997,6 +997,15 @@ async def forget(request: Request, p: Principal, tid: str) -> Response:
     return json_response(out)
 
 
+@endpoint(MANAGE)
+async def reprovision(request: Request, p: Principal, tid: str) -> Response:
+    """Re-establish management after a restore from a backup or a reset (services.reprovision_device)."""
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    out = await run_in_threadpool(services.reprovision_device, st.db, st.box, tid, did, p.user_id, client_ip(request))
+    return json_response(out)
+
+
 @endpoint(READ)
 async def device_commands(request: Request, p: Principal, tid: str) -> Response:
     st = get_state(request)
@@ -1117,6 +1126,7 @@ def routes() -> list[Route]:
         Route(t + "/devices/{device_id}/adopt", adopt_decide, methods=["POST"]),
         Route(t + "/devices/{device_id}/approve", approve, methods=["POST"]),
         Route(t + "/devices/{device_id}/forget", forget, methods=["POST"]),
+        Route(t + "/devices/{device_id}/reprovision", reprovision, methods=["POST"]),
         Route(t + "/devices/{device_id}/commands", command, methods=["POST"]),
         Route(t + "/devices/{device_id}/identity", device_identity, methods=["POST"]),
         Route(t + "/devices/{device_id}/commands", device_commands, methods=["GET"]),

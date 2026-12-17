@@ -971,13 +971,47 @@ function deviceMenu(d) {
     { label: __("Kopírovat sériové číslo"), copy: true, act: () => copyText(d.serial, __("Sériové číslo")) },
     d.tunnel_ip ? { label: isLocal() ? __("Kopírovat IP správy") : __("Kopírovat IP v tunelu"), copy: true, act: () => copyText(d.tunnel_ip, "IP") } : null,
     { sep: true },
-    { label: __("Znovu provisioning"), disabled: !live, act: () => sendCommand(d, "provision", __("Znovu provisioning")) },
+    { label: __("Znovu zřídit správu…"), disabled: !live || !canManage(), hint: __("po obnově ze zálohy nebo po resetu"), act: () => reprovisionDevice(d) },
     { label: __("Restart"), disabled: !live, act: () => sendCommand(d, "reboot", __("Restart")) },
     { sep: true },
     { label: __("Odebrat"), danger: true, disabled: !live, act: () => sendCommand(d, "deprovision", __("Odebrat")) },
     live ? { label: __("Zapomenout"), danger: true, act: () => forgetDevice(d) } : null,
   ];
 }
+
+// management again after a restore from a backup or a reset: new service account + REST certificate (as at adoption)
+async function reprovisionDevice(d) {
+  const name = d.identity || d.serial;
+  if (!(await ask(__`Znovu zřídit správu zařízení ${name}?\n\nPoužij po obnově ze zálohy nebo po resetu: certifikát správy a servisní účet v záloze nejsou. Zařízení zůstane v lokalitě i se záměrem, dostane nový servisní účet a certifikát jako při adopci. Čekající příkazy a nedokončené plány se zruší.`, __("Znovu zřídit správu")))) return;
+  try { await api("POST", `/tenants/${tenantId}/devices/${d.id}/reprovision`, {}); msg(__`${name}: zřizuji správu – dokončí se při dalším check-inu`); loadDevices(); }
+  catch (e) { msg(e.message, true); }
+}
+
+// restore script from a backup (backup.restore_script): admin password, steps, download
+let rst = null;
+function restorePw() {
+  const a = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789", b = new Uint32Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => a[x % a.length]).join("");
+}
+function openRestore(deviceId, backupId, name, takenAt) {
+  rst = { deviceId, backupId };
+  $("rst-what").textContent = __`${name} · záloha z ${new Date(takenAt).toLocaleString(LOCALE)}`;
+  $("rst-pw").value = restorePw();
+  $("rst-cmd").textContent = `/system reset-configuration no-defaults=yes skip-backup=yes run-after-reset=obnova-${backupId}.rsc`;
+  $("rst-dlg").hidden = false;
+}
+$("rst-go").addEventListener("click", async () => {
+  if (!rst) return;
+  try {
+    const r = await fetch(`/api/admin/tenants/${tenantId}/devices/${rst.deviceId}/backups/${rst.backupId}/restore-script`, {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ admin_password: $("rst-pw").value }) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(trServer(d.detail) || ("HTTP " + r.status)); }
+    const a = el("a"); a.href = URL.createObjectURL(await r.blob()); a.download = `obnova-${rst.backupId}.rsc`; a.click();
+  } catch (e) { msg(e.message, true); }
+});
+$("rst-close").addEventListener("click", () => { $("rst-dlg").hidden = true; });
 
 // renaming in RouterOS (/system identity); in the controller the name changes after the device confirms
 async function renameDevice(d, name) {
@@ -9144,7 +9178,10 @@ async function openDevVersions(d) {
     }
     const a = el("a", __("Stáhnout"), "small"); a.href = `/api/admin/tenants/${tenantId}/devices/${d.id}/backups/${v.id}/download`;
     a.title = __("Celý export včetně hesel (jen admin tenanta, auditováno)");
-    box.appendChild(a); acts.appendChild(box);
+    const ro = el("button", __("Pro obnovu…"), "small secondary"); ro.type = "button";
+    ro.title = __("Skript pro obnovu zařízení po resetu");
+    ro.addEventListener("click", () => openRestore(d.id, v.id, d.name, v.taken_at));
+    box.append(a, ro); acts.appendChild(box);
     tr.append(when, el("td", DBK_REASON[v.reason] || v.reason, "muted"), el("td", fmtBytes(v.size), "muted"), acts);
     tb.appendChild(tr);
   }
@@ -12386,7 +12423,9 @@ async function openDetail(id) {
     }
     const a = el("a", __(" Stáhnout")); a.href = `/api/admin/tenants/${tenantId}/devices/${id}/backups/${b.id}/download`;
     a.title = __("Celý export včetně hesel (jen admin tenanta, auditováno)");
-    act.appendChild(a);
+    const ro = el("button", __("Pro obnovu…"), "small secondary"); ro.type = "button";
+    ro.addEventListener("click", () => openRestore(id, b.id, d.identity || d.serial, b.taken_at));
+    act.append(a, ro);
     tr.appendChild(act); bt.appendChild(tr);
   }
   if (!d.backups.length) { const tr = el("tr"); const td = el("td", __("Zatím žádná záloha"), "muted"); td.colSpan = 5; tr.appendChild(td); bt.appendChild(tr); }
@@ -13063,6 +13102,7 @@ function layerList() {
     ["vpnc-dlg", vpncClose, false],
     ["ws-dlg", () => { $("ws-dlg").hidden = true; }, false],
     ["zc-dlg", zcClose, false],
+    ["rst-dlg", () => { $("rst-dlg").hidden = true; }, true],
     ["dbv-dlg", () => { $("dbv-dlg").hidden = true; }, true],
     ["port-edit", () => { $("port-edit").hidden = true; }, false],
 ["grp-dlg", () => { $("grp-dlg").hidden = true; }, false], ["cl-dlg", clClose, false], ["ext-side", extClose, false], ["pm-side", () => { pm.sel = null; $("pm-side").hidden = true; renderPortMap(); }, false], ["detail", closeDetail, false],

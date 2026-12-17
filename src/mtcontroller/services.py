@@ -596,6 +596,35 @@ def forget_device(db: Database, tenant_id: Any, device_id: Any, user_id: Any = N
     return {"serial": dev["serial"], "previous_state": dev["state"]}
 
 
+def reprovision_device(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, user_id: Any = None,
+                       ip: str | None = None) -> dict:
+    """Re-establish management of a device that lost it – after a restore from a backup or a reset, the export never
+    contains the REST certificate nor the service account. The device keeps its site, role, intent and management
+    (managed_at); it gets a new service-account password and the provisioning as at adoption. Queued commands and
+    unfinished plans are cancelled (they were meant for the configuration before the restore). The device must still
+    check in with its key – that is what authenticates it."""
+    with tenant_scope(db, tenant_id) as tx:
+        dev = tx.fetchone("SELECT serial, state, host(tunnel_ip) AS tunnel_ip FROM device WHERE id = %(d)s FOR UPDATE",
+                          {"d": str(device_id)})
+        if not dev:
+            raise NotFound("zařízení neexistuje")
+        if dev["state"] not in ("adopted", "offline", "provisioning"):
+            raise ServiceError(f"správu jde znovu zřídit jen u adoptovaného zařízení (je {dev['state']})")
+        if not dev["tunnel_ip"]:
+            raise ServiceError("adresa zařízení zatím není známá – počkej na jeho další check-in")
+        d = str(device_id)
+        n_cmd = tx.execute("""UPDATE device_command SET status = 'cancelled', finished_at = now()
+                              WHERE device_id = %(d)s AND status IN ('queued', 'sent')""", {"d": d})
+        tx.execute("""UPDATE config_plan SET status = 'discarded'
+                      WHERE device_id = %(d)s AND status IN ('draft', 'queued', 'confirming')""", {"d": d})
+        put_secret(tx, box, tenant_id, device_id, "api_password", random_password())
+        tx.execute("""UPDATE device SET state = 'provisioning', api_cert_fingerprint = NULL WHERE id = %(d)s""", {"d": d})
+        enqueue(tx, tenant_id, device_id, "provision", {}, user_id)
+        audit(tx, "device.reprovision", tenant_id=tenant_id, user_id=user_id, target=f"device:{d}",
+              before={"state": dev["state"]}, after={"state": "provisioning", "cancelled_commands": n_cmd}, ip=ip)
+    return {"serial": dev["serial"], "previous_state": dev["state"]}
+
+
 # --- identity (device name in RouterOS) ------------------------------------------
 
 IDENTITY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")

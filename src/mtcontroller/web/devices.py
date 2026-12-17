@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
@@ -790,6 +792,40 @@ async def backup_download(request: Request, p: Principal, tid: str) -> Response:
         return _err(404, str(e))
     return Response(text, media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{serial}-{bid}.rsc"'})
+
+
+RESTORE_PW = re.compile(r"^[\x21-\x7e]{10,64}$")
+
+
+@endpoint(MANAGE)
+async def backup_restore_script(request: Request, p: Principal, tid: str) -> Response:
+    """A backup as a script for a restore after a reset (backup.restore_script) – each command protected, the admin
+    password set at the end. Contains passwords like the export: tenant_admin only, always audited (without the password)."""
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    bid = _int(request.path_params["backup_id"], 0, 0, 2**62)
+    data = await _json(request)
+    pw = str((data or {}).get("admin_password") or "")
+    if not RESTORE_PW.fullmatch(pw):
+        return _err(400, "heslo pro admin po obnově: 10–64 znaků bez mezer a diakritiky")
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            text = backup.load_text(tx, st.box, did, bid)
+            d = tx.fetchone("""SELECT d.serial, d.identity, b.taken_at FROM device d JOIN device_backup b ON b.device_id = d.id
+                               WHERE d.id = %(d)s AND b.id = %(b)s""", {"d": did, "b": bid})
+            audit(tx, "device.backup_restore_script", tenant_id=tid, user_id=p.user_id, target=f"device:{did}",
+                  after={"backup_id": bid}, ip=client_ip(request))
+        return backup.restore_script(text, identity=d["identity"] or d["serial"], serial=d["serial"],
+                                     taken_at=d["taken_at"].strftime("%Y-%m-%d %H:%M UTC"), admin_password=pw), d["serial"]
+
+    try:
+        script, serial = await run_in_threadpool(q)
+    except backup.BackupError as e:
+        return _err(404, str(e))
+    return Response(script, media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="obnova-{serial}-{bid}.rsc"',
+                             "Cache-Control": "no-store"})
 
 
 @endpoint(READ)
@@ -3366,6 +3402,7 @@ def routes() -> list[Route]:
         Route(d + "/backups", device_backup_versions, methods=["GET"]),
         Route(d + "/backups/{backup_id}/diff", backup_diff, methods=["GET"]),
         Route(d + "/backups/{backup_id}/download", backup_download, methods=["GET"]),
+        Route(d + "/backups/{backup_id}/restore-script", backup_restore_script, methods=["POST"]),
         Route(d + "/vlan-migration", vlan_migration, methods=["GET"]),
         Route(d + "/metrics", metrics, methods=["GET"]),
         Route(d + "/traffic", traffic, methods=["GET"]),

@@ -1616,10 +1616,20 @@ Modul `devbackup.py`, migrace 0033 (`device.backup_enabled`, `backup_error`, `ba
 - **Verze:** `GET …/devices/{id}/backups`; `…/backups/{bid}/diff?against=latest` = co by se změnilo návratem
   k verzi (hesla maskovaná). Stažení exportu zůstává jen pro správce zákazníka a je auditované.
 - **Součást zálohy controlleru:** verze jsou šifrovaně v DB, takže jsou v každé záloze controlleru i v cloudu.
-- **Obnova na zařízení se zatím nespouští.** Textový export nejde vrátit bez resetu zařízení
-  (`reset-configuration run-after-reset`), při kterém zaniknou certifikáty tunelu a REST – vzdálené zařízení by
-  se odřízlo. Řešení (reset + export + nová adopce v jednom skriptu, nebo binární zálohy na zařízení) je potřeba
-  nejdřív vyzkoušet na skutečném zařízení.
+- **Obnova (ručně, na místě):** `POST …/backups/{bid}/restore-script` s heslem pro admin vrátí
+  `backup.restore_script` – syrový export skončí u první chyby (skutečný případ: `/ip service set www-ssl
+  certificate=mtc-rest`, certifikát v exportu nikdy není, takže po resetu se nic za tím řádkem nepoužilo). Skript
+  obalí každý příkaz do `:do { } on-error={ }` (počítadlo a řádek logu `obnova: nejde …`), v `/ip service` vynechá
+  `certificate=` a nechá www-ssl / api-ssl vypnuté, zahodí zbytky pojistky (mtc-revert, mtc-confirm…), vytvoří bridge bez
+  VLAN filtrování a zapne ho až na konci, začíná `:delay 15s` a končí heslem admin (po `no-defaults` admin žádné nemá)
+  a `obnova: hotovo, chyb: N`. Postup v dialogu: nahrát, `/system reset-configuration no-defaults=yes skip-backup=yes
+  run-after-reset=…`, log, pak **Znovu zřídit správu** (`POST …/devices/{id}/reprovision`, `services.reprovision_device`):
+  nové heslo servisního účtu, `state = provisioning`, smazaný připnutý otisk, zrušené čekající příkazy a nedokončené
+  plány, ve frontě provisioning – zařízení se ověří svým klíčem check-inu, nahlásí nový certifikát REST a worker ho jako
+  obvykle adoptuje; lokalita, role, záměr i řízení zůstanou. Audit `device.backup_restore_script` (bez hesla)
+  a `device.reprovision`. Skript obnoví i klíč check-inu zařízení – jen pro stejný kus.
+- **Neověřeno na zařízení:** chráněný import po resetu na RouterOS 7.25 (CRS328) a jestli projde každý řádek skutečného
+  exportu. Zatím nepostaveno: binární `/system backup` vedle exportu, obnova spouštěná controllerem.
 
 ## Poloha klientů za nespravovaným switchem („fantomoví klienti pod AP“)
 

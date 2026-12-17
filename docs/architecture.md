@@ -1619,10 +1619,21 @@ Module `devbackup.py`, migration 0033 (`device.backup_enabled`, `backup_error`, 
 - **Versions:** `GET …/devices/{id}/backups`; `…/backups/{bid}/diff?against=latest` = what a revert to the version would
   change (passwords masked). Downloading the export stays only for the customer's admin and is audited.
 - **Part of the controller backup:** the versions are encrypted in the DB, so they are in every controller backup and in the cloud.
-- **Restoring onto the device is not started yet.** A text export cannot be restored without a device reset
-  (`reset-configuration run-after-reset`), during which the tunnel and REST certificates disappear – a remote device would
-  be cut off. A solution (reset + export + a new adoption in one script, or binary backups on the device) must
-  first be tried on a real device.
+- **Restore (manual, on site):** `POST …/backups/{bid}/restore-script` with the admin password returns
+  `backup.restore_script` – a raw export stops at the first error (a real case: `/ip service set www-ssl
+  certificate=mtc-rest`, the certificate is never in an export, so after a reset nothing past that line was applied).
+  The script wraps every command in `:do { } on-error={ }` (a counter and the log line `obnova: nejde …`), leaves out
+  `certificate=` in `/ip service` and keeps www-ssl / api-ssl off, drops the safeguard leftovers (mtc-revert,
+  mtc-confirm…), creates the bridge without VLAN filtering and switches it on at the end, starts with `:delay 15s` and ends
+  with the admin password (after `no-defaults` admin has none) and `obnova: hotovo, chyb: N`. Steps in the dialog:
+  upload, `/system reset-configuration no-defaults=yes skip-backup=yes run-after-reset=…`, the log, then
+  **Re-establish management** (`POST …/devices/{id}/reprovision`, `services.reprovision_device`): a new service-account
+  password, `state = provisioning`, the pinned fingerprint cleared, queued commands and unfinished plans cancelled, the
+  provisioning queued – the device authenticates with its check-in key, reports the new REST certificate and the worker
+  adopts it as usual; site, role, intent and management stay. Audit `device.backup_restore_script` (without the password)
+  and `device.reprovision`. The script also restores the device's check-in key – only for the same unit.
+- **Not verified on a device:** the protected import after a reset on RouterOS 7.25 (CRS328) and whether every line of a
+  real export goes through. Not built yet: a binary `/system backup` next to the export, a restore started by the controller.
 
 ## Location of clients behind an unmanaged switch ("phantom clients under an AP")
 

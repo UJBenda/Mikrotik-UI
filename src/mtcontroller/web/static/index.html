@@ -1342,12 +1342,30 @@
     <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="dbv-title">
       <div class="sd-head"><h3 id="dbv-title">Verze záloh</h3><button id="dbv-close" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
       <p class="muted small">„Porovnat“ ukáže, co by se změnilo návratem k vybrané verzi (hesla jsou zamaskovaná).
-        Obnovu na zařízení controller zatím sám nespouští – export stáhni a nahraj ručně.</p>
+        „Pro obnovu“ připraví skript, kterým se zařízení po resetu obnoví – postup je v dialogu.</p>
       <div class="dbv-cols">
         <div class="ptable-wrap dbv-list"><table><thead><tr><th>Verze</th><th>Důvod</th><th>Velikost</th><th></th></tr></thead>
           <tbody id="dbv-list"></tbody></table></div>
         <pre id="dbv-diff" class="dbv-diff" hidden></pre>
       </div>
+    </div>
+  </div>
+  <div id="rst-dlg" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="rst-title">
+      <div class="sd-head"><h3 id="rst-title">Obnova ze zálohy</h3><button id="rst-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <p class="muted small" id="rst-what"></p>
+      <label class="ws-fld"><span class="muted">Heslo pro uživatele admin po obnově (10–64 znaků)</span>
+        <input id="rst-pw" class="ws-in ws-wide" autocomplete="off" spellcheck="false" maxlength="64"></label>
+      <p class="muted small">Heslo si poznamenej – controller ho neukládá. Po resetu bez výchozí konfigurace by admin heslo neměl.</p>
+      <ol class="rst-steps">
+        <li>Stáhni skript a nahraj ho do zařízení (WinBox → Files, přetažením).</li>
+        <li>V terminálu zařízení spusť:<br><code id="rst-cmd"></code><br>
+          <span class="muted small">Zařízení se restartuje do prázdné konfigurace a skript ji obnoví (asi 15 s po startu). Každý příkaz je chráněný – jedna chyba obnovu nezastaví.</span></li>
+        <li>Zkontroluj log: <code>/log print where message~"obnova"</code> – na konci „obnova: hotovo, chyb: 0“; řádky „obnova: nejde …“ ukazují, co neprošlo.</li>
+        <li>V controlleru u zařízení: ⋯ → <b>Znovu zřídit správu</b>. Certifikát správy a servisní účet v záloze nikdy nejsou, controller je vytvoří znovu.</li>
+      </ol>
+      <p class="muted small">Skript obsahuje hesla jako celá záloha a přihlášení tohoto zařízení k controlleru – na jiný kus ho nepoužívej (nové zařízení adoptuj).</p>
+      <div class="ws-acts"><button id="rst-go" type="button">Stáhnout skript</button><button id="rst-close" type="button" class="secondary">Zavřít</button></div>
     </div>
   </div>
   <div id="ctl-dlg" class="modal" hidden>

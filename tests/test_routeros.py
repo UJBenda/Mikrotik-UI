@@ -526,6 +526,21 @@ def test_s2s_scripts():
                 assert "mtc-s2s" in ln or "mtc-fw" in ln or "s2s-" in ln, ln
 
 
+def test_restore_script_lines():
+    """Restore script from a backup (backup.restore_script): ASCII, every line balanced, every command protected."""
+    from mtcontroller import backup
+    from test_restore import EXPORT
+
+    out = backup.restore_script(EXPORT, identity="X", serial="Y", taken_at="z", admin_password="Obnova-123456")
+    out.encode("ascii")
+    for ln in out.splitlines():
+        if ln.startswith("#"):
+            continue
+        assert _balanced(ln), ln
+        if ln.startswith(":do {"):
+            assert "on-error={ :global mtcObnova;" in ln, ln
+
+
 def test_ipsec_scripts():
     """IPsec (ipsec.py): tunnel objects, certificates on the gateway, peer CA import – ASCII, balanced, everything marked
     mtc-ipsec / mtc-fw / ipsec-…; the secret only as a token."""
