@@ -524,7 +524,106 @@ SAFE_SCHED = "mtc-confirm"
 def _cleanup_safe() -> str:
     return (f'/system scheduler remove [find name="{SAFE_SCHED}"]\n'
             f'/system script remove [find name="{SAFE_TICK}"]\n'
-            f'/system script remove [find name="{SAFE_REVERT}"]\n')
+            f'/system script remove [find name="{SAFE_REVERT}"]\n'
+            ':do { /system script environment remove [find name="mtcRvPre" or name="mtcRvPost"] } on-error={}\n')
+
+
+# a revert `set` line: menu path, optional selector, key=value pairs
+_RV_SET = re.compile(r'^(/[a-z0-9-]+(?: [a-z0-9-]+)*) set (.+)$')
+_RV_SEL = re.compile(r'^(\[find(?:[^\]"]|"(?:[^"\\]|\\.)*")*\]|[A-Za-z0-9_.-]+) ')
+_RV_KV = re.compile(r'([a-z0-9-]+)=("(?:[^"\\]|\\.)*"|[^\s"]+)(?:\s+|$)')
+GUARD_MAX = 48000  # longer revert sources are not guarded (the device script size)
+
+
+def _top_level_lines(script: str) -> list[tuple[str, bool]]:
+    """Lines of a script with a flag: a whole command on its own line (outside a block and a string literal)."""
+    out, depth, in_str = [], 0, False
+    for ln in script.splitlines():
+        top_start = depth == 0 and not in_str
+        i = 0
+        while i < len(ln):
+            ch = ln[i]
+            if in_str:
+                if ch == "\\":
+                    i += 1
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch in "{[(":
+                depth += 1
+            elif ch in "}])":
+                depth -= 1
+            i += 1
+        out.append((ln, top_start and depth == 0 and not in_str and ln.startswith("/")))
+    return out
+
+
+def _parse_set(line: str) -> tuple[str, str, list[tuple[str, str]]] | None:
+    m = _RV_SET.match(line)
+    if not m:
+        return None
+    path, rest = m.group(1), m.group(2)
+    for sel, kvs in ((None, rest), *(((x.group(1), rest[x.end():]),) if (x := _RV_SEL.match(rest)) else ())):
+        pairs, pos = [], 0
+        while pos < len(kvs):
+            kv = _RV_KV.match(kvs, pos)
+            if not kv:
+                break
+            pairs.append((kv.group(1), kv.group(2)))
+            pos = kv.end()
+        if pairs and pos == len(kvs) and (sel is None or "=" not in sel or sel.startswith("[")):
+            return path, sel or "", pairs
+    return None
+
+
+def guard_revert(revert: str) -> tuple[str, str, str]:
+    """Revert built from the live state (B8 after 2026-12-16) → (before the change, after the change, revert source).
+
+    For every `set` in the revert the device itself stores, right before the change, the current value of the property
+    (`mtcRvPre`, with its type) and, right after the change, its text form (`mtcRvPost`). The revert then
+    - leaves a property alone when it no longer has the value the change set (someone fixed it by hand in the meantime –
+      on 2026-12-16 the revert overwrote the admin's fixes),
+    - otherwise restores the value from right before the change; the value from the inventory only when it is missing
+      (a restart clears the variables) or the device refuses it.
+    Every command of the revert runs on its own (`:do … on-error`): one failing step does not stop the rest.
+    Lines inside blocks stay as they are."""
+    pre: list[str] = []
+    post: list[str] = []
+    out: list[str] = []
+    n = 0
+    for ln, top in _top_level_lines(revert):
+        if not top:
+            out.append(ln)
+            continue
+        ps = _parse_set(ln)
+        if not ps:
+            out.append(f':do {{ {ln} }} on-error={{ :log warning "mtc: krok vraceni selhal" }}')
+            continue
+        path, sel, pairs = ps
+        for k, old in pairs:
+            n += 1
+            key, get = f"r{n}", f"[{path} get {sel + ' ' if sel else ''}{k}]"
+            st = f"{path} set {sel + ' ' if sel else ''}{k}="
+            pre.append(f':do {{ :set ($mtcRvPre->"{key}") {get} }} on-error={{}}')
+            post.append(f':do {{ :set ($mtcRvPost->"{key}") [:tostr {get}] }} on-error={{}}')
+            out.append(
+                f':do {{ :local a ($mtcRvPost->"{key}"); :local b ($mtcRvPre->"{key}"); '
+                f':if ([:typeof $a] = "str" && [:tostr {get}] != $a) do={{ '
+                f':log warning "mtc: {k} {key} zmenen rucne po zmene - ponechavam" }} else={{ '
+                f':if ([:typeof $b] = "nothing" || [:typeof $b] = "nil") do={{ {st}{old} }} else={{ '
+                f':do {{ {st}$b }} on-error={{ {st}{old} }} }} }} }} on-error={{ :log warning "mtc: krok vraceni selhal" }}')
+    src = "\n".join(out)
+    if len(src) > GUARD_MAX:
+        return "", "", revert
+    if n:
+        # after a restart the variables are gone: an empty array = every step from the inventory, as before
+        src = (":global mtcRvPre\n:global mtcRvPost\n"
+               ':if ([:typeof $mtcRvPre] != "array") do={ :set mtcRvPre [:toarray ""] }\n'
+               ':if ([:typeof $mtcRvPost] != "array") do={ :set mtcRvPost [:toarray ""] }\n' + src)
+    head = (':global mtcRvPre [:toarray ""]\n:global mtcRvPost [:toarray ""]\n' + "\n".join(pre) + "\n") if n else ""
+    tail = ("\n".join(post) + "\n") if n else ""
+    return head, tail, src + "\n"
 
 
 def safe_apply_body(body: str, revert: str, reverted_url: str, key: str, opts: FetchOpts, minutes: int) -> str:
@@ -535,6 +634,7 @@ def safe_apply_body(body: str, revert: str, reverted_url: str, key: str, opts: F
     midnight. After a restart it counts again."""
     if not 2 <= minutes <= 30:
         raise ValueError("minutes 2–30")
+    before, after, revert = guard_revert(revert)
     revert_src = (revert.rstrip() + "\n"
                   + ':log warning "mtc: zmena nepotvrzena controllerem - vracim puvodni konfiguraci"\n'
                   + f":do {{ :local a [/tool fetch url={q(reverted_url)} http-method=post "
@@ -556,7 +656,7 @@ def safe_apply_body(body: str, revert: str, reverted_url: str, key: str, opts: F
             + f'/system scheduler add name="{SAFE_SCHED}" interval=1m start-date=[/system clock get date] '
               f'start-time=00:00:00 policy={SCRIPT_POLICY} comment="mtc" on-event="/system script run {SAFE_TICK}"\n'
             + f':log warning "mtc: aplikuji zmenu, bez potvrzeni se za {minutes} min vrati"\n'
-            + body.rstrip() + "\n")
+            + before + body.rstrip() + "\n" + after)
 
 
 CONFIRM_BODY = (':global mtcConfirmTicks\n:set mtcConfirmTicks 0\n' + _cleanup_safe()

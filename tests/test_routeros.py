@@ -575,3 +575,71 @@ def test_ipv6gw_lines():
         for ln in ipv6gw.config_lines(v6) + [x for p in pairs for x in p]:
             ln.encode("ascii")
             assert _balanced(ln), ln
+
+
+def test_revert_from_live_state():
+    """B8: the revert restores the value from right before the change and leaves alone what someone fixed by hand
+    after the change (on 2026-12-16 the revert overwrote the admin's fixes with values from the inventory)."""
+    from mtcontroller import cmdcheck
+
+    rv = ('/interface bridge port set [find bridge=bridge interface="ether16"] pvid=1 frame-types=admit-only-vlan-tagged\n'
+          "/interface bridge set bridge pvid=1\n"
+          '/system ntp client set enabled=no servers=""\n'
+          '/interface bridge vlan add bridge=bridge vlan-ids=98 tagged="" untagged="" comment="mtc:v98"\n'
+          ":foreach i in=[/interface ethernet find] do={\n"
+          "/interface ethernet set $i disabled=no\n"
+          "}\n"
+          '/system script add name="mtc-x" source="a\\r\\n/interface bridge set bridge pvid=7"\n')
+    before, after, src = routeros.guard_revert(rv)
+    for s in (before, after, src):
+        s.encode("ascii")
+        assert _balanced(s), s
+        assert cmdcheck.statements(s)
+    # five properties: captured with type before the change, as text after it
+    assert before.count('($mtcRvPre->"r') == 5 and after.count('($mtcRvPost->"r') == 5
+    assert '($mtcRvPre->"r3") [/interface bridge get bridge pvid]' in before
+    assert '[/system ntp client get servers]' in before
+    assert '($mtcRvPost->"r1") [:tostr [/interface bridge port get [find bridge=bridge interface="ether16"] pvid]]' in after
+    lines = src.splitlines()
+    # after a restart (no variables) every step falls back to the inventory value
+    assert lines[2] == ':if ([:typeof $mtcRvPre] != "array") do={ :set mtcRvPre [:toarray ""] }'
+    r1 = next(ln for ln in lines if '"r1"' in ln)
+    assert '[:tostr [/interface bridge port get [find bridge=bridge interface="ether16"] pvid]] != $a) do={ :log warning' in r1
+    assert "pvid=$b } on-error={ /interface bridge port set" in r1 and r1.endswith('on-error={ :log warning "mtc: krok vraceni selhal" }')
+    # the order of the revert stays; other commands each run on their own
+    order = [i for i, ln in enumerate(lines) if '"r1"' in ln or '"r3"' in ln or "vlan add" in ln]
+    assert order == sorted(order) and len(order) == 3
+    assert ':do { /interface bridge vlan add bridge=bridge vlan-ids=98' in src
+    # lines inside a block or inside a string literal stay as they are
+    assert "\n/interface ethernet set $i disabled=no\n" in src
+    assert ':do { /system script add name="mtc-x" source="a\\r\\n/interface bridge set bridge pvid=7" }' in src
+    # the whole safe change: revert stored first, captures around the change, cleanup removes the variables
+    body = routeros.safe_apply_body("/interface bridge set bridge pvid=93", rv, "https://c.example/r", "k", OPTS, 5)
+    assert body.index('/system script add name="mtc-revert"') < body.index('($mtcRvPre->"r1")') \
+        < body.index("/interface bridge set bridge pvid=93") < body.index('($mtcRvPost->"r1")')
+    assert 'environment remove [find name=\\"mtcRvPre\\" or name=\\"mtcRvPost\\"]' in body
+    assert body.count('environment remove [find name="mtcRvPre" or name="mtcRvPost"]') == 1
+    assert 'environment remove [find name="mtcRvPre"' in routeros.CONFIRM_BODY
+    # no set in the revert = nothing captured
+    assert routeros.guard_revert("/interface bridge port remove [find interface=\"ether2\"]\n")[:2] == ("", "")
+    # too long for a device script: the plain revert
+    big = "".join(f'/interface bridge port set [find interface="ether{i}"] pvid=1\n' for i in range(400))
+    assert routeros.guard_revert(big) == ("", "", big)
+
+
+def test_revert_guard_on_switch_reconcile():
+    """Every set in a real switch revert is guarded (the incident case: a new VLAN + ports back to access)."""
+    from mtcontroller import switchcfg
+    from test_switchcfg import INTENT, _managed_inv
+
+    inv = _managed_inv()
+    for b in inv["bridge_ports"]:
+        if b["interface"] == "ether2":
+            b.update({"pvid": "1", "frame-types": switchcfg.FT_TRUNK_TAGGED})
+    inv["bridges"][0]["pvid"] = "93"
+    r = switchcfg.reconcile(inv, switchcfg.build(inv, INTENT, {}, model_name="CRS326"))
+    sets = [ln for ln in r["revert"].splitlines() if " set " in ln]
+    assert sets
+    _b, _a, src = routeros.guard_revert(r["revert"])
+    assert not any(ln.startswith("/") for ln in src.splitlines())
+    routeros.safe_apply_body(r["apply"], r["revert"], "https://c.example/r", "k", OPTS, 5)

@@ -230,6 +230,15 @@ Plán s `revert_script` (zatím modul `ports`) se aplikuje takto (`routeros.safe
 5. Když se zařízení neozve, po N minutách se samo vrátí a nahlásí `reverted` → plán
    `rolled_back`, alert `change_rolled_back`. Plán v `confirming` po termínu → alert `change_unconfirmed`.
 
+**Návrat ze živého stavu** (`routeros.guard_revert`, od prosince 2026): pro každé `set` v návratu si zařízení těsně
+před změnou uloží aktuální hodnotu vlastnosti i s typem (globální `mtcRvPre`) a hned po změně její textovou podobu
+(`mtcRvPost`). Návrat vrací hodnotu z doby těsně před změnou; hodnotu z inventury jen když proměnná chybí (restart)
+nebo ji zařízení odmítne. Vlastnost, která už nemá hodnotu nastavenou změnou, se nechá být a zapíše se do logu
+(„zmenen rucne po zmene - ponechavam“): 16. 12. 2026 návrat přepsal ruční opravy správce udělané během okna pro
+potvrzení. Každý příkaz návratu na nejvyšší úrovni běží ve vlastním `:do … on-error` (jeden chybný krok nezastaví
+zbytek); řádky uvnitř bloků a řetězců zůstávají, jak jsou. `add`/`remove` se vracejí jako dřív. Zdroj návratu nad
+48 kB se nehlídá (velikost skriptu na zařízení).
+
 Ochrany: plán propadne, když se konfigurace portů od jeho vzniku změnila (`portcfg.config_basis`);
 řádky bridge VLAN s více ID nebo rozsahem se neupravují; změna uplinku (root port STP, port ke
 spravovanému zařízení) dostane varování. Změnu smí zadat technik, aplikovat (`apply`) jen správce.

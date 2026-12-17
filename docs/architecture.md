@@ -232,6 +232,15 @@ A plan with `revert_script` (so far the `ports` module) is applied like this (`r
 5. When the device does not report, after N minutes it reverts by itself and reports `reverted` → plan
    `rolled_back`, alert `change_rolled_back`. A plan in `confirming` after the deadline → alert `change_unconfirmed`.
 
+**The revert from the live state** (`routeros.guard_revert`, since December 2026): for every `set` in the revert the
+device stores, right before the change, the current value of the property with its type (global `mtcRvPre`) and,
+right after the change, its text form (`mtcRvPost`). The revert restores the value from right before the change; the
+value from the inventory only when the variable is missing (a restart) or the device refuses it. A property that no
+longer has the value the change set is left alone and logged ("zmenen rucne po zmene - ponechavam"): on 2026-12-16 the
+revert overwrote the admin's manual fixes made in the confirmation window. Every top-level command of the revert runs in
+its own `:do … on-error` (one failing step does not stop the rest); lines inside blocks and string literals stay as
+they are. `add`/`remove` are reverted as before. A revert source over 48 kB is not guarded (the device script size).
+
 Safeguards: the plan expires when the port configuration has changed since it was created (`portcfg.config_basis`);
 bridge VLAN rows with several IDs or a range are not edited; a change of the uplink (STP root port, a port to a
 managed device) gets a warning. A technician may enter a change, only an admin may apply it (`apply`).
