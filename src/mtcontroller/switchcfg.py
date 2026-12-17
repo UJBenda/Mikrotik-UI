@@ -341,8 +341,15 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
     bonds: list[dict] = []
     in_bond: dict[str, str] = {}
     known = {p["port"] for p in ports}
+    dev_bonds = {str(b.get("name")): ([names.get(m, m) for m in _members(b.get("slaves"))], str(b.get("comment") or ""))
+                 for b in _rows(inv, "bonds")}
     for b in dev_intent.get("bonds") or []:
         members = [names.get(str(x), str(x)) for x in b.get("ports") or []]
+        # the same ports already in a bond on the device under another name → keep its name (never a rename –
+        # that is a removal and a new bond, the link drops); the reconcile only marks it with the comment mtc
+        same = next((n for n, (ms, _c) in dev_bonds.items() if set(ms) == set(members)), None)
+        if same and same != b.get("name") and str(b.get("name")) not in dev_bonds:
+            b = {**b, "name": same}
         missing = [m for m in members if m not in known]
         if wan_port and wan_port in members:
             blockers.append(f"LACP {b.get('name')}: {wan_port} je WAN port")
@@ -354,6 +361,16 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
         bonds.append({**b, "ports": members})
         for m in members:
             in_bond[m] = str(b["name"])
+    # a bond made by hand (without the comment mtc, not in the intent): neither it nor its members are touched –
+    # otherwise its members would be added to the bridge as ordinary ports ("port is already slave")
+    for n, (ms, cmt) in sorted(dev_bonds.items()):
+        if cmt == "mtc" or any(b["name"] == n for b in bonds):
+            continue
+        hand = [m for m in ms if m in known and m not in in_bond]
+        for m in hand:
+            in_bond[m] = n
+        if hand:
+            warnings.append(f"LACP {n} ({', '.join(hand)}) je ruční – controller ho ani jeho porty nemění")
     neighbors: dict[str, str] = {}
     for n in _rows(inv, "neighbors"):
         p = _phys(inv, n.get("interface"))
@@ -382,6 +399,13 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
             if vid not in vids:
                 blockers.append(f"{port}: VLAN {vid} není v sítích lokality")
             item.update(pvid=vid, frame_types=FT_ACCESS, loop=True)
+        elif mode == "hybrid" and o.get("native") is False:
+            # only the selected VLANs tagged, untagged frames dropped (a server with VLANs keeps its management tagged)
+            gone = [v for v in o.get("tagged") or [] if v not in vids]
+            if gone:
+                warnings.append(f"{port}: tagované VLAN {', '.join(map(str, gone))} už nejsou v sítích lokality – vynechány")
+            item.update(pvid=1, tagged=[v for v in o.get("tagged") or [] if v in vids], frame_types=FT_TRUNK_TAGGED,
+                        loop=True, tagged_only=True)
         elif mode == "hybrid":
             # custom profile: native VLAN untagged + selected tagged ones (phone + PC, an AP of another brand)
             vid = int(o.get("vlan") or intent["access_vlan"])
@@ -443,7 +467,7 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
         for it in out_ports:
             if it["mode"] == "trunk":
                 (untagged if native and vid == mg_vid else tagged).append(it["port"])
-            elif it["mode"] in ("access", "hybrid") and it["pvid"] == vid:
+            elif it["mode"] in ("access", "hybrid") and it["pvid"] == vid and not it.get("tagged_only"):
                 untagged.append(it["port"])
             elif it["mode"] == "hybrid" and vid in it["tagged"]:
                 tagged.append(it["port"])
@@ -781,6 +805,68 @@ def _vlan_entries(inv: dict) -> dict[int, dict]:
     return out
 
 
+def _port_text(e: dict) -> str:
+    if e["mode"] == "off":
+        return "vypnutý"
+    if e["mode"] == "access":
+        return f"access VLAN {e['vlan']}"
+    if e["mode"] == "hybrid" and e.get("native") is False:
+        return f"jen tagované {', '.join(map(str, e['tagged']))}"
+    if e["mode"] == "hybrid":
+        return f"VLAN {e['vlan']} + tagované {', '.join(map(str, e['tagged']))}"
+    return "trunk"
+
+
+def ports_as_is(inv: dict, intent: dict, model: dict) -> dict[str, dict]:
+    """Ports the model would change only because they have no neighbour and no exception (reason "výchozí") →
+    an exception that describes them as they are now: {current port name: {"exception", "now", "model"}}.
+
+    A server with VLANs (Hyper-V, ESXi, Proxmox) does not announce itself by LLDP/MNDP, so without this its trunk would
+    become an access port in the default network. Only on a bridge with VLAN filtering (a factory bridge has nothing
+    worth keeping); tagged only → hybrid without a native VLAN (exactly these VLANs tagged – a trunk would add the others
+    and, with native management, put the management VLAN untagged), untagged + tagged → hybrid, untagged only → access,
+    a disabled port → off.
+    A state that cannot be expressed in the site networks (pvid outside them) is left out."""
+    br = next((b for b in _rows(inv, "bridges") if str(b.get("name")) == BRIDGE), None)
+    if not br or not _true(br.get("vlan-filtering")):
+        return {}
+    vids = {n["vlan_id"] for n in intent["networks"]}
+    names = {p["port"]: p["name"] for p in physical_ports(inv)}
+    bports = {str(b.get("interface")): b for b in _rows(inv, "bridge_ports")
+              if str(b.get("bridge")) == BRIDGE and not _true(b.get("dynamic"))}
+    eth = {str(e.get("default-name") or e.get("name")): e for e in _rows(inv, "ethernet")}
+    vl = _vlan_entries(inv)
+    out: dict[str, dict] = {}
+    for it in model["ports"]:
+        if it.get("reason") != "výchozí" or it.get("bond"):
+            continue
+        port = it["port"]
+        cur = names.get(port, port)
+        b = bports.get(cur)
+        if _true((eth.get(port) or {}).get("disabled")):
+            exc: dict = {"mode": "off"}
+        elif b is None:
+            continue
+        else:
+            pvid = int(str(b.get("pvid") or "1"))
+            ft = str(b.get("frame-types") or FT_ALL)
+            tagged = sorted(v for v, ent in vl.items() if v in vids and cur in _members(ent.get("tagged")))
+            if ft == FT_TRUNK_TAGGED and tagged:
+                exc = {"mode": "hybrid", "native": False, "tagged": tagged}
+            elif tagged and pvid in vids:
+                exc = {"mode": "hybrid", "vlan": pvid, "tagged": [v for v in tagged if v != pvid]}
+            elif not tagged and pvid in vids and ft != FT_TRUNK_TAGGED:
+                exc = {"mode": "access", "vlan": pvid}
+            else:
+                continue
+        want = {"mode": it["mode"], "vlan": it.get("pvid")} if it["mode"] == "access" else {"mode": it["mode"]}
+        if exc == want:
+            continue
+        out[cur] = {"exception": exc, "now": _port_text(exc),
+                    "model": _port_text({"mode": "access", "vlan": it.get("pvid")}) if it["mode"] == "access" else it["mode"]}
+    return out
+
+
 def reconcile(inv: dict, model: dict) -> dict:
     """Difference of the model against the inventory of a managed device → script and revert.
 
@@ -840,6 +926,11 @@ def reconcile(inv: dict, model: dict) -> dict:
         cur_s = _members(cb.get("slaves"))
         old = {"lacp_rate": str(cb.get("lacp-rate") or "30secs"),
                "hash": str(cb.get("transmit-hash-policy") or "layer-2-and-3")}
+        if str(cb.get("comment") or "") != "mtc":
+            # a bond made by hand that is now in the intent: only marked, not created again
+            apply.append(f'/interface bonding set [find name={q(bname)}] comment="mtc"')
+            rv_restore.append(f"/interface bonding set [find name={q(bname)}] comment={q(str(cb.get('comment') or ''))}")
+            changes.append(f"LACP {bname}: převzít do řízení (označit komentářem mtc)")
         if set(cur_s) != set(slaves) or old != {k: it["bond"][k] for k in ("lacp_rate", "hash")}:
             _out_of_bridge([m for m in slaves if m not in cur_s])
             apply.append(f"/interface bonding set [find name={q(bname)}] slaves={q(','.join(slaves))} "

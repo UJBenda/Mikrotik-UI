@@ -2603,6 +2603,25 @@ async def device_intent_put(request: Request, p: Principal, tid: str) -> Respons
     return json_response({"ok": True, "device_intent": new, "apply": apply})
 
 
+@endpoint(READ)
+async def device_ports_as_is(request: Request, p: Principal, tid: str) -> Response:
+    """GET: ports the reconcile would change only because nothing announces itself on them (a server with VLANs);
+    POST {"ports": [...]}: take them as they are into the device exceptions. Nothing goes to the device – the intent
+    only starts to match it."""
+    from .. import takeover
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    if request.method == "GET":
+        return json_response(await run_in_threadpool(takeover.ports_as_is, st.db, tid, did))
+    if not p.can(tid, OPERATE):
+        return _err(404, "nenalezeno")
+    data = await _json(request)
+    out = await run_in_threadpool(takeover.adopt_ports_as_is, st.db, tid, did, (data or {}).get("ports"), p.user_id,
+                                  client_ip(request))
+    return json_response(out)
+
+
 @endpoint(MANAGE)
 async def site_ssid_create(request: Request, p: Principal, tid: str) -> Response:
     from .. import takeover
@@ -3394,6 +3413,7 @@ def routes() -> list[Route]:
         Route(d + "/takeover", device_takeover_get, methods=["GET"]),
         Route(d + "/takeover", device_takeover_post, methods=["POST"]),
         Route(d + "/intent", device_intent_put, methods=["PUT"]),
+        Route(d + "/ports-as-is", device_ports_as_is, methods=["GET", "POST"]),
         Route(d + "/gateway", device_gateway_get, methods=["GET"]),
         Route(d + "/gateway", device_gateway_put, methods=["PUT"]),
         Route(d + "/internet", device_internet_put, methods=["PUT"]),

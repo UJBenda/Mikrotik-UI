@@ -1140,6 +1140,19 @@ still applies, the plans stay as a journal (Activity → Changes). The API respo
   intent and reconciled; PoE, description, edge and watchdog go via a port plan. All site networks tagged
   = `trunk`, none tagged = `access`, otherwise the new mode `hybrid` (native VLAN + selected tagged ones).
   A change the model refuses (the uplink as access) is not stored.
+- **Ports as they are** (`switchcfg.ports_as_is`): a port without a neighbour, an exception or a bond would get the site
+  default (access) – a server with VLANs (Hyper-V SET, ESXi, Proxmox) announces nothing over LLDP/MNDP, so this is
+  exactly what cut the VMs off on 2026-12-16. On a bridge with VLAN filtering already on, such a port's current state is
+  derived (disabled → `off`, untagged only → `access`, untagged + tagged → `hybrid`, tagged only → `hybrid` with
+  `"native": false` = exactly those VLANs tagged, untagged frames dropped; a trunk would add other VLANs and, with
+  native management, put the management VLAN untagged). The takeover stores these as device exceptions automatically
+  (audit `device.intent_as_is`, `why: takeover`); on a managed device the control dialog lists them and the operator
+  takes the selected ones over (`GET/POST …/devices/{id}/ports-as-is`, nothing is deployed – the intent only starts to
+  match the device). A port taken this way does not get a new site network automatically.
+- **Bonds are never renamed or taken apart**: a bond made by hand (comment other than `mtc`) is left as it is,
+  its members are not bridge ports of the model and the preview warns about it. An intent bond with the same members
+  as a device bond under another name keeps the device's name; an existing bond is taken under management only by
+  setting its comment to `mtc` (a removal + a new bond drops the link – on 2026-12-16 `bond1` → `bond-mtc1`).
 - A managed device always has its manageable modules in `manage` (the observe/manage switches only for monitored ones);
   LACP and "Prepare site VLANs" only for monitored ones (the ports of a managed one are determined by the intent).
 

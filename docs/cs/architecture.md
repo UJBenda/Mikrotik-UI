@@ -1137,6 +1137,18 @@ platí dál, plány zůstávají jako žurnál (Aktivita → Změny). Odpověď 
   zařízení a sladí; PoE, popis, edge a hlídač jdou plánem portu. Všechny sítě lokality tagovaně
   = `trunk`, bez tagovaných = `access`, jinak nový režim `hybrid` (native VLAN + vybrané tagované).
   Změna, kterou model odmítne (uplink jako access), se neuloží.
+- **Porty, jak jsou** (`switchcfg.ports_as_is`): port bez souseda, výjimky a bondu by dostal výchozí nastavení lokality
+  (access) – server s VLANy (Hyper-V SET, ESXi, Proxmox) se přes LLDP/MNDP neohlásí, a přesně to 16. 12. 2026 odřízlo
+  virtuály. Na bridgi, který už má zapnuté VLAN filtrování, se dnešní stav takového portu odvodí (vypnutý → `off`, jen
+  bez tagu → `access`, bez tagu + tagované → `hybrid`, jen tagované → `hybrid` s `"native": false` = přesně tyto VLAN
+  tagovaně, netagované rámce se zahodí; trunk by přidal další VLAN a při nativní správě dal VLAN správy bez tagu).
+  Převzetí je uloží jako výjimky zařízení samo (audit `device.intent_as_is`, `why: takeover`); u řízeného zařízení je
+  vypíše dialog řízení a operátor převezme vybrané (`GET/POST …/devices/{id}/ports-as-is`, nic se nenasazuje – záměr
+  jen začne odpovídat zařízení). Takto převzatý port novou síť lokality sám nedostane.
+- **Bondy se nikdy nepřejmenovávají ani nerozebírají**: ručně udělaný bond (komentář jiný než `mtc`) zůstane, jak je,
+  jeho členy nejsou porty bridge v modelu a náhled na to upozorní. Bond záměru se stejnými členy jako bond na zařízení
+  pod jiným jménem si ponechá jméno ze zařízení; existující bond se převezme do řízení jen nastavením komentáře `mtc`
+  (odebrání + nový bond shodí linku – 16. 12. 2026 `bond1` → `bond-mtc1`).
 - Řízené zařízení má spravovatelné moduly vždy `manage` (přepínače observe/manage jen u sledovaných);
   LACP a „Připravit VLAN lokality“ jen u sledovaných (porty řízeného určuje záměr).
 

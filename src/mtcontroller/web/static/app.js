@@ -5992,7 +5992,9 @@ function pwPortPanel() {
   for (const [k, lab] of [["access", __("VLAN")], ["trunk", __("Trunk")], ["off", __("Vypnout")]]) { const b = el("button", lab, f.mode === k ? "active" : ""); b.type = "button"; b.addEventListener("click", () => { f.mode = k; if (k === "trunk") f.edge = false; if (k === "access") f.edge = true; pwRender(); }); seg.appendChild(b); }
   side.appendChild(pwField(__("Režim"), seg));
   if (f.mode === "access") {
-    side.appendChild(pwField(__("VLAN bez tagu"), pwSelect(pwNets().map((n) => [n.vid, `${n.name} (${n.vid})`]), f.vlan, (v) => { f.vlan = Number(v); f.tagged = f.tagged.filter((t) => t !== f.vlan); pwRender(); })));
+    const noNative = f.native === false || f.vlan === "" || f.vlan == null;
+    side.appendChild(pwField(__("VLAN bez tagu"), pwSelect([...pwNets().map((n) => [n.vid, `${n.name} (${n.vid})`]), ["", __("žádná – jen tagované (server s VLANy)")]],
+      noNative ? "" : f.vlan, (v) => { if (v === "") { f.vlan = ""; f.native = false; } else { f.vlan = Number(v); f.native = true; f.tagged = f.tagged.filter((t) => t !== f.vlan); } pwRender(); })));
     const chips = el("div", null, "pw-chips");
     for (const n of pwNets().filter((x) => x.vid !== f.vlan)) {
       const on = f.tagged.includes(n.vid), b = el("button", `${n.name} · ${n.vid}`, "pw-chip" + (on ? " on" : "")); b.type = "button"; if (on) b.style.background = pwColor(n.vid);
@@ -6014,7 +6016,11 @@ function pwPortPanel() {
   const row = el("div", null, "pw-row");
   row.append(actBtn(__`Použít na ${sel.length} portů`, () => {
     for (const p of sel) {
-      const x = f.mode === "off" ? { mode: "off" } : f.mode === "trunk" ? { mode: "trunk", edge: !!f.edge } : { mode: f.tagged.length ? "hybrid" : "access", vlan: Number(f.vlan), tagged: f.tagged.slice(), edge: !!f.edge };
+      const tagOnly = f.mode === "access" && (f.vlan === "" || f.vlan == null || f.native === false);
+      if (tagOnly && !f.tagged.length) { msg(__("Bez VLAN bez tagu vyber aspoň jednu tagovanou VLAN."), true); return; }
+      const x = f.mode === "off" ? { mode: "off" } : f.mode === "trunk" ? { mode: "trunk", edge: !!f.edge }
+        : tagOnly ? { mode: "hybrid", native: false, tagged: f.tagged.slice(), edge: !!f.edge }
+        : { mode: f.tagged.length ? "hybrid" : "access", vlan: Number(f.vlan), tagged: f.tagged.slice(), edge: !!f.edge };
       if (x.mode === "access") delete x.tagged;
       if (f.mode !== "off") { if (f.poe && c.poe_ports.includes(p)) x.poe = f.poe; if ((f.comment || "").trim()) x.comment = f.comment.trim(); }
       c.ports[p] = x;
@@ -13996,6 +14002,7 @@ function renderControl() {
     if (!c.reconcile.changes.length) rc.appendChild(el("li", __("Zařízení odpovídá záměru."), "muted"));
     for (const x of c.reconcile.changes) rc.appendChild(el("li", __("rozdíl: ") + x));
   }
+  renderAsIs(c);
   const custom = cls && cls.class === "custom";
   $("ctl-custom-l").hidden = !custom || c.managed;
   $("ctl-custom").checked = false;
@@ -14003,6 +14010,39 @@ function renderControl() {
   go.hidden = c.managed;
   go.disabled = !canManage() || (c.blockers || []).length > 0 || !!(c.active_plan && c.active_plan.module === "takeover");
   go.title = c.active_plan ? __`plán #${c.active_plan.id} je ve stavu ${c.active_plan.status}` : "";
+}
+
+// ports without a neighbour that the reconcile would turn into the default access (a server trunk) – take them as they are
+function renderAsIs(c) {
+  const box = $("ctl-asis"), list = c.as_is || [];
+  box.textContent = "";
+  box.hidden = !list.length;
+  if (!list.length) return;
+  box.appendChild(el("b", c.managed ? __("Porty, které by sladění změnilo jen proto, že se na nich nic neohlásilo")
+    : __("Porty bez souseda se při převzetí převezmou, jak jsou")));
+  const pick = new Set(list.map((x) => x.port));
+  const ul = el("ul");
+  for (const x of list) {
+    const li = el("li");
+    if (c.managed) {
+      const cb = el("input"); cb.type = "checkbox"; cb.checked = true;
+      cb.addEventListener("change", () => { if (cb.checked) pick.add(x.port); else pick.delete(x.port); });
+      li.appendChild(cb);
+    }
+    li.append(el("b", ` ${x.port}`), __`: dnes ${x.now} – sladění by udělalo ${x.model}`);
+    ul.appendChild(li);
+  }
+  box.appendChild(ul);
+  box.appendChild(el("p", __("Typicky server s VLANy (Hyper-V, ESXi, Proxmox), který se neohlašuje přes LLDP/MNDP. Převzetím se jeho dnešní nastavení zapíše jako výjimka portu a sladění ho nechá být."), "muted small"));
+  if (!c.managed) return;
+  box.appendChild(actBtn(__("Převzít vybrané, jak jsou"), async () => {
+    if (!pick.size) return;
+    try {
+      const r = await api("POST", `/tenants/${tenantId}/devices/${detailId}/ports-as-is`, { ports: [...pick] });
+      msg(__`Převzato jako výjimky: ${r.saved.join(", ")}`);
+      loadControl(detailId);
+    } catch (e) { msg(e.message, true); }
+  }, "small"));
 }
 
 function renderCtlPorts() {
@@ -14027,6 +14067,7 @@ function renderCtlPorts() {
     const net = nets.find((v) => v.vid === p.pvid);
     const res = p.mode === "access" ? __`přístup – ${net ? net.name : "VLAN " + p.pvid}` : p.mode === "trunk"
       ? (c.model.mgmt.native ? __("trunk, mgmt bez tagu") : __("trunk, vše tagované"))
+      : p.mode === "hybrid" && p.tagged_only ? __`jen tagované ${(p.tagged || []).join(", ")}`
       : p.mode === "hybrid" ? __`vlastní – ${net ? net.name : "VLAN " + p.pvid} + tagované ${(p.tagged || []).join(", ")}` : __("vypnuto");
     tr.append(el("td", p.bond ? `${p.name} (LACP: ${p.bond.slaves.join(" + ")})` : p.name + (p.name !== p.port ? ` (${p.port})` : "")), tds, el("td", res, "mode-" + p.mode),
               el("td", p.reason + (p.trusted ? " · DHCP trusted" : ""), "muted"));

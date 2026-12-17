@@ -169,6 +169,62 @@ def set_device_intent(db: Database, tenant_id: Any, device_id: Any, data: dict, 
     return new
 
 
+def _merge_as_is(tx: Tx, tenant_id: Any, device_id: Any, d: dict, inv: dict, model: dict, only: list[str] | None,
+                 user_id: Any, ip: str | None, why: str) -> dict:
+    """Saves ports "as they are" (switchcfg.ports_as_is) as device exceptions. Returns {port: item} saved."""
+    site_intent = load_intent(tx, d["site_id"]) or {}
+    found = switchcfg.ports_as_is(inv, site_intent, model)
+    if only is not None:
+        found = {k: v for k, v in found.items() if k in set(only)}
+    if not found:
+        return {}
+    old = load_device_intent(tx, device_id)
+    data = {**old, "ports": {**(old["ports"] or {}), **{k: v["exception"] for k, v in found.items()}}}
+    names = {p["name"] for p in switchcfg.physical_ports(inv)}
+    try:
+        new = intent.validate_device(data, site_intent, names or None)
+    except intent.IntentError as e:
+        raise ServiceError(str(e)) from e
+    new["mgmt"] = old["mgmt"] or {}
+    new["internet"] = old.get("internet")
+    save_device_intent(tx, tenant_id, device_id, new, user_id)
+    audit(tx, "device.intent_as_is", tenant_id=tenant_id, user_id=user_id, target=f"device:{device_id}",
+          before={"ports": {k: (old["ports"] or {}).get(k) for k in found}},
+          after={"ports": {k: v["exception"] for k, v in found.items()}, "why": why}, ip=ip)
+    return found
+
+
+def ports_as_is(db: Database, tenant_id: Any, device_id: Any) -> dict:
+    """Ports the reconcile would change only because they have no neighbour and no exception (a server with VLANs that
+    does not announce itself) – with what they are now and what the model would make of them."""
+    with tenant_scope(db, tenant_id) as tx:
+        d = _device(tx, device_id)
+        inv = inventory.load(tx, device_id)
+        model, _di = _model(tx, d, inv)
+        if model is None or not inv:
+            return {"ports": []}
+        site_intent = load_intent(tx, d["site_id"]) or {}
+        found = switchcfg.ports_as_is(inv, site_intent, model)
+    return {"ports": [{"port": k, **v} for k, v in sorted(found.items(), key=lambda kv: switchcfg._nat_key(kv[0]))]}
+
+
+def adopt_ports_as_is(db: Database, tenant_id: Any, device_id: Any, ports: Any, user_id: Any = None,
+                      ip: str | None = None) -> dict:
+    """Takes the selected ports as they are into the device exceptions (the reconcile then leaves them alone)."""
+    if not isinstance(ports, list) or not ports or len(ports) > 128:
+        raise ServiceError("vyber porty, které se mají převzít")
+    with tenant_scope(db, tenant_id) as tx:
+        d = _device(tx, device_id)
+        inv = inventory.load(tx, device_id)
+        model, _di = _model(tx, d, inv)
+        if model is None or not inv:
+            raise ServiceError("lokalita nemá záměr nebo zařízení nemá inventuru")
+        saved = _merge_as_is(tx, tenant_id, device_id, d, inv, model, [str(p) for p in ports], user_id, ip, "proposal")
+    if not saved:
+        raise ServiceError("vybrané porty už odpovídají záměru – není co převzít")
+    return {"saved": sorted(saved, key=switchcfg._nat_key), "site_id": str(d["site_id"])}
+
+
 # --- managed gateway: WAN and DHCP settings -------------------------------------------------------------------
 
 GATEWAY = "gateway"
@@ -448,6 +504,8 @@ def preview(db: Database, tenant_id: Any, device_id: Any, ctl: dict | None = Non
         out["blockers"] = ["brána běží na výchozí konfiguraci (WAN/LAN) – ulož její nastavení (WAN, DHCP) "
                            "a controller ji začne řídit podle sítí lokality"]
         return out
+    out["as_is"] = [{"port": k, **v} for k, v in sorted(switchcfg.ports_as_is(inv, site_intent, model).items(),
+                                                        key=lambda kv: switchcfg._nat_key(kv[0]))]
     if d["managed_at"] is not None:
         r = switchcfg.reconcile(inv, model)
         out["reconcile"] = {"changes": r["changes"], "additive": r["additive"]}
@@ -471,6 +529,9 @@ def create_takeover_plan(db: Database, settings: Settings, box: SecretBox, tenan
         model, _di = _model(tx, d, inv, ctl=ctl)
         if model is None:
             raise ServiceError("lokalita nemá záměr – nejdřív nadefinuj sítě")
+        # ports without a neighbour keep what they have today (a server trunk must not become an access port)
+        if not model["blockers"] and _merge_as_is(tx, tenant_id, device_id, d, inv, model, None, user_id, ip, "takeover"):
+            model, _di = _model(tx, d, inv, ctl=ctl)
         if model["blockers"]:
             raise ServiceError("převzetí nelze: " + "; ".join(model["blockers"]))
         if switchcfg.space_blocker(inv):

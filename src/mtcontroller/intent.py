@@ -137,7 +137,8 @@ def network(intent: dict, vid: int) -> dict | None:
 
 def validate_device(data: dict, intent: dict | None, ports: set[str] | None = None) -> dict:
     """Device exceptions: {"ports": {port: {"mode": access|trunk|hybrid|off, "vlan": vid, "tagged": [vid]}},
-    hybrid = native VLAN `vlan` + selected tagged ones (custom port profile);
+    hybrid = native VLAN `vlan` + selected tagged ones (custom port profile); hybrid with `"native": false` = only the
+    selected VLANs tagged, untagged frames dropped (a server with VLANs – Hyper-V, ESXi – keeps its management tagged);
     "mgmt": {"mode": "dhcp"} | {"mode": "static", "address": "a.b.c.d/nn"}}."""
     if not isinstance(data, dict):
         raise IntentError("výjimky musí být objekt")
@@ -165,6 +166,12 @@ def validate_device(data: dict, intent: dict | None, ports: set[str] | None = No
             if vids and set(tagged) - vids:
                 raise IntentError(f"port {port}: VLAN {', '.join(map(str, sorted(set(tagged) - vids)))} není v sítích lokality")
             item["tagged"] = tagged
+            if p.get("native") is False:
+                if not tagged:
+                    raise IntentError(f"port {port}: bez nativní VLAN musí mít aspoň jednu tagovanou")
+                item["native"] = False
+                out["ports"][port] = item
+                continue
         if p["mode"] in ("access", "hybrid") and p.get("vlan") not in (None, ""):
             vid = _vid(p.get("vlan"), f"port {port}")
             if vids and vid not in vids:
