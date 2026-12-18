@@ -790,7 +790,7 @@ def _gateway(tx: Any, site_id: Any) -> dict:
     if not tx.fetchone("SELECT 1 FROM site WHERE id = %(s)s", {"s": str(site_id)}):
         raise NotFound("lokalita neexistuje")
     gw = tx.fetchone(
-        """SELECT id, coalesce(nullif(identity, ''), serial) AS name, ros_version, state
+        """SELECT id, coalesce(nullif(identity, ''), serial) AS name, ros_version, state, managed_at IS NOT NULL AS managed
            FROM device WHERE site_id = %(s)s AND role = 'gateway' AND state IN ('adopted', 'offline')
            ORDER BY created_at LIMIT 1""", {"s": str(site_id)})
     if not gw:
@@ -840,7 +840,7 @@ def state(tx: Any, site_id: Any) -> dict:
                                                 "rtt": n.get("rtt-avg"), "since": n.get("since")})
     open_plan = tx.fetchone("""SELECT id, status, summary FROM config_plan WHERE device_id = %(d)s AND module = 'wan'
                                AND status IN ('draft', 'queued', 'confirming') ORDER BY id DESC LIMIT 1""", {"d": str(gw["id"])})
-    return {"gateway": {"id": str(gw["id"]), "name": gw["name"], "version": gw["ros_version"]},
+    return {"gateway": {"id": str(gw["id"]), "name": gw["name"], "version": gw["ros_version"], "managed": bool(gw["managed"])},
             "detect": det, "config": st.get("config"), "deployed": on,
             "links": sorted(links.values(), key=lambda x: int(x["tag"][3:])), "plan": open_plan,
             "defaults": DEFAULTS, "targets": TARGETS}
@@ -848,9 +848,10 @@ def state(tx: Any, site_id: Any) -> dict:
 
 def _new_plan(tx: Any, tenant_id: Any, gw: dict, inv: dict, summary: str, changes: Any, script: str,
               revert: str | None, user_id: Any) -> int:
-    from .plans import CONFIRM_MINUTES
+    from .plans import CONFIRM_MINUTES, require_managed
     from .services import _s
 
+    require_managed(tx, gw["id"])  # a monitored gateway gets only the preview (the script to paste in WinBox)
     tx.execute("""UPDATE config_plan SET status = 'superseded' WHERE device_id = %(d)s
                   AND module = 'wan' AND status = 'draft'""", {"d": str(gw["id"])})
     row = tx.fetchone(
@@ -883,6 +884,9 @@ def plan(db: Any, tenant_id: Any, site_id: Any, cfg: Any, user_id: Any = None, i
                "revert": g["revert"], "summary": g["summary"]}
         if preview:
             return out
+        from .plans import require_managed
+
+        require_managed(tx, gw["id"])  # before storing the scenario
         _store(tx, tenant_id, site_id, dict(st, config=c, original=g["original"]), user_id)
         pid = _new_plan(tx, tenant_id, gw, inv, g["summary"], {"wan": c["scenario"], "items": g["changes"]},
                         g["apply"], g["revert"], user_id)

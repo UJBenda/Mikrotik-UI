@@ -4,13 +4,13 @@ LACP/MLAG via the API, PoE watchdog from a profile and rogue AP detection."""
 import datetime as dt
 
 import pytest
-from helpers import drop_db
+from helpers import drop_db, make_managed
 from test_flow import _login
 from test_modules import _adopted, _env
 from test_portcfg import INV
 from test_routeros import _balanced
 
-from mtcontroller import alerts, inventory, porttools, rogue, services, txpower
+from mtcontroller import alerts, intent, inventory, plans, porttools, rogue, services, txpower
 from mtcontroller.db import operator_scope
 
 
@@ -110,7 +110,18 @@ def test_bulk_profile_with_watchdog_and_site_ports():
     try:
         c = _login(app)
         T = f"/api/admin/tenants/{tid}"
-        assert c.post(f"{T}/devices/{sw}/modules", json_body={"module": "ports", "mode": "manage"}).status_code == 200
+        assert c.post(f"{T}/devices/{sw}/modules", json_body={"module": "ports", "mode": "manage"}).status_code == 400
+        # a monitored switch is only read: bulk changes are refused per device
+        r = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether4"]}], "desired": {"disabled": True}})
+        assert r.json()["results"][0]["error"] == plans.MONITORED, r.text
+        # managed: VLANs go into the device intent (reconcile), PoE and the watchdog via a port plan
+        make_managed(db, sw)
+        with operator_scope(db) as tx:
+            tx.execute("""INSERT INTO site_policy (tenant_id, site_id, module, data) VALUES (%(t)s, %(s)s, 'intent', %(d)s)""",
+                       {"t": str(tid), "s": str(sid), "d": intent.validate({"networks": [
+                           {"name": "Management", "vlan_id": 99, "purpose": "mgmt", "subnet": "192.168.77.0/24", "gateway": "192.168.77.1"},
+                           {"name": "A", "vlan_id": 20, "purpose": "lan"}, {"name": "B", "vlan_id": 40, "purpose": "lan"},
+                           {"name": "C", "vlan_id": 50, "purpose": "lan"}, {"name": "D", "vlan_id": 60, "purpose": "lan"}]})})
         pid = c.post(T + "/port-profiles", json_body={"name": "AP", "pvid": 20, "tagged": ["40", "50", "60"], "poe": "auto-on",
                                                       "poe_watchdog": True, "poe_watchdog_timeout": 120}).json()["id"]
         # profile edit
@@ -128,19 +139,23 @@ def test_bulk_profile_with_watchdog_and_site_ports():
         # port log with people's actions: the bulk change is visible on both ports including who did it; not on a foreign port
         ev = c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether3&actions=1").json()["events"]
         act = [e for e in ev if e["field"] == "action"]
-        assert len(act) == 1 and act[0]["user"] and "čeká na schválení" in act[0]["text"], ev
+        assert len(act) == 1 and act[0]["user"] and "odesláno" in act[0]["text"], ev
         assert not [e for e in c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether5&actions=1").json()["events"] if e["field"] == "action"]
         assert not [e for e in c.get(f"{T}/devices/{sw}/port-history?days=7&port=ether3").json()["events"] if e["field"] == "action"]
         sc = plan["script"]
         # PoE and watchdog only on a port with PoE; the watchdog targets the neighbour's IP (AP)
         assert 'power-cycle-ping-address="192.168.88.31" power-cycle-ping-timeout=90s' in sc
-        assert sc.count("power-cycle-ping-enabled=yes") == 1 and "pvid=20" in sc
-        assert 'vlan add bridge="bridge" vlan-ids=50 tagged="ether2"' in sc and 'vlan-ids=50 dynamic=no] tagged="ether2,ether3"' in sc
+        # the VLAN part went into the device intent (the reconcile deploys it), the plan carries only PoE and the watchdog
+        assert sc.count("power-cycle-ping-enabled=yes") == 1 and "pvid=" not in sc and "bridge vlan" not in sc
+        with operator_scope(db) as tx:
+            di = tx.fetchone("SELECT ports FROM device_intent WHERE device_id = %(d)s", {"d": sw})["ports"]
+        assert di["ether2"]["vlan"] == 20 and di["ether3"]["tagged"] == [40, 50, 60]
         assert _balanced(sc) and _balanced(plan["revert_script"])
         # with apply it is approved at once
         r = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether4"]}],
                                                  "desired": {"disabled": True}, "apply": True})
-        assert r.json()["results"][0]["command_id"]
+        res0 = r.json()["results"][0]
+        assert "error" not in res0 and res0["apply"], res0   # disabling = the VLAN part → device intent, deployed at once
         bad = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether4"]}], "desired": {"comment": "x"}})
         assert bad.status_code == 400
         # Ports section: a client on the port (seen recently); an old client and a Wi-Fi client do not count on the port
@@ -167,7 +182,8 @@ def test_bulk_profile_with_watchdog_and_site_ports():
         drop_db(name)
 
 
-def test_lacp_and_mlag_api():
+def test_lacp_refused_on_monitored():
+    """A monitored switch is only read: LACP and site VLANs are set in WinBox (MLAG was dropped)."""
     db, name, settings, box, app, tid, sid, sw, log, orig = _setup()
     try:
         sw2 = _adopted(db, box, tid, sid, "SW2", "10.200.1.3", "sw2")
@@ -177,26 +193,14 @@ def test_lacp_and_mlag_api():
             tx.execute("UPDATE device SET ros_version = '7.22.1 (stable)'")
         c = _login(app)
         T = f"/api/admin/tenants/{tid}"
-        r = c.post(f"{T}/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether2", "ether4"]})
-        assert r.status_code == 201, r.text
-        assert "LACP bond-mtc1" in r.json()["summary"]
-        # trunk straight from the profile (PVID + tagged VLANs on the bond)
-        pid = c.post(T + "/port-profiles", json_body={"name": "Trunk", "pvid": 99, "tagged": ["50", "60"]}).json()["id"]
-        r = c.post(f"{T}/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether2", "ether4"], "profile_id": pid})
-        assert r.status_code == 201, r.text
+        # monitored switches are only read (a managed switch has LACP in its device intent)
+        for body in ({"kind": "lacp", "ports": ["ether2", "ether4"]}, {"kind": "bond_remove", "name": "bond1"},
+                     {"kind": "site_vlans"}):
+            r = c.post(f"{T}/devices/{sw}/bonds", json_body=body)
+            assert r.status_code == 400 and r.json()["detail"] == plans.MONITORED
+        assert c.post(T + "/mlag", json_body={}).status_code in (404, 405)
         with operator_scope(db) as tx:
-            sc = tx.fetchone("SELECT script FROM config_plan WHERE id = %(i)s", {"i": r.json()["plan_id"]})["script"]
-        assert sc.index("/interface bonding add") < sc.index('interface="bond-mtc1"') < sc.index("pvid=99")
-        assert c.post(f"{T}/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether1", "ether2"]}).status_code == 400
-        body = {"a": {"device_id": sw, "peer_port": "ether1", "members": [{"ports": ["ether2"], "mlag_id": 10}]},
-                "b": {"device_id": sw2, "peer_port": "ether1", "members": [{"ports": ["ether2"], "mlag_id": 10}]}}
-        r = c.post(T + "/mlag", json_body=body)
-        assert r.status_code == 201, r.text
-        pl = r.json()["plans"]
-        assert len(pl) == 2 and "primární" in pl[0]["summary"] and "sekundární" in pl[1]["summary"]
-        assert any("druhý switch" in w for w in pl[0]["warnings"])
-        body["b"]["members"][0]["mlag_id"] = 11
-        assert c.post(T + "/mlag", json_body=body).status_code == 400
+            assert not tx.fetchone("SELECT 1 FROM config_plan")
     finally:
         porttools.device_api = orig
         drop_db(name)

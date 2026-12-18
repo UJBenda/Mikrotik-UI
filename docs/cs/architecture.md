@@ -15,6 +15,7 @@ Stavíme vlastní webový controller pro MikroTik ve stylu UniFi: víc firem (te
 | Běh controlleru | Nativně na Debianu, bez Dockeru (systemd, PostgreSQL, nginx) |
 | Jazyk | Python (FastAPI, SQLAlchemy/Alembic) |
 | Změny konfigurace | Desired state + automatický rollback |
+| Dva režimy (pros. 2026) | **Sledovaná** zařízení se jen čtou; **řízená** se staví z čisté konfigurace (viz „Sledované a řízené“) |
 | RouterOS | Pouze v7 (REST API); v6 nepodporujeme |
 | Měřítko | Stovky zařízení, s rezervou na víc |
 | Web UI | Jen pro administrátory, dostupné z VPN / admin sítě |
@@ -615,7 +616,7 @@ Po adopci se zařízení klasifikuje podle inventury:
 | --- | --- | --- |
 | `factory` | defconf nebo prázdná konfigurace | rovnou |
 | `simple` | jeden bridge, žádné VLAN, žádné routování kromě DHCP klienta | rovnou |
-| `conforming` | jeden bridge s vlan-filtering odpovídající modelu | rovnou |
+| `conforming` | jeden bridge s vlan-filtering odpovídající modelu | jen po výslovném potvrzení (čistá konfigurace) |
 | `custom` | firewall, NAT, PPPoE, víc bridgů, VPN, routovací protokoly, cizí wifi | jen po výslovném potvrzení se seznamem, co zanikne |
 
 Převzetí **nepřepisuje konfiguraci po kouscích**, ale nasadí ji celou načisto – výsledek je
@@ -1122,6 +1123,35 @@ Pod čarou: Všechny lokality (seznam, hledání klienta v tenantovi), Uživatel
 - Etapa 2 (backend) přinese automatické nasazení změn záměru a řetězec adopce; potom zmizí
   tlačítka „Připravit VLAN lokality“, „Sladit řízená zařízení“ a moduly observe/manage z panelu.
 
+## Sledované a řízené (prosinec 2026)
+
+Po incidentu na core switchích (16. 12. 2026) má projekt dva jasné režimy místo jednoho napůl. Převzít běžící
+konfiguraci a slučovat se s ní je nejtěžší varianta a nikdy nebude úplná (MikroTik umí nastavit cokoli, controller
+nepochopí všechno) – přesně to core switche odřízlo.
+
+| | Sledované (sítě, které stojí) | Řízené (cesta UniFi) |
+| --- | --- | --- |
+| Konfigurace | patří správci (WinBox); controller ji jen čte | staví ji controller ze záměru |
+| Jak se sem zařízení dostane | adopcí (zřízení přístupu správy) | čistou konfigurací: připravené zařízení („Připravit zařízení“) nebo převzetí (záloha, reset, bootstrap) |
+| Plány konfigurace | žádné – `plans.MONITORED` při vytvoření i schválení | sladění, porty, LACP, brána, VPN, Wi-Fi… s commit-confirm |
+| Ruční změna na zařízení | je to prostě konfigurace (zálohy a log změn ji zachytí) | drift: nahlásí se, plán s ním zůstane konceptem; „převzít“ jen porty/bondy, jinak ji sladění vrátí |
+| Co controller dál dělá | dohled, mapa, časová osa, zálohy (a skripty pro obnovu), log změn, alerty, export syslog/NetFlow, aktualizace firmwaru, restart, restart PoE/portu, LED, test kabelu, WinBox přes controller | všechno |
+
+- Na sledovaném zařízení zůstávají jen operace, ne konfigurace: přístup správy (tunel, API účet, certifikát,
+  check-in), exporty pro dohled (syslog, NetFlow), identita, firmware, restart, restart PoE/portu, živé nástroje.
+  Vše ostatní se odmítne hláškou „sledované zařízení controller nemění – …“.
+- Místo plánu dostane sledované zařízení příkazy k vložení do WinBoxu, kde je controller má připravené:
+  bezpečnostní nálezy (`POST …/hardening-fix` s `preview`), scénář více linek brány (náhled).
+- Přepínače modulů observe/manage zmizely; `device_module` zůstává jen jako historie (řízené zařízení má všechny
+  spravovatelné moduly `manage`, sledované se nemění nikdy).
+- Plány NTP a DHCP snoopingu lokality sledovaná zařízení přeskočí s důvodem; „Připravit VLAN lokality“ a LACP na
+  sledovaném switchi zmizely; MLAG (opuštěný v listopadu) je z API pryč.
+- Převzetí nikdy neslučuje: řetěz adopce zastaví i vyhovující konfiguraci (`needs_confirm`), plán převzetí potřebuje
+  `confirm_ports`, když porty dnes nesou něco jiného, a ručně udělaný bond je překážka, dokud se nepřevezme do záměru.
+  Co zařízení má, jde do záměru převzít jen výslovnou volbou (porty a bondy „jak jsou“).
+- Otevřené: scénář více linek na řízené bráně je zatím samostatný plán vedle záměru brány (gwcfg); patří do záměru
+  brány.
+
 ## Uložit = nasadit (etapa 2a)
 
 `autoapply.py`: po uložení sítí lokality, SSID, skupin AP, výjimek zařízení nebo portu řízeného
@@ -1151,15 +1181,18 @@ platí dál, plány zůstávají jako žurnál (Aktivita → Změny). Odpověď 
   virtuály. Na bridgi, který už má zapnuté VLAN filtrování, se dnešní stav takového portu odvodí (vypnutý → `off`, jen
   bez tagu → `access`, bez tagu + tagované → `hybrid`, jen tagované → `hybrid` s `"native": false` = přesně tyto VLAN
   tagovaně, netagované rámce se zahodí; trunk by přidal další VLAN a při nativní správě dal VLAN správy bez tagu).
-  Převzetí je uloží jako výjimky zařízení samo (audit `device.intent_as_is`, `why: takeover`); u řízeného zařízení je
-  vypíše dialog řízení a operátor převezme vybrané (`GET/POST …/devices/{id}/ports-as-is`, nic se nenasazuje – záměr
-  jen začne odpovídat zařízení). Takto převzatý port novou síť lokality sám nedostane.
-- **Bondy se nikdy nepřejmenovávají ani nerozebírají**: ručně udělaný bond (komentář jiný než `mtc`) zůstane, jak je,
-  jeho členy nejsou porty bridge v modelu a náhled na to upozorní. Bond záměru se stejnými členy jako bond na zařízení
+  Vypíše je dialog řízení (i náhled převzetí) a operátor převezme vybrané do záměru zařízení (`GET/POST
+  …/devices/{id}/ports-as-is`, audit `device.intent_as_is`, nic se nenasazuje – záměr jen začne odpovídat zařízení).
+  Převzetí samo nic nepřebírá: s takovými porty potřebuje `confirm_ports` (dialog je vyjmenuje). Takto převzatý port
+  novou síť lokality sám nedostane.
+- **Bondy se nikdy nepřejmenovávají ani nerozebírají**: u řízeného zařízení ručně udělaný bond (komentář jiný než
+  `mtc`) zůstane, jak je, jeho členy nejsou porty bridge v modelu a náhled na to upozorní. Při převzetí (čistá
+  konfigurace, `build(clean=True)`) by takový bond zanikl – překážka, dokud se nepřevezme do záměru, jak je
+  (`switchcfg.bonds_as_is`, včetně `"native": false` pro bond serveru jen s tagovanými VLAN), nebo se nezruší ve WinBoxu. Bond záměru se stejnými členy jako bond na zařízení
   pod jiným jménem si ponechá jméno ze zařízení; existující bond se převezme do řízení jen nastavením komentáře `mtc`
   (odebrání + nový bond shodí linku – 16. 12. 2026 `bond1` → `bond-mtc1`).
-- Řízené zařízení má spravovatelné moduly vždy `manage` (přepínače observe/manage jen u sledovaných);
-  LACP a „Připravit VLAN lokality“ jen u sledovaných (porty řízeného určuje záměr).
+- Řízené zařízení má spravovatelné moduly vždy `manage`; přepínače observe/manage zmizely (sledované zařízení se jen
+  čte, viz „Sledované a řízené“).
 
 ### Odmítnutá adopce z jednořádkového příkazu (prosinec 2026)
 
@@ -1181,7 +1214,8 @@ restart, nová inventura) → `takeover` → `takeover_wait` → `wifi` → `don
 
 - **factory / simple** → převzetí načisto bez ptaní (plán `takeover`, záloha, reset, návrat ze zálohy
   při výpadku), schválené pod uživatelem, který adopci schválil.
-- **conforming** (VLAN na jednom bridgi `bridge`) → řízené hned bez resetu, rozdíl doladí sladění.
+- **conforming** (VLAN na jednom bridgi `bridge`) → `needs_confirm` jako custom (od prosince 2026 se žádné zařízení
+  nestane řízeným bez resetu; zpráva spočítá porty, které dnes nesou něco jiného).
 - **custom** → `needs_confirm`: u zařízení banner „Přepsat načisto“ / „Ponechat ke sledování“
   (`POST …/devices/{id}/adopt` s `action` overwrite / monitor / retry).
 - Čekání s vysvětlením v `msg` (lokalita bez sítí, AP bez řízeného switche s CAPsMANem) se zkouší znovu;
@@ -1226,7 +1260,7 @@ restart, nová inventura) → `takeover` → `takeover_wait` → `wifi` → `don
   které řízená zařízení vidí jako sousedy (MNDP, `platform`).
 - **Automatická adopce** (`site.auto_adopt`, migrace 0025, výchozí vypnuto, `PUT …/sites/{id}/auto-adopt`, správce,
   audit): zařízení ohlášené do lokality se schválí samo s rolí podle modelu (`adoptflow.suggest_target`). Řetězec má
-  příznak `auto` – bez ptaní převezme jen tovární (a vyhovující) konfiguraci, jednoduchou i vlastní zastaví na
+  příznak `auto` – bez ptaní převezme jen tovární konfiguraci, jednoduchou, vyhovující i vlastní zastaví na
   rozhodnutí člověka.
 - **Úklid**: zakládání tenanta ve Všech lokalitách; upozornění a novinky verze v panelu zařízení sbalené do jednoho
   řádku; souhrn bez duplicit; převzetí do řízení se nenabízí u bran; stavy a role česky; „Nasadit“ u DHCP snoopingu

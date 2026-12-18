@@ -3,11 +3,11 @@
 import re
 
 import pytest
-from helpers import drop_db
+from helpers import drop_db, make_managed
 from test_flow import _device_post, _login
 from test_modules import _adopted, _env
 
-from mtcontroller import inventory, portcfg, routeros
+from mtcontroller import inventory, plans, portcfg, routeros
 from mtcontroller.db import operator_scope
 from test_routeros import _balanced
 
@@ -127,13 +127,18 @@ def test_flow_apply_confirm():
         base = f"/api/admin/tenants/{tid}/devices/{sw}"
         st = c.get(base + "/ports/ether3").json()
         assert st["tagged"] == ["40"] and st["known_vlans"] == ["10", "40"] and st["module_mode"] == "observe"
-        # in observe the plan is saved, but approval refuses
+        # a monitored device: the controller does not change it (no plan, no module switch)
         r = c.post(base + "/ports/ether3/plan", json_body={"desired": {"pvid": 10}, "apply": True})
-        assert r.status_code == 400 and "observe" in r.json()["detail"]
-        assert c.post(base + "/modules", json_body={"module": "ports", "mode": "manage"}).status_code == 200
-        r = c.post(base + "/ports/ether3/plan", json_body={"desired": {"pvid": 10, "edge": "yes"}, "apply": True})
-        assert r.status_code == 201, r.text
-        pid, cid = r.json()["plan_id"], r.json()["command_id"]
+        assert r.status_code == 400 and r.json()["detail"] == plans.MONITORED
+        assert c.post(base + "/modules", json_body={"module": "ports", "mode": "manage"}).status_code == 400
+        with operator_scope(db) as tx:
+            assert not tx.fetchone("SELECT 1 FROM config_plan")
+        # the commit-confirm engine on a managed device (a port plan straight from the plans module)
+        make_managed(db, sw)
+        res = plans.create_port_plan(db, tid, sw, "ether3", {"pvid": 10, "edge": "yes"})
+        r = c.post(f"/api/admin/tenants/{tid}/plans/{res['plan_id']}/approve")
+        assert r.status_code == 200, r.text
+        pid, cid = res["plan_id"], r.json()["command_id"]
         s = _device_post(app, "/api/checkin", "key-SW1", {"sstp": "up"}).text
         assert 'name="mtc-revert"' in s and "pvid=10" in s and "edge=yes" in s
         assert re.search(r'source="[^"]*pvid=1', s.replace('\\"', "'"))  # revert stored on the device
@@ -157,10 +162,11 @@ def test_flow_rolled_back_and_poe_cycle():
     try:
         c = _login(app)
         base = f"/api/admin/tenants/{tid}/devices/{sw}"
-        c.post(base + "/modules", json_body={"module": "ports", "mode": "manage"})
-        r = c.post(base + "/ports/ether1/plan", json_body={"desired": {"disabled": True}, "apply": True}).json()
+        make_managed(db, sw)
+        r = plans.create_port_plan(db, tid, sw, "ether1", {"disabled": True}, uplinks={"ether1"})
         assert any("uplink" in w for w in r["warnings"])
-        pid, cid = r["plan_id"], r["command_id"]
+        pid = r["plan_id"]
+        cid = c.post(f"/api/admin/tenants/{tid}/plans/{pid}/approve").json()["command_id"]
         _device_post(app, "/api/checkin", "key-SW1", {"sstp": "up"})
         # the device loses the connection, the ack does not come; after 5 min it reverts by itself and reports it
         assert _device_post(app, f"/api/checkin/ack?id={cid}&status=reverted", "key-SW1").text == "ok\n"

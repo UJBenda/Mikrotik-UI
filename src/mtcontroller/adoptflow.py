@@ -10,8 +10,11 @@ provision → inventory → [wifi_pkg] → takeover → [takeover_wait] → wifi
 - wifi_pkg: role AP + switch and a wrong Wi-Fi driver → command `wifi_package` (restart), waits for the new one,
 - takeover: by the configuration class (switchcfg.classify):
   * factory / simple → clean takeover (reset with revert from a backup), without asking,
-  * conforming (one bridge `bridge` with vlan-filtering) → managed right away + reconcile (without a reset),
-  * custom → `needs_confirm`: the user chooses "Overwrite cleanly" or "Keep for monitoring",
+  * conforming (VLANs on one bridge) and custom → `needs_confirm`: the user chooses "Overwrite cleanly" (backup, reset,
+    the configuration built from the intent) or "Keep for monitoring". A device is managed only from a clean
+    configuration – the controller never merges into one that already runs (December 2026, after the core-switch
+    incident); ports that today carry something else than the clean build would give them are counted in the message,
+    the control dialog lists them and takes the selected ones into the device intent,
 - wifi: the site CAPsMAN (picked by itself – the first managed switch) and deploying Wi-Fi to the new AP.
 
 Waiting (no networks in the site, an AP without a managed switch with CAPsMAN) holds the step with an explanation
@@ -256,11 +259,14 @@ def _takeover(tx: Tx, settings: Settings, box: SecretBox, tenant_id: Any, d: dic
         _go(tx, tenant_id, did, flow, "takeover", "čekám na čerstvou inventuru")
         return None
     cls = switchcfg.classify(inv, model["role"])
-    if (cls["class"] == "custom" or (flow.get("auto") and cls["class"] == "simple")) and not flow.get("confirm_custom"):
-        why = ", ".join(cls["custom"]) or "není tovární"
+    if (cls["class"] in ("custom", "conforming") or (flow.get("auto") and cls["class"] == "simple")) \
+            and not flow.get("confirm_custom"):
+        why = ", ".join(cls["custom"]) or ("VLAN na bridgi" if cls["class"] == "conforming" else "není tovární")
+        # the ports that carry something else today: listed in the flow, the control dialog offers to take them over
+        as_is = switchcfg.ports_as_is(inv, takeover.load_intent(tx, d["site_id"]) or {}, model) if d["site_id"] else {}
         _go(tx, tenant_id, did, flow, "needs_confirm",
             "zařízení má vlastní konfiguraci (" + why + ") – přepsat načisto, nebo ponechat ke sledování?",
-            classification=cls["class"], removed=cls["removed"][:30])
+            classification=cls["class"], removed=cls["removed"][:30], as_is=sorted(as_is, key=switchcfg._nat_key))
         return "needs_confirm"
     if model["blockers"]:
         # e.g. an AP without a managed switch with CAPsMAN – waits, retries
@@ -271,15 +277,6 @@ def _takeover(tx: Tx, settings: Settings, box: SecretBox, tenant_id: Any, d: dic
                 return None  # the next step already with CAPsMAN
         _go(tx, tenant_id, did, flow, "takeover", "čekám: " + "; ".join(model["blockers"]))
         return None
-    if cls["class"] == "conforming" and any(str(b.get("name")) == switchcfg.BRIDGE for b in inv.get("bridges") or []):
-        # VLANs already run on one bridge: without a reset – managed right away, the reconcile fixes the difference (with revert)
-        tx.execute("UPDATE device SET managed_at = now(), role = %(r)s WHERE id = %(d)s",
-                   {"r": model["role"], "d": str(did)})
-        audit(tx, "device.takeover_done", tenant_id=tenant_id, target=f"device:{did}", after={"class": "conforming"})
-        after.append(("apply",))
-        _go(tx, tenant_id, did, flow, "wifi", "řízené bez resetu – dolaďuji porty a VLAN podle sítí lokality",
-            classification="conforming")
-        return "wifi"
     return "plan"  # clean takeover: the plan is created outside the lock (its own transaction)
 
 
@@ -306,8 +303,9 @@ def _plan(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devi
     with tenant_scope(db, tenant_id) as tx:
         flow = tx.fetchone("SELECT adopt_flow FROM device WHERE id = %(d)s", {"d": str(device_id)})["adopt_flow"]
     try:
+        # the user confirmed "overwrite cleanly" with the ports that differ counted in the question (needs_confirm)
         res = takeover.create_takeover_plan(db, settings, box, tenant_id, device_id, bool(flow.get("confirm_custom")),
-                                            flow.get("user"))
+                                            flow.get("user"), confirm_ports=bool(flow.get("confirm_custom")))
     except ServiceError as e:
         with tenant_scope(db, tenant_id) as tx:
             _go(tx, tenant_id, device_id, flow, "takeover", f"čekám: {e}")

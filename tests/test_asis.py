@@ -128,13 +128,26 @@ def test_api_as_is_and_takeover():
         pv = c.get(base + f"/devices/{sw}/takeover").json()
         assert [x["port"] for x in pv["as_is"]] == ["ether2"]
         assert c.get(base + f"/devices/{sw}/ports-as-is").json()["ports"][0]["now"] == "jen tagované 10, 99"
+        # the takeover is a clean build from the intent: it takes nothing over by itself – the ports that differ need
+        # an explicit confirmation (or taking them into the intent first)
         r = c.post(base + f"/devices/{sw}/takeover", json_body={})
+        assert r.status_code == 400 and "ether2 dnes nesou něco jiného" in r.json()["detail"]
+        r = c.post(base + f"/devices/{sw}/takeover", json_body={"confirm_ports": True})
         assert r.status_code == 201, r.text
+        with operator_scope(db) as tx:
+            di = tx.fetchone("SELECT ports FROM device_intent WHERE device_id = %(d)s", {"d": sw})
+            assert not (di and (di["ports"] or {}).get("ether2"))
+            tx.execute("UPDATE config_plan SET status = 'discarded' WHERE device_id = %(d)s", {"d": sw})
+        # the operator takes the port into the device intent before the takeover – the clean build then keeps it
+        r = c.post(base + f"/devices/{sw}/ports-as-is", json_body={"ports": ["ether2"]})
+        assert r.status_code == 200 and r.json()["saved"] == ["ether2"], r.text
         with operator_scope(db) as tx:
             di = tx.fetchone("SELECT ports FROM device_intent WHERE device_id = %(d)s", {"d": sw})["ports"]
             au = tx.fetchone("SELECT after FROM audit_log WHERE action = 'device.intent_as_is'")["after"]
-        assert di["ether2"] == {"mode": "hybrid", "tagged": [10, 99], "native": False} and au["why"] == "takeover"
+        assert di["ether2"] == {"mode": "hybrid", "tagged": [10, 99], "native": False} and au["why"] == "proposal"
         assert c.get(base + f"/devices/{sw}/ports-as-is").json()["ports"] == []
+        pv = c.get(base + f"/devices/{sw}/takeover").json()
+        assert pv["as_is"] == [] and c.post(base + f"/devices/{sw}/takeover", json_body={}).status_code == 201
         # a managed switch: the proposal is taken by hand, only the selected ports
         with operator_scope(db) as tx:
             tx.execute("UPDATE device_intent SET ports = '{}'::jsonb WHERE device_id = %(d)s", {"d": sw})
@@ -147,3 +160,36 @@ def test_api_as_is_and_takeover():
         assert pv["as_is"] == [] and not any("ether2" in x for x in pv["reconcile"]["changes"])
     finally:
         drop_db(name)
+
+
+def test_hand_bond_on_clean_takeover():
+    """A clean configuration (takeover = reset) would drop a bond made by hand: a blocker until it is taken into the
+    intent – as it is, including the VLANs it carries today."""
+    inv = _managed_inv()
+    inv["bonds"] = [{"name": "bond2", "slaves": "ether3,ether4", "mode": "802.3ad", "comment": "",
+                     "lacp-rate": "1sec", "transmit-hash-policy": "layer-3-and-4"}]
+    inv["interfaces"].append({"name": "bond2", "type": "bond"})
+    inv["bridge_ports"] = [b for b in inv["bridge_ports"] if b["interface"] not in ("ether3", "ether4")] + [
+        {"bridge": "bridge", "interface": "bond2", "pvid": "1", "frame-types": switchcfg.FT_TRUNK_TAGGED}]
+    for v in inv["bridge_vlans"]:
+        if v["vlan-ids"] in ("10", "99"):
+            v["tagged"] = ",".join([x for x in v["tagged"].split(",") if x] + ["bond2"])
+    m = switchcfg.build(inv, INTENT, {}, model_name="CRS326", clean=True)
+    assert any(b.startswith("LACP bond2 (ether3, ether4) není v záměru") for b in m["blockers"])
+    # managed (not clean): only a warning, the bond is left alone
+    assert not switchcfg.build(inv, INTENT, {}, model_name="CRS326")["blockers"]
+    found = switchcfg.bonds_as_is(inv, INTENT, m)
+    assert found["bond2"]["bond"] == {"name": "bond2", "ports": ["ether3", "ether4"], "lacp_rate": "1sec",
+                                      "hash": "layer-3-and-4", "mode": "hybrid", "native": False, "tagged": [10, 99]}
+    assert found["bond2"]["now"] == "LACP ether3+ether4, jen tagované 10, 99"
+    dev = intent.validate_device({"bonds": [found["bond2"]["bond"]]}, INTENT, None)
+    assert dev["bonds"][0]["native"] is False
+    m2 = switchcfg.build(inv, INTENT, dev, model_name="CRS326", clean=True)
+    assert not m2["blockers"] and switchcfg.bonds_as_is(inv, INTENT, m2) == {}
+    b = next(p for p in m2["ports"] if p["port"] == "bond2")
+    assert b["frame_types"] == switchcfg.FT_TRUNK_TAGGED and b["tagged"] == [10, 99] and b["pvid"] == 1
+    v99 = next(v for v in m2["vlans"] if v["vid"] == 99)
+    assert "bond2" in v99["tagged"] and "bond2" not in v99["untagged"]
+    # the managed reconcile of that state changes nothing on the bond (only marks it as the controller's)
+    r = switchcfg.reconcile(inv, switchcfg.build(inv, INTENT, dev, model_name="CRS326"))
+    assert all("bond2" not in c or "převzít do řízení" in c for c in r["changes"]), r["changes"]

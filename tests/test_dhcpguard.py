@@ -164,7 +164,8 @@ def test_basis_and_policy_validation():
 
 def test_api_generate_approve(tmp_path=None):
     """The whole flow via the API and DB: policy, analysis, plans, approval only in manage mode, alert."""
-    from helpers import drop_db
+    from helpers import drop_db, make_managed
+    from mtcontroller.plans import MONITORED
     from test_flow import _login
     from test_modules import _adopted, _env
 
@@ -190,14 +191,16 @@ def test_api_generate_approve(tmp_path=None):
         assert r.status_code == 200, r.text
         assert c.post(base + "/policy/dhcp_snooping", json_body={"sources": [
             {"device_id": "00000000-0000-0000-0000-000000000000", "port": "ether5"}]}).status_code == 400
+        # monitored devices are only read: the analysis yes, plans no
+        g = c.post(base + "/plans/dhcp_snooping").json()
+        assert not [d for d in g["devices"] if d.get("plan_id")]
+        assert sum(1 for d in g["devices"] if d.get("reason") == MONITORED) == 4
+        for k in ids:
+            make_managed(db, ids[k])
         g = c.post(base + "/plans/dhcp_snooping").json()
         planned = [d for d in g["devices"] if d.get("plan_id")]
         assert len(planned) == 4
         pid = next(d["plan_id"] for d in planned if d["device"] == "SW1")
-        r = c.post(f"/api/admin/tenants/{tid}/plans/{pid}/approve")
-        assert r.status_code == 400 and "observe" in r.json()["detail"]
-        assert c.post(f"/api/admin/tenants/{tid}/devices/{ids['sw1']}/modules",
-                      json_body={"module": "dhcp_snooping", "mode": "manage"}).status_code == 200
         r = c.post(f"/api/admin/tenants/{tid}/plans/{pid}/approve")
         assert r.status_code == 200, r.text
         with tenant_scope(db, tid) as tx:

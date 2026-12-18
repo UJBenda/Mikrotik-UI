@@ -270,11 +270,13 @@ def _infra_neighbor(n: dict) -> bool:
 def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name: str = "",
           identity: str = "", ntp: dict | None = None, role: str = "switch", cap_manager: str | None = None,
           dns: list[str] | None = None, ntp_ctl: bool = False, isolate: list[str] | None = None,
-          gateway: dict | None = None, admin_extra: list[str] | None = None) -> dict:
+          gateway: dict | None = None, admin_extra: list[str] | None = None, clean: bool = False) -> dict:
     """Model of the target configuration. `blockers` = the takeover/reconcile cannot be done.
     role "ap" = AP + switch: the radios are controlled by the site CAPsMAN (`cap_manager` = its identity).
     role "gateway" (`gateway` = gateway settings, see gwcfg): the WAN port outside the bridge, the gateway routes the site
-    networks – the model additionally has the `gw` part."""
+    networks – the model additionally has the `gw` part.
+    `clean` = the model of a takeover (a clean configuration after a reset): what the device has and the intent does not
+    (a bond made by hand) would disappear – a blocker, not a warning."""
     is_gw = role == "gateway"
     from .wificfg import supports_wifi
 
@@ -369,7 +371,10 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
         hand = [m for m in ms if m in known and m not in in_bond]
         for m in hand:
             in_bond[m] = n
-        if hand:
+        if hand and clean:
+            blockers.append(f"LACP {n} ({', '.join(hand)}) není v záměru – čistá konfigurace by ho zrušila; "
+                            "převezmi ho do záměru (Řízení zařízení), nebo ho zruš ve WinBoxu")
+        elif hand:
             warnings.append(f"LACP {n} ({', '.join(hand)}) je ruční – controller ho ani jeho porty nemění")
     neighbors: dict[str, str] = {}
     for n in _rows(inv, "neighbors"):
@@ -443,6 +448,9 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
                 blockers.append(f"LACP {name}: VLAN {vid} není v sítích lokality")
             if mode == "access":
                 item.update(pvid=vid, frame_types=FT_ACCESS, loop=False)
+            elif o.get("native") is False:
+                item.update(pvid=1, tagged=[v for v in o.get("tagged") or [] if v in vids], frame_types=FT_TRUNK_TAGGED,
+                            loop=False, tagged_only=True)
             else:
                 item.update(pvid=vid, tagged=[v for v in o.get("tagged") or [] if v in vids and v != vid],
                             frame_types=FT_ALL, loop=False)
@@ -864,6 +872,44 @@ def ports_as_is(inv: dict, intent: dict, model: dict) -> dict[str, dict]:
             continue
         out[cur] = {"exception": exc, "now": _port_text(exc),
                     "model": _port_text({"mode": "access", "vlan": it.get("pvid")}) if it["mode"] == "access" else it["mode"]}
+    return out
+
+
+def bonds_as_is(inv: dict, intent: dict, model: dict) -> dict[str, dict]:
+    """Bonds on the device that the intent does not have (made by hand) → an intent bond that describes them as they are:
+    {name: {"bond": {...}, "now": text}}. Same VLAN reading as `ports_as_is`; members under their current names."""
+    br = next((b for b in _rows(inv, "bridges") if str(b.get("name")) == BRIDGE), None)
+    filtering = bool(br) and _true(br.get("vlan-filtering"))
+    vids = {n["vlan_id"] for n in intent.get("networks") or []}
+    known = {it["port"] for it in model["ports"] if it.get("bond")}
+    bports = {str(b.get("interface")): b for b in _rows(inv, "bridge_ports")
+              if str(b.get("bridge")) == BRIDGE and not _true(b.get("dynamic"))}
+    vl = _vlan_entries(inv)
+    out: dict[str, dict] = {}
+    for b in _rows(inv, "bonds"):
+        name = str(b.get("name") or "")
+        members = _members(b.get("slaves"))
+        if not name or name in known or str(b.get("comment") or "") == "mtc" or not 2 <= len(members) <= 8:
+            continue
+        item: dict[str, Any] = {"name": name, "ports": members,
+                                "lacp_rate": str(b.get("lacp-rate") or "30secs"),
+                                "hash": str(b.get("transmit-hash-policy") or "layer-2-and-3")}
+        bp = bports.get(name)
+        if bp is None or not filtering:
+            item["mode"] = "trunk"
+        else:
+            pvid = int(str(bp.get("pvid") or "1"))
+            ft = str(bp.get("frame-types") or FT_ALL)
+            tagged = sorted(v for v, ent in vl.items() if v in vids and name in _members(ent.get("tagged")))
+            if ft == FT_TRUNK_TAGGED and tagged:
+                item.update(mode="hybrid", native=False, tagged=tagged)
+            elif tagged and pvid in vids:
+                item.update(mode="hybrid", vlan=pvid, tagged=[v for v in tagged if v != pvid])
+            elif pvid in vids and ft != FT_TRUNK_TAGGED:
+                item.update(mode="access", vlan=pvid)
+            else:
+                item["mode"] = "trunk"
+        out[name] = {"bond": item, "now": f"LACP {'+'.join(members)}, " + _port_text(item)}
     return out
 
 

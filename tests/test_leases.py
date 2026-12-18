@@ -143,7 +143,8 @@ def test_basis_ignores_dynamic():
 
 
 def test_api_flow():
-    from helpers import drop_db
+    from helpers import drop_db, make_managed
+    from mtcontroller.plans import MONITORED
     from test_flow import _device_post, _login
     from test_modules import _adopted, _env
 
@@ -161,11 +162,15 @@ def test_api_flow():
         nas = next(r for r in v["leases"] if r["mac"] == "00:11:32:AA:BB:01")
         assert nas["note"] == "zálohy, klíč u Pepy" and v["module_mode"] == "observe" and v["oui"] is True
         assert c.get(f"/api/admin/tenants/{tid}/devices/{gw}/dhcp/neni").status_code == 404
-        # observe: the plan is saved, approval refuses
+        # a monitored gateway is only read: no plan at all
         r = c.post(base + "/lease", json_body={"mac": "B0:BE:76:12:34:56", "desired": {"address": "192.168.10.30"}, "apply": True})
-        assert r.status_code == 400 and "observe" in r.json()["detail"]
-        assert c.get(base).json()["pending"][0]["status"] == "draft"
-        assert c.post(f"/api/admin/tenants/{tid}/devices/{gw}/modules", json_body={"module": "dhcp", "mode": "manage"}).status_code == 200
+        assert r.status_code == 400 and r.json()["detail"] == MONITORED
+        assert c.get(base).json()["pending"] == []
+        assert c.post(f"/api/admin/tenants/{tid}/devices/{gw}/modules", json_body={"module": "dhcp", "mode": "manage"}).status_code == 400
+        make_managed(db, gw)
+        assert c.get(base).json()["module_mode"] == "manage"
+        r = c.post(base + "/lease", json_body={"mac": "B0:BE:76:12:34:56", "desired": {"address": "192.168.10.31"}})
+        assert r.status_code == 201, r.text
         r = c.post(base + "/lease", json_body={"mac": "B0:BE:76:12:34:56", "desired": {"address": "192.168.10.30"}, "apply": True})
         assert r.status_code == 201, r.text
         assert len(c.get(base).json()["pending"]) == 1          # previous draft replaced

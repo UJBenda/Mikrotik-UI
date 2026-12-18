@@ -1593,25 +1593,23 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (byId["d-notes"].hidden || byId["d-notes-list"].children.length !== 2) errors.push("release notes se nezobrazily");
     if (byId["d-upgrade"].hidden) errors.push("tlačítko aktualizace chybí");
     if (byId["d-security"].children.length < 5) errors.push("bezpečnostní nálezy se nezobrazily");
-    // allowing module management: our own dialog (not confirm), Cancel sends nothing, Confirm sends POST
+    // our own dialog (not confirm), Cancel sends nothing, Confirm sends POST – on the update button
+    // (the module switches observe/manage are gone: a monitored device is only read, a managed one is managed whole)
     {
       const tick = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
-      const findB = (n, re) => n.tagName === "BUTTON" && re.test(n.textContent) ? n : (n.children || []).reduce((a, x) => a || (x instanceof El ? findB(x, re) : null), null);
-      const mb = findB(byId["d-modules"], /^Povolit správu$/);
-      if (!mb) errors.push("moduly: chybí tlačítko Povolit správu");
-      else {
-        ctx.confirm = () => { errors.push("použit systémový confirm()"); return false; };
-        const n0 = requests.length;
-        let p = mb.onclick({});
-        await tick();
-        if (byId["ask"].hidden || !byId["ask-text"].textContent.includes("Povolit controlleru")) errors.push("dialog: neotevřel se");
-        byId["ask-cancel"].onclick(); await p;
-        if (!byId["ask"].hidden || requests.slice(n0).some((r) => r.startsWith("POST"))) errors.push("dialog: zrušení");
-        p = mb.onclick({}); await tick();
-        byId["ask-ok"].onclick(); await p;
-        if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/modules"))) errors.push("dialog: potvrzení neposlalo POST");
-        await tick();
-      }
+      if (byId["d-modules"]) errors.push("moduly: přepínače observe/manage mají zmizet");
+      const mb = byId["d-upgrade"];
+      ctx.confirm = () => { errors.push("použit systémový confirm()"); return false; };
+      const n0 = requests.length;
+      let p = mb.onclick({});
+      await tick();
+      if (byId["ask"].hidden || !byId["ask-text"].textContent.includes("Aktualizovat RouterOS")) errors.push("dialog: neotevřel se");
+      byId["ask-cancel"].onclick(); await p;
+      if (!byId["ask"].hidden || requests.slice(n0).some((r) => r.startsWith("POST"))) errors.push("dialog: zrušení");
+      p = mb.onclick({}); await tick();
+      byId["ask-ok"].onclick(); await p; await tick();
+      if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/commands"))) errors.push("dialog: potvrzení neposlalo POST");
+      await tick();
     }
     // management: takeover preview, port exception, plan via our own dialog
     {
@@ -1714,7 +1712,9 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
     if (byId["port-edit"].hidden) errors.push("editor portu se neotevřel");
     const pe = JSON.stringify(byId["port-edit"].textContent);
-    if (!pe.includes("Povolit správu portů") || !pe.includes("Použít")) errors.push("editor portu: chybí akce " + pe.slice(0, 120));
+    // a monitored device: the controller does not change it – no "Použít", a way to take it over instead
+    if (!pe.includes("Sledované zařízení controller nemění") || pe.includes("Použít") || pe.includes("Povolit správu"))
+      errors.push("editor portu: sledované zařízení " + pe.slice(0, 160));
     // port profile: choosing "AP trunk" checks VLANs 10 and 40 and adds 50
     const find = (n, pred) => pred(n) ? n : (n.children || []).reduce((a, c) => a || (c instanceof El ? find(c, pred) : null), null);
     const prof = find(byId["port-edit"], (n) => n.className === "pe-prof");

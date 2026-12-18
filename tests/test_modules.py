@@ -6,11 +6,12 @@ import tempfile
 from pathlib import Path
 
 from fixtures import legacy_per_vlan_bridges, modern
-from helpers import AsgiClient, FakeProvider, drop_db, fresh_db, make_settings, new_box
+from helpers import AsgiClient, FakeProvider, drop_db, fresh_db, make_managed, make_settings, new_box
 from test_flow import PASSWORD, _login
 
 from mtcontroller import auth, backup, inventory, services
 from mtcontroller.db import operator_scope, tenant_scope
+from mtcontroller.plans import MONITORED
 from mtcontroller.web.app import AppState, create_app
 from mtcontroller.worker import __main__ as worker
 
@@ -120,6 +121,13 @@ def test_ntp_plan_flow():
         # policy: the primary must be from the site
         r = c.post(f"{base}/sites/{sid}/policy/ntp", json_body={"primary_device_id": gw, "timezone": "Europe/Prague"})
         assert r.status_code == 200, r.text
+        # monitored devices are only read: no plan, the reason says what to do
+        r = c.post(f"{base}/sites/{sid}/plans/ntp")
+        res = {x["device_id"]: x for x in r.json()}
+        assert res[gw]["result"] == "skipped" and res[gw]["reason"] == MONITORED
+        assert c.post(f"{base}/devices/{gw}/modules", json_body={"module": "ntp", "mode": "manage"}).status_code == 400
+        make_managed(db, gw)
+        make_managed(db, cl)
         r = c.post(f"{base}/sites/{sid}/plans/ntp")
         res = {x["device_id"]: x for x in r.json()}
         assert res[gw]["result"] == "plan" and res[cl]["result"] == "plan"
@@ -129,11 +137,6 @@ def test_ntp_plan_flow():
         assert "ntp server set enabled=yes" in p_gw["script"]
         assert 'servers="10.0.10.2,tik.cesnet.cz"' in p_cl["script"]
 
-        # observe mode → approval refused
-        r = c.post(f"{base}/plans/{p_gw['id']}/approve")
-        assert r.status_code == 400 and "observe" in r.text
-        assert c.post(f"{base}/devices/{gw}/modules", json_body={"module": "ntp", "mode": "manage"}).status_code == 200
-        # VLAN only observe so far
         assert c.post(f"{base}/devices/{gw}/modules", json_body={"module": "vlan", "mode": "manage"}).status_code == 400
         r = c.post(f"{base}/plans/{p_gw['id']}/approve")
         assert r.status_code == 200, r.text
@@ -150,7 +153,6 @@ def test_ntp_plan_flow():
         assert st == "applied" and inv_at is None  # the inventory is read again
 
         # a device change between creation and approval → the plan lapses
-        c.post(f"{base}/devices/{cl}/modules", json_body={"module": "ntp", "mode": "manage"})
         inv_cl["ntp_client"] = {"enabled": "true", "servers": "1.2.3.4"}
         inventory.store(db, tid, cl, inv_cl, [])
         r = c.post(f"{base}/plans/{p_cl['id']}/approve")

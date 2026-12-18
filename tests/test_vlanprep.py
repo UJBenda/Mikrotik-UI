@@ -83,6 +83,7 @@ def test_api_detail_banner_and_plan():
     from test_portcfg import _setup
 
     from mtcontroller.db import operator_scope
+    from mtcontroller.plans import MONITORED
 
     db, name, settings, box, app, tid, sw = _setup()
     try:
@@ -98,20 +99,13 @@ def test_api_detail_banner_and_plan():
         assert d["site_vlans"]["missing"] == [60] and d["site_vlans"]["vlan_filtering"]
         st = c.get(f"{T}/devices/{sw}/ports/ether2").json()
         assert "60" in st["known_vlans"] and st["site_vlans"] == ["1", "10", "60"]
+        # a monitored switch is only read: the banner says what is missing, the controller does not add it
         r = c.post(f"{T}/devices/{sw}/bonds", json_body={"kind": "site_vlans"})
-        assert r.status_code == 201, r.text
-        with operator_scope(db) as tx:
-            sc = tx.fetchone("SELECT script FROM config_plan WHERE id = %(i)s", {"i": r.json()["plan_id"]})["script"]
-        # ether1 = STP root port → uplink
-        assert 'vlan add bridge="bridge" vlan-ids=60 tagged="ether1" comment="mtc"' in sc
-        # built-in trunk on a port: PVID 1 + all networks except 1
+        assert r.status_code == 400 and r.json()["detail"] == MONITORED
         trunk = c.get(f"{T}/port-profiles").json()[0]
         r = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether2"]}], "profile_id": trunk["id"]})
-        res = r.json()["results"][0]
-        assert r.status_code == 201 and "error" not in res, r.text
+        assert r.json()["results"][0]["error"] == MONITORED, r.text
         with operator_scope(db) as tx:
-            sc = tx.fetchone("SELECT script FROM config_plan WHERE id = %(i)s", {"i": res["plan_id"]})["script"]
-        assert 'vlan-ids=10 dynamic=no] tagged="ether1,bridge,ether2"' in sc
-        assert 'vlan add bridge="bridge" vlan-ids=60 tagged="ether2" comment="mtc"' in sc
+            assert not tx.fetchone("SELECT 1 FROM config_plan")
     finally:
         drop_db(name)

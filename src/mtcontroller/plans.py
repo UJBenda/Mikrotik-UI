@@ -22,6 +22,15 @@ MODULES = {"ntp", "ports", "vlan", "firewall", "capsman", "dhcp_snooping", "dhcp
 MANAGEABLE = {"ntp", "ports", "dhcp_snooping", "dhcp"}
 CONFIRM_MINUTES = 5  # default window for confirming a change with automatic revert
 NO_CHANGE = "žádná změna oproti aktuálnímu stavu"
+# Two modes (December 2026): a monitored device is only read – its configuration belongs to the admin (WinBox); the
+# controller changes only devices it built from a clean configuration (takeover / prepared device).
+MONITORED = "sledované zařízení controller nemění – nastav ho ve WinBoxu, nebo ho převezmi do řízení (čistá konfigurace)"
+
+
+def require_managed(tx: Tx, device_id: Any) -> None:
+    """Configuration plans only for managed devices (see MONITORED)."""
+    if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND managed_at IS NOT NULL", {"d": str(device_id)}):
+        raise ServiceError(MONITORED)
 
 
 def basis_for(module: str, inv: dict) -> str:
@@ -67,6 +76,8 @@ def set_module_mode(db: Database, tenant_id: Any, device_id: Any, module: str, m
     with tenant_scope(db, tenant_id) as tx:
         if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state <> 'removed'", {"d": str(device_id)}):
             raise NotFound("zařízení neexistuje")
+        if mode == "manage":
+            require_managed(tx, device_id)
         tx.execute(
             """INSERT INTO device_module (tenant_id, device_id, module, mode, changed_by)
                VALUES (%(t)s, %(d)s, %(m)s, %(mode)s, %(u)s)
@@ -134,7 +145,7 @@ def generate_ntp_plans(db: Database, tenant_id: Any, site_id: Any, user_id: Any 
         if not policy:
             raise ServiceError("lokalita nemá nastavenou NTP politiku")
         devs = tx.fetchall(
-            """SELECT id, serial, identity FROM device WHERE site_id = %(s)s
+            """SELECT id, serial, identity, managed_at FROM device WHERE site_id = %(s)s
                AND state IN ('adopted', 'offline') ORDER BY serial""", {"s": str(site_id)})
         invs = {str(d["id"]): inventory.load(tx, d["id"]) for d in devs}
         primary_inv = invs.get(policy["primary_device_id"])
@@ -142,6 +153,9 @@ def generate_ntp_plans(db: Database, tenant_id: Any, site_id: Any, user_id: Any 
             did = str(d["id"])
             inv = invs[did]
             item = {"device_id": did, "serial": d["serial"], "identity": d["identity"]}
+            if d["managed_at"] is None:
+                out.append(item | {"result": "skipped", "reason": MONITORED})
+                continue
             if not inv:
                 out.append(item | {"result": "skipped", "reason": "inventura zatím neproběhla"})
                 continue
@@ -193,6 +207,9 @@ def generate_snooping_plans(db: Database, tenant_id: Any, site_id: Any, user_id:
                           WHERE device_id = %(d)s AND module = 'dhcp_snooping' AND status = 'draft'""", {"d": did})
             if item["status"] != "plan":
                 continue
+            if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND managed_at IS NOT NULL", {"d": did}):
+                item["status"], item["reason"] = "skipped", MONITORED
+                continue
             row = tx.fetchone(
                 """INSERT INTO config_plan (tenant_id, device_id, module, summary, changes, script, revert_script,
                                             confirm_minutes, basis_sha, created_by)
@@ -233,6 +250,8 @@ def approve_plan(db: Database, settings: Settings, tenant_id: Any, plan_id: int,
                 raise ServiceError("zařízení už je řízené")
             if p["state"] != "adopted":
                 raise ServiceError("převzetí lze spustit jen u zařízení, které je online")
+        elif p["managed_at"] is None:
+            raise ServiceError(MONITORED)
         elif p["module"] in ("switch", "capsman", "wifitable") and p["managed_at"] is not None:
             pass  # managed device: the configuration is decided by the site intent
         elif p["module"] in ("hardening", "wan", "vpn"):
@@ -280,6 +299,7 @@ def create_port_plan(db: Database, tenant_id: Any, device_id: Any, port: str, de
         if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state IN ('adopted', 'offline')",
                            {"d": str(device_id)}):
             raise NotFound("zařízení neexistuje nebo není adoptované")
+        require_managed(tx, device_id)
         inv = inventory.load(tx, device_id)
         if not inv:
             raise ServiceError("inventura zařízení zatím neproběhla")
@@ -309,6 +329,7 @@ def _ports_ready(tx: Tx, device_id: Any) -> dict:
     if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state IN ('adopted', 'offline')",
                        {"d": str(device_id)}):
         raise NotFound("zařízení neexistuje nebo není adoptované")
+    require_managed(tx, device_id)
     inv = inventory.load(tx, device_id)
     if not inv:
         raise ServiceError("inventura zařízení zatím neproběhla")
@@ -344,49 +365,6 @@ def create_ports_plan(db: Database, tenant_id: Any, device_id: Any, items: dict[
         p["warnings"] = list(warnings or []) + p["warnings"]
         return _insert_ports_plan(tx, tenant_id, device_id, inv, p, {"ports": sorted(items)}, user_id, ip,
                                   planverify.spec_ports(items, uplinks))
-
-
-def create_bond_plan(db: Database, tenant_id: Any, device_id: Any, kind: str, params: dict, user_id: Any = None,
-                     ip: str | None = None, uplinks: set[str] | None = None) -> dict:
-    """LACP bond from ports, removing a controller bond, or MLAG (one switch of the pair)."""
-    from . import bondcfg
-
-    with tenant_scope(db, tenant_id) as tx:
-        inv = _ports_ready(tx, device_id)
-        if tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND managed_at IS NOT NULL", {"d": str(device_id)}):
-            # ports and VLANs of a managed switch are decided by the intent – a bond would break the reconcile, the reconcile adds VLANs itself
-            raise ServiceError("řízené zařízení: VLAN lokality nasazuje controller sám" if kind == "site_vlans"
-                               else "řízené zařízení: LACP zatím jen u sledovaných zařízení")
-        try:
-            if kind == "lacp":
-                vlan = params.get("vlan") if isinstance(params.get("vlan"), dict) else None
-                if params.get("profile_id") not in (None, ""):
-                    from . import profiles
-
-                    prof = profiles.expand(profiles.get(tx, int(params["profile_id"])), profiles.site_vlans(tx, device_id))
-                    vlan = {k: prof.get(k) for k in ("pvid", "tagged", "edge") if prof.get(k) is not None}
-                p = bondcfg.lacp_plan(inv, [str(x) for x in params.get("ports") or []],
-                                      lacp_rate=str(params.get("lacp_rate") or "30secs"),
-                                      hash_policy=str(params.get("hash") or "layer-2-and-3"), uplinks=uplinks,
-                                      vlan=vlan)
-            elif kind == "site_vlans":
-                from . import takeover, vlanprep
-
-                srow = tx.fetchone("SELECT site_id FROM device WHERE id = %(d)s", {"d": str(device_id)})
-                intent = takeover.load_intent(tx, srow["site_id"]) if srow and srow["site_id"] else None
-                p = vlanprep.plan(inv, intent, uplinks)
-            elif kind == "bond_remove":
-                p = bondcfg.remove_plan(inv, str(params.get("name") or ""))
-            elif kind == "mlag":
-                ver = (tx.fetchone("SELECT ros_version FROM device WHERE id = %(d)s", {"d": str(device_id)}) or {}).get("ros_version")
-                p = bondcfg.mlag_plan(inv, ver or "", str(params.get("peer_port") or ""), params.get("members") or [],
-                                      primary=bool(params.get("primary")))
-                p["warnings"] = list(params.get("pair_warnings") or []) + p["warnings"]
-            else:
-                raise ServiceError("neznámý druh agregace")
-        except portcfg.PortError as e:
-            raise ServiceError(str(e)) from e
-        return _insert_ports_plan(tx, tenant_id, device_id, inv, p, {"bond": kind}, user_id, ip)
 
 
 def plan_script(tx: Tx, plan_id: int, device_id: Any) -> dict:
@@ -453,6 +431,7 @@ def create_lease_plan(db: Database, tenant_id: Any, device_id: Any, server: str,
         if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state IN ('adopted', 'offline')",
                            {"d": str(device_id)}):
             raise NotFound("zařízení neexistuje nebo není adoptované")
+        require_managed(tx, device_id)
         inv = inventory.load(tx, device_id)
         if not inv:
             raise ServiceError("inventura zařízení zatím neproběhla")
@@ -487,6 +466,7 @@ def create_network_plan(db: Database, tenant_id: Any, device_id: Any, server: st
         if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state IN ('adopted', 'offline')",
                            {"d": str(device_id)}):
             raise NotFound("zařízení neexistuje nebo není adoptované")
+        require_managed(tx, device_id)
         inv = inventory.load(tx, device_id)
         if not inv:
             raise ServiceError("inventura zařízení zatím neproběhla")
@@ -522,8 +502,8 @@ def set_client_note(db: Database, tenant_id: Any, mac: str, note: str, user_id: 
 
 def create_hardening_plan(db: Database, tenant_id: Any, device_id: Any, codes: list[str], user_id: Any = None,
                           ip: str | None = None) -> dict:
-    """Plan to fix security findings (disabling unencrypted services, proxy…) with automatic revert.
-    The fix is an explicit user action, so it does not need the module's "manage" mode."""
+    """Plan to fix security findings (disabling unencrypted services, proxy…) with automatic revert – managed devices
+    only (a monitored one gets the commands to copy, see `hardening.fix_scripts`)."""
     from . import hardening
 
     if not isinstance(codes, list) or not codes or not all(isinstance(c, str) for c in codes):
@@ -534,6 +514,7 @@ def create_hardening_plan(db: Database, tenant_id: Any, device_id: Any, codes: l
             raise NotFound("zařízení neexistuje")
         if dev["state"] not in ("adopted", "offline"):
             raise ServiceError("opravu lze poslat jen adoptovanému zařízení")
+        require_managed(tx, device_id)
         inv = inventory.load(tx, device_id)
         try:
             apply, revert, labels = hardening.fix_scripts(codes, inv.get("hardening") or [])

@@ -3,18 +3,24 @@ import copy
 import datetime as dt
 import re
 
-from helpers import drop_db
+from helpers import drop_db, make_managed
 from test_flow import _device_post, _login
 from test_portcfg import INV, _setup
 
-from mtcontroller import alerts, changelog, inventory, planverify
+from mtcontroller import alerts, changelog, inventory, planverify, plans
 from mtcontroller.db import operator_scope, tenant_scope
 
 
+_DB: list = []  # the test database for _apply
+
+
 def _apply(app, c, base, port, desired):
-    r = c.post(base + f"/ports/{port}/plan", json_body={"desired": desired, "apply": True})
-    assert r.status_code == 201, r.text
-    pid, cid = r.json()["plan_id"], r.json()["command_id"]
+    """A port plan on a managed device (straight from the plans module – the commit-confirm engine), approved and confirmed."""
+    tid, did = base.split("/tenants/")[1].split("/devices/")
+    pid = plans.create_port_plan(_DB[0], tid, did, port, desired)["plan_id"]
+    r = c.post(base.split("/devices/")[0] + f"/plans/{pid}/approve")
+    assert r.status_code == 200, r.text
+    cid = r.json()["command_id"]
     _device_post(app, "/api/checkin", "key-SW1", {"sstp": "up"})
     _device_post(app, f"/api/checkin/ack?id={cid}&status=done", "key-SW1")
     s = _device_post(app, "/api/checkin", "key-SW1", {"sstp": "up"}).text
@@ -41,7 +47,8 @@ def test_change_verified_or_not_applied():
     try:
         c = _login(app)
         base = f"/api/admin/tenants/{tid}/devices/{sw}"
-        assert c.post(base + "/modules", json_body={"module": "ports", "mode": "manage"}).status_code == 200
+        make_managed(db, sw)
+        _DB[:] = [db]
         pid = _apply(app, c, base, "ether3", {"pvid": 10})
         p = _plan(db, pid)
         assert p["status"] == "applied" and p["verify_status"] == "pending" and p["verify"]["k"] == "port"

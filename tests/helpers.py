@@ -225,3 +225,12 @@ def no_wait(db) -> None:
 
     with operator_scope(db) as tx:
         tx.execute("UPDATE site SET incident_conf = %(c)s", {"c": {"wait_s": 0}})
+
+
+def make_managed(db, device_id) -> None:
+    """Marks a device as managed (built by the controller): configuration plans go only to managed devices – a monitored
+    one is only read (plans.MONITORED)."""
+    from mtcontroller.db import operator_scope
+
+    with operator_scope(db) as tx:
+        tx.execute("UPDATE device SET managed_at = now() WHERE id = %(d)s", {"d": str(device_id)})

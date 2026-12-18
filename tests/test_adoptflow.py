@@ -58,7 +58,7 @@ def test_simple_switch_goes_to_takeover_plan():
         drop_db(name)
 
 
-def test_custom_needs_confirm_and_conforming_without_reset():
+def test_custom_and_conforming_need_confirm():
     from helpers import drop_db
     from test_flow import _login
 
@@ -82,17 +82,26 @@ def test_custom_needs_confirm_and_conforming_without_reset():
         assert r.json()["adopt_flow"]["step"] == "takeover_wait"
         r = c.post(base + f"/devices/{sw}/adopt", json_body={"action": "monitor"})
         assert r.json()["adopt_flow"] is None
-        # conforming (VLANs on one bridge): managed at once, without a reset, the reconcile fixes the difference
+        # conforming (VLANs on one bridge): never managed without a reset – the controller does not merge into a running
+        # configuration; the same choice as custom, with the ports that carry something else today counted
         with operator_scope(db) as tx:
             tx.execute("UPDATE config_plan SET status = 'discarded' WHERE device_id = %(d)s", {"d": sw})
         _start(db, tid, sw)
         adoptflow.step(db, settings, box, tid, sw)
-        inventory.store(db, tid, sw, _managed_inv(), [])
-        assert adoptflow.step(db, settings, box, tid, sw) == "wifi"
-        assert _flow(db, sw)["managed_at"] is not None
+        inv = _managed_inv()
+        for b in inv["bridge_ports"]:
+            if b["interface"] == "ether2":
+                b["pvid"] = "20"
+        inventory.store(db, tid, sw, inv, [])
+        assert adoptflow.step(db, settings, box, tid, sw) == "needs_confirm"
+        f = _flow(db, sw)
+        assert f["managed_at"] is None and f["adopt_flow"]["classification"] == "conforming"
+        assert f["adopt_flow"]["as_is"] == ["ether2"] and "VLAN na bridgi" in f["adopt_flow"]["msg"]
+        r = c.post(base + f"/devices/{sw}/adopt", json_body={"action": "overwrite"})
+        assert r.json()["adopt_flow"]["step"] == "takeover_wait"
         with operator_scope(db) as tx:
-            assert not tx.fetchone("SELECT 1 FROM config_plan WHERE device_id = %(d)s AND module = 'takeover' "
-                                   "AND status = 'queued'", {"d": sw})
+            assert tx.fetchone("SELECT 1 FROM config_plan WHERE device_id = %(d)s AND module = 'takeover' "
+                               "AND status = 'queued'", {"d": sw})
     finally:
         drop_db(name)
 

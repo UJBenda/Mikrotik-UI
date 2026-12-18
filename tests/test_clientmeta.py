@@ -55,7 +55,8 @@ def test_server_for_client():
 
 
 def test_client_meta_logos_and_dhcp_flow():
-    from helpers import drop_db
+    from helpers import drop_db, make_managed
+    from mtcontroller.plans import MONITORED
     from test_flow import _device_post, _login
     from test_modules import _adopted, _env
 
@@ -110,7 +111,9 @@ def test_client_meta_logos_and_dhcp_flow():
         assert d == {"device_id": gw, "server": "dhcp10", "device": "GW", "mac": "B0:BE:76:12:34:56"}
         assert lease["static"] is False and lease["address_lists"] == "" and isinstance(lease["lists"], list)
         assert c.get(T + f"/sites/{sid}/clients/AA:00:00:00:00:01/dhcp").status_code == 404
-        assert c.post(T + f"/devices/{gw}/modules", json_body={"module": "dhcp", "mode": "manage"}).status_code == 200
+        r = c.post(T + f"/devices/{gw}/dhcp/dhcp10/network", json_body={"desired": {"dns": ["1.1.1.1"]}, "apply": True})
+        assert r.status_code == 400 and r.json()["detail"] == MONITORED
+        make_managed(db, gw)
         r = c.post(T + f"/devices/{gw}/dhcp/dhcp10/network", json_body={"desired": {"dns": ["1.1.1.1"], "options": ["ntp"]}, "apply": True})
         assert r.status_code == 201, r.text
         s = _device_post(app, "/api/checkin", "key-SN-GW", {"sstp": "up"}).text

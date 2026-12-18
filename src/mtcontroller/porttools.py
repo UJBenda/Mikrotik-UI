@@ -4,8 +4,8 @@ Live tools go directly over REST in the tunnel (immediate result): ping and trac
 Wake-on-LAN, cable test, port LED blink. PoE restart and port restart go via the command queue (run entirely on the
 device, even on the uplink). Everything is written to the audit.
 
-Bulk operations: a profile or settings on several ports of several switches – one plan with revert per device;
-LACP and MLAG via bondcfg.
+Bulk operations: a profile or settings on several ports of several managed switches – VLANs into the device intent,
+PoE and the rest as one plan with revert per device (a monitored device is only read, see plans.MONITORED).
 """
 
 from __future__ import annotations
@@ -417,34 +417,4 @@ def _num(v: Any) -> float | None:
         return round(float(v), 1)
     except (TypeError, ValueError):
         return None
-
-
-def mlag_pair(db: Database, tenant_id: Any, a: dict, b: dict, user_id: Any = None, ip: str | None = None) -> list[dict]:
-    """MLAG plans for both switches of the pair (A primary). a/b: {device_id, peer_port, members:[{ports, mlag_id}]}."""
-    ida, idb = str(a.get("device_id") or ""), str(b.get("device_id") or "")
-    if not ida or ida == idb:
-        raise ServiceError("vyber dva různé switche")
-    ma = sorted(int(m.get("mlag_id") or 0) for m in a.get("members") or [])
-    mb = sorted(int(m.get("mlag_id") or 0) for m in b.get("members") or [])
-    if ma != mb:
-        raise ServiceError("oba switche musí mít stejná mlag-id (každý bond ke klientovi na obou stranách)")
-    from . import bondcfg
-
-    with tenant_scope(db, tenant_id) as tx:
-        da = tx.fetchone("SELECT identity, serial, site_id FROM device WHERE id = %(d)s", {"d": ida})
-        db_ = tx.fetchone("SELECT identity, serial, site_id FROM device WHERE id = %(d)s", {"d": idb})
-        if not da or not db_:
-            raise NotFound("zařízení neexistuje")
-        if da["site_id"] != db_["site_id"]:
-            raise ServiceError("MLAG jen mezi switchi jedné lokality")
-        pair = bondcfg.pair_checks(inventory.load(tx, ida), str(a.get("peer_port")), inventory.load(tx, idb),
-                                   str(b.get("peer_port")), da["identity"] or da["serial"], db_["identity"] or db_["serial"])
-    out = []
-    for cfg, primary in ((a, True), (b, False)):
-        res = plans.create_bond_plan(db, tenant_id, cfg["device_id"], "mlag",
-                                     {"peer_port": cfg.get("peer_port"), "members": cfg.get("members") or [],
-                                      "primary": primary, "pair_warnings": pair}, user_id, ip)
-        out.append({"device_id": str(cfg["device_id"]), **res})
-    return out
-
 

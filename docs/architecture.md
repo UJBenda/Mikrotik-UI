@@ -17,6 +17,7 @@ We are building our own UniFi-style web controller for MikroTik: multiple compan
 | Controller runtime | Natively on Debian, without Docker (systemd, PostgreSQL, nginx) |
 | Language | Python (FastAPI, SQLAlchemy/Alembic) |
 | Configuration changes | Desired state + automatic rollback |
+| Two modes (Dec 2026) | **Monitored** devices are only read; **managed** ones are built from a clean configuration (see "Monitored and managed") |
 | RouterOS | v7 only (REST API); we do not support v6 |
 | Scale | Hundreds of devices, with headroom for more |
 | Web UI | Administrators only, reachable from the VPN / admin network |
@@ -617,7 +618,7 @@ After adoption the device is classified by its inventory:
 | --- | --- | --- |
 | `factory` | defconf or an empty configuration | right away |
 | `simple` | one bridge, no VLANs, no routing except a DHCP client | right away |
-| `conforming` | one bridge with vlan-filtering matching the model | right away |
+| `conforming` | one bridge with vlan-filtering matching the model | only after an explicit confirmation (clean configuration) |
 | `custom` | firewall, NAT, PPPoE, several bridges, VPN, routing protocols, foreign wifi | only after an explicit confirmation with a list of what goes away |
 
 The takeover **does not overwrite the configuration piece by piece**, but deploys it whole from scratch – the result is
@@ -1124,6 +1125,36 @@ Below the line: All sites (list, searching a client in the tenant), Users, Syste
 - Stage 2 (backend) will bring automatic deployment of intent changes and the adoption chain; then the
   buttons "Prepare site VLANs", "Reconcile managed devices" and the observe/manage modules will disappear from the panel.
 
+## Monitored and managed (December 2026)
+
+After the core-switch incident (2026-12-16) the project keeps two clear modes instead of a mix. Taking over a running
+configuration and merging into it is the hardest variant and never complete (MikroTik can set anything, the controller
+cannot understand everything) – it is exactly what cut the core switches off.
+
+| | Monitored (existing networks) | Managed (the UniFi way) |
+| --- | --- | --- |
+| Configuration | belongs to the admin (WinBox); the controller only reads it | built by the controller from the intent |
+| How a device gets here | adoption (provisioning the management access) | a clean configuration: a prepared device ("Prepare device") or a takeover (backup, reset, bootstrap) |
+| Configuration plans | none – `plans.MONITORED` at creation and at approval | reconcile, ports, LACP, gateway, VPN, Wi-Fi… with commit-confirm |
+| Manual change on the device | it is simply the configuration (backups and the change log record it) | drift: reported, the plan with it stays a draft; "take over" only for ports/bonds, otherwise the reconcile returns it |
+| What the controller still does | monitoring, map, timeline, backups (and restore scripts), change log, alerts, NetFlow/syslog export, firmware updates, reboot, PoE/port restart, LED, cable test, WinBox through the controller | everything |
+
+- What stays possible on a monitored device are operations, not configuration: management access (tunnel, API user,
+  certificate, check-in), monitoring exports (syslog, NetFlow), identity, firmware, reboot, PoE/port restart,
+  live tools. Everything else is refused with "sledované zařízení controller nemění – …".
+- Instead of a plan a monitored device gets the commands to paste into WinBox where the controller has them ready:
+  security findings (`POST …/hardening-fix` with `preview`), the multi-link scenario of the gateway (the preview).
+- The observe/manage module switches are gone; `device_module` stays only as history (a managed device is `manage` for
+  all manageable modules, a monitored one is never changed).
+- The site NTP and DHCP snooping plans skip monitored devices with the reason; "Prepare site VLANs" and LACP on a
+  monitored switch are gone; MLAG (dropped in November) was removed from the API.
+- A takeover never merges: the adoption chain stops even a conforming configuration (`needs_confirm`), the takeover
+  plan needs `confirm_ports` when ports carry something else today, and a bond made by hand is a blocker until it is
+  taken into the intent. What the device has can be taken into the intent only by an explicit choice (ports and bonds
+  "as they are").
+- Open: the multi-link scenario on a managed gateway is still a separate plan next to the gateway intent (gwcfg);
+  it belongs into the gateway intent.
+
 ## Save = deploy (stage 2a)
 
 `autoapply.py`: after saving site networks, SSIDs, AP groups, device exceptions or a port of a managed
@@ -1154,16 +1185,19 @@ still applies, the plans stay as a journal (Activity → Changes). The API respo
   exactly what cut the VMs off on 2026-12-16. On a bridge with VLAN filtering already on, such a port's current state is
   derived (disabled → `off`, untagged only → `access`, untagged + tagged → `hybrid`, tagged only → `hybrid` with
   `"native": false` = exactly those VLANs tagged, untagged frames dropped; a trunk would add other VLANs and, with
-  native management, put the management VLAN untagged). The takeover stores these as device exceptions automatically
-  (audit `device.intent_as_is`, `why: takeover`); on a managed device the control dialog lists them and the operator
-  takes the selected ones over (`GET/POST …/devices/{id}/ports-as-is`, nothing is deployed – the intent only starts to
-  match the device). A port taken this way does not get a new site network automatically.
-- **Bonds are never renamed or taken apart**: a bond made by hand (comment other than `mtc`) is left as it is,
-  its members are not bridge ports of the model and the preview warns about it. An intent bond with the same members
+  native management, put the management VLAN untagged). The control dialog lists them (with the takeover preview too)
+  and the operator takes the selected ones into the device intent (`GET/POST …/devices/{id}/ports-as-is`, audit
+  `device.intent_as_is`, nothing is deployed – the intent only starts to match the device). The takeover takes nothing
+  by itself: with such ports it needs `confirm_ports` (the dialog names them). A port taken this way does not get a new
+  site network automatically.
+- **Bonds are never renamed or taken apart**: on a managed device a bond made by hand (comment other than `mtc`) is
+  left as it is, its members are not bridge ports of the model and the preview warns about it. On a takeover (clean
+  configuration, `build(clean=True)`) such a bond would disappear – a blocker until it is taken into the intent as it is
+  (`switchcfg.bonds_as_is`, including `"native": false` for a server bond with tagged VLANs only) or removed in WinBox. An intent bond with the same members
   as a device bond under another name keeps the device's name; an existing bond is taken under management only by
   setting its comment to `mtc` (a removal + a new bond drops the link – on 2026-12-16 `bond1` → `bond-mtc1`).
-- A managed device always has its manageable modules in `manage` (the observe/manage switches only for monitored ones);
-  LACP and "Prepare site VLANs" only for monitored ones (the ports of a managed one are determined by the intent).
+- A managed device always has its manageable modules in `manage`; the observe/manage switches are gone (a monitored
+  device is only read, see "Monitored and managed").
 
 ### Rejected adoption from the one-line command (December 2026)
 
@@ -1185,7 +1219,8 @@ restart, a new inventory) → `takeover` → `takeover_wait` → `wifi` → `don
 
 - **factory / simple** → a clean takeover without asking (plan `takeover`, backup, reset, revert from the backup
   on an outage), approved under the user who approved the adoption.
-- **conforming** (VLANs on one bridge `bridge`) → managed right away without a reset, the reconcile fine-tunes the difference.
+- **conforming** (VLANs on one bridge `bridge`) and **custom** → `needs_confirm` (no device becomes managed without a reset
+  since December 2026; the message counts the ports that carry something else today);
 - **custom** → `needs_confirm`: a banner at the device "Overwrite from scratch" / "Keep for monitoring"
   (`POST …/devices/{id}/adopt` with `action` overwrite / monitor / retry).
 - Waiting with an explanation in `msg` (a site without networks, an AP without a managed switch with CAPsMAN) is retried;
@@ -1230,7 +1265,7 @@ restart, a new inventory) → `takeover` → `takeover_wait` → `wifi` → `don
   that managed devices see as neighbours (MNDP, `platform`).
 - **Automatic adoption** (`site.auto_adopt`, migration 0025, off by default, `PUT …/sites/{id}/auto-adopt`, admin,
   audit): a device reported into a site is approved by itself with a role by model (`adoptflow.suggest_target`). The chain has
-  the `auto` flag – without asking it takes over only a factory (and conforming) configuration, it stops a simple or custom one for
+  the `auto` flag – without asking it takes over only a factory configuration, it stops a simple, conforming or custom one for
   a human decision.
 - **Cleanup**: creating a tenant in All sites; alerts and version news in the device panel collapsed into one
   row; a summary without duplicates; takeover into management is not offered for gateways; states and roles in Czech; "Deploy" for DHCP snooping

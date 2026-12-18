@@ -569,36 +569,16 @@ async def device_bond(request: Request, p: Principal, tid: str) -> Response:
     def run():
         from .. import autoapply
 
-        if kind != "site_vlans" and autoapply.is_managed(st.db, tid, did):
-            # managed device: the bond goes into the device intent and the reconcile deploys it right away
-            return autoapply.bond(st.db, st.settings, st.box, tid, did, kind, data, p.user_id, ip,
-                                  can_approve=p.can(tid, MANAGE))
-        with tenant_scope(st.db, tid) as tx:
-            up = _uplinks(tx, inventory.load(tx, did))
-        res = plans.create_bond_plan(st.db, tid, did, kind, data, p.user_id, ip, up)
-        if data.get("apply"):
-            if not p.can(tid, MANAGE):
-                raise ServiceError("plán je uložený – schválit ho musí správce tenanta")
-            res["command_id"] = plans.approve_plan(st.db, st.settings, tid, res["plan_id"], p.user_id, ip)
-        return res
+        # a monitored device is only read (LACP and site VLANs in WinBox); a managed one has bonds in its device intent
+        # and the site VLANs come with the reconcile
+        if not autoapply.is_managed(st.db, tid, did):
+            raise ServiceError(plans.MONITORED)
+        if kind == "site_vlans":
+            raise ServiceError("řízené zařízení: VLAN lokality nasazuje controller sám")
+        return autoapply.bond(st.db, st.settings, st.box, tid, did, kind, data, p.user_id, ip,
+                              can_approve=p.can(tid, MANAGE))
 
     return json_response(await run_in_threadpool(run), 201)
-
-
-@endpoint(OPERATE)
-async def mlag_create(request: Request, p: Principal, tid: str) -> Response:
-    """MLAG between two switches: two plans (A primary, B secondary), applied deliberately one at a time."""
-    from .. import porttools
-
-    st = get_state(request)
-    data = await _json(request)
-    a, b = data.get("a"), data.get("b")
-    if not isinstance(a, dict) or not isinstance(b, dict):
-        return _err(400, "chybí nastavení obou switchů")
-    for x in (a, b):
-        x["device_id"] = str(_uuid(str(x.get("device_id") or "")))
-    res = await run_in_threadpool(porttools.mlag_pair, st.db, tid, a, b, p.user_id, client_ip(request))
-    return json_response({"plans": res}, 201)
 
 
 @endpoint(READ)
@@ -2551,7 +2531,8 @@ async def device_takeover_post(request: Request, p: Principal, tid: str) -> Resp
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
     out = await run_in_threadpool(takeover.create_takeover_plan, st.db, st.settings, st.box, tid, did,
-                                  data.get("confirm_custom") is True, p.user_id, client_ip(request))
+                                  data.get("confirm_custom") is True, p.user_id, client_ip(request),
+                                  data.get("confirm_ports") is True)
     return json_response(out, 201)
 
 
@@ -2618,7 +2599,7 @@ async def device_ports_as_is(request: Request, p: Principal, tid: str) -> Respon
         return _err(404, "nenalezeno")
     data = await _json(request)
     out = await run_in_threadpool(takeover.adopt_ports_as_is, st.db, tid, did, (data or {}).get("ports"), p.user_id,
-                                  client_ip(request))
+                                  client_ip(request), (data or {}).get("bonds"))
     return json_response(out)
 
 
@@ -2783,7 +2764,8 @@ async def tenant_security(request: Request, p: Principal, tid: str) -> Response:
     def q():
         with tenant_scope(st.db, tid) as tx:
             rows = tx.fetchall(
-                """SELECT d.id, d.serial, d.identity, d.state, s.name AS site, i.data AS findings
+                """SELECT d.id, d.serial, d.identity, d.state, s.name AS site, i.data AS findings,
+                          d.managed_at IS NOT NULL AS managed
                    FROM device d JOIN device_inventory i ON i.device_id = d.id AND i.section = 'hardening'
                    LEFT JOIN site s ON s.id = d.site_id
                    WHERE d.state <> 'removed' ORDER BY s.name, d.identity, d.serial""")
@@ -2795,7 +2777,8 @@ async def tenant_security(request: Request, p: Principal, tid: str) -> Response:
             f = [x for x in (r["findings"] if isinstance(r["findings"], list) else []) if isinstance(x, dict)]
             if f:
                 out.append({"id": str(r["id"]), "serial": r["serial"], "identity": r["identity"], "state": r["state"],
-                            "site": r["site"], "findings": hardening.fixable(f), "plan_open": str(r["id"]) in plans_open})
+                            "site": r["site"], "findings": hardening.fixable(f), "plan_open": str(r["id"]) in plans_open,
+                            "managed": bool(r["managed"])})
         return out
 
     return json_response(await run_in_threadpool(q))
@@ -2807,6 +2790,25 @@ async def device_hardening_fix(request: Request, p: Principal, tid: str) -> Resp
     st = get_state(request)
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
+    if data.get("preview"):
+        # a monitored device: only the commands to paste into the terminal (the controller does not change it)
+        from .. import hardening
+
+        def q():
+            codes = data.get("codes")
+            if not isinstance(codes, list) or not codes or not all(isinstance(c, str) for c in codes):
+                raise ServiceError("vyber nálezy k opravě")
+            with tenant_scope(st.db, tid) as tx:
+                if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s", {"d": did}):
+                    raise NotFound("zařízení neexistuje")
+                inv = inventory.load(tx, did, ["hardening"])
+            try:
+                apply, _revert, labels = hardening.fix_scripts(codes, inv.get("hardening") or [])
+            except ValueError as e:
+                raise ServiceError(str(e)) from e
+            return {"script": apply, "labels": labels}
+
+        return json_response(await run_in_threadpool(q))
     out = await run_in_threadpool(plans.create_hardening_plan, st.db, tid, did, data.get("codes"), p.user_id,
                                   client_ip(request))
     return json_response(out, 201)
@@ -3538,7 +3540,6 @@ def routes() -> list[Route]:
         Route("/api/admin/tenants/{tenant_id}/winbox/{session_id}/extend", winbox_session, methods=["POST"]),
         Route(d + "/bonds", device_bond, methods=["POST"]),
         Route(T + "/ports/bulk", ports_bulk, methods=["POST"]),
-        Route(T + "/mlag", mlag_create, methods=["POST"]),
         Route(s + "/ports", site_ports, methods=["GET"]),
         Route(s + "/ports/at", site_ports_at, methods=["GET"]),
         Route(s + "/wifi/rogue", site_rogue, methods=["GET", "POST"]),

@@ -251,6 +251,13 @@ def _bonds(raw: Any, vids: set[int], ports: set[str] | None) -> list[dict]:
             if vids and set(tagged) - vids:
                 raise IntentError(f"LACP {name}: VLAN {', '.join(map(str, sorted(set(tagged) - vids)))} není v sítích lokality")
             item["tagged"] = tagged
+            if b.get("native") is False:
+                # only the tagged VLANs, untagged frames dropped (a server with VLANs on LACP)
+                if not tagged:
+                    raise IntentError(f"LACP {name}: bez nativní VLAN musí mít aspoň jednu tagovanou")
+                item["native"] = False
+                out.append(item)
+                continue
         if mode in ("access", "hybrid") and b.get("vlan") not in (None, ""):
             vid = _vid(b.get("vlan"), f"LACP {name}")
             if vids and vid not in vids:

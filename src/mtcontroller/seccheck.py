@@ -100,7 +100,7 @@ def site_check(tx: Tx, tenant_id: Any, site_id: Any) -> dict:
     """Findings and score of the site devices + controller findings (customer accounts without two-factor authentication)."""
     devs = tx.fetchall(
         """SELECT d.id, coalesce(nullif(d.identity, ''), d.serial) AS name, d.serial, d.model, d.role, d.state,
-                  d.ros_version, d.backup_enabled, d.backup_error,
+                  d.ros_version, d.backup_enabled, d.backup_error, d.managed_at IS NOT NULL AS managed,
                   (SELECT extract(epoch FROM now() - max(b.taken_at)) / 86400 FROM device_backup b
                     WHERE b.device_id = d.id) AS backup_days
            FROM device d WHERE d.site_id = %(s)s AND d.state IN ('adopted', 'offline')
@@ -132,7 +132,7 @@ def site_check(tx: Tx, tenant_id: Any, site_id: Any) -> dict:
                          # without an inventory we know nothing about the settings – the score would be undeserved
                          "checked": "hardening" in di, "score": s if "hardening" in di else None,
                          "level": level(s if "hardening" in di else None),
-                         "findings": f, "plan_open": str(d["id"]) in plans_open})
+                         "findings": f, "plan_open": str(d["id"]) in plans_open, "managed": bool(d["managed"])})
     users = tx.fetchall(
         """SELECT u.email FROM role_binding rb JOIN app_user u ON u.id = rb.user_id
            WHERE rb.tenant_id = %(t)s AND rb.site_id IS NULL AND u.is_active AND NOT u.totp_confirmed

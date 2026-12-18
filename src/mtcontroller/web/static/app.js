@@ -769,11 +769,12 @@ async function renderDrill() {
     for (const d of securityCache) {
       const fix = d.findings.filter((f) => f.fixable).map((f) => f.code);
       const lines = d.findings.map((f) => drillLine(f.severity, f.text, f.fix ? __("Oprava: ") + f.fix : "", [
-        f.fixable ? actBtn(f.fix_label, () => hardeningFix(d, [f.code]), "small") : null,
+        f.fixable ? actBtn(d.managed === false ? __("Kopírovat příkazy") : f.fix_label, () => hardeningFix(d, [f.code]), "small") : null,
         f.fix && !f.fixable ? actBtn(__("Kopírovat příkaz"), () => copyText(f.fix, __("Příkaz")), "small secondary") : null,
       ]));
-      if (fix.length > 1) lines.push(drillLine(null, __`Opravit vše automaticky (${fix.length})`, __("Jeden plán s automatickým návratem, když se zařízení neozve."),
-        [actBtn(__("Opravit vše"), () => hardeningFix(d, fix), "small")]));
+      if (fix.length > 1) lines.push(drillLine(null, d.managed === false ? __`Příkazy pro všechny opravy (${fix.length})` : __`Opravit vše automaticky (${fix.length})`,
+        d.managed === false ? __("Sledované zařízení controller nemění – příkazy vložíš v terminálu WinBoxu.") : __("Jeden plán s automatickým návratem, když se zařízení neozve."),
+        [actBtn(d.managed === false ? __("Kopírovat příkazy") : __("Opravit vše"), () => hardeningFix(d, fix), "small")]));
       if (d.plan_open) lines.unshift(drillLine("info", __("Oprava už čeká ve Změnách"), "", [actBtn(__("Změny"), () => openSub("activity", "plans"), "small")]));
       list.appendChild(drillDevice(d, lines));
     }
@@ -781,8 +782,17 @@ async function renderDrill() {
   }
 }
 
-// fixing a finding: a plan with revert → approve right away (or it waits for a second approver)
+// fixing a finding: a plan with revert → approve right away (or it waits for a second approver);
+// a monitored device is not changed by the controller – only the commands to paste into the terminal
 async function hardeningFix(d, codes) {
+  if (d.managed === false) {
+    try {
+      const r = await api("POST", `/tenants/${tenantId}/devices/${d.id}/hardening-fix`, { codes, preview: true });
+      copyText(r.script, __("Příkazy pro opravu"));
+      msg(__`${devName(d)} je sledované – controller ho nemění. Příkazy jsou ve schránce, vlož je v terminálu WinBoxu.`);
+    } catch (e) { msg(e.message, true); }
+    return;
+  }
   if (!(await ask(__`${devName(d)}: opravit ${codes.length === 1 ? __("nález") : codes.length + __(" nálezy")}?\n\nVznikne plán změny s automatickým návratem: když se zařízení po změně do 5 minut neozve, vrátí se samo.`, __("Opravit")))) return;
   try {
     const r = await api("POST", `/tenants/${tenantId}/devices/${d.id}/hardening-fix`, { codes });
@@ -1147,6 +1157,8 @@ function flowBanner(d) {
   b.appendChild(el("b", __`Adopce: ${FLOW_STEP[f.step] || f.step}. `));
   b.appendChild(document.createTextNode(f.msg || ""));
   if (f.step === "needs_confirm" && f.removed && f.removed.length) b.appendChild(el("div", __("Smaže se: ") + f.removed.slice(0, 8).join(" · "), "muted small"));
+  if (f.step === "needs_confirm" && f.as_is && f.as_is.length)
+    b.appendChild(el("div", __`Porty ${f.as_is.join(", ")} dnes nesou něco jiného – před přepsáním je můžeš převzít do záměru (Řízení zařízení).`, "muted small"));
   const acts = el("div", null, "intent-acts");
   if (f.step === "needs_confirm") acts.append(actBtn(__("Přepsat načisto"), () => adoptDecide(d, "overwrite"), "primary"), actBtn(__("Ponechat ke sledování"), () => adoptDecide(d, "monitor")));
   if (f.step === "failed") acts.append(actBtn(__("Zkusit znovu"), () => adoptDecide(d, "retry"), ""), actBtn(__("Ponechat ke sledování"), () => adoptDecide(d, "monitor")));
@@ -3461,6 +3473,18 @@ async function loadDevStats(id) {
   for (const r of rows) { const row = el("div", null, "d-logrow"); row.append(el("span", fmtClock(r.at), "muted"), el("span", r.message)); s2.appendChild(row); }
   box.appendChild(s2);
 }
+// a monitored device: the controller only reads it – changes in WinBox, or a takeover (clean configuration)
+function monitoredBanner(text) {
+  const b = el("div", null, "banner info");
+  b.appendChild(el("span", text + " "));
+  if (canManage() && detailData && detailData.device && detailData.device.state === "adopted") {
+    const t = el("button", __("Převzít do řízení…"), "small"); t.type = "button";
+    t.onclick = () => $("d-ctl-open").click();
+    b.appendChild(t);
+  }
+  return b;
+}
+
 function setDevMode(managed) {
   $("d-mode-txt").textContent = managed ? __("Řízené – controller nastavuje porty, VLAN, NTP a Wi-Fi.")
     : __("Sledované – controller jen čte. Převzetím do řízení začne controller nastavovat porty, VLAN, NTP a Wi-Fi.");
@@ -5528,6 +5552,13 @@ async function wsPreview() {
   const det = el("details"), sm = el("summary", __("Skript pro bránu")); det.appendChild(sm);
   det.appendChild(el("pre", r.script, "ws-pre")); b.appendChild(det);
   const det2 = el("details"); det2.appendChild(el("summary", __("Návrat (spustí se sám, když se brána neozve)"))); det2.appendChild(el("pre", r.revert, "ws-pre")); b.appendChild(det2);
+  if (ws.st.gateway && ws.st.gateway.managed === false) {
+    // a monitored gateway is not changed by the controller: the script to paste in WinBox
+    b.appendChild(el("p", __("Brána je sledovaná – controller ji nemění. Skript výše vlož v terminálu WinBoxu, nebo bránu převezmi do řízení (čistá konfigurace)."), "ws-note"));
+    b.appendChild(actBtn(__("Kopírovat skript"), () => copyText(r.script, __("Skript pro bránu")), "secondary"));
+    $("ws-dlg").hidden = false;
+    return;
+  }
   const go = actBtn(__("Použít na bráně"), async () => {
     $("ws-dlg").hidden = true;
     try {
@@ -6859,7 +6890,7 @@ async function loadSetSecurity() {
 }
 function secLine(f, d) {
   const acts = [];
-  if (d && f.fixable) acts.push(actBtn(f.fix_label, () => hardeningFix(d, [f.code]), "small"));
+  if (d && f.fixable) acts.push(actBtn(d.managed === false ? __("Kopírovat příkazy") : f.fix_label, () => hardeningFix(d, [f.code]), "small"));
   else if (f.fix) acts.push(actBtn(__("Kopírovat příkaz"), () => copyText(f.fix, __("Příkaz")), "small secondary"));
   if (f.code === "mfa_missing") acts.push(actBtn(__("Uživatelé"), () => showView("users"), "small secondary"));
   if (d && f.category === "backup") acts.push(actBtn(__("Zálohy zařízení"), () => openSub("settings", "devbk"), "small secondary"));
@@ -6960,8 +6991,9 @@ function renderSetSecurity() {
     if (dev.plan_open) s.appendChild(drillLine("info", __("Oprava už čeká ve Změnách"), "", [actBtn(__("Změny"), () => openSub("activity", "plans"), "small")]));
     for (const f of fs) s.appendChild(secLine(f, dev));
     const fix = fs.filter((f) => f.fixable).map((f) => f.code);
-    if (fix.length > 1 && !dev.plan_open) s.appendChild(drillLine(null, __`Opravit vše automaticky (${fix.length})`, __("Jeden plán s automatickým návratem, když se zařízení neozve."),
-      [actBtn(__("Opravit vše"), () => hardeningFix(dev, fix), "small")]));
+    if (fix.length > 1 && !dev.plan_open) s.appendChild(drillLine(null, dev.managed === false ? __`Příkazy pro všechny opravy (${fix.length})` : __`Opravit vše automaticky (${fix.length})`,
+      dev.managed === false ? __("Sledované zařízení controller nemění – příkazy vložíš v terminálu WinBoxu.") : __("Jeden plán s automatickým návratem, když se zařízení neozve."),
+      [actBtn(dev.managed === false ? __("Kopírovat příkazy") : __("Opravit vše"), () => hardeningFix(dev, fix), "small")]));
     box.appendChild(s);
   }
   const clean = d.devices.filter((x) => x.checked && !x.findings.length).length;
@@ -7725,6 +7757,7 @@ function renderPorts(devId, d) {
   const bondOf = {};
   for (const b of bonds) for (const m of b.slaves) bondOf[m] = b.name;
   portCtx = { devId, phys, cu: bySfp(false), sfp: bySfp(true), vnames: d.vlan_names || {}, bonds, bondOf, siteVlans: d.site_vlans,
+              managed: !!(d.device && d.device.managed_at),
               bondIfaces: (d.interfaces || []).filter((i) => i.type === "bond") };
   drawPorts();
 }
@@ -7774,6 +7807,11 @@ function drawSiteVlans(box) {
   if (sv.missing.length) parts.push(__`na zařízení chybí VLAN ${sv.missing.join(", ")}`);
   if (!sv.vlan_filtering) parts.push(__`bridge ${sv.bridge} nemá zapnuté vlan-filtering`);
   b.appendChild(el("span", __`Lokalita má ${sv.site_vlans.length} sítí – ${parts.join(", ")}. `));
+  if (!portCtx.managed) {
+    b.appendChild(el("span", __("Sledované zařízení controller nemění – VLAN doplň ve WinBoxu, nebo zařízení převezmi do řízení.")));
+    box.appendChild(b);
+    return;
+  }
   const go = el("button", __("Připravit VLAN lokality"), "small"); go.type = "button";
   go.disabled = !canManage();
   go.title = __("Přidá všechny sítě lokality do bridge, na uplinku tagovaně, a zapne vlan-filtering. Porty zůstanou ve VLAN 1; když se switch do 5 min neozve, vše se vrátí.");
@@ -7818,9 +7856,9 @@ function bondMenu(b, iface) {
     { label: __("VLAN a nastavení bondu…"), key: "Enter", act: () => selectPortTraffic(b.name) },
     { label: __("Graf provozu"), act: () => showTraffic(detailId, b.name) },
     profs.length ? { head: __("Profil (VLAN)") } : null,
-    ...profs.slice(0, 8).map((pf) => ({ label: pf.name, disabled: !can, act: () => bulkPorts([b.name], { profile_id: pf.id }) })),
+    ...(portCtx.managed ? profs.slice(0, 8) : []).map((pf) => ({ label: pf.name, disabled: !can, act: () => bulkPorts([b.name], { profile_id: pf.id }) })),
     { sep: true },
-    b.mtc ? { label: __("Zrušit bond (porty zpět do bridge)"), danger: true, disabled: !can, act: () => removeBond(b) }
+    !portCtx.managed ? { label: __("Sledované zařízení – bond se mění ve WinBoxu"), disabled: true } : b.mtc ? { label: __("Zrušit bond (porty zpět do bridge)"), danger: true, disabled: !can, act: () => removeBond(b) }
           : { label: __("Bond nevytvořil controller – ruší se v RouterOS"), disabled: true },
   ];
 }
@@ -8233,6 +8271,10 @@ async function drawPortPick() {
   head.appendChild(x);
   box.appendChild(head);
   if (!names.length) return;
+  if (!portCtx.managed) {
+    box.appendChild(monitoredBanner(__("Sledované zařízení controller nemění – hromadné změny portů a LACP dělej ve WinBoxu, nebo zařízení převezmi do řízení.")));
+    return;
+  }
   if (!profCache) { try { profCache = await api("GET", `/tenants/${tenantId}/port-profiles`); } catch (e) { profCache = []; } }
   const bar = el("div", null, "ps-bar");
   const sel = el("select"); sel.setAttribute("aria-label", __("Profil"));
@@ -8429,18 +8471,7 @@ async function loadPortEditor(port, opts = {}) {
     head.appendChild(close);
   }
   box.appendChild(head);
-  if (st.module_mode !== "manage") {
-    const b = el("div", null, "banner info");
-    b.appendChild(document.createTextNode(__("Správa portů je na tomto zařízení vypnutá (jen sleduje). ")));
-    const en = el("button", __("Povolit správu portů"), "small"); en.type = "button";
-    en.onclick = async () => {
-      if (!(await ask(__("Povolit controlleru měnit porty tohoto zařízení? Každá změna se aplikuje s automatickým návratem.")))) return;
-      try { await api("POST", `/tenants/${tenantId}/devices/${devId}/modules`, { module: "ports", mode: "manage" }); loadPortEditor(port, opts); }
-      catch (e) { msg(e.message, true); }
-    };
-    b.appendChild(en);
-    box.appendChild(b);
-  }
+  if (!st.managed) box.appendChild(monitoredBanner(__("Sledované zařízení controller nemění – port nastav ve WinBoxu, nebo zařízení převezmi do řízení (čistá konfigurace).")));
   const f = el("div", null, "pe-grid");
   const field = (label, input) => { const l = el("label", null, "pe-field"); l.append(el("span", label), input); f.appendChild(l); return input; };
   const enabled = el("input"); enabled.type = "checkbox"; enabled.checked = !st.disabled;
@@ -8597,7 +8628,7 @@ async function loadPortEditor(port, opts = {}) {
   const go = el("button", st.managed ? __("Uložit") : __("Použít (s automatickým návratem)"), "small primary"); go.type = "button";
   go.title = __("Když se zařízení po změně do 5 minut neozve, vrátí ji samo");
   go.onclick = async () => { if (st.managed || (await ask(__("Použít změnu portu? Když se zařízení po změně do 5 minut neozve, vrátí ji samo.")))) send(true); };
-  acts.append(go);
+  if (st.managed) acts.append(go);
   if (!canManage()) { go.textContent = __("Navrhnout změnu (schválí správce)"); go.onclick = () => send(false); }
   if (st.bridge || poe) {
     const mk = el("button", __("Uložit jako profil…"), "small secondary"); mk.type = "button";
@@ -8638,7 +8669,7 @@ async function loadPortEditor(port, opts = {}) {
   blink.onclick = () => runTool("blink", { port, seconds: 15 }, toolOut, devId);
   if (st.is_bond) {
     const b = (portCtx && portCtx.bonds || []).find((x) => x.name === port);
-    if (b && b.mtc) {
+    if (b && b.mtc && st.managed) {
       const rm = el("button", __("Zrušit bond"), "small secondary danger"); rm.type = "button"; rm.onclick = () => removeBond(b);
       acts.appendChild(rm);
     }
@@ -11438,20 +11469,8 @@ function renderLeases() {
   if (sm.conflicts) chip(plural(sm.conflicts, __("konflikt"), __("konflikty"), __("konfliktů")) + " IP", "conflict");
   chip(__`brána ${v.gateway || "?"} · pool ${v.pool.join(", ") || "–"}${v.lease_time ? __(" · lease ") + v.lease_time : ""}`, "muted");
   const bn = $("lease-banner"); bn.textContent = "";
-  if (v.module_mode !== "manage") {
-    const b = el("div", null, "banner info");
-    b.appendChild(document.createTextNode(__("Správa DHCP je na tomto zařízení vypnutá – změny se uloží jako plán ke schválení. ")));
-    if (canManage()) {
-      const en = el("button", __("Povolit správu DHCP"), "small"); en.type = "button";
-      en.onclick = async () => {
-        if (!(await ask(__`Povolit controlleru měnit DHCP leases na ${v.device}? Každá změna se aplikuje s automatickým návratem.`))) return;
-        try { await api("POST", `/tenants/${tenantId}/devices/${c.devId}/modules`, { module: "dhcp", mode: "manage" }); loadLeases(c.devId, c.server); }
-        catch (e) { msg(e.message, true); }
-      };
-      b.appendChild(en);
-    }
-    bn.appendChild(b);
-  }
+  if (v.module_mode !== "manage")
+    bn.appendChild(el("div", __`${v.device} je sledované – controller ho nemění. Rezervace a nastavení DHCP měň ve WinBoxu, nebo zařízení převezmi do řízení (čistá konfigurace).`, "banner info"));
   if (!v.oui) bn.appendChild(el("div", __("Výrobce podle MAC: na serveru chybí balík ieee-data (apt install ieee-data)."), "banner"));
   for (const p of v.pending) bn.appendChild(el("div", __`Čeká na aplikaci (${p.status}): ${p.summary}`, "banner warn"));
   drawLeaseNet();
@@ -11512,6 +11531,7 @@ function drawLeaseNet() {
   box.appendChild(f);
   const res = el("div", null, "muted");
   const save = el("button", __("Uložit nastavení sítě") + (canManage() ? __(" a použít") : __(" jako plán")), "small"); save.type = "button";
+  save.hidden = leaseCtx.v.module_mode !== "manage";
   save.disabled = !canOperate();
   save.addEventListener("click", async () => {
     const list = (s) => s.split(/[,\s]+/).filter(Boolean);
@@ -11658,6 +11678,7 @@ function leaseEditRow(r) {
   const isStatic = r && r.kind === "static";
   const save = el("button", (isStatic ? __("Uložit") : __("Vytvořit rezervaci")) + (canManage() ? __(" a použít") : __(" jako plán")), "small");
   save.type = "button";
+  save.hidden = c.v.module_mode !== "manage";
   const cancel = el("button", __("Zavřít"), "small secondary"); cancel.type = "button";
   cancel.addEventListener("click", () => { c.edit = null; drawLeaseRows(); });
   const fail = (e) => { res.textContent = e.message; res.className = "sev-error"; };
@@ -11750,17 +11771,8 @@ function renderSnooping(sn) {
 }
 
 function dgModeCell(d) {
-  const td = el("td", d.module_mode === "manage" ? __("spravuje") : __("jen sleduje "), d.module_mode === "manage" ? "" : "muted");
-  if (d.module_mode !== "manage" && d.status === "plan" && canManage()) {
-    const b = el("button", __("Povolit správu"), "small secondary"); b.type = "button";
-    b.addEventListener("click", async () => {
-      if (!(await ask(__`Povolit controlleru měnit DHCP snooping na ${d.device}? Každá změna jde přes schválení plánu s automatickým návratem.`))) return;
-      try { await api("POST", `/tenants/${tenantId}/devices/${d.device_id}/modules`, { module: "dhcp_snooping", mode: "manage" }); loadNetworks(); }
-      catch (e) { msg(e.message, true); }
-    });
-    td.appendChild(b);
-  }
-  return td;
+  // a monitored device is only read (changes in WinBox); a managed one is set by the controller
+  return el("td", d.module_mode === "manage" ? __("spravuje") : __("jen sleduje"), d.module_mode === "manage" ? "" : "muted");
 }
 
 async function saveDhcpPolicy(sources) {
@@ -11783,7 +11795,7 @@ $("dg-generate").addEventListener("click", async () => {
   try {
     const r = await api("POST", `/tenants/${tenantId}/sites/${siteId()}/plans/dhcp_snooping`);
     const n = await approveAll((r.devices || []).filter((d) => d.plan_id));
-    $("dg-result").textContent = n ? "" : __("nic k nasazení (zařízení musí mít povolenou správu DHCP snoopingu)");
+    $("dg-result").textContent = n ? "" : __("nic k nasazení (controller mění jen řízená zařízení)");
   } catch (e) { msg(e.message, true); }
 });
 
@@ -12346,23 +12358,6 @@ async function openDetail(id) {
     [__("Lokalita"), dev.site], [__("Poznámka"), dev.note], isLocal() ? [__("Adresa správy"), dev.tunnel_ip || "–"] : [__("Tunel"), __`${dev.tunnel_ip || "–"} přes ${dev.concentrator || "–"}`],
     [__("Check-in"), fmtTime(dev.last_checkin_at)], [__("Inventura"), fmtTime(dev.inventory_at)], [__("Záloha"), fmtTime(dev.backup_at)],
   ]);
-  // moduly
-  const mt = $("d-modules"); mt.textContent = "";
-  for (const [mod, mode] of Object.entries(d.modules)) {
-    const tr = el("tr"); tr.appendChild(el("th", MOD_LABEL[mod] || mod));
-    const td = el("td", mode === "manage" ? __("spravuje ") : __("jen sleduje "));
-    if (MOD_LABEL[mod]) {
-      const b = el("button", mode === "manage" ? __("Přepnout na sledování") : __("Povolit správu"), "small secondary");
-      b.onclick = async () => {
-        const to = mode === "manage" ? "observe" : "manage";
-        if (to === "manage" && !(await ask(__`Povolit controlleru měnit ${MOD_LABEL[mod]} na tomto zařízení (vždy až po schválení plánu)?`))) return;
-        try { await api("POST", `/tenants/${tenantId}/devices/${id}/modules`, { module: mod, mode: to }); openDetail(id); }
-        catch (e) { msg(e.message, true); }
-      };
-      td.appendChild(b);
-    }
-    tr.appendChild(td); mt.appendChild(tr);
-  }
   if (d.ntp) kv($("d-ntp"), [[__("Klient"), d.ntp.client_enabled ? __("zapnutý") : __("vypnutý")], [__("Servery"), d.ntp.servers.join(", ") || "–"],
                              [__("Stav"), d.ntp.status], ["NTP server", d.ntp.server_enabled ? __("zapnutý") : __("vypnutý")], [__("Časová zóna"), d.ntp.timezone]]);
   // VLAN
@@ -14014,31 +14009,35 @@ function renderControl() {
 
 // ports without a neighbour that the reconcile would turn into the default access (a server trunk) – take them as they are
 function renderAsIs(c) {
-  const box = $("ctl-asis"), list = c.as_is || [];
+  // what the device has today and the clean configuration (takeover) or the reconcile would change: a server with VLANs
+  // that announces nothing, a bond made by hand – taken into the device intent only by choice
+  const box = $("ctl-asis"), list = c.as_is || [], bonds = c.bonds_as_is || [];
   box.textContent = "";
-  box.hidden = !list.length;
-  if (!list.length) return;
+  box.hidden = !list.length && !bonds.length;
+  if (box.hidden) return;
   box.appendChild(el("b", c.managed ? __("Porty, které by sladění změnilo jen proto, že se na nich nic neohlásilo")
-    : __("Porty bez souseda se při převzetí převezmou, jak jsou")));
-  const pick = new Set(list.map((x) => x.port));
+    : __("Co zařízení dnes má a čistá konfigurace by změnila")));
+  const pick = new Set(list.map((x) => x.port)), pickB = new Set(bonds.map((x) => x.name));
   const ul = el("ul");
-  for (const x of list) {
+  const row = (set, key, label, rest) => {
     const li = el("li");
-    if (c.managed) {
+    if (canOperate()) {
       const cb = el("input"); cb.type = "checkbox"; cb.checked = true;
-      cb.addEventListener("change", () => { if (cb.checked) pick.add(x.port); else pick.delete(x.port); });
+      cb.addEventListener("change", () => { if (cb.checked) set.add(key); else set.delete(key); });
       li.appendChild(cb);
     }
-    li.append(el("b", ` ${x.port}`), __`: dnes ${x.now} – sladění by udělalo ${x.model}`);
+    li.append(el("b", ` ${label}`), rest);
     ul.appendChild(li);
-  }
+  };
+  for (const x of bonds) row(pickB, x.name, x.name, __`: dnes ${x.now} – bez převzetí ho čistá konfigurace zruší`);
+  for (const x of list) row(pick, x.port, x.port, c.managed ? __`: dnes ${x.now} – sladění by udělalo ${x.model}` : __`: dnes ${x.now} – čistá konfigurace by udělala ${x.model}`);
   box.appendChild(ul);
   box.appendChild(el("p", __("Typicky server s VLANy (Hyper-V, ESXi, Proxmox), který se neohlašuje přes LLDP/MNDP. Převzetím se jeho dnešní nastavení zapíše jako výjimka portu a sladění ho nechá být."), "muted small"));
-  if (!c.managed) return;
-  box.appendChild(actBtn(__("Převzít vybrané, jak jsou"), async () => {
-    if (!pick.size) return;
+  if (!canOperate()) return;
+  box.appendChild(actBtn(__("Převzít vybrané do záměru"), async () => {
+    if (!pick.size && !pickB.size) return;
     try {
-      const r = await api("POST", `/tenants/${tenantId}/devices/${detailId}/ports-as-is`, { ports: [...pick] });
+      const r = await api("POST", `/tenants/${tenantId}/devices/${detailId}/ports-as-is`, { ports: [...pick], bonds: [...pickB] });
       msg(__`Převzato jako výjimky: ${r.saved.join(", ")}`);
       loadControl(detailId);
     } catch (e) { msg(e.message, true); }
@@ -14088,10 +14087,13 @@ $("ctl-go").addEventListener("click", async () => {
   const custom = c.classification && c.classification.class === "custom";
   if (custom && !$("ctl-custom").checked) return msg(__("Zařízení má vlastní konfiguraci – nejdřív potvrď, že bude smazána."), true);
   const n = (c.classification ? c.classification.removed.length : 0);
+  const differ = (c.as_is || []).map((x) => x.port);
   if (!(await ask(__`Vytvořit plán převzetí? Po schválení se zařízení zazálohuje, resetuje a nastaví podle záměru (výpadek ~2–3 min).` +
-                  (n ? __`\n\nZanikne: ${n} položek současné konfigurace.` : ""), __("Vytvořit plán")))) return;
+                  (n ? __`\n\nZanikne: ${n} položek současné konfigurace.` : "") +
+                  (differ.length ? __`\n\nPorty ${differ.join(", ")} dnes nesou něco jiného a změní se – nechceš je nejdřív převzít do záměru?` : ""),
+                  __("Vytvořit plán")))) return;
   try {
-    const r = await api("POST", `/tenants/${tenantId}/devices/${detailId}/takeover`, { confirm_custom: custom && $("ctl-custom").checked });
+    const r = await api("POST", `/tenants/${tenantId}/devices/${detailId}/takeover`, { confirm_custom: custom && $("ctl-custom").checked, confirm_ports: true });
     msg(__`Plán převzetí #${r.plan_id} čeká na schválení v Aktivitě → Změny.`);
     loadPlans();
     loadControl(detailId);

@@ -131,8 +131,9 @@ def test_original_kept_on_redeploy():
 
 
 def test_api_scenario_plan_and_approve():
-    from helpers import drop_db
+    from helpers import drop_db, make_managed
     from mtcontroller.db import operator_scope
+    from mtcontroller.plans import MONITORED
     from test_flow import _login
     from test_modules import _adopted, _env
 
@@ -155,6 +156,11 @@ def test_api_scenario_plan_and_approve():
         r = c.post(U, json_body={"config": _cfg(), "preview": True})
         assert r.status_code == 200 and "mtc-wan wan1 dflt" in r.json()["script"] and "plan_id" not in r.json()
         assert c.post(U, json_body={"config": _cfg(scenario="Q")}).status_code == 400
+        # a monitored gateway gets only the preview (the script to paste in WinBox), no plan and no stored scenario
+        assert s["gateway"]["managed"] is False
+        r = c.post(U, json_body={"config": _cfg()})
+        assert r.status_code == 400 and r.json()["detail"] == MONITORED and c.get(U).json()["config"] is None
+        make_managed(db, gw)
         r = c.post(U, json_body={"config": _cfg()})
         assert r.status_code == 201
         pid = r.json()["plan_id"]
