@@ -1643,6 +1643,17 @@ Modul `wlink.py`, tabulky `wlink` a `wlink_sample` (migrace 0031, RLS, kontrola 
 - Zbývá z maket: přejmenování pojmů v celé aplikaci (tenant → zákazník je zatím jen v záhlaví), rozbalovací
   výběr zákazníka s hledáním, přehled „Připojeno“ v detailu podle makety 2.
 
+## Vzhled 3 – jeden klidný systém (prosinec 2026)
+
+Sjednocení celého rozhraní podle screenshotů UniFi (maketa „Vzhled 3“, poslední blok `style.css`). Barva jen tam, kde
+nese stav – tečka, číslo, slovo; bílé plochy (přehled na světle šedém podkladu s bílými kartami); nadpisy bez verzálek
+v barvě textu; v každé sekci stejná hlavička (`.site-head`: název vlevo, pohledy vpravo – i Zařízení, Porty a Klienti,
+v `.ux` hlavička přes oba sloupce nad panelem filtrů). Dlaždice zdraví v přehledu, upozornění v panelu zařízení
+(`.dd-banner`, `.d-attn-i`), bannery a matice firewallu jsou neutrální s barevným okrajem, tečkou nebo slovem místo
+pastelových ploch; řádek zařízení je na jednom řádku (jméno, sériové číslo, skupiny); úchyt pro skrytí panelu filtrů
+je kulaté tlačítko na dělicí čáře. Opraveno cestou: spodní lišta na telefonu byla sloupec a mezi 761 a 820 px stálo
+menu nad obsahem.
+
 ## Zálohy controlleru: vlastní sekce, stupňovaná retence, Dropbox
 
 - **Sekce:** Správa → Zálohy (`view-backups`, jen provozovatel); karta se přestěhovala ze Systému.

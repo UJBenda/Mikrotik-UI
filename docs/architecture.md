@@ -1648,6 +1648,17 @@ Module `wlink.py`, tables `wlink` and `wlink_sample` (migration 0031, RLS, check
 - Remaining from the mockups: renaming terms across the whole application (tenant → customer is only in the header so far), a dropdown
   customer selection with search, the "Connected" overview in the detail after mockup 2.
 
+## Look 3 – one calm system (December 2026)
+
+A consistency pass over the whole UI after the UniFi screenshots (mockup "Vzhled 3", the last block of `style.css`).
+Colour only where it carries a state – a dot, a number, a word; white surfaces (the overview on a light grey page with
+white cards); headings in sentence case in the text colour; one page header in every section (`.site-head`: the title
+left, the views right – Devices, Ports and Clients included, in `.ux` the header spans both columns above the filter
+panel). The overview health tiles, the alerts in the device panel (`.dd-banner`, `.d-attn-i`), banners and the firewall
+matrix are neutral with a coloured edge, dot or word instead of pastel fills; the device row is on one line (name,
+serial number, groups); the handle hiding the filter panel is a round button on the divider line. Fixed on the way:
+the bottom bar on a phone was a column and between 761 and 820 px the menu stood above the content.
+
 ## Controller backups: own section, tiered retention, Dropbox
 
 - **Section:** Management → Backups (`view-backups`, operator only); the card moved here from System.
