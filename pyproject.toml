@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mtcontroller"
-version = "0.1.0"
+version = "0.2.0"
 description = "Multi-tenant management controller for MikroTik RouterOS v7"
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}

@@ -18,9 +18,14 @@ The package dependencies enforce minimum versions (`python3 >= 3.12`, `python3-p
 `python3-psycopg >= 3`), so on an unsupported system apt tells you right away what is missing.
 
 ```sh
-packaging/build-deb.sh            # → dist/mtcontroller_<version>_all.deb (on any machine with dpkg-deb)
-sudo apt install ./mtcontroller_<version>_all.deb
+wget -P /tmp https://github.com/UJBenda/Mikrotik-UI/releases/latest/download/mtcontroller_latest_all.deb
+sudo apt install /tmp/mtcontroller_latest_all.deb
 ```
+
+(`/tmp`, because the `_apt` user cannot read files under `/root`.) The package comes from the
+[releases page](https://github.com/UJBenda/Mikrotik-UI/releases); the newest build from `main` is the pre-release
+`edge` (`…/releases/download/edge/mtcontroller_edge_all.deb`). To build it yourself: `sh packaging/build-deb.sh`
+→ `dist/mtcontroller_<version>_all.deb` (on any machine with dpkg-deb).
 
 The install pulls dependencies from Debian, creates the database and the master key and runs the migrations.
 At the end it prints the address `https://<server IP>/` and the **wizard code** (again: `sudo mtc-admin setup-code`).
@@ -63,7 +68,7 @@ count) and off-site copies are set in the UI **System → Backups**; manually `s
 Backup password again: `sudo mtc-admin recovery-kit`. The web part of the wizard runs unprivileged;
 system settings are applied by the root service `mtc-setup-apply`, which verifies the request again.
 
-Upgrade: `sudo apt install ./mtcontroller_<newer>_all.deb` (migrations and service restart).
+Upgrade: download the newer package the same way and `sudo apt install` it (migrations and service restart).
 
 ## The deploy/install.sh script
 

@@ -16,9 +16,14 @@ Závislosti v balíčku hlídají minimální verze (`python3 >= 3.12`, `python3
 `python3-psycopg >= 3`), takže na nepodporovaném systému apt rovnou řekne, co chybí.
 
 ```sh
-packaging/build-deb.sh            # → dist/mtcontroller_<verze>_all.deb (na libovolném stroji s dpkg-deb)
-sudo apt install ./mtcontroller_<verze>_all.deb
+wget -P /tmp https://github.com/UJBenda/Mikrotik-UI/releases/latest/download/mtcontroller_latest_all.deb
+sudo apt install /tmp/mtcontroller_latest_all.deb
 ```
+
+(`/tmp`, protože uživatel `_apt` nečte soubory v `/root`.) Balíček je ze
+[stránky vydání](https://github.com/UJBenda/Mikrotik-UI/releases); nejnovější sestavení z `main` je předběžné vydání
+`edge` (`…/releases/download/edge/mtcontroller_edge_all.deb`). Vlastní sestavení: `sh packaging/build-deb.sh`
+→ `dist/mtcontroller_<verze>_all.deb` (na libovolném stroji s dpkg-deb).
 
 Instalace doinstaluje závislosti z Debianu, založí databázi, master klíč a pustí migrace.
 Na konci vypíše adresu `https://<IP serveru>/` a **kód průvodce** (znovu: `sudo mtc-admin setup-code`).
@@ -60,7 +65,7 @@ počet) a kopie mimo server se nastavují v UI **Systém → Zálohy**; ručně 
 Heslo záloh znovu: `sudo mtc-admin recovery-kit`. Webová část průvodce běží neprivilegovaně,
 nastavení systému provádí root služba `mtc-setup-apply` a požadavek ověřuje znovu.
 
-Aktualizace: `sudo apt install ./mtcontroller_<novější>_all.deb` (migrace a restart služeb).
+Aktualizace: stáhnout novější balíček stejně a nainstalovat přes `sudo apt install` (migrace a restart služeb).
 
 ## Skript deploy/install.sh
 

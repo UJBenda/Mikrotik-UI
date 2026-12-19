@@ -28,6 +28,11 @@ python3 tools/i18n.py check en     # every interface text has an English transla
 sh packaging/build-deb.sh          # builds dist/mtcontroller_<version>_all.deb
 ```
 
+README screenshots are generated from the same test data: `python3 tools/screenshots.py` (needs Playwright
+for Python and Chrome/Chromium – development only). Packages are not committed: CI publishes every build
+of `main` as the pre-release `edge` and every `v*` tag as a release; user-visible changes go into
+[CHANGELOG.md](CHANGELOG.md).
+
 ## Ground rules
 
 These keep the controller safe to run against production networks:

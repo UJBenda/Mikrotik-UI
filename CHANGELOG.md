@@ -1,0 +1,50 @@
+# Changelog
+
+What changed for people who run the controller. Packages are on the
+[releases page](https://github.com/UJBenda/Mikrotik-UI/releases).
+
+## 0.2.0 – 2026-12-20
+
+### Changed – read before upgrading
+
+- **Two modes: monitored and managed.** A monitored device is now only read. The controller no
+  longer changes its configuration: port editing, bulk port changes, LACP, "Prepare site VLANs",
+  DHCP reservations, the multi-link scenario and the site NTP / DHCP snooping plans are offered
+  only for managed devices, and the per-module "Allow management" switches are gone. Where the
+  controller has the commands ready (security findings, the multi-link scenario) a monitored
+  device gets them to paste into WinBox. Monitoring, map, timeline, backups, change log, alerts,
+  NetFlow/syslog, firmware updates, reboots and WinBox through the controller work as before.
+- **A device becomes managed only from a clean configuration** (a prepared device, or a takeover:
+  backup, reset, build from the intent). A switch that already had VLANs on its bridge is no longer
+  taken under management without a reset; the adoption stops and asks.
+- **Packages moved out of git** to GitHub releases. Install and upgrade with the two commands in
+  the README; `git pull` + `packages/…deb` no longer works.
+
+### Added
+
+- Ports and LACP bonds "as they are": what a device carries today (a server trunk that announces
+  nothing over LLDP, a bond made by hand) can be taken into its intent before a takeover; a
+  hand-made bond blocks the takeover until then. New port mode "tagged only" (no untagged VLAN).
+- Restore script from a device backup that runs on a factory-reset device, and "Re-provision
+  management" for a device set up again by hand.
+- Device backups keep a new version only when the configuration changed.
+- IPsec tunnels (VPN → IPsec).
+- A guard against deploying over manual changes: a managed device that already differs from the
+  intent gets the plan only as a draft.
+
+### Fixed
+
+- The automatic revert of an unconfirmed change no longer overwrites what was fixed by hand in the
+  meantime, restores the values from right before the change, and one failing step no longer stops
+  the rest.
+- Bonds are never renamed (a rename dropped the link).
+- Phone layout: the bottom menu bar was vertical; between 761 and 820 px the menu stood above the
+  content.
+
+### Look
+
+- "Look 3": one page header in every section, colour only where it carries a state, calmer
+  overview, device panel and firewall matrix.
+
+Not yet verified on real hardware: the restore script, the revert from the live state and the
+takeover of ports/bonds "as they are" – try them on a test device first.

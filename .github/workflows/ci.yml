@@ -72,10 +72,13 @@ jobs:
           if-no-files-found: error
 
   release:
+    # a tag v* = a release (the "latest" one the README installs from); every push to main = the rolling
+    # pre-release "edge" with the newest build. Packages are not kept in git.
     name: GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push'
     needs: test
     runs-on: ubuntu-latest
+    concurrency: release-${{ github.ref }}
     permissions:
       contents: write
     steps:
@@ -83,9 +86,21 @@ jobs:
         with:
           name: mtcontroller-deb
           path: dist
-      - name: Create release with the package
+      - name: Publish the package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.deb \
-            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          deb=$(ls dist/mtcontroller_*_all.deb)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # a stable file name for releases/latest/download/…
+            cp "$deb" dist/mtcontroller_latest_all.deb
+            gh release create "$GITHUB_REF_NAME" "$deb" dist/mtcontroller_latest_all.deb \
+              --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          else
+            cp "$deb" dist/mtcontroller_edge_all.deb
+            gh release delete edge --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+            gh release create edge "$deb" dist/mtcontroller_edge_all.deb \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Latest build from main" \
+              --notes "Built from $GITHUB_SHA. Newest changes, not a tested release – for production use the latest release."
+          fi

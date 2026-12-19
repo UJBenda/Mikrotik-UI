@@ -41,8 +41,11 @@ asks you to open a port on the customer's router.
 - **Changes that can't lock you out.** Every change is applied with commit-confirm: if the device
   does not report back within 5 minutes, it rolls back by itself. Changes that would cut off
   management are refused before they are sent.
-- **Read first, take over later.** Add a device in *monitor-only* mode and see everything without
-  touching its configuration. Take it under management when you are ready.
+- **Two clear modes.** A **monitored** device is only read: map, clients, alerts, backups, change
+  log and firmware updates, while its configuration stays yours in WinBox – made for networks that
+  already run. A **managed** device is built by the controller from a clean configuration, the
+  UniFi way, and kept aligned with the site's intent. The controller never merges itself into a
+  configuration that is already running.
 - **Built for people who look after many networks.** Multi-tenant from day one: customers are
   isolated by PostgreSQL row-level security, with roles, mandatory TOTP 2FA and an append-only
   audit log.
@@ -56,15 +59,16 @@ asks you to open a port on the customer's router.
 | | |
 |---|---|
 | 🗺️ **Topology & map** | Real cabling from bridge tables and LLDP/MNDP, ports on both ends, STP root and blocked ports, unmanaged switches detected, a time slider to see the network as it was. |
-| 🔌 **Switching** | Site networks (VLANs), port profiles, port editor, LACP also on non-adjacent ports, loop protect, PoE control and PoE watchdog, port error analysis with the likely cause, port history. |
+| 🔌 **Switching** | On managed switches: site networks (VLANs), port profiles, port editor, LACP also on non-adjacent ports, loop protect, PoE control and PoE watchdog, port error analysis with the likely cause, port history. |
 | 📶 **Wi-Fi** | One CAPsMAN per site, SSIDs with AP groups and per-password VLANs, fast roaming (802.11r/k/v), channel and power optimisation from measured surroundings, rogue AP scan. |
 | 👥 **Clients** | Where every client is connected, search across all sites, connection history, Wi-Fi timeline with roaming and disconnect reasons, DHCP reservations and options, vendor by MAC. |
 | 📈 **Traffic (NetFlow)** | Per-client traffic from the gateway, who talks to whom and over which service, plus findings: network scans, password guessing, unusual uploads, groups that must not reach the internet. |
-| 🛡️ **Security** | Firewall overview with a zone matrix, "would this connection pass?" tester, exposure check, configuration hardening findings with one-click fixes, DHCP snooping rolled out from the topology. |
+| 🛡️ **Security** | Firewall overview with an editable zone matrix on a managed gateway, "would this connection pass?" tester, exposure check, configuration hardening findings with one-click fixes (or the commands to paste for a monitored device), DHCP snooping rolled out from the topology. |
+| 🌐 **Gateway & VPN** | Internet links with latency and availability, multi-link scenarios (backup link, load balancing), WireGuard for people (one-time invitation link, QR code, offboarding) and between sites, IPsec tunnels to third-party devices. |
 | 📡 **Wireless links** | PtP links between MikroTiks: signal, rate, loss and noise on one time axis, learned baseline and anomalies. Third-party links too – Ubiquiti airOS 8 and SNMP v1/v2c devices via templates. |
 | 🚨 **Incidents & alerts** | Outages grouped into one incident with the root cause taken from the topology, maintenance windows, muting, notifications to **Telegram, Slack, Nextcloud Talk, e-mail and webhooks**. |
 | 🔄 **Updates** | RouterOS and RouterBOOT updated one device at a time from the edge of the network inward, canary watch on the first device, scheduling and automatic updates in a maintenance window. |
-| 💾 **Backups** | Encrypted device backups with diff between versions and a per-device change log (who changed what, also outside the controller). Controller backups to Nextcloud, Google Drive, OneDrive or Dropbox. |
+| 💾 **Backups** | Encrypted device backups kept only when something changed, diff between versions, a restore script that runs on a factory-reset device, and a per-device change log (who changed what, also outside the controller). Controller backups to Nextcloud, Google Drive, OneDrive or Dropbox. |
 | 🧰 **Provisioning** | Adopt with one command pasted into the terminal, optional auto-adoption of factory-default devices, and a pre-deployment generator: click ports and VLANs on your desk, plug the switch in on site. |
 | 🌍 **Languages** | English, Czech, German, Spanish and Polish – including the setup wizard. A new language is a single JSON file. |
 
@@ -72,15 +76,19 @@ asks you to open a port on the customer's router.
 
 <table>
   <tr>
+    <td width="50%"><img src="docs/screenshots/overview.png" alt="Site overview"><br><b>Overview</b> – health of the site at a glance, what needs attention, internet link, clients and Wi-Fi experience.</td>
     <td width="50%"><img src="docs/screenshots/ports.png" alt="Ports"><br><b>Ports</b> – speed, PoE, what is connected, error rate with the likely cause, traffic and VLANs.</td>
-    <td width="50%"><img src="docs/screenshots/wireless-link.png" alt="Wireless link"><br><b>Wireless links</b> – traffic, signal, rate, loss and noise on one time axis, anomalies highlighted.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/device-detail.png" alt="Devices"><br><b>Devices</b> – list with filters, device detail in a side panel.</td>
     <td><img src="docs/screenshots/clients.png" alt="Clients"><br><b>Clients</b> – where each client is connected and how it is doing.</td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/screenshots/timeline.png" alt="Timeline"><br><b>Timeline</b> – alerts, port and client events and configuration changes in one place.</td>
+    <td><img src="docs/screenshots/wireless-link.png" alt="Wireless links"><br><b>Wireless links</b> – MikroTik and third-party links, point-to-multipoint transmitters and their clients.</td>
+    <td><img src="docs/screenshots/firewall.png" alt="Firewall"><br><b>Firewall</b> – who may go where between zones, and what the gateway really does.</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/logs.png" alt="Logs and diagnostics"><br><b>Logs and diagnostics</b> – device logs of the whole site on one time axis with filters.</td>
   </tr>
 </table>
 
@@ -92,11 +100,15 @@ You need a clean **Debian 13** server (VM or bare metal; amd64, arm64 or armhf) 
 devices with **RouterOS v7**.
 
 ```sh
-sudo apt update && sudo apt install git
-git clone https://github.com/UJBenda/Mikrotik-UI.git
-sudo cp Mikrotik-UI/packages/mtcontroller_*_all.deb /tmp/
-sudo apt install /tmp/mtcontroller_*_all.deb
+sudo apt update && sudo apt install wget
+wget -P /tmp https://github.com/UJBenda/Mikrotik-UI/releases/latest/download/mtcontroller_latest_all.deb
+sudo apt install /tmp/mtcontroller_latest_all.deb
 ```
+
+Upgrading is the same two commands. All versions are on the
+[releases page](https://github.com/UJBenda/Mikrotik-UI/releases) (what changed: [CHANGELOG.md](CHANGELOG.md));
+the newest build from `main` is the pre-release
+[`edge`](https://github.com/UJBenda/Mikrotik-UI/releases/tag/edge).
 
 The installer prints the address of the **setup wizard** and a one-time code. The wizard asks for
 the mode (local network or remote management), the administrator account and the first site,
@@ -131,8 +143,9 @@ flowchart LR
   wrk -- "Telegram · Slack · e-mail · webhook" --> notify(["Notifications"])
 ```
 
-- Each site has an **intent** (networks, Wi-Fi, port exceptions). Managed devices are aligned to it;
-  monitored devices are only read.
+- Each site has an **intent** (networks, Wi-Fi, port exceptions). Managed devices are built from it
+  and kept aligned; monitored devices are only read – see
+  [Monitored and managed](docs/architecture.md#monitored-and-managed-december-2026).
 - Every change becomes a **plan** you can preview, approve (optionally by a second person) and
   that the device reverts by itself if it loses contact.
 - Secrets are encrypted at rest and never written to logs.
@@ -145,15 +158,19 @@ UniFi feature mapping: [docs/unifi-parity.md](docs/unifi-parity.md) · Czech ver
 The core – adoption, topology, switching, Wi-Fi, clients, updates, backups, alerts – works and is
 tested on real networks. Next up:
 
-- [x] Firewall overview, zone matrix and connection tester (read-only)
-- [x] Internet links and gateway routing analysis (read-only)
+- [x] Firewall overview, zone matrix and connection tester; zone rules editable on a managed gateway
+- [x] Internet links, gateway routing analysis and multi-link scenarios (backup link, load balancing)
+- [x] WireGuard for people and between sites, IPsec tunnels
+- [x] Traffic from NetFlow with findings; third-party devices over SNMP and Ubiquiti airOS
 - [x] Incidents with root cause from the topology
-- [ ] **Firewall editing** – zone rules, port forwarding, blocks and exceptions
-- [ ] **Dual-WAN** – failover with SLA monitoring (Netwatch) and policy routing per network
-- [ ] Check of every generated command against the RouterOS console dictionary
+- [x] Check of generated commands against the RouterOS console dictionary
+- [x] Monitored and managed as two separate modes
+- [ ] **Firewall** – port forwarding, blocks and exceptions
+- [ ] Update window (no false topology alerts during upgrades) and a map anchored on uplinks
+- [ ] Protected emergency management port and a printable sheet of each device's setup
+- [ ] View of manual changes on managed devices: accept into the intent, or return
 - [ ] External firewall mode with a read-only OPNsense integration
 - [ ] SwOS switches over SNMP
-- [ ] Simpler navigation and settings in one place
 
 Have an idea or a need from your own network? [Open an issue](https://github.com/UJBenda/Mikrotik-UI/issues/new/choose) –
 real-world use cases shape the priorities.
