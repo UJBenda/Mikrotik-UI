@@ -347,7 +347,7 @@ def test_autoupdate_window_delay_and_schedule():
     db, name, settings, box, app, tid, sid = _env()
     try:
         gw = _dev(db, box, tid, sid, "GW1", "10.200.1.1", "gw", "gateway")
-        ap = _dev(db, box, tid, sid, "AP1", "10.200.1.3", "ap", "ap")
+        _dev(db, box, tid, sid, "AP1", "10.200.1.3", "ap", "ap")
         now = dt.datetime.now(dt.timezone.utc)
         wed_night = dt.datetime(2026, 11, 25, 2, 30)     # Wednesday 02:30 local time
         wed_day = dt.datetime(2026, 11, 25, 14, 0)

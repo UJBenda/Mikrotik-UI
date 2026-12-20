@@ -125,7 +125,6 @@ def test_ntp_plan_flow():
         r = c.post(f"{base}/sites/{sid}/plans/ntp")
         res = {x["device_id"]: x for x in r.json()}
         assert res[gw]["result"] == "skipped" and res[gw]["reason"] == MONITORED
-        assert c.post(f"{base}/devices/{gw}/modules", json_body={"module": "ntp", "mode": "manage"}).status_code == 400
         make_managed(db, gw)
         make_managed(db, cl)
         r = c.post(f"{base}/sites/{sid}/plans/ntp")
@@ -137,7 +136,6 @@ def test_ntp_plan_flow():
         assert "ntp server set enabled=yes" in p_gw["script"]
         assert 'servers="10.0.10.2,tik.cesnet.cz"' in p_cl["script"]
 
-        assert c.post(f"{base}/devices/{gw}/modules", json_body={"module": "vlan", "mode": "manage"}).status_code == 400
         r = c.post(f"{base}/plans/{p_gw['id']}/approve")
         assert r.status_code == 200, r.text
 

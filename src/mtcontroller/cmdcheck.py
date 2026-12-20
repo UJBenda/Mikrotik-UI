@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from .db import Database, Tx, operator_scope, tenant_scope
+from .db import Database, operator_scope, tenant_scope
 from .services import ServiceError, audit
 
 log = logging.getLogger(__name__)

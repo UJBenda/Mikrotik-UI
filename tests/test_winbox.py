@@ -9,7 +9,7 @@ from test_flow import _login
 from test_modules import _adopted, _env
 
 from mtcontroller import winbox, wbrelay
-from mtcontroller.db import operator_scope, tenant_scope
+from mtcontroller.db import operator_scope
 
 
 class FakeApi:

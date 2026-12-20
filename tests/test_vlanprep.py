@@ -2,9 +2,8 @@
 
 import pytest
 
-from test_routeros import _balanced
 
-from mtcontroller import portcfg, profiles, vlanprep
+from mtcontroller import profiles, vlanprep
 from mtcontroller.services import ServiceError
 
 INV = {
@@ -26,40 +25,6 @@ def test_status_lists_missing_vlans():
     st = vlanprep.status(INV, INTENT)
     assert st == {"bridge": "bridge", "site_vlans": [1, 20, 30, 99], "missing": [20, 99], "vlan_filtering": False}
     assert vlanprep.status(INV, None) is None
-
-
-def test_plan_tags_uplink_and_enables_filtering_last():
-    assert vlanprep.gateway_ports(INV, "bridge") == {"ether1"}
-    assert vlanprep.mgmt_vlans(INV, "bridge") == {99}
-    p = vlanprep.plan(INV, INTENT, {"ether9"})
-    a = p["apply"].splitlines()
-    assert a[0] == '/interface bridge vlan add bridge="bridge" vlan-ids=20 tagged="ether1,ether9" comment="mtc"'
-    assert '/interface bridge vlan set [find bridge="bridge" vlan-ids=30 dynamic=no] tagged="ether5,ether1,ether9"' in a
-    # management goes via a VLAN interface → the bridge itself is a tagged member
-    assert '/interface bridge vlan add bridge="bridge" vlan-ids=99 tagged="ether1,ether9,bridge" comment="mtc"' in a
-    assert not any("vlan-ids=1 " in x for x in a)
-    assert a[-1] == '/interface bridge set [find name="bridge"] vlan-filtering=yes'
-    r = p["revert"].splitlines()
-    assert r[0] == '/interface bridge set [find name="bridge"] vlan-filtering=no'
-    assert '/interface bridge vlan remove [find bridge="bridge" vlan-ids=20 comment="mtc"]' in r
-    assert '/interface bridge vlan set [find bridge="bridge" vlan-ids=30 dynamic=no] tagged="ether5"' in r
-    assert _balanced(p["apply"]) and p["apply"].isascii() and p["revert"].isascii()
-    assert "vlan-filtering" in p["summary"] and any("PVID 1" in w for w in p["warnings"])
-
-
-def test_plan_guards_and_no_uplink():
-    with pytest.raises(portcfg.PortError):
-        vlanprep.plan(INV, {"networks": []})
-    with pytest.raises(portcfg.PortError):
-        vlanprep.plan({"bridges": [], "bridge_ports": []}, INTENT)
-    inv = {**INV, "bridge_hosts": [], "vlans": [], "bridges": [{"name": "bridge", "vlan-filtering": "true"}]}
-    p = vlanprep.plan(inv, INTENT)
-    assert '/interface bridge vlan add bridge="bridge" vlan-ids=20 tagged="" comment="mtc"' in p["apply"].splitlines()
-    assert "vlan-filtering" not in p["apply"] and any("uplink nepoznán" in w for w in p["warnings"])
-    # everything is already there → the plan would do nothing
-    done = {**inv, "bridge_vlans": [{"bridge": "bridge", "vlan-ids": str(v)} for v in (20, 30, 99)]}
-    with pytest.raises(portcfg.PortError):
-        vlanprep.plan(done, INTENT)
 
 
 def test_all_vlans_profile():
@@ -100,8 +65,7 @@ def test_api_detail_banner_and_plan():
         st = c.get(f"{T}/devices/{sw}/ports/ether2").json()
         assert "60" in st["known_vlans"] and st["site_vlans"] == ["1", "10", "60"]
         # a monitored switch is only read: the banner says what is missing, the controller does not add it
-        r = c.post(f"{T}/devices/{sw}/bonds", json_body={"kind": "site_vlans"})
-        assert r.status_code == 400 and r.json()["detail"] == MONITORED
+        assert c.post(f"{T}/devices/{sw}/bonds", json_body={"kind": "site_vlans"}).status_code == 400
         trunk = c.get(f"{T}/port-profiles").json()[0]
         r = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether2"]}], "profile_id": trunk["id"]})
         assert r.json()["results"][0]["error"] == MONITORED, r.text

@@ -24,7 +24,7 @@ from .config import Settings
 from .db import Database, tenant_scope
 from .plans import approve_plan
 from .security import SecretBox
-from .services import ServiceError, _s, audit, kick
+from .services import ServiceError, audit, kick
 
 VLAN_KEYS = ("pvid", "tagged", "disabled")
 

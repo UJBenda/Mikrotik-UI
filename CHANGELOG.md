@@ -3,6 +3,12 @@
 What changed for people who run the controller. Packages are on the
 [releases page](https://github.com/UJBenda/Mikrotik-UI/releases).
 
+## Unreleased
+
+- Removed code that nothing used after the change to two modes: the LACP / MLAG / "Prepare site
+  VLANs" plan generators for monitored switches and the per-module management switch
+  (`POST …/devices/{id}/modules`).
+
 ## 0.2.0 – 2026-12-20
 
 ### Changed – read before upgrading

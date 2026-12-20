@@ -58,7 +58,7 @@ def js_keys(src: str) -> list[str]:
             k = skip_string(src, j)
             out.append(unescape(src[j + 1:k - 1]))
         else:
-            j, cur, key, n = i + 1, [], "", 0
+            j, cur, n = i + 1, [], 0
             while src[j] != "`":
                 if src[j] == "\\":
                     cur.append(src[j:j + 2])

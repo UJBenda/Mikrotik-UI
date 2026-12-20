@@ -4,7 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from helpers import AsgiClient, drop_db
+from helpers import drop_db
 from test_flow import _login
 from test_modules import _adopted, _env
 

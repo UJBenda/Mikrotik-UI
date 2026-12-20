@@ -31,7 +31,7 @@ SLOW_FOR_MIN = 15
 CPU_FRESH_MIN = 3
 
 # devices whose traffic should be read separately (condition over the device table)
-DUE = f"""site_id IS NOT NULL
+DUE = """site_id IS NOT NULL
   AND (SELECT s.poll_traffic_s < s.poll_inventory_min * 60 FROM site s WHERE s.id = device.site_id)
   AND (traffic_slow_until IS NULL OR traffic_slow_until < now())
   AND greatest(coalesce(traffic_at, '-infinity'), coalesce(inventory_at, '-infinity'))

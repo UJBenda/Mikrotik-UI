@@ -322,7 +322,7 @@ def set_site_auto_adopt(db: Database, tenant_id: Any, site_id: Any, enabled: boo
                         ip: str | None = None, hours: Any = 24, serials: Any = None) -> dict:
     """Automatic adoption only for a limited time (1–168 h) and optionally only for listed serial numbers.
     Otherwise whoever knows the site key (it is in the default configuration of prepared devices) gets their device into management."""
-    until, ser = None, []
+    ser: list[str] = []
     if enabled:
         try:
             h = int(hours)

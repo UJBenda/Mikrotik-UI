@@ -166,7 +166,6 @@ def test_api_flow():
         r = c.post(base + "/lease", json_body={"mac": "B0:BE:76:12:34:56", "desired": {"address": "192.168.10.30"}, "apply": True})
         assert r.status_code == 400 and r.json()["detail"] == MONITORED
         assert c.get(base).json()["pending"] == []
-        assert c.post(f"/api/admin/tenants/{tid}/devices/{gw}/modules", json_body={"module": "dhcp", "mode": "manage"}).status_code == 400
         make_managed(db, gw)
         assert c.get(base).json()["module_mode"] == "manage"
         r = c.post(base + "/lease", json_body={"mac": "B0:BE:76:12:34:56", "desired": {"address": "192.168.10.31"}})

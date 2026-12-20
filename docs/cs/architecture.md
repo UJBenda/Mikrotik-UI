@@ -267,12 +267,9 @@ spravovanému zařízení) dostane varování. Změnu smí zadat technik, apliko
 - Porty mají roli trunk / access / hybrid; controller generuje `/interface/bridge/vlan`, `bridge/port` (pvid, frame-types, ingress-filtering) a zapne `vlan-filtering=yes`.
 - Kontrola cesty: VLAN musí být povolená na všech uplinkách od AP/portu až ke gatewayi (z topologie).
 - Management VLAN je chráněná a změny jdou vždy s rollbackem.
-- **Příprava VLAN lokality** (`vlanprep.py`): adoptovaný switch bez převzetí načisto dostane jedním
-  plánem portů (commit-confirm) všechny sítě lokality do `/interface bridge vlan` – na uplinku
-  tagovaně (STP root port, port ke spravovanému sousedovi, port za kterým bridge vidí MAC výchozí
-  brány), bridge sám jen u VLAN s vlastní adresou zařízení – a nakonec `vlan-filtering=yes`.
-  Porty zůstávají v PVID 1. Detail zařízení vrací `site_vlans` (chybějící VLAN), UI ukáže banner
-  „Připravit VLAN lokality“; endpoint `POST …/devices/{id}/bonds` s `kind=site_vlans`.
+- **VLAN lokality na sledovaném switchi** (`vlanprep.status`): detail zařízení vrací `site_vlans` (které sítě
+  lokality chybí, zda je zapnuté vlan-filtering) a UI ukáže poznámku. Plán, který je doplňoval („Připravit VLAN
+  lokality“), byl v prosinci 2026 odstraněn – sledovaný switch se jen čte, řízený dostane sítě se sladěním.
 - **Vestavěný profil „Trunk – všechny VLAN“**: v `port_profile` s `builtin=true`, PVID 1 netagovaně
   a `tagged='*'` = všechny sítě lokality zařízení kromě PVID; `*` se rozvine až při použití
   (`profiles.expand`), takže nová síť lokality se do profilu promítne sama. Založí se
@@ -1063,10 +1060,9 @@ Podle srovnání s UniFi, Meraki, Aruba a Omada (dokument „Správa switchů a 
   na portu, MAC MikroTiku. Výchozí 60 s (RouterOS 5 s je na restart AP krátké).
 - **Profily portů** jako UniFi (PoE, native, tagované, edge, hlídač), úprava profilu, **hromadné použití**
   (`porttools.bulk`): jeden plán s návratem na switch; `portcfg.plan_many` skládá členství ve VLAN přes porty.
-- **LACP/MLAG** (`bondcfg`): bond 802.3ad z portů (VLAN a PVID z portů na bond, návrat vrátí porty s jejich
-  nastavením); MLAG dvojice – peer port tagovaný ve všech VLAN, `mlag-id` na bondech, RouterOS 7.22+
-  `mlag-peer-port`/`mlag-priority` na bridgi, starší `/interface bridge mlag`; kontroly (vlan-filtering,
-  L3 HW offload, přímé spojení peer portů, stejná priorita bridge).
+- **LACP**: bondy jsou součást záměru řízeného switche (viz „Uložit = nasadit“). Generátory plánů pro sledované
+  switche (LACP a MLAG dvojice v `bondcfg`) byly v prosinci 2026 odstraněny; `bondcfg` jen vypisuje bondy zařízení
+  pro UI.
 - **Zámek portu**: `learn=no`, statický bridge host a ACL čipu (Marvell Prestera – CRS3xx/5xx; povolit MAC,
   zbytek zahodit), jinde bridge filtr (jen provoz přes CPU – varování). Komentář `mtc-lock <port>`.
 - **Wi-Fi**: `txpower.py` (vyvážený výkon), přepínač 802.11k/v, sken okolí (`rogue.py`, tabulka `wifi_bss`
@@ -1142,7 +1138,7 @@ nepochopí všechno) – přesně to core switche odřízlo.
   Vše ostatní se odmítne hláškou „sledované zařízení controller nemění – …“.
 - Místo plánu dostane sledované zařízení příkazy k vložení do WinBoxu, kde je controller má připravené:
   bezpečnostní nálezy (`POST …/hardening-fix` s `preview`), scénář více linek brány (náhled).
-- Přepínače modulů observe/manage zmizely; `device_module` zůstává jen jako historie (řízené zařízení má všechny
+- Přepínače modulů observe/manage zmizely i s endpointem (`POST …/devices/{id}/modules`); `device_module` zůstává jen jako historie (řízené zařízení má všechny
   spravovatelné moduly `manage`, sledované se nemění nikdy).
 - Plány NTP a DHCP snoopingu lokality sledovaná zařízení přeskočí s důvodem; „Připravit VLAN lokality“ a LACP na
   sledovaném switchi zmizely; MLAG (opuštěný v listopadu) je z API pryč.
@@ -1281,7 +1277,7 @@ restart, nová inventura) → `takeover` → `takeover_wait` → `wifi` → `don
   Převzetí načisto (`config_body`) bond vytvoří před jeho portem.
 - **API**: `POST …/devices/{id}/bonds` u řízeného zařízení zapíše bond do záměru (`autoapply.bond`, audit
   `device.intent`) a rovnou sladí; VLAN bondu se bere z prvního portu, profilu nebo ručně a dál se mění editorem
-  portu (jde do záznamu bondu). U sledovaných zařízení zůstává plán `bondcfg`.
+  portu (jde do záznamu bondu). Sledované zařízení plán LACP nemá (jen se čte).
 - **Optimalizace kanálů** (`rfopt.py`): každý sken AP (`rogue.store`) uloží, co AP slyší, do `site_policy`
   modul `wifi_scan` (nejvýš 80 sítí na AP, platnost 7 dní). `rfopt.plan` počítá rušení kanálu = cizí sítě vážené
   signálem a překryvem + vlastní AP, která se slyší (dvojice bez měření se počítá odhadem). Hledá kanál a v 5 GHz

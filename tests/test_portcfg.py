@@ -130,7 +130,6 @@ def test_flow_apply_confirm():
         # a monitored device: the controller does not change it (no plan, no module switch)
         r = c.post(base + "/ports/ether3/plan", json_body={"desired": {"pvid": 10}, "apply": True})
         assert r.status_code == 400 and r.json()["detail"] == plans.MONITORED
-        assert c.post(base + "/modules", json_body={"module": "ports", "mode": "manage"}).status_code == 400
         with operator_scope(db) as tx:
             assert not tx.fetchone("SELECT 1 FROM config_plan")
         # the commit-confirm engine on a managed device (a port plan straight from the plans module)

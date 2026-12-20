@@ -158,7 +158,7 @@ def test_enroll_flow():
         # the admin host does not serve enroll, the checkin host does
         assert c.get(f"/enroll/{key}?role=switch").status_code == 404
         assert dev.get(f"/enroll/{key}/default/switch").status_code == 200
-        assert dev.get(f"/enroll/spatny-klic?role=switch").status_code == 404
+        assert dev.get("/enroll/spatny-klic?role=switch").status_code == 404
         assert dev.get(f"/enroll/{key}?role=hacker").status_code == 404
         s1 = dev.get(f"/enroll/{key}?role=switch_ap").text
         assert f"/enroll/{key}/register" in s1 and '\\"role\\":\\"switch_ap\\"' in s1

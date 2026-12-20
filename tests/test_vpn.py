@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import base64
-import copy
 import os
 
 from mtcontroller import fwmatrix, gwcfg, switchcfg, vpn
-from test_gwcfg import INTENT, INTENT_RAW, INV, _build, managed_inv
+from test_gwcfg import INTENT, _build, managed_inv
 
 SRV = {"name": "Technici", "slug": "tech", "zone": "VPN-TECH", "iface": "wg-tech", "port": 51821,
        "address": "10.250.5.1/26", "pool": "10.250.5.0/26", "mtu": 1420, "admin": True}
@@ -211,7 +210,6 @@ def _plan(db, pid):
 
 
 def _store_wg(db, tid, gw, peers=None, pubkey="S" * 43 + "="):
-    from mtcontroller import inventory
     from mtcontroller.db import operator_scope
 
     with operator_scope(db) as tx:
@@ -402,7 +400,7 @@ def test_port_test_mail_invite_rotation():
     from helpers import drop_db
     from test_flow import _login
 
-    from mtcontroller import inventory, vpnwatch
+    from mtcontroller import vpnwatch
     from mtcontroller.db import operator_scope
 
     db, name, settings, box, app, tid, sid, gw = _setup()

@@ -26,7 +26,7 @@ from .config import Settings
 from .db import Database, Tx, operator_scope, tenant_scope
 from .flowwatch import EPHEMERAL
 from .routeros import q
-from .services import NotFound, ServiceError, _s, audit, enqueue
+from .services import NotFound, ServiceError, audit, enqueue
 
 log = logging.getLogger("mtc.flow")
 

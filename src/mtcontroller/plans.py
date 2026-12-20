@@ -67,27 +67,6 @@ def basis_for(module: str, inv: dict) -> str:
     return inventory.basis_sha(inv, ntp.SECTIONS if module == "ntp" else [])
 
 
-def set_module_mode(db: Database, tenant_id: Any, device_id: Any, module: str, mode: str,
-                    user_id: Any = None, ip: str | None = None) -> None:
-    if module not in MODULES or mode not in ("observe", "manage"):
-        raise ServiceError("neplatný modul nebo režim")
-    if module not in MANAGEABLE and mode == "manage":
-        raise ServiceError(f"modul {module} zatím umí jen režim observe")
-    with tenant_scope(db, tenant_id) as tx:
-        if not tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND state <> 'removed'", {"d": str(device_id)}):
-            raise NotFound("zařízení neexistuje")
-        if mode == "manage":
-            require_managed(tx, device_id)
-        tx.execute(
-            """INSERT INTO device_module (tenant_id, device_id, module, mode, changed_by)
-               VALUES (%(t)s, %(d)s, %(m)s, %(mode)s, %(u)s)
-               ON CONFLICT (device_id, module) DO UPDATE
-                 SET mode = EXCLUDED.mode, changed_by = EXCLUDED.changed_by, changed_at = now()""",
-            {"t": str(tenant_id), "d": str(device_id), "m": module, "mode": mode, "u": _s(user_id)})
-        audit(tx, "device.module_mode", tenant_id=tenant_id, user_id=user_id, target=f"device:{device_id}",
-              after={"module": module, "mode": mode}, ip=ip)
-
-
 def module_modes(tx: Tx, device_id: Any) -> dict[str, str]:
     """Device module modes. A managed device (taken over) always has manageable modules in `manage`."""
     rows = tx.fetchall("SELECT module, mode FROM device_module WHERE device_id = %(d)s", {"d": str(device_id)})

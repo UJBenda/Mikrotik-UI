@@ -29,10 +29,9 @@ def test_slow_reason():
 def test_traffic_is_read_separately_only_when_faster_than_inventory(monkeypatch):
     db, name, settings, box, app, tid, sid = _env()
     try:
-        sw = _adopted(db, box, tid, sid, "S1", "10.200.1.9", "sw")
+        _adopted(db, box, tid, sid, "S1", "10.200.1.9", "sw")
         api = Api()
         monkeypatch.setattr("mtcontroller.services.device_api", lambda tx, box, d: api)
-        n = lambda: operator_scope(db).__enter__().fetchone("SELECT count(*) AS n FROM interface_sample")["n"]
         with operator_scope(db) as tx:
             tx.execute("UPDATE device SET inventory_at = now() - interval '2 minutes', last_checkin_at = now(), last_status = %(s)s", {"s": {"cpu": "7"}})
         assert worker.poll_traffic(db, box) == 0 and api.calls == []            # default 5/5 min: traffic goes with the inventory

@@ -3,7 +3,6 @@ check-in → ack → the worker verifies REST → adopted → reboot / deprovisi
 
 import re
 import tempfile
-import time
 from pathlib import Path
 
 from helpers import AsgiClient, FakeProvider, drop_db, fresh_db, make_settings, new_box

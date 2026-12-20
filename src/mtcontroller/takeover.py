@@ -17,7 +17,7 @@ import re
 
 from typing import Any
 
-from . import dhcpguard, intent, inventory, ntp, regional, routeros, switchcfg
+from . import dhcpguard, intent, inventory, regional, routeros, switchcfg
 from .config import Settings
 from .db import Database, Tx, tenant_scope
 from .security import SecretBox, random_password

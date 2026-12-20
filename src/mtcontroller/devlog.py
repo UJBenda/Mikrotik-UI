@@ -23,7 +23,7 @@ from typing import Any
 from .config import Settings
 from .db import Database, Tx, operator_scope, tenant_scope
 from .routeros import q
-from .services import NotFound, ServiceError, _s, audit, enqueue
+from .services import NotFound, ServiceError, audit, enqueue
 
 log = logging.getLogger("mtc.devlog")
 
@@ -158,7 +158,7 @@ def site_query(tx: Tx, site_id: Any, *, devices: Any = None, text: str = "", lev
     like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" if text else None
     args = {"s": str(site_id), "dev": _csv(devices), "lv": _csv(levels, LEVEL_NAMES), "gr": _csv(groups, GROUPS),
             "l": like, "u": until, "b": before_id, "n": int(limit), "fh": int(facet_hours)}
-    base = f"""FROM device_log l JOIN device d ON d.id = l.device_id
+    base = """FROM device_log l JOIN device d ON d.id = l.device_id
                WHERE d.site_id = %(s)s AND (%(u)s::timestamptz IS NULL OR l.at <= %(u)s::timestamptz)
                  AND (%(l)s::text IS NULL OR l.message ILIKE %(l)s::text OR l.topics ILIKE %(l)s::text)"""
     rows = tx.fetchall(
@@ -184,7 +184,7 @@ def site_query(tx: Tx, site_id: Any, *, devices: Any = None, text: str = "", lev
 def site_axis(tx: Tx, site_id: Any, hours: int = 24, back: int = 0, limit: int = 500) -> dict:
     """Events for the timeline: errors and warnings over `hours` hours, `back` hours back from now."""
     rows = tx.fetchall(
-        f"""SELECT l.at, l.severity, l.message, coalesce(d.identity, d.serial) AS device
+        """SELECT l.at, l.severity, l.message, coalesce(d.identity, d.serial) AS device
             FROM device_log l JOIN device d ON d.id = l.device_id
             WHERE d.site_id = %(s)s AND l.severity <= 4
               AND l.at <= now() - make_interval(hours => %(b)s) AND l.at > now() - make_interval(hours => %(b)s + %(h)s)

@@ -25,6 +25,7 @@ sudo -u postgres tests/db/run.sh   # schema checks: row-level security, audit, t
 node tests/ui/uitest.js src/mtcontroller/web/static/app.js \
      src/mtcontroller/web/static/index.html tests/ui/api-fixture.json
 python3 tools/i18n.py check en     # every interface text has an English translation
+python3 -m pyflakes src tools tests   # no unused imports or names (python3-pyflakes)
 sh packaging/build-deb.sh          # builds dist/mtcontroller_<version>_all.deb
 ```
 

@@ -1,7 +1,7 @@
 """Time travel: topology snapshots, client location over time and MAC flapping between ports."""
 import datetime as dt
 
-from test_unmanaged import _ap, _host, _sw
+from test_unmanaged import _host
 
 
 def test_slim_and_signature():

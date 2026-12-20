@@ -85,9 +85,8 @@ def test_save_applies_and_port_edit_goes_to_intent():
         # the uplink must not be an access port – nothing is saved
         r = c.post(base + f"/devices/{sw}/ports/ether1/plan", json_body={"desired": {"pvid": 10, "tagged": []}, "apply": True})
         assert r.status_code == 400 and "uplink" in r.json()["detail"]
-        # no LACP and "Prepare VLAN" on a managed device (the intent decides the ports)
-        r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "site_vlans"})
-        assert r.status_code == 400 and "řízené" in r.json()["detail"]
+        # "Prepare site VLANs" is gone (a managed device gets the site VLANs with the reconcile)
+        assert c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "site_vlans"}).status_code == 400
         # LACP on a managed device: non-adjacent ports, the bond goes into the intent and is deployed at once
         r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether2", "sfp1"]})
         assert r.status_code == 201, r.text

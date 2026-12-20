@@ -269,12 +269,10 @@ managed device) gets a warning. A technician may enter a change, only an admin m
 - Ports have the role trunk / access / hybrid; the controller generates `/interface/bridge/vlan`, `bridge/port` (pvid, frame-types, ingress-filtering) and turns on `vlan-filtering=yes`.
 - Path check: the VLAN must be allowed on all uplinks from the AP/port all the way to the gateway (from the topology).
 - The management VLAN is protected and changes always go with rollback.
-- **Site VLAN preparation** (`vlanprep.py`): an adopted switch without a clean takeover gets with one
-  port plan (commit-confirm) all site networks into `/interface bridge vlan` – tagged on the uplink
-  (STP root port, the port to a managed neighbour, the port behind which the bridge sees the MAC of the default
-  gateway), the bridge itself only for VLANs with the device's own address – and finally `vlan-filtering=yes`.
-  Ports stay in PVID 1. The device detail returns `site_vlans` (missing VLANs), the UI shows the banner
-  "Prepare site VLANs"; the endpoint `POST …/devices/{id}/bonds` with `kind=site_vlans`.
+- **Site VLANs on a monitored switch** (`vlanprep.status`): the device detail returns `site_vlans` (which site
+  networks are missing, whether vlan-filtering is on) and the UI shows a note. The plan that added them
+  ("Prepare site VLANs") was removed in December 2026 – a monitored switch is only read, a managed one gets the
+  networks with the reconcile.
 - **Built-in profile "Trunk – all VLANs"**: in `port_profile` with `builtin=true`, PVID 1 untagged
   and `tagged='*'` = all networks of the device's site except the PVID; `*` is expanded only on use
   (`profiles.expand`), so a new site network shows up in the profile by itself. It is created for the
@@ -1065,10 +1063,9 @@ Based on a comparison with UniFi, Meraki, Aruba and Omada (the document "Switch 
   on the port, the MAC of a MikroTik. Default 60 s (the RouterOS 5 s is short for an AP restart).
 - **Port profiles** like UniFi (PoE, native, tagged, edge, watchdog), profile editing, **bulk application**
   (`porttools.bulk`): one plan with revert per switch; `portcfg.plan_many` composes VLAN membership across ports.
-- **LACP/MLAG** (`bondcfg`): an 802.3ad bond from ports (VLANs and PVID from the ports to the bond, the revert restores the ports with their
-  settings); an MLAG pair – the peer port tagged in all VLANs, `mlag-id` on the bonds, RouterOS 7.22+
-  `mlag-peer-port`/`mlag-priority` on the bridge, older `/interface bridge mlag`; checks (vlan-filtering,
-  L3 HW offload, a direct connection of the peer ports, the same bridge priority).
+- **LACP**: bonds are part of the device intent of a managed switch (see "Save = deploy"). The plan generators for
+  monitored switches (LACP and the MLAG pair in `bondcfg`) were removed in December 2026; `bondcfg` only lists the
+  bonds of a device for the UI.
 - **Port lock**: `learn=no`, a static bridge host and the chip ACL (Marvell Prestera – CRS3xx/5xx; allow the MAC,
   drop the rest), elsewhere the bridge filter (only traffic through the CPU – a warning). Comment `mtc-lock <port>`.
 - **Wi-Fi**: `txpower.py` (balanced power), an 802.11k/v switch, a scan of the surroundings (`rogue.py`, table `wifi_bss`
@@ -1144,7 +1141,7 @@ cannot understand everything) – it is exactly what cut the core switches off.
   live tools. Everything else is refused with "sledované zařízení controller nemění – …".
 - Instead of a plan a monitored device gets the commands to paste into WinBox where the controller has them ready:
   security findings (`POST …/hardening-fix` with `preview`), the multi-link scenario of the gateway (the preview).
-- The observe/manage module switches are gone; `device_module` stays only as history (a managed device is `manage` for
+- The observe/manage module switches are gone, with their endpoint (`POST …/devices/{id}/modules`); `device_module` stays only as history (a managed device is `manage` for
   all manageable modules, a monitored one is never changed).
 - The site NTP and DHCP snooping plans skip monitored devices with the reason; "Prepare site VLANs" and LACP on a
   monitored switch are gone; MLAG (dropped in November) was removed from the API.
@@ -1286,7 +1283,7 @@ restart, a new inventory) → `takeover` → `takeover_wait` → `wifi` → `don
   A clean takeover (`config_body`) creates the bond before its port.
 - **API**: `POST …/devices/{id}/bonds` for a managed device writes the bond into the intent (`autoapply.bond`, audit
   `device.intent`) and reconciles right away; the bond VLAN is taken from the first port, a profile or manually and is further changed by the port
-  editor (it goes into the bond record). For monitored devices the `bondcfg` plan stays.
+  editor (it goes into the bond record). A monitored device has no LACP plan (it is only read).
 - **Channel optimization** (`rfopt.py`): every AP scan (`rogue.store`) stores what the AP hears into `site_policy`
   module `wifi_scan` (at most 80 networks per AP, valid for 7 days). `rfopt.plan` computes channel interference = foreign networks weighted
   by signal and overlap + own APs that hear each other (a pair without a measurement is estimated). It looks for the channel and in 5 GHz

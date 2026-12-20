@@ -3,7 +3,6 @@ LACP/MLAG via the API, PoE watchdog from a profile and rogue AP detection."""
 
 import datetime as dt
 
-import pytest
 from helpers import drop_db, make_managed
 from test_flow import _login
 from test_modules import _adopted, _env
@@ -110,7 +109,6 @@ def test_bulk_profile_with_watchdog_and_site_ports():
     try:
         c = _login(app)
         T = f"/api/admin/tenants/{tid}"
-        assert c.post(f"{T}/devices/{sw}/modules", json_body={"module": "ports", "mode": "manage"}).status_code == 400
         # a monitored switch is only read: bulk changes are refused per device
         r = c.post(T + "/ports/bulk", json_body={"targets": [{"device_id": sw, "ports": ["ether4"]}], "desired": {"disabled": True}})
         assert r.json()["results"][0]["error"] == plans.MONITORED, r.text
@@ -194,8 +192,7 @@ def test_lacp_refused_on_monitored():
         c = _login(app)
         T = f"/api/admin/tenants/{tid}"
         # monitored switches are only read (a managed switch has LACP in its device intent)
-        for body in ({"kind": "lacp", "ports": ["ether2", "ether4"]}, {"kind": "bond_remove", "name": "bond1"},
-                     {"kind": "site_vlans"}):
+        for body in ({"kind": "lacp", "ports": ["ether2", "ether4"]}, {"kind": "bond_remove", "name": "bond1"}):
             r = c.post(f"{T}/devices/{sw}/bonds", json_body=body)
             assert r.status_code == 400 and r.json()["detail"] == plans.MONITORED
         assert c.post(T + "/mlag", json_body={}).status_code in (404, 405)

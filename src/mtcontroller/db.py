@@ -47,7 +47,7 @@ class Database(Protocol):
 
 class PsycopgDatabase:
     def __init__(self, conninfo: str) -> None:
-        import psycopg  # noqa: F401  (an import error must come right at startup)
+        __import__("psycopg")  # an import error must come right at startup
 
         self._conninfo = conninfo
 

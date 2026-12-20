@@ -180,7 +180,7 @@ def test_api_and_pairing():
         assert r.status_code == 200 and r.json()["status"] == "ready" and r.json()["blockers"] == []
         rv = c.get(f"{base}/{pid}/review").json()
         assert rv["script"].startswith("# MikroTik controller - pripravena konfigurace sw-sklad-2")
-        assert f"/enroll/" in rv["one_liner"] and f"/prep/{pid}" in rv["one_liner"] and "reset-configuration" in rv["one_liner"]
+        assert "/enroll/" in rv["one_liner"] and f"/prep/{pid}" in rv["one_liner"] and "reset-configuration" in rv["one_liner"]
         assert rv["vlan_names"]["10"] and rv["carriers"] == ["ether23", "ether24"] and len(rv["summary"]) >= 4
         stage = lambda: {x["id"]: x for x in c.get(base).json()["plans"]}[pid]["stage"]
         assert stage() == "ready" and c.get(f"{base}/{pid}/compare").status_code == 400   # nothing to compare with yet

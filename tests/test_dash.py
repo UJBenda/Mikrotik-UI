@@ -68,7 +68,7 @@ def test_dash_and_wan_probe(monkeypatch):
         assert r["top_clients"][0]["device_id"] == gw and r["top_clients"][0]["mac"] == "50:00:00:00:00:01"
         # the end of a radio link without Wi-Fi clients is not an AP (even when its interface in the link is named differently)
         with operator_scope(db) as tx:
-            tx.execute(f"""INSERT INTO interface_hourly (tenant_id, device_id, hour, name, rx_bps_avg, tx_bps_avg, samples)
+            tx.execute("""INSERT INTO interface_hourly (tenant_id, device_id, hour, name, rx_bps_avg, tx_bps_avg, samples)
                            VALUES (%(t)s, %(g)s, date_trunc('hour', now()), 'wlan60-1', 99000000, 0, 12)""", {"t": tid, "g": gw})
             tx.execute("""INSERT INTO wlink (tenant_id, site_id, kind, a_device, a_iface, a_mac, b_device, b_iface, b_mac)
                           VALUES (%(t)s, %(s)s, 'w60g', %(g)s, 'wlan60-station-1', '-', %(a)s, 'wlan60-9', '-')""",

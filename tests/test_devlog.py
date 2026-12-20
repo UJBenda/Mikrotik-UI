@@ -1,11 +1,9 @@
 """Logs from devices (syslog over the tunnel) and the speed test between devices."""
 
 import copy
-import re
 
 import pytest
 
-from test_routeros import _balanced
 
 from mtcontroller import bwtest, devlog
 

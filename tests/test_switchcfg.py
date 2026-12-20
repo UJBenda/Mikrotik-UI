@@ -396,7 +396,7 @@ INTENT_RAW = {"networks": [
 
 
 def _start_takeover(app, db, tid, sid, sw, c=None):
-    from test_flow import _device_post, _login
+    from test_flow import _login
 
     base = f"/api/admin/tenants/{tid}"
     if c is not None:

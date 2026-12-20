@@ -562,19 +562,16 @@ async def device_bond(request: Request, p: Principal, tid: str) -> Response:
     did = _uuid(request.path_params["device_id"])
     data = await _json(request)
     kind = str(data.get("kind") or "lacp")
-    if kind not in ("lacp", "bond_remove", "site_vlans"):
+    if kind not in ("lacp", "bond_remove"):
         return _err(400, "neznámý druh")
     ip = client_ip(request)
 
     def run():
         from .. import autoapply
 
-        # a monitored device is only read (LACP and site VLANs in WinBox); a managed one has bonds in its device intent
-        # and the site VLANs come with the reconcile
+        # a monitored device is only read (LACP in WinBox); a managed one has bonds in its device intent
         if not autoapply.is_managed(st.db, tid, did):
             raise ServiceError(plans.MONITORED)
-        if kind == "site_vlans":
-            raise ServiceError("řízené zařízení: VLAN lokality nasazuje controller sám")
         return autoapply.bond(st.db, st.settings, st.box, tid, did, kind, data, p.user_id, ip,
                               can_approve=p.can(tid, MANAGE))
 
@@ -643,15 +640,6 @@ async def release_notes(request: Request, p: Principal, tid: str) -> Response:
         return releases.notes_for(st.db, cur, target, inv)
 
     return json_response(await run_in_threadpool(q))
-
-
-@endpoint(MANAGE)
-async def device_module(request: Request, p: Principal, tid: str) -> Response:
-    st = get_state(request)
-    data = await _json(request)
-    await run_in_threadpool(plans.set_module_mode, st.db, tid, _uuid(request.path_params["device_id"]),
-                            str(data.get("module", "")), str(data.get("mode", "")), p.user_id, client_ip(request))
-    return json_response({"ok": True})
 
 
 @endpoint(OPERATE)
@@ -3395,7 +3383,6 @@ def routes() -> list[Route]:
     return [
         Route(d, device_detail, methods=["GET"]),
         Route(d, device_update, methods=["PATCH"]),
-        Route(d + "/modules", device_module, methods=["POST"]),
         Route(d + "/activity", device_activity, methods=["GET"]),
         Route(d + "/logs", device_logs, methods=["GET"]),
         Route(d + "/changes", device_changes, methods=["GET"]),

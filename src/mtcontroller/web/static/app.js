@@ -7798,7 +7798,7 @@ function drawPorts() {
   drawBonds(box);
 }
 
-// --- site VLANs: missing on a switch after adoption – add them with one plan (uplink tagged) ---------
+// --- site VLANs missing on a monitored switch: a note (the controller does not change it) ---------
 function drawSiteVlans(box) {
   const sv = portCtx.siteVlans;
   if (!sv || (!sv.missing.length && sv.vlan_filtering)) return;
@@ -7807,22 +7807,8 @@ function drawSiteVlans(box) {
   if (sv.missing.length) parts.push(__`na zařízení chybí VLAN ${sv.missing.join(", ")}`);
   if (!sv.vlan_filtering) parts.push(__`bridge ${sv.bridge} nemá zapnuté vlan-filtering`);
   b.appendChild(el("span", __`Lokalita má ${sv.site_vlans.length} sítí – ${parts.join(", ")}. `));
-  if (!portCtx.managed) {
-    b.appendChild(el("span", __("Sledované zařízení controller nemění – VLAN doplň ve WinBoxu, nebo zařízení převezmi do řízení.")));
-    box.appendChild(b);
-    return;
-  }
-  const go = el("button", __("Připravit VLAN lokality"), "small"); go.type = "button";
-  go.disabled = !canManage();
-  go.title = __("Přidá všechny sítě lokality do bridge, na uplinku tagovaně, a zapne vlan-filtering. Porty zůstanou ve VLAN 1; když se switch do 5 min neozve, vše se vrátí.");
-  go.onclick = async () => {
-    if (!(await ask(__`Přidat VLAN lokality (${sv.site_vlans.join(", ")}) na ${sv.bridge}? Uplink je dostane tagovaně, porty zůstanou ve VLAN 1. Když se switch do 5 min neozve, změna se vrátí.`))) return;
-    try {
-      const r = await api("POST", `/tenants/${tenantId}/devices/${detailId}/bonds`, { kind: "site_vlans", apply: true });
-      msg(__`Odesláno: ${r.summary}${(r.warnings || []).length ? " – " + r.warnings.join("; ") : ""}`); loadPlans();
-    } catch (e) { msg(e.message, true); }
-  };
-  b.appendChild(go);
+  // only a monitored device gets this (a managed one receives the site VLANs with the reconcile)
+  b.appendChild(el("span", __("Sledované zařízení controller nemění – VLAN doplň ve WinBoxu, nebo zařízení převezmi do řízení.")));
   box.appendChild(b);
 }
 
@@ -11723,7 +11709,6 @@ function leaseEditRow(r) {
   return tr;
 }
 
-const MOD_LABEL = { ntp: "NTP", ports: __("porty"), dhcp_snooping: "DHCP snooping", dhcp: "DHCP leases" };
 
 const DG_STATUS = { plan: [__("změna"), "warn"], ok: [__("nastaveno"), "ok"], blocked: [__("nelze bezpečně"), "bad"], skip: [__("přeskočeno"), "muted"] };
 

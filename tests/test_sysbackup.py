@@ -137,7 +137,6 @@ def test_check_report(tmp_path):
         r = sysbackup.inspect(f, PW, local_pg=m["pg_major"] - 1, known_schema=known - 3, resolve=lambda h: ["x"])
         assert len(r["problems"]) == 2 and "PostgreSQL" in r["problems"][1] and "novější verze" in r["problems"][0]
         # an older backup without manifest data: PG version from the dump header, addresses from config.toml in the backup
-        import json as _json
         with __import__("tempfile").TemporaryDirectory() as td:
             x = Path(td) / "x"
             (x / "etc").mkdir(parents=True)
