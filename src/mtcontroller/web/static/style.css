@@ -2767,3 +2767,15 @@ td.dev-who > .grp-chips { margin-left: 6px; }
 .dng-ok input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; }
 #dng-body h4 { font-size: 13px; margin: 12px 0 0; } #dng-dlg .modal-acts { margin-top: 12px; }
 .plan.plan-red { border-left: 3px solid var(--bad); }
+
+/* Personal RouterOS accounts */
+.ra-scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ra-scope .dng-ok { margin: 0; }
+.ra-t { margin: 6px 0 10px; } .ra-pw { font-family: ui-monospace, Menlo, Consolas, monospace; }
+#ra-body h4 { font-size: 13px; margin: 12px 0 6px; } #ra-body .dng-safe { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+#ra-name { max-width: 260px; }
+@media (max-width: 640px) { .ra-scope { grid-template-columns: minmax(0, 1fr); } }
+.ra-sub { display: block; } .ra-cmd code { overflow-wrap: anywhere; }
+#ra-body .dng-safe button { flex: none; white-space: nowrap; } #ra-dlg .modal-acts { margin-top: 12px; }
+#view-users .card { overflow-x: auto; }
+.ra-cmd code { white-space: normal; } #ra-body .dng-safe { flex-wrap: wrap; } #ra-body { overflow-x: auto; }

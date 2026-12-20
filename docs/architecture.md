@@ -3192,6 +3192,40 @@ What it does not see: the traffic of clients (they do not report to the controll
 hold is possible when a device behind fails for another reason in the same minutes – the change is reverted and can be
 deployed again. Not verified on real hardware.
 
+## Personal RouterOS accounts (`rosaccounts.py`, migration 0077, mockup 52)
+
+Everybody logging in to WinBox as `admin` makes the change history of a device useless ("who did it?"). A controller
+user can have a named account on the devices instead – for WinBox, and for the emergency when the controller is down
+(the account lives on the device, reachable from the MNG port).
+
+- **Account** (`ros_account`, per controller user, not tenant data): one name everywhere, proposed from the e-mail
+  (`karel.dvorak@…` → `kdvorak`), unique; `admin`, the controller's service account and names starting with `mtc` are
+  refused. `scope` `all` = wherever the user has a role (it follows `role_binding`: a tenant added = accounts made,
+  removed = accounts removed), `selected` = only the ticked tenants. A superadmin sets it up
+  (`PUT /api/admin/users/{id}/ros-account`).
+- **Rights**: the role in the tenant → a built-in RouterOS group: superadmin and tenant administrator `full`,
+  technician `write`, read-only `read`.
+- **Password** (`ros_account_tenant`, tenant data with RLS): generated (20 characters without look-alikes), another
+  one for every tenant, sealed with `SecretBox` (context `rosacct:<user>:<tenant>`). **Only the owner can see it** –
+  `POST /api/admin/me/ros-accounts/reveal` after entering the controller password again; every look is audited
+  (`ros_account.reveal`, a wrong password `ros_account.reveal_failed`, committed before the error) and rate limited.
+  An administrator never sees it: a superadmin (all tenants) or a tenant administrator (their tenant) can only have a
+  new one generated (`…/ros-account/reset`). The owner may set an own password (12–64 printable ASCII); the controller
+  password is refused.
+- **Devices**: managed ones always. Monitored ones are the one exception to "the controller does not change a
+  monitored device": an operator can allow the accounts globally (`system_setting` `ros_accounts`) and per site
+  (`site.ros_accounts`: NULL = as the global setting). Turning it off removes the accounts the controller made there.
+  Where it is not allowed, the owner's profile shows a command to paste into WinBox.
+- **Delivery**: `rosaccounts.sync` (the worker every round, and every change of an account, a role or the settings)
+  compares what each device should have with what the controller put there (`ros_account_device.state`:
+  `{name: {u, g, r}}`, `r` = the password revision) and queues the `accounts` device command; the audit gets
+  `ros_account.push` with names and groups. The password is decrypted only when the script is rendered for the
+  device – never in `device_command.params`, the audit or a log. The script touches only users with the comment
+  `mtc user`; a user of the same name made by hand is left alone. Removing a device from the controller removes them.
+
+Not verified on real hardware. A password change reaches a device at its next report; an offline device keeps the old
+password until it comes back.
+
 ## Plan (agreed, not done yet)
 
 The order as agreed; each item says what needs to be decided or verified beforehand.

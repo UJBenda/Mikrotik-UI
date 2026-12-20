@@ -174,6 +174,15 @@ async function askText(text, value = "", okLabel = __("Uložit"), maxLength = 40
   return ok ? inp.value.trim() : null;
 }
 
+// the controller password again (before showing a secret); null = cancelled
+async function askPassword(text, okLabel = __("Potvrdit")) {
+  const inp = $("ask-input");
+  inp.type = "password"; inp.autocomplete = "current-password";
+  const v = await askText(text, "", okLabel, 200);
+  inp.type = "text"; inp.value = "";
+  return v;
+}
+
 // --- context menu (right button, Menu key / Shift+F10, the ⋯ button) -------------------------
 // item: {label, act, danger, disabled, hint, checked} | {sep: true} | {head: "text"}; falsy items are skipped
 function ctxMenu(ev, title, items) {
@@ -448,9 +457,12 @@ async function startApp() {
   const pw = el("button", __("Změnit heslo"), "hitem");
   pw.type = "button";
   pw.onclick = () => { hmenuClose(); showView("users"); $("pw-card").hidden = false; };
+  const raBtn = el("button", __("Moje účty na zařízeních"), "hitem");
+  raBtn.type = "button";
+  raBtn.onclick = () => { hmenuClose(); showView("users"); loadMyAccounts(); };
   // the language belongs to the user: after login the switcher moves into their menu
   const lang = document.querySelector ? document.querySelector(".lang-pick") : null;
-  who.append(id, pw);
+  who.append(id, pw, raBtn);
   if (lang) { lang.classList && lang.classList.add("in-menu"); who.appendChild(lang); }
   who.appendChild(out);
   $("umenu-btn").textContent = me.email;
@@ -3990,11 +4002,177 @@ async function loadUsers() {
       act.append(" ", b);
     }
     const td = el("td"); td.appendChild(sel);
+    // the personal account on the devices: a superadmin sets it up, a tenant admin can have a new password made
+    const acc = el("td"), a = u.ros_account;
+    acc.appendChild(el("span", a ? `${a.name} · ${a.group} · ${a.ok}/${a.ok + a.pending_n}` : "–", a ? "" : "muted"));
+    if (a && a.skipped) acc.appendChild(el("small", __`(+${a.skipped} sledovaných bez účtu)`, "muted ra-sub"));
+    if (me.superadmin) acc.append(" ", actBtn(a ? __("Upravit…") : __("Založit…"), () => openRosAccount(u.id), "small secondary"));
+    else if (a) acc.append(" ", actBtn(__("Nové heslo"), async () => {
+      if (!(await ask(__`Vygenerovat pro ${u.email} nové heslo na zařízení tohoto tenanta? Staré přestane platit. Nové uvidí jen on ve svém profilu.`))) return;
+      try { await api("POST", `/users/${u.id}/ros-account/reset`, { tenant_id: tenantId }); msg(__("Nové heslo se rozesílá na zařízení")); } catch (e) { msg(e.message, true); }
+    }, "small secondary"));
     tr.append(el("td", u.email + (u.locked ? __(" (zamčeno)") : "") + (u.is_active ? "" : __(" (neaktivní)"))), td,
-              el("td", u.mfa ? __("ano") : __("zatím ne")), el("td", fmtTime(u.last_login)), act);
+              el("td", u.mfa ? __("ano") : __("zatím ne")), el("td", fmtTime(u.last_login)), acc, act);
+    tb.appendChild(tr);
+  }
+  loadMyAccounts(); loadRosSettings();
+}
+
+// --- personal RouterOS accounts of controller users -------------------------------------------------------------
+const ra = { user: null, data: null, scope: [], sel: [], modes: [] };
+function raClose() { $("ra-dlg").hidden = true; }
+function raDevices(t) {
+  if (!t.in_scope) return __("účet tu není");
+  const parts = [__`${t.ok} z ${t.ok + t.pending_n}`];
+  if (t.pending_n) parts.push(__`čeká: ${t.pending.join(", ")}` + (t.pending_n > t.pending.length ? "…" : ""));
+  if (t.skipped) parts.push(__`${t.skipped} sledovaných bez účtu`);
+  return parts.join(" · ");
+}
+async function openRosAccount(userId) {
+  let r;
+  try { r = await api("GET", `/users/${userId}/ros-account`); } catch (e) { return msg(e.message, true); }
+  ra.user = userId; ra.data = r;
+  $("ra-title").textContent = __`${r.email} – účet na MikroTicích`;
+  const box = $("ra-body"); box.textContent = "";
+  box.appendChild(el("p", __("Osobní účet pro WinBox a záchranu, když controller nejede. Změny pak v historii zařízení uvidíš pod jeho jménem, ne pod „admin“."), "muted"));
+  const on = el("label", null, "dng-ok"), cb = el("input"); cb.type = "checkbox"; cb.id = "ra-on"; cb.checked = r.exists ? r.enabled : true;
+  on.append(cb, el("span", __("Zakládat tomuto uživateli účet na zařízeních"))); ra.on = cb;
+  box.appendChild(on);
+  const nm = el("label", null, "pe-field"), inp = el("input"); inp.type = "text"; inp.id = "ra-name"; inp.value = r.name; inp.maxLength = 32;
+  nm.append(el("span", __("Jméno účtu v RouterOS")), inp); ra.name = inp;
+  box.append(nm, el("p", __("Navrženo z e-mailu, jde změnit. Stejné u všech tenantů. Nejde „admin“ ani účet controlleru."), "muted small"));
+  box.appendChild(el("h4", __("Kde účet bude")));
+  ra.scope = []; ra.sel = [];
+  const sc = el("div", null, "ra-scope");
+  for (const [v, title, sub] of [["all", __("Všude, kam má přístup"), __("Řídí se rolemi v controlleru. Přidáš tenanta, účet se založí; odebereš, zmizí.")],
+                                 ["selected", __("Jen u vybraných tenantů"), __("Zaškrtneš v tabulce níž. Ostatní zařízení účet nedostanou.")]]) {
+    const l = el("label", null, "dng-ok"), rb = el("input"); rb.type = "radio"; rb.name = "ra-scope"; rb.value = v; rb.checked = r.scope === v;
+    rb.addEventListener("change", raScope); ra.scope.push(rb);
+    const t = el("span"); t.append(el("b", title), el("br"), el("span", sub, "muted small")); l.append(rb, t); sc.appendChild(l);
+  }
+  box.appendChild(sc);
+  box.appendChild(el("h4", __("Stav podle tenantů")));
+  const tb = el("table", null, "ra-t"), hr = el("tr");
+  for (const h of ["", __("Tenant"), __("Role → skupina"), __("Zařízení")]) hr.appendChild(el("th", h));
+  tb.appendChild(hr);
+  for (const t of r.tenants) {
+    const tr = el("tr"), c = el("td"), ch = el("input"); ch.type = "checkbox"; ch.className = "ra-sel"; ch.value = t.tenant_id; ch.checked = t.selected;
+    ch.setAttribute("aria-label", t.tenant); c.appendChild(ch); ra.sel.push(ch);
+    tr.append(c, el("td", t.tenant), el("td", t.group), el("td", r.exists ? raDevices(t) : "–"));
+    tb.appendChild(tr);
+  }
+  box.appendChild(tb);
+  if (!r.tenants.length) box.appendChild(el("p", __("Uživatel zatím nemá roli v žádném tenantovi."), "muted"));
+  const pw = el("div", null, "dng-safe"), pt = el("div");
+  pt.append(el("b", __("Heslo")), el("br"), el("span", __("Generuje controller, pro každého tenanta jiné. Vidí ho jen majitel účtu ve svém profilu. Ty ho neuvidíš, můžeš jen vygenerovat nové."), "muted small"));
+  pw.appendChild(pt);
+  if (r.exists) pw.appendChild(actBtn(__("Vygenerovat nová hesla…"), async () => {
+    if (!(await ask(__`Vygenerovat pro ${r.email} nová hesla u všech tenantů? Stará přestanou platit, jakmile si je zařízení převezmou.`))) return;
+    try { const x = await api("POST", `/users/${userId}/ros-account/reset`, {}); msg(__`Nová hesla: ${x.tenants} tenantů`); } catch (e) { msg(e.message, true); }
+  }, "small secondary"));
+  box.appendChild(pw);
+  $("ra-save").disabled = !r.can_edit;
+  $("ra-dlg").hidden = false;
+  raScope();
+}
+function raScope() {
+  const sel = ra.scope.find((x) => x.checked);
+  for (const ch of ra.sel) ch.disabled = !sel || sel.value !== "selected";
+}
+$("ra-x").addEventListener("click", raClose);
+$("ra-cancel").addEventListener("click", raClose);
+$("ra-save").addEventListener("click", async () => {
+  const sel = ra.scope.find((x) => x.checked);
+  const body = { enabled: ra.on.checked, name: ra.name.value.trim().toLowerCase(), scope: sel ? sel.value : "all",
+                 tenants: ra.sel.filter((x) => x.checked).map((x) => x.value) };
+  try {
+    await api("PUT", `/users/${ra.user}/ros-account`, body);
+    msg(__("Účet uložen – zařízení ho dostanou při dalším hlášení")); raClose(); loadUsers();
+  } catch (e) { msg(e.message, true); }
+});
+
+// the owner: the accounts per tenant; a password is shown only after the controller password again
+async function loadMyAccounts() {
+  const box = $("ra-mine"); if (!box) return;
+  let r;
+  try { r = await api("GET", "/me/ros-accounts"); } catch (e) { box.textContent = e.message; return; }
+  box.textContent = "";
+  if (!r.exists || !r.enabled) {
+    box.appendChild(el("p", r.exists ? __("Tvůj účet na zařízeních je vypnutý.") : __("Osobní účet na zařízeních zatím nemáš. Zakládá ho superadmin."), "muted"));
+    if (r.can_edit) box.appendChild(actBtn(r.exists ? __("Upravit…") : __("Založit můj účet…"), () => openRosAccount(me.id), "small"));
+    return;
+  }
+  const intro = el("p", null, "muted"); intro.append(__("Tvoje přihlášení do WinBoxu: jméno") + " ", el("b", r.name), ", " + __("heslo podle tenanta. Funguje i bez controlleru, třeba z MNG portu."));
+  box.appendChild(intro);
+  const tb = el("table", null, "ra-t"), hr = el("tr");
+  for (const h of [__("Tenant"), __("Skupina"), __("Heslo"), "", __("Zařízení")]) hr.appendChild(el("th", h));
+  tb.appendChild(hr);
+  for (const t of r.tenants) {
+    const tr = el("tr"), pw = el("td", t.has_password ? "••••••••••••" : __("zatím není"), "ra-pw"), acts = el("td");
+    if (t.has_password) acts.appendChild(actBtn(__("Zobrazit"), async () => {
+      const p = await askPassword(__`Heslo do controlleru (zobrazení hesla pro ${t.tenant} se zapíše do auditu):`, __("Zobrazit"));
+      if (!p) return;
+      try {
+        const x = await api("POST", "/me/ros-accounts/reveal", { tenant_id: t.tenant_id, password: p });
+        pw.textContent = x.password; acts.textContent = "";
+        acts.appendChild(actBtn(__("Kopírovat"), () => copyText(x.password, __("Heslo")), "small secondary"));
+        setTimeout(() => { pw.textContent = "••••••••••••"; loadMyAccounts(); }, 60000);   // hidden again after a minute
+      } catch (e) { msg(e.message, true); }
+    }, "small secondary"));
+    const dv = el("td", raDevices(t));
+    dv.appendChild(el("small", t.shown_at ? __`heslo zobrazeno ${fmtTime(t.shown_at)}` : __("heslo zatím nezobrazeno"), "muted ra-sub"));
+    tr.append(el("td", t.tenant), el("td", t.group), pw, acts, dv);
+    tb.appendChild(tr);
+    if (t.command) {
+      const cr = el("tr"), cc = el("td"); cc.colSpan = 5; cc.className = "muted small ra-cmd";
+      cc.append(__`Na ${t.skipped} sledovaných zařízeních účet controller nezakládá. Příkaz do WinBoxu (heslo doplň):` + " ", el("code", t.command));
+      cr.appendChild(cc); tb.appendChild(cr);
+    }
+  }
+  box.appendChild(tb);
+  const acts = el("div", null, "intent-acts");
+  const change = async (own) => {
+    let nw = null;
+    if (own) { nw = await askText(__("Vlastní heslo na zařízení (12–64 znaků, bez diakritiky; ne stejné jako do controlleru):"), "", __("Dál"), 64); if (!nw) return; }
+    else if (!(await ask(__("Vygenerovat nová hesla u všech tenantů? Stará přestanou platit, jakmile si je zařízení převezmou.")))) return;
+    const p = await askPassword(__("Heslo do controlleru:"), __("Potvrdit"));
+    if (!p) return;
+    try { await api("POST", "/me/ros-accounts/password", { password: p, new: nw }); msg(__("Heslo změněno – zařízení ho dostanou při dalším hlášení")); loadMyAccounts(); }
+    catch (e) { msg(e.message, true); }
+  };
+  acts.append(actBtn(__("Nastavit vlastní…"), () => change(true), "small secondary"), actBtn(__("Vygenerovat nová…"), () => change(false), "small secondary"));
+  if (r.can_edit) acts.appendChild(actBtn(__("Upravit účet…"), () => openRosAccount(me.id), "small secondary"));
+  box.append(acts, el("p", __("Správce tvoje hesla nevidí, může ti jen vygenerovat nová. Každé zobrazení a změna se zapíše do auditu."), "muted small"));
+}
+
+// monitored devices: where the controller may make the accounts (superadmin)
+const RA_MODE = [["", __("podle globálního")], ["on", __("povoleno")], ["off", __("zakázáno")]];
+async function loadRosSettings() {
+  const card = $("ra-set-card"); if (!card) return;
+  card.hidden = !(me && me.superadmin);
+  if (card.hidden) return;
+  let r;
+  try { r = await api("GET", "/ros-accounts/settings"); } catch (e) { return msg(e.message, true); }
+  $("ra-glob").checked = r.monitored;
+  const tb = $("ra-sites"); tb.textContent = ""; ra.modes = [];
+  for (const s of r.sites) {
+    const tr = el("tr"), c = el("td"), sel = el("select"), eff = el("td");
+    for (const [v, l] of RA_MODE) { const o = el("option", l); o.value = v; sel.appendChild(o); }
+    sel.value = s.mode === true ? "on" : s.mode === false ? "off" : "";
+    sel.setAttribute("aria-label", s.site); ra.modes.push([s.site_id, sel]);
+    const show = () => { const on = sel.value === "on" || (sel.value === "" && $("ra-glob").checked); eff.textContent = on ? __("účty se založí") : __("bez účtů"); };
+    sel.addEventListener("change", show); $("ra-glob").addEventListener("change", show); show();
+    c.appendChild(sel);
+    tr.append(el("td", s.site), el("td", s.tenant), el("td", String(s.monitored)), c, eff);
     tb.appendChild(tr);
   }
 }
+$("ra-set-save").addEventListener("click", async () => {
+  const sites = {};
+  for (const [sid, sel] of ra.modes) sites[sid] = sel.value === "on" ? true : sel.value === "off" ? false : null;
+  try { await api("PUT", "/ros-accounts/settings", { monitored: $("ra-glob").checked, sites }); msg(__("Uloženo")); loadRosSettings(); loadUsers(); }
+  catch (e) { msg(e.message, true); }
+});
 
 $("user-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -13348,6 +13526,7 @@ function layerList() {
     ["rfopt-dlg", () => { $("rfopt-dlg").hidden = true; loadRfopt(); }, true],
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
     ["wb-dlg", () => closeWinbox(), false],
+    ["ra-dlg", raClose, false],
     ["dng-dlg", dngClose, false],
     ["mng-dlg", mngClose, false],
     ["ctl-dlg", () => { $("ctl-dlg").hidden = true; }, false],

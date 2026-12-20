@@ -209,6 +209,35 @@ def test_upgrade_scripts():
             routeros.upgrade_tail(bad)
 
 
+def test_personal_account_script():
+    """The `accounts` command: only users with the comment "mtc user", ASCII, balanced braces; a password with special
+    characters is escaped."""
+    from mtcontroller import rosaccounts
+
+    class Tx:
+        def fetchone(self, sql, params=None):
+            return {"tenant_id": "t1"}
+
+    orig = rosaccounts._password
+    rosaccounts._password = lambda tx, box, tenant, user: 'Moje "tajne" $heslo?'
+    try:
+        body = rosaccounts.render(Tx(), None, {"params": {
+            "want": {"kdvorak": {"u": "u1", "g": "write", "r": 1}, "Bad Name": {"u": "u2", "g": "full", "r": 1},
+                     "novak": {"u": "u3", "g": "root", "r": 1}},
+            "drop": ["stary", "x y"]}}, {"id": "d1"})
+    finally:
+        rosaccounts._password = orig
+    assert body.startswith("{\n") and body.rstrip().endswith("}")
+    assert '/user remove [find name="stary" comment="mtc user"]' in body and "x y" not in body
+    assert ':if ([:len [/user find name="kdvorak"]] = 0) do={ /user add name="kdvorak" group=write' in body
+    assert 'password="Moje \\"tajne\\" \\$heslo\\?" comment="mtc user"' in body
+    assert '/user set [find name="kdvorak" comment="mtc user"] group=write' in body
+    assert "Bad Name" not in body and "novak" not in body          # a malformed name / an unknown group is skipped
+    body.encode("ascii")
+    assert body.count("{") == body.count("}") and body.count("[") == body.count("]")
+    assert '/user remove [find comment="mtc user"]' in routeros.DEPROVISION_TAIL
+
+
 def test_takeover_scripts():
     """Takeover into management (switchcfg): command, bootstrap, confirmation, reconcile – ASCII and balanced."""
     import test_switchcfg as t

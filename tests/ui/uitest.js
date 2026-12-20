@@ -356,6 +356,33 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     await byId["nav-dash"].fire("click");
     if (byId["system-card"].hidden || byId["system-steps"].children.length !== 3) errors.push("stav systému");
     if (byId["users-card"].hidden || byId["users"].children.length !== 2) errors.push("uživatelé: čekány 2 řádky");
+    // personal RouterOS accounts: the column in the user list, the owner's card (no password shown), the settings for
+    // monitored devices and the account dialog
+    {
+      const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+      await tick();
+      if (!byId["users"].textContent.includes("technik · write · 5/6") || !byId["users"].textContent.includes("(+2 sledovaných bez účtu)")) errors.push("účty: sloupec v uživatelích");
+      const mt = byId["ra-mine"].textContent;
+      if (!mt.includes("martin") || !mt.includes("••••••••••••") || !mt.includes("Zobrazit") || !mt.includes("5 z 6") || !mt.includes("čeká: sw-sklad")
+          || !mt.includes('/user add name=martin group=full password="TVOJE-HESLO"')) errors.push("účty: moje účty");
+      if (byId["ra-set-card"].hidden || byId["ra-sites"].children.length !== 2 || byId["ra-glob"].checked
+          || !byId["ra-sites"].textContent.includes("účty se založí") || !byId["ra-sites"].textContent.includes("bez účtů")) errors.push("účty: nastavení sledovaných");
+      const n4 = requests.length;
+      await byId["ra-set-save"].fire("click"); await tick();
+      if (!requests.slice(n4).some((r) => r === "PUT /api/admin/ros-accounts/settings")) errors.push("účty: uložení nastavení");
+      const row = byId["users"].children[1], edit = [];
+      (function walk(n) { for (const ch of n.children || []) { if (ch.textContent === "Upravit…") edit.push(ch); walk(ch); } })(row);
+      if (!edit.length) errors.push("účty: tlačítko Upravit");
+      else {
+        await edit[0].fire("click"); await tick();
+        const bt = byId["ra-body"].textContent;
+        if (byId["ra-dlg"].hidden || byId["ra-title"].textContent !== "technik@firma.cz – účet na MikroTicích" || !bt.includes("Všude, kam má přístup")
+            || !bt.includes("Vidí ho jen majitel účtu")) errors.push("účty: dialog");
+        const n5 = requests.length;
+        await byId["ra-save"].fire("click"); await tick();
+        if (!requests.slice(n5).some((r) => r === "PUT /api/admin/users/u2/ros-account") || !byId["ra-dlg"].hidden) errors.push("účty: uložení účtu");
+      }
+    }
     const tiles = byId["overview"].children.length;
     if (tiles < 4 || byId["overview"].textContent.includes("Online")) errors.push("přehled: K řešení bez „Online“, je " + tiles);
     if (!byId["dash-state"].textContent.includes("k řešení: ")) errors.push("přehled: stav lokality " + byId["dash-state"].textContent);

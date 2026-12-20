@@ -17,6 +17,10 @@ What changed for people who run the controller. Packages are on the
 - **The safeguard also watches the devices behind:** a change is confirmed only when the switches and APs behind
   the changed device report again. If they stay silent for 2.5 minutes, the change is not confirmed and the device
   reverts it by itself; the alert and the change log say which devices went silent.
+- **Personal RouterOS accounts:** a controller user can have a named login on the devices (WinBox, emergency), so
+  the device history says who made a change instead of "admin". The role in the tenant gives the RouterOS group, the
+  password is generated per tenant and only its owner can see it (Users → My accounts on devices). Managed devices get
+  the accounts always, monitored ones only where a superadmin allows it (globally or per site).
 - **Emergency access (MNG port):** a managed switch can have one port that stays an access port in the management
   network and that the port editor, bulk changes, port profiles and LACP never change (device detail → Settings →
   Emergency access). When a change cuts the switch off, plug a notebook into it and use WinBox → Neighbors.

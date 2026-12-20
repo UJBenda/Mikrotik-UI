@@ -1282,5 +1282,39 @@ DO $$ BEGIN
 END $$;
 COMMIT;
 
+-- personal RouterOS accounts: passwords and device states isolated between tenants
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+INSERT INTO ros_account (user_id, name) VALUES ('00000000-0000-0000-0000-0000000000ee', 'admin1');
+INSERT INTO ros_account_tenant (tenant_id, user_id, wrapped_key, ciphertext, rev)
+  VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000ee', 'k', 'c', 1);
+INSERT INTO ros_account_device (device_id, tenant_id, state)
+  SELECT id, tenant_id, '{"admin1": {"g": "full", "r": 1}}' FROM device WHERE serial = 'SER-B1';
+COMMIT;
+BEGIN;
+SELECT set_config('app.tenant_id', '00000000-0000-0000-0000-0000000000a1', true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM ros_account_tenant) <> 0 THEN RAISE EXCEPTION 'FAIL: tenant A vidí hesla účtů tenanta B'; END IF;
+  IF (SELECT count(*) FROM ros_account_device) <> 0 THEN RAISE EXCEPTION 'FAIL: tenant A vidí účty na zařízeních tenanta B'; END IF;
+  UPDATE ros_account_tenant SET rev = 9;
+  DELETE FROM ros_account_device;
+END $$;
+COMMIT;
+BEGIN;
+SELECT set_config('app.operator', 'on', true);
+DO $$ DECLARE t text; BEGIN
+  IF (SELECT rev FROM ros_account_tenant) <> 1 OR (SELECT count(*) FROM ros_account_device) <> 1 THEN
+    RAISE EXCEPTION 'FAIL: tenant A změnil účty tenanta B'; END IF;
+  FOREACH t IN ARRAY ARRAY['ros_account_tenant', 'ros_account_device'] LOOP
+    IF (SELECT count(*) FROM pg_class WHERE relname = t AND relrowsecurity AND relforcerowsecurity) <> 1 THEN
+      RAISE EXCEPTION 'FAIL: % bez FORCE RLS', t; END IF;
+    IF (SELECT count(*) FROM pg_policies WHERE tablename = t
+          AND qual LIKE '%mtc_current_tenant()%' AND qual LIKE '%mtc_is_operator()%') <> 1 THEN
+      RAISE EXCEPTION 'FAIL: % bez politiky tenanta', t; END IF;
+  END LOOP;
+  RAISE NOTICE 'OK osobní účty RouterOS izolované';
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

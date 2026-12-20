@@ -714,7 +714,7 @@ def _identity_done(tx: Tx, tenant_id: Any, device_id: Any, command_id: int) -> N
 
 COMMAND_KINDS = {"provision", "switch_concentrator", "reboot", "deprovision", "apply_plan", "upgrade", "firmware",
                  "confirm_plan", "poe_cycle", "wifi_package", "set_identity", "cap_names", "syslog", "flow", "port_bounce",
-                 "checkin_update"}
+                 "checkin_update", "accounts"}
 USER_COMMANDS = {"reboot", "deprovision", "provision", "upgrade", "firmware", "poe_cycle", "wifi_package", "port_bounce"}
 
 
@@ -927,6 +927,11 @@ def render_command(tx: Tx, settings: Settings, box: SecretBox, cmd: dict, dev: d
         from . import flow
 
         return routeros.wrap_command(ack_url, key, flow.render(settings, cmd, dev), opts)
+    if kind == "accounts":
+        # personal accounts of controller users; the passwords are decrypted only here
+        from . import rosaccounts
+
+        return routeros.wrap_command(ack_url, key, rosaccounts.render(tx, box, cmd, dev), opts)
     if kind == "set_identity":
         return routeros.wrap_command(ack_url, key, identity_body(cmd["params"].get("name")), opts)
     if kind == "cap_names":
@@ -1201,6 +1206,11 @@ def ack(db: Database, device_ref: dict, command_id: int, status: str, ip: str | 
             tx.execute("UPDATE device SET inventory_at = NULL WHERE id = %(d)s", {"d": str(device_ref["id"])})
         if row["kind"] == "set_identity" and status == "done":
             _identity_done(tx, tenant_id, device_ref["id"], command_id)
+        if row["kind"] == "accounts" and status == "done":
+            from . import rosaccounts
+
+            rosaccounts.applied(tx, tenant_id, device_ref["id"],
+                                tx.fetchone("SELECT params FROM device_command WHERE id = %(c)s", {"c": command_id})["params"])
         if row["kind"] == "deprovision" and status == "done":
             tx.execute(
                 """UPDATE device SET state = 'removed', checkin_key_hash = NULL, tunnel_ip = NULL,

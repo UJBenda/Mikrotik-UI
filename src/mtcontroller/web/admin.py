@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from .. import auth, health, ros_versions, services
+from .. import auth, health, ros_versions, rosaccounts, services
 from ..auth import MANAGE, OPERATE, READ, AuthError, Principal
 from ..db import operator_scope, tenant_scope
 from ..services import NotFound, ServiceError, audit
@@ -162,7 +162,7 @@ async def logout(request: Request, p: Principal, _t) -> Response:
 
 @endpoint(None, mfa=False)
 async def me(request: Request, p: Principal, _t) -> Response:
-    return json_response({"email": p.email, "mfa_ok": p.mfa_ok, "csrf": p.csrf,
+    return json_response({"id": str(p.user_id), "email": p.email, "mfa_ok": p.mfa_ok, "csrf": p.csrf,
                           "superadmin": p.superadmin, "tenants": p.tenant_roles,
                           "mode": "local" if get_state(request).settings.tunnel.local else "remote",
                           "defaults": get_state(request).settings.site_defaults.model_dump()})
@@ -200,8 +200,11 @@ async def tenant_users(request: Request, p: Principal, tid: str) -> Response:
         data = await _json(request)
         res = await run_in_threadpool(users.add_user, st.db, tid, str(data.get("email", "")),
                                       str(data.get("role", "")), p, client_ip(request))
+        await run_in_threadpool(rosaccounts.sync, st.db, st.box)      # a role in a tenant = the account on its devices
         return json_response(res, 201)
-    return json_response(await run_in_threadpool(users.list_users, st.db, tid))
+    rows = await run_in_threadpool(users.list_users, st.db, tid)
+    acc = {a["user_id"]: a for a in await run_in_threadpool(rosaccounts.tenant_view, st.db, tid)}
+    return json_response([dict(r, ros_account=acc.get(str(r["id"]))) for r in rows])
 
 
 @endpoint(MANAGE)
@@ -215,7 +218,75 @@ async def tenant_user(request: Request, p: Principal, tid: str) -> Response:
     else:
         data = await _json(request)
         await run_in_threadpool(users.set_role, st.db, tid, uid, str(data.get("role", "")), p, client_ip(request))
+    await run_in_threadpool(rosaccounts.sync, st.db, st.box)          # the group changes / the account goes away
     return json_response({"ok": True})
+
+
+# --- personal RouterOS accounts of controller users (rosaccounts.py) ------------------------------------------------
+
+@endpoint(None)
+async def user_ros_account(request: Request, p: Principal, _t) -> Response:
+    """The account of a user on the devices: a superadmin sees and changes any, everybody sees their own."""
+    st = get_state(request)
+    uid = str(_uuid(request.path_params["user_id"]))
+    if request.method == "PUT":
+        return json_response(await run_in_threadpool(rosaccounts.save, st.db, st.box, p, uid, await _json(request),
+                                                     client_ip(request)))
+    return json_response(await run_in_threadpool(rosaccounts.view, st.db, uid, p))
+
+
+@endpoint(None)
+async def user_ros_account_reset(request: Request, p: Principal, _t) -> Response:
+    """New generated passwords (nobody is shown them): {tenant_id} for one tenant, without it for all (superadmin)."""
+    st = get_state(request)
+    uid = str(_uuid(request.path_params["user_id"]))
+    data = await _json(request)
+    tid = str(_uuid(data["tenant_id"])) if data.get("tenant_id") else None
+    n = await run_in_threadpool(rosaccounts.reset, st.db, st.box, p, uid, tid, client_ip(request))
+    return json_response({"ok": True, "tenants": n})
+
+
+@endpoint(None)
+async def my_ros_accounts(request: Request, p: Principal, _t) -> Response:
+    return json_response(await run_in_threadpool(rosaccounts.mine, get_state(request).db, p))
+
+
+@endpoint(None)
+async def my_ros_account_reveal(request: Request, p: Principal, _t) -> Response:
+    """The owner's password for one tenant, after the controller password again."""
+    if _rate_limited(f"rosacct:{p.user_id}"):
+        return _err(429, "příliš mnoho pokusů, zkus to za minutu")
+    st = get_state(request)
+    data = await _json(request)
+    pw = await run_in_threadpool(rosaccounts.reveal, st.db, st.box, p, str(_uuid(data.get("tenant_id") or "")),
+                                 str(data.get("password", "")), client_ip(request))
+    return json_response({"password": pw})
+
+
+@endpoint(None)
+async def my_ros_account_password(request: Request, p: Principal, _t) -> Response:
+    """The owner sets an own password ({new}) or has new ones generated; {tenant_id} or all of theirs."""
+    if _rate_limited(f"rosacct:{p.user_id}"):
+        return _err(429, "příliš mnoho pokusů, zkus to za minutu")
+    st = get_state(request)
+    data = await _json(request)
+    tid = str(_uuid(data["tenant_id"])) if data.get("tenant_id") else None
+    new = str(data["new"]) if data.get("new") else None
+    n = await run_in_threadpool(rosaccounts.set_password, st.db, st.box, p, tid, str(data.get("password", "")), new,
+                                client_ip(request))
+    return json_response({"ok": True, "tenants": n})
+
+
+@endpoint(None)
+async def ros_account_settings(request: Request, p: Principal, _t) -> Response:
+    """Where the controller may make the accounts on monitored devices: globally and per site (superadmin)."""
+    if not p.superadmin:
+        return _err(404, "nenalezeno")
+    st = get_state(request)
+    if request.method == "PUT":
+        return json_response(await run_in_threadpool(rosaccounts.settings_set, st.db, st.box, p, await _json(request),
+                                                     client_ip(request)))
+    return json_response(await run_in_threadpool(rosaccounts.settings_get, st.db))
 
 
 _BACKUP_NAME = re.compile(r"^mtc-[A-Za-z0-9-]{1,40}-\d{8}-\d{6}\.mtcbak$")
@@ -1103,6 +1174,12 @@ def routes() -> list[Route]:
         Route("/api/admin/system/cmdcheck", system_cmdcheck, methods=["GET", "PUT"]),
         Route("/api/admin/system/backups/{name}", system_backup_download, methods=["GET"]),
         Route("/api/admin/users/{user_id}/reset-mfa", user_mfa_reset, methods=["POST"]),
+        Route("/api/admin/users/{user_id}/ros-account", user_ros_account, methods=["GET", "PUT"]),
+        Route("/api/admin/users/{user_id}/ros-account/reset", user_ros_account_reset, methods=["POST"]),
+        Route("/api/admin/me/ros-accounts", my_ros_accounts, methods=["GET"]),
+        Route("/api/admin/me/ros-accounts/reveal", my_ros_account_reveal, methods=["POST"]),
+        Route("/api/admin/me/ros-accounts/password", my_ros_account_password, methods=["POST"]),
+        Route("/api/admin/ros-accounts/settings", ros_account_settings, methods=["GET", "PUT"]),
         Route(t + "/users", tenant_users, methods=["GET", "POST"]),
         Route(t + "/users/{user_id}", tenant_user, methods=["PATCH", "DELETE"]),
         Route("/api/admin/mfa/setup", mfa_setup, methods=["POST"]),

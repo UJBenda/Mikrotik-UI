@@ -449,6 +449,7 @@ DEPROVISION_TAIL = f""":log warning "mtc: odebrani ze spravy controlleru"
 /ip route remove [find comment="mtc"]
 /interface sstp-client remove [find name="{SSTP_IFACE}"]
 /user remove [find name="{API_USER}" comment="mtc"]
+/user remove [find comment="mtc user"]
 /user group remove [find name="mtc" comment="mtc"]
 /system scheduler remove [find name="mtc-checkin"]
 /system script remove [find name="mtc-checkin"]

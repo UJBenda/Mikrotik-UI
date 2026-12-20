@@ -3180,6 +3180,39 @@ Co nevidí: provoz klientů (ti se controlleru nehlásí) a zařízení třetíc
 zařízení za ním vypadne ve stejných minutách z jiného důvodu – změna se vrátí a jde nasadit znovu. Neověřeno na
 skutečném hardwaru.
 
+## Osobní účty v RouterOS (`rosaccounts.py`, migrace 0077, maketa 52)
+
+Když se do WinBoxu všichni hlásí jako `admin`, je historie změn zařízení k ničemu („kdo to udělal?“). Uživatel
+controlleru proto může mít na zařízeních pojmenovaný účet – pro WinBox a pro nouzi, když controller nejede (účet je
+přímo na zařízení, dostupný z MNG portu).
+
+- **Účet** (`ros_account`, na uživatele controlleru, nejsou to data tenanta): jedno jméno všude, navržené z e-mailu
+  (`karel.dvorak@…` → `kdvorak`), jedinečné; `admin`, servisní účet controlleru a jména začínající `mtc` se odmítnou.
+  `scope` `all` = všude, kde má uživatel roli (řídí se `role_binding`: přidaný tenant = účty se založí, odebraný =
+  zmizí), `selected` = jen zaškrtnutí tenanti. Zakládá ho superadmin (`PUT /api/admin/users/{id}/ros-account`).
+- **Práva**: role v tenantovi → vestavěná skupina RouterOS: superadmin a správce tenanta `full`, technik `write`,
+  jen čtení `read`.
+- **Heslo** (`ros_account_tenant`, data tenanta s RLS): generované (20 znaků bez zaměnitelných), pro každého tenanta
+  jiné, zašifrované `SecretBox` (kontext `rosacct:<uživatel>:<tenant>`). **Vidí ho jen majitel** –
+  `POST /api/admin/me/ros-accounts/reveal` po opětovném zadání hesla do controlleru; každé zobrazení je v auditu
+  (`ros_account.reveal`, špatné heslo `ros_account.reveal_failed`, zapsané před chybou) a je omezený počet pokusů.
+  Správce ho nevidí nikdy: superadmin (všichni tenanti) nebo správce tenanta (svůj tenant) může jen nechat
+  vygenerovat nové (`…/ros-account/reset`). Majitel si může nastavit vlastní heslo (12–64 tisknutelných ASCII znaků);
+  heslo do controlleru se odmítne.
+- **Zařízení**: řízená vždy. Sledovaná jsou jediná výjimka z pravidla „sledované zařízení controller nemění“:
+  operátor může účty povolit globálně (`system_setting` `ros_accounts`) a po lokalitách (`site.ros_accounts`: NULL =
+  podle globálního). Vypnutí účty, které tam controller založil, zase odebere. Kde to povolené není, najde majitel
+  ve svém profilu příkaz ke vložení do WinBoxu.
+- **Doručení**: `rosaccounts.sync` (worker v každém kole a každá změna účtu, role nebo nastavení) porovná, co má
+  které zařízení mít, s tím, co tam controller dal (`ros_account_device.state`: `{jméno: {u, g, r}}`, `r` = revize
+  hesla), a zařadí příkaz `accounts`; do auditu jde `ros_account.push` se jmény a skupinami. Heslo se rozšifruje až
+  při sestavení skriptu pro zařízení – nikdy není v `device_command.params`, v auditu ani v logu. Skript sahá jen na
+  uživatele s komentářem `mtc user`; ručně založeného uživatele stejného jména nechá být. Odebrání zařízení
+  z controlleru je odstraní.
+
+Neověřeno na skutečném hardwaru. Změna hesla dorazí na zařízení při jeho dalším hlášení; offline zařízení má staré
+heslo, dokud se nevrátí.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.

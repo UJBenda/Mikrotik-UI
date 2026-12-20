@@ -789,7 +789,7 @@
       <div id="view-users" class="pane" hidden>
     <div class="card" id="users-card" hidden>
       <h2>Uživatelé tenanta</h2>
-      <table><thead><tr><th>E-mail</th><th>Role</th><th>MFA</th><th>Poslední přihlášení</th><th></th></tr></thead>
+      <table><thead><tr><th>E-mail</th><th>Role</th><th>MFA</th><th>Poslední přihlášení</th><th>Účet na zařízeních</th><th></th></tr></thead>
         <tbody id="users"></tbody></table>
       <form id="user-form" class="inline">
         <input name="email" type="email" placeholder="e-mail" required>
@@ -805,6 +805,23 @@
         <input name="new" type="password" placeholder="nové heslo (min. 12 znaků)" minlength="12" autocomplete="new-password" required>
         <button>Změnit</button>
       </form>
+    </div>
+    <div class="card" id="ra-mine-card">
+      <h2>Moje účty na zařízeních</h2>
+      <div id="ra-mine"></div>
+    </div>
+    <div class="card" id="ra-set-card" hidden>
+      <h2>Účty na sledovaných zařízeních</h2>
+      <p class="muted">Sledovaná zařízení controller jinak nemění. Tady mu můžeš povolit jedinou výjimku: zakládat, upravovat a rušit osobní účty. Na řízených zařízeních se účty zakládají vždy.</p>
+      <label class="dng-ok"><input id="ra-glob" type="checkbox"> <span>Globálně: zakládat účty i na sledovaných zařízeních</span></label>
+      <table><thead><tr><th>Lokalita</th><th>Tenant</th><th>Sledovaných zařízení</th><th>Účty na sledovaných</th><th>Výsledek</th></tr></thead>
+        <tbody id="ra-sites"></tbody></table>
+      <ul class="muted small">
+        <li>Controller přidá, změní nebo odebere jen účty s komentářem „mtc user“. Účet admin ani nic jiného neupraví.</li>
+        <li>Když to vypneš, účty, které tam controller založil, zase odebere.</li>
+        <li>Kde je to zakázané, najde majitel účtu ve svém profilu příkaz ke vložení do WinBoxu.</li>
+      </ul>
+      <button id="ra-set-save" type="button" class="small">Uložit</button>
     </div>
       </div>
       <div id="view-backups" class="pane" hidden>
@@ -1377,6 +1394,17 @@
     <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="ctl-title">
       <div class="sd-head"><h3 id="ctl-title">Řízení zařízení</h3><button id="ctl-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
       <div id="ctl-dlg-body"></div>
+    </div>
+  </div>
+  <div id="ra-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="ra-title">
+      <div class="sd-head"><h3 id="ra-title">Účet na MikroTicích</h3><button id="ra-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <div id="ra-body"></div>
+      <div class="modal-acts">
+        <span class="grow"></span>
+        <button id="ra-cancel" type="button" class="small secondary">Zrušit</button>
+        <button id="ra-save" type="button" class="small">Uložit a založit účty</button>
+      </div>
     </div>
   </div>
   <div id="dng-dlg" class="modal" hidden>
