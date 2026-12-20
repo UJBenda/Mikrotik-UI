@@ -207,14 +207,18 @@ def conditions(tx: Tx) -> list[Active]:
                               f"{_label(r)}: konfigurace změněna mimo controller (viz zálohy)"))
     # safe changes: reverted (24 h) and unconfirmed after the deadline
     for r in tx.fetchall(
-            """SELECT p.tenant_id, p.device_id, p.id AS plan_id, p.summary, p.status::text AS status,
+            """SELECT p.tenant_id, p.device_id, p.id AS plan_id, p.summary, p.status::text AS status, p.guard,
                       d.identity, d.serial, d.id
                FROM config_plan p JOIN device d ON d.id = p.device_id
                WHERE (p.status = 'rolled_back' AND p.finished_at > now() - interval '24 hours')
                   OR (p.status = 'confirming' AND p.confirm_deadline < now() - interval '10 minutes')"""):
         if r["status"] == "rolled_back":
+            from . import guard
+
+            why = guard.note(r["guard"])
             out.append(Active(r["tenant_id"], r["device_id"], "change_rolled_back", str(r["plan_id"]), "warning",
-                              f"{_label(r)}: změna „{r['summary']}“ se nepotvrdila a zařízení ji samo vrátilo"))
+                              f"{_label(r)}: změna „{r['summary']}“ se nepotvrdila a zařízení ji samo vrátilo"
+                              + (f" – {why}" if why else "")))
         else:
             out.append(Active(r["tenant_id"], r["device_id"], "change_unconfirmed", str(r["plan_id"]), "warning",
                               f"{_label(r)}: změna „{r['summary']}“ čeká na potvrzení po termínu – zařízení se neozývá"))

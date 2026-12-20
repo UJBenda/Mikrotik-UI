@@ -1105,6 +1105,12 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
                 # after the deadline the device reported without a running bootstrap = it returned from the backup
                 takeover.finished(tx, device_ref["tenant_id"], pc["id"], False)
             pc = None
+        if pc and pc["module"] != "takeover":
+            # the device itself is back – but are the devices behind it? (guard.py; not confirmed = the device reverts)
+            from . import guard
+
+            if guard.check(tx, device_ref["tenant_id"], dev["id"], pc["id"]) != "ok":
+                pc = None
         if pc:
             cid = enqueue(tx, device_ref["tenant_id"], dev["id"], "confirm_plan", {"plan_id": pc["id"]})
             tx.execute("UPDATE device_command SET plan_id = %(p)s WHERE id = %(c)s", {"p": pc["id"], "c": cid})
@@ -1241,10 +1247,17 @@ def kick_needed(tx: Tx, device_id: Any) -> bool:
            ORDER BY (kind = 'confirm_plan') DESC, id LIMIT 1""", {"d": str(device_id)})
     if nxt:
         return nxt["kind"] not in _NO_KICK
-    return tx.fetchone(
-        """SELECT 1 FROM config_plan p WHERE p.device_id = %(d)s AND p.status = 'confirming' AND p.module <> 'takeover'
+    pc = tx.fetchone(
+        """SELECT p.id FROM config_plan p WHERE p.device_id = %(d)s AND p.status = 'confirming' AND p.module <> 'takeover'
              AND NOT EXISTS (SELECT 1 FROM device_command c WHERE c.plan_id = p.id AND c.kind = 'confirm_plan'
-                             AND c.status IN ('queued', 'sent'))""", {"d": str(device_id)}) is not None
+                             AND c.status IN ('queued', 'sent'))
+           ORDER BY p.id LIMIT 1""", {"d": str(device_id)})
+    if not pc:
+        return False
+    # a confirmation that still waits for the devices behind (guard.py) is not hurried
+    from . import guard
+
+    return guard.verdict(tx, device_id, pc["id"])["state"] == "ok"
 
 
 def kick(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, device_id: Any, delay: float = 0.0) -> None:

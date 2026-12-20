@@ -1271,11 +1271,14 @@ async def plan_status(request: Request, p: Principal, tid: str) -> Response:
     def q():
         with tenant_scope(st.db, tid) as tx:
             return tx.fetchall(
-                """SELECT pl.id, pl.status::text AS status, coalesce(d.identity, d.serial) AS device
+                """SELECT pl.id, pl.status::text AS status, coalesce(d.identity, d.serial) AS device, pl.guard
                    FROM config_plan pl JOIN device d ON d.id = pl.device_id WHERE pl.id = ANY(string_to_array(%(i)s, ',')::bigint[])""",
                 {"i": ",".join(map(str, ids))})
 
-    return json_response(await run_in_threadpool(q) if ids else [])
+    from .. import guard
+
+    # guard: what the safeguard sees behind the device (waiting for whom, why it does not confirm)
+    return json_response([dict(r, guard_note=guard.note(r["guard"])) for r in await run_in_threadpool(q)] if ids else [])
 
 
 @endpoint(MANAGE)

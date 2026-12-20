@@ -3169,6 +3169,29 @@ the preview, and never deployed automatically.
 Not covered: the multi-link (WAN) scenario and VPN wizards – they are explicit actions with their own preview.
 Not verified on real hardware.
 
+## The safeguard also watches the devices behind (`guard.py`, migration 0076)
+
+Commit-confirm confirmed a change as soon as the changed device itself reported again. On 16 Dec 2026 that was not
+enough: the change on core1 was confirmed while core2 behind it was cut off. Now the confirmation waits for the devices
+below the changed one in the settled map (`infra_state.parent`, the tree the restart windows use).
+
+- **Watched** are the devices below it that reported within 3 minutes before the change was sent (`FRESH`) and are not
+  inside a restart window of their own. A device that was offline before says nothing about the change.
+- On every report of the changed device (`services.checkin`): all watched devices reported after the change was
+  applied → `ok`, the confirmation is sent as before; some have not yet and less than 150 s passed (`GRACE`) → `wait`;
+  after that → `hold`: no confirmation, so the device reverts the change itself when its 5-minute deadline runs out.
+  The verdict is not sticky – a late device still lets the change through before the deadline.
+- The last look is stored with the plan (`config_plan.guard`); when it starts to hold, the audit gets
+  `plan.guard_hold` with the silent devices. The reason is shown in the apply bar ("waiting for the devices behind
+  it…", "the change was reverted – …"), in the device's change log and in the `change_rolled_back` alert.
+- `kick_needed` does not hurry a confirmation that still waits.
+- It applies to every plan with a revert (ports, reconcile, DHCP, hardening, VPN, WAN); the takeover has its own
+  confirmation.
+
+What it does not see: the traffic of clients (they do not report to the controller) and third-party devices. A false
+hold is possible when a device behind fails for another reason in the same minutes – the change is reverted and can be
+deployed again. Not verified on real hardware.
+
 ## Plan (agreed, not done yet)
 
 The order as agreed; each item says what needs to be decided or verified beforehand.

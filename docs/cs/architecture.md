@@ -3158,6 +3158,28 @@ Uložit = nasadit je pohodlné, dokud jeden z kroků neodřízne switch. Krok, k
 Nepokrývá: průvodce scénářem linek (WAN) a VPN – jsou to výslovné akce s vlastním náhledem.
 Neověřeno na skutečném hardwaru.
 
+## Pojistka hlídá i zařízení za změněným (`guard.py`, migrace 0076)
+
+Commit-confirm potvrdil změnu, jakmile se znovu ozvalo samo změněné zařízení. 16. 12. 2026 to nestačilo: změna na core1
+se potvrdila, i když core2 za ním zůstal odříznutý. Teď potvrzení čeká na zařízení, která jsou v ustálené mapě pod
+změněným (`infra_state.parent`, stejný strom jako u oken restartu).
+
+- **Hlídaná** jsou zařízení pod ním, která se ozvala do 3 minut před odesláním změny (`FRESH`) a nejsou ve vlastním
+  okně restartu. Zařízení, které bylo offline už předtím, o změně nic neříká.
+- Při každém hlášení změněného zařízení (`services.checkin`): všechna hlídaná se ozvala po nasazení změny → `ok`,
+  potvrzení odejde jako dřív; některá ještě ne a uplynulo méně než 150 s (`GRACE`) → `wait`; potom → `hold`: potvrzení
+  neodejde, takže zařízení změnu po svých 5 minutách samo vrátí. Verdikt není konečný – opožděné zařízení změnu před
+  termínem ještě pustí.
+- Poslední pohled se ukládá s plánem (`config_plan.guard`); když pojistka začne držet, audit dostane
+  `plan.guard_hold` se zařízeními, která mlčí. Důvod je vidět v liště nasazování („čekám, až se ozvou zařízení za
+  ním…“, „změna se vrátila – …“), v přehledu změn zařízení a v upozornění `change_rolled_back`.
+- `kick_needed` potvrzení, které ještě čeká, neuspěchává.
+- Platí pro každý plán s návratem (porty, sladění, DHCP, hardening, VPN, WAN); převzetí má vlastní potvrzení.
+
+Co nevidí: provoz klientů (ti se controlleru nehlásí) a zařízení třetích stran. Falešné podržení je možné, když
+zařízení za ním vypadne ve stejných minutách z jiného důvodu – změna se vrátí a jde nasadit znovu. Neověřeno na
+skutečném hardwaru.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.

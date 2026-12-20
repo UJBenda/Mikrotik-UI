@@ -170,10 +170,12 @@ def _iso(v: Any) -> str:
 def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", limit: int = 300) -> dict:
     """Device changes from the newest: {items: [{key, at, source, who, origin, summary, n, commands, result, backup_id}],
     counts: {all, controller, outside, auto}}. `source`: controller | outside | auto."""
+    from . import guard
+
     p = {"d": str(device_id), "n": int(days) if days else KEEP_DAYS}
     plans = tx.fetchall(
         """SELECT pl.id, coalesce(pl.finished_at, pl.approved_at, pl.created_at) AS at, pl.approved_at, pl.finished_at,
-                  pl.summary, pl.script, pl.status::text AS status, u.email, pl.verify_status, pl.verify_detail,
+                  pl.summary, pl.script, pl.status::text AS status, u.email, pl.verify_status, pl.verify_detail, pl.guard,
                   (pl.approved_by IS NULL AND pl.created_by IS NULL) AS auto
            FROM config_plan pl LEFT JOIN app_user u ON u.id = coalesce(pl.approved_by, pl.created_by)
            WHERE pl.device_id = %(d)s AND pl.status::text IN ('applied', 'failed', 'rolled_back', 'confirming')
@@ -186,6 +188,8 @@ def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", 
                       "who": "automatika" if r["auto"] else (r["email"] or "?"), "origin": "controller",
                       "summary": r["summary"], "n": len(lines), "commands": [{"op": "+", "text": ln} for ln in lines],
                       "result": r["status"], "backup_id": None,
+                      # the safeguard's look behind the device (guard.py): why the change was not confirmed
+                      "guard_note": guard.note(r["guard"]) if r["status"] == "rolled_back" else "",
                       # check in the configuration after the change (planverify): pending | ok | failed | unverified | None
                       "verify": r["verify_status"], "verify_left": ((r["verify_detail"] or {}).get("changes") or [])[:10]})
         a = r["approved_at"] or r["at"]

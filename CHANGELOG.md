@@ -14,6 +14,9 @@ What changed for people who run the controller. Packages are on the
   gateway a network's address or removal) is red in the preview. Saving no longer deploys such a change: a dialog
   shows what would be disconnected and "Deploy" unlocks only after you tick the confirmation. The change waits in
   Activity → Changes until then.
+- **The safeguard also watches the devices behind:** a change is confirmed only when the switches and APs behind
+  the changed device report again. If they stay silent for 2.5 minutes, the change is not confirmed and the device
+  reverts it by itself; the alert and the change log say which devices went silent.
 - **Emergency access (MNG port):** a managed switch can have one port that stays an access port in the management
   network and that the port editor, bulk changes, port profiles and LACP never change (device detail → Settings →
   Emergency access). When a change cuts the switch off, plug a notebook into it and use WinBox → Neighbors.

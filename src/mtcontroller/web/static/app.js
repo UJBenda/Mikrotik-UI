@@ -529,12 +529,17 @@ function showApply(ap) {
     const left = st.filter((x) => !APPLY_FINAL[x.status]);
     const bad = st.filter((x) => ["rolled_back", "failed"].includes(x.status));
     if (left.length && Date.now() - t0 < 8 * 60000) {
-      bar.textContent = __`Aplikuji změny: ${st.length - left.length}/${st.length} hotovo (automatický návrat do 5 min při ztrátě spojení)…`;
+      // the safeguard also waits for the devices behind the changed one (guard.py)
+      const wait = left.filter((x) => x.guard && x.guard.state !== "ok" && (x.guard.missing || []).length);
+      bar.textContent = wait.length
+        ? __`Změna na ${wait[0].device} je nasazená – čekám, až se ozvou zařízení za ním: ${wait[0].guard.missing.map((m) => m.name).join(", ")}`
+        : __`Aplikuji změny: ${st.length - left.length}/${st.length} hotovo (automatický návrat do 5 min při ztrátě spojení)…`;
       return;
     }
     clearInterval(applyTimer);
     bar.className = "apply-bar " + (bad.length ? "fail" : left.length ? "" : "done");
-    bar.textContent = bad.length ? __`Změna na ${bad.map((x) => x.device).join(", ")} ${APPLY_FINAL[bad[0].status]} – podrobnosti v Aktivitě → Změny`
+    bar.textContent = bad.length && bad[0].guard_note ? __`Změna na ${bad[0].device} se vrátila` + " – " + trServer(bad[0].guard_note)
+      : bad.length ? __`Změna na ${bad.map((x) => x.device).join(", ")} ${APPLY_FINAL[bad[0].status]} – podrobnosti v Aktivitě → Změny`
       : left.length ? __("Změny se ještě aplikují – průběh v Aktivitě → Změny") : __("Hotovo");
     setTimeout(() => { bar.hidden = true; }, bad.length ? 15000 : 5000);
     loadPlans();
@@ -1318,7 +1323,8 @@ function openDanger(items) {
   const safe = el("div", null, "dng-safe"), ul = el("ul");
   safe.appendChild(el("b", __("Pojistky")));
   ul.appendChild(el("li", __("Po nasazení controller 5 minut hlídá spojení se zařízením. Když ho ztratí, zařízení se samo vrátí.")));
-  ul.appendChild(el("li", __("Pojistka nevidí zařízení za portem ani provoz klientů. Ty po nasazení zkontroluj sám.")));
+  ul.appendChild(el("li", __("Pojistka hlídá i zařízení za ním: když se po změně přestanou hlásit, změnu nepotvrdí a ta se vrátí.")));
+  ul.appendChild(el("li", __("Provoz klientů pojistka nevidí. Ten po nasazení zkontroluj sám.")));
   for (const it of items) ul.appendChild(el("li", it.mng_port ? __`MNG port ${it.mng_port} na ${it.device} se nemění. V nouzi: notebook, WinBox, Neighbors.`
     : __`${it.device} nemá MNG port (Nouzový přístup) – v nouzi se na něj dostaneš jen z portu v síti správy.`));
   safe.appendChild(ul); box.append(safe, dangerRules());
@@ -12374,6 +12380,7 @@ function renderChanges() {
       const body = el("div", null, "chg-body");
       const meta = [new Date(it.at).toLocaleString(LOCALE)];
       if (it.result) meta.push(__`výsledek: ${CHG_RESULT[it.result] || it.result}`);
+      if (it.guard_note) meta.push(trServer(it.guard_note));
       body.appendChild(el("p", meta.join(" · "), "muted small" + (it.result === "failed" || it.result === "rolled_back" ? " sev-warning" : "")));
       if (it.verify === "failed" && (it.verify_left || []).length) {
         body.appendChild(el("p", __("V konfiguraci se neprojevilo:"), "small sev-warning"));

@@ -69,7 +69,7 @@ def test_save_applies_and_port_edit_goes_to_intent():
         with operator_scope(db) as tx:
             assert tx.fetchone("SELECT status::text AS s FROM config_plan WHERE id = %(i)s", {"i": d0["plan_id"]})["s"] == "queued"
         stt = c.get(base + f"/plans/status?ids={d0['plan_id']},abc").json()
-        assert stt == [{"id": d0["plan_id"], "status": "queued", "device": "SW-sklad"}], stt
+        assert stt == [{"id": d0["plan_id"], "status": "queued", "device": "SW-sklad", "guard": None, "guard_note": ""}], stt
         assert c.get(base + "/plans/status").json() == []
         # port of a managed switch: VLAN into the device intent, PoE/description via a port plan
         r = c.post(base + f"/devices/{sw}/ports/ether2/plan",
