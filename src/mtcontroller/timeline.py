@@ -9,7 +9,9 @@ Composes events the controller already collects (nothing new is stored):
 - `change`  – a configuration change by the controller (`config_plan`: done, failed, reverted),
 - `audit`   – a human action (audit: restart, update, adoption, site settings…),
 - `topo`    – the map changed: a device or a foreign link appeared, disappeared or is connected elsewhere (consecutive
-              `infra_snapshot` rows), and alerts that concern the map (device / link down, loop, STP, unmanaged switch),
+              `infra_snapshot` rows), and alerts that concern the map (device / link down, loop, STP, unmanaged switch);
+              kind `restart` = a restart ordered from the controller (update, reboot) – one event instead of the port
+              events, map changes and alerts it caused (`restartwin`),
 - `ext`     – an unmanaged neighbour ("other devices" in the map) appeared or disappeared.
 
 Every event: {at, cat, kind, sev, device_id, device, port, mac, client, text, a, b, user}.
@@ -25,7 +27,7 @@ from typing import Any
 
 import json
 
-from . import porthistory
+from . import porthistory, restartwin
 from .db import Tx
 
 CATS = ("alert", "port", "client", "wifi", "change", "audit", "topo", "ext")
@@ -88,6 +90,14 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
         """SELECT c.mac, c.hostname, c.ip, n.note FROM client c LEFT JOIN client_note n ON n.mac = c.mac
            WHERE c.site_id = %(s)s""", p)}
     out: list[dict] = []
+    # restart windows (update, reboot ordered from the controller): what the restart caused is left out and counted
+    wins = restartwin.windows(tx, site_id, since, until) if not mac else []
+
+    def quiet(at: Any, dev: Any, port: Any = None) -> bool:
+        w = restartwin.hides(wins, at, dev, port) if wins and at is not None else None
+        if w is not None:
+            w["hidden"] = w.get("hidden", 0) + 1
+        return w is not None
 
     def add(at: Any, cat: str, kind: str, sev: str = "info", **kw: Any) -> None:
         e = {"at": _iso(at), "cat": cat, "kind": kind, "sev": sev}
@@ -107,6 +117,8 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
                     WHERE d.site_id = %(s)s{dev_f}{kind_f} AND ((x.opened_at >= %(a)s AND x.opened_at < %(b)s)
                        OR (x.resolved_at >= %(a)s AND x.resolved_at < %(b)s))""", {**p, "k": ",".join(TOPO_ALERTS)}):
             sev = r["sev"] if r["sev"] in ("critical", "warning") else "info"
+            if r["kind"] in restartwin.QUIET_ALERTS + TOPO_ALERTS and quiet(r["opened_at"], r["device_id"]):
+                continue                    # opened by the restart (an alert from before the windows existed)
             if since <= r["opened_at"] < until:
                 add(r["opened_at"], "alert", "opened", sev, device_id=str(r["device_id"]), text=r["message"],
                     a=r["kind"], port=r["subject"] or None)
@@ -117,6 +129,8 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
         for r in tx.fetchall(
                 f"""SELECT x.at, x.device_id, x.port, x.field, x.old, x.new FROM port_event x JOIN device d ON d.id = x.device_id
                     WHERE d.site_id = %(s)s{dev_f} AND x.at >= %(a)s AND x.at < %(b)s""", p):
+            if quiet(r["at"], r["device_id"], r["port"]):
+                continue
             bad = (r["field"] == "link" and r["new"] != "up") or r["field"] == "flaps" or \
                   (r["field"] == "loop" and r["new"] == "ano")
             add(r["at"], "port", r["field"], "warning" if bad else "info", device_id=str(r["device_id"]), port=r["port"],
@@ -168,8 +182,18 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
         for e in topo_changes(tx, site_id, since, until, devices="topo" in cats, ext="ext" in cats):
             if device_id and device_id not in (e.get("device_id"), e.get("parent_id")):
                 continue
+            # a map change of a covered device, or a neighbour "leaving" a device that is just restarting
+            if quiet(e["at"], e.get("device_id") if e["cat"] == "topo" else e.get("parent_id")):
+                continue
             at = e.pop("at")
             add(at, e.pop("cat"), e.pop("kind"), e.pop("sev"), **e)
+    # one event per restart window instead of what it hid
+    if cats & {"topo", "port", "alert", "audit"}:
+        for w in wins:
+            if since <= w["start"] < until and (not device_id or device_id in w["covered"]):
+                add(w["start"], "topo", "restart", device_id=w["device_id"], node=devs.get(w["device_id"], "?"),
+                    a=w["kind"], b=w["version"], user=w["user"], hidden=w.get("hidden", 0),
+                    below=len(w["covered"]) - 1, until=_iso(w["end"]))
     out.sort(key=lambda e: e["at"], reverse=True)
     # chart: counts per slice, the worst severity in the slice
     step = (until - since) / BUCKETS

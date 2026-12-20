@@ -1639,6 +1639,29 @@ Modul `wlink.py`, tabulky `wlink` a `wlink_sample` (migrace 0031, RLS, kontrola 
 - Zbývá z maket: přejmenování pojmů v celé aplikaci (tenant → zákazník je zatím jen v záhlaví), rozbalovací
   výběr zákazníka s hledáním, přehled „Připojeno“ v detailu podle makety 2.
 
+## Okno restartu a uplinky jako kotvy (prosinec 2026)
+
+Po aktualizaci se časová osa zaplnila pády portů, událostmi „je připojen jinde“ a alerty a mapa se přeskládala –
+přitom se nestalo nic než restart, který si controller sám objednal.
+
+- **Okno restartu** (`restartwin.py`, nic se neukládá – čte se z `device_command`): otevře se odesláním příkazu
+  `upgrade`, `firmware`, `reboot` nebo `wifi_package` a trvá 20 / 10 / 8 / 15 minut. Pokrývá zařízení a vše, co v
+  ustálené mapě visí pod ním (`infra_state.parent`). Po dobu okna `alerts.reconcile` neotevírá `offline`,
+  `tunnel_down`, `rest_unreachable` a `port_flapping` pokrytých zařízení (zařízení, které zůstane dole, dostane alert
+  po skončení okna) a časová osa vynechá jejich události portů, změny mapy, alerty mapy, „odcházející“ sousedy a pád
+  linky na portu rodiče směrem k restartovanému zařízení. Místo toho je jedna událost `topo/restart` („Aktualizace X
+  na 7.y – restart, bez spojení i N zařízení za ním · skryto M souvisejících událostí“). Restart, který si z controlleru
+  nikdo neobjednal, okno nemá – ukáže se všechno.
+- **Uplinky jsou kotvy** (`infra.learn`, migrace 0074): paměť mapy si drží čítače pádů linky ustáleného uplinku (na
+  zařízení i na portu rodiče) z doby posledního potvrzení zapojení. Jiný rodič vyhraje po obvyklých krocích `HOLD` /
+  `HOLD_SURE` jen tehdy, když uplink od té doby opravdu spadl (změnil se čítač, port neběží, zařízení není online),
+  nebo to nejde poznat (bez čítačů – bezdrátový uplink). Dokud uplink nespadl, je jiný výsledek šum a vyhraje až po
+  `HOLD_STEADY` (12 kroků = hodina – pojistka pro špatné první umístění). Čítač, který se změnil, když zapojení ještě
+  vypadalo stejně, drží starý základ 30 minut (`downs_at`), protože druhý konec může nového souseda ohlásit až v další
+  inventuře.
+- Řízené i sledované zařízení zmizí z mapy jen odebráním z lokality; „zmizel“ se nikdy neodvozuje z chybějících dat
+  o sousedech.
+
 ## Vzhled 3 – jeden klidný systém (prosinec 2026)
 
 Sjednocení celého rozhraní podle screenshotů UniFi (maketa „Vzhled 3“, poslední blok `style.css`). Barva jen tam, kde

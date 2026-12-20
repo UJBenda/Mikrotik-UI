@@ -1645,6 +1645,29 @@ Module `wlink.py`, tables `wlink` and `wlink_sample` (migration 0031, RLS, check
 - Remaining from the mockups: renaming terms across the whole application (tenant → customer is only in the header so far), a dropdown
   customer selection with search, the "Connected" overview in the detail after mockup 2.
 
+## Restart windows and uplinks as anchors (December 2026)
+
+After an update the timeline filled with port drops, "connected elsewhere" events and alerts, and the map rearranged
+itself – although nothing happened but the restart the controller itself had ordered.
+
+- **Restart window** (`restartwin.py`, nothing stored – read from `device_command`): opens when an `upgrade`,
+  `firmware`, `reboot` or `wifi_package` command is sent and lasts 20 / 10 / 8 / 15 minutes. It covers the device and
+  everything below it in the settled map (`infra_state.parent`). While it lasts `alerts.reconcile` does not open
+  `offline`, `tunnel_down`, `rest_unreachable` and `port_flapping` for the covered devices (a device that stays down
+  gets its alert when the window ends), and the timeline leaves out their port events, map changes, map alerts,
+  neighbours "leaving" them and the link drop on the parent's port towards the restarted device. Instead there is one
+  event `topo/restart` ("Update of X to 7.y – restart, N devices behind it without connection · M related events
+  hidden"). A restart nobody ordered from the controller has no window – everything is shown.
+- **Uplinks are anchors** (`infra.learn`, migration 0074): the map memory keeps the link-drop counters of the settled
+  uplink (on the device and on the parent's port) from the last time the connection was confirmed. A different parent
+  wins after the usual `HOLD` / `HOLD_SURE` steps only when the uplink really went down since (a counter changed, the
+  port is not running, the device is not online) or it cannot be told (no counters – a wireless uplink). While the
+  uplink never dropped, a different result is noise and wins only after `HOLD_STEADY` (12 steps = an hour – the safety
+  net for a wrong first placement). A counter that changed while the connection still looked the same keeps the old
+  baseline for 30 minutes (`downs_at`), because the other end may report the new neighbour one inventory later.
+- A device leaves the map only when it is removed from the site; "disappeared" is never derived from missing
+  neighbour data.
+
 ## Look 3 – one calm system (December 2026)
 
 A consistency pass over the whole UI after the UniFi screenshots (mockup "Vzhled 3", the last block of `style.css`).

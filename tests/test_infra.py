@@ -267,6 +267,69 @@ def test_parent_is_held_until_new_one_wins_three_times():
         drop_db(name)
 
 
+def test_uplink_is_an_anchor_while_the_link_never_dropped():
+    """A device cannot appear elsewhere while its uplink never went down (link-downs unchanged, port running): a different
+    result of the neighbour data is noise then. After a real link drop the usual quick confirmation applies."""
+    from helpers import drop_db
+    from test_modules import _adopted, _env
+
+    from mtcontroller import inventory
+    from mtcontroller.db import operator_scope, tenant_scope
+
+    db, name, settings, box, app, tid, sid = _env()
+    try:
+        ids = {k: _adopted(db, box, tid, sid, k.upper() + "1", f"10.200.1.{i}", k) for i, k in enumerate(("gw", "s1", "s2", "ap"), start=1)}
+        with operator_scope(db) as tx:
+            tx.execute("UPDATE device SET role = 'gateway' WHERE id = %(d)s", {"d": ids["gw"]})
+            tx.execute("UPDATE device SET identity = upper(identity) WHERE site_id = %(s)s", {"s": sid})
+        _d, invs = _chain()
+        m = {"gw": "20:00:00:00:00:01", "s1": "20:00:00:00:00:02", "s2": "20:00:00:00:00:03", "ap": "20:00:00:00:00:04"}
+
+        def ifs(k, downs):
+            # every switch port with a counter (the uplink and the ports towards the neighbours)
+            ports = {"gw": ["ether3"], "s1": ["ether24", "ether1", "ether5"], "s2": ["ether24", "ether1"], "ap": ["ether1"]}[k]
+            return [{**_if(p, m[k] if i == 0 else None), "running": "true", "link-downs": str(downs.get((k, p), 2))}
+                    for i, p in enumerate(ports)]
+
+        put = lambda inv_by: [inventory.store(db, tid, ids[k], v, []) for k, v in inv_by.items()]      # noqa: E731
+
+        def step():
+            with tenant_scope(db, tid) as tx:
+                out = infra.site_view(tx, sid, learn_tenant=tid)
+            rev = {v: k for k, v in ids.items()}
+            return {rev[n["id"]]: rev.get(n["parent"]) for n in out["nodes"] if n.get("kind") != "hub"}
+
+        base = {k: {**v, "interfaces": ifs(k, {})} for k, v in invs.items()}
+        put(base)
+        want = {"gw": None, "s1": "gw", "s2": "s1", "ap": "s2"}
+        assert step() == want and step() == want
+        with operator_scope(db) as tx:
+            r = tx.fetchone("SELECT uplink_downs, parent_downs FROM infra_state WHERE device_id = %(d)s", {"d": ids["ap"]})
+        assert (r["uplink_downs"], r["parent_downs"]) == (2, 2)
+        # the neighbour data now says "the AP hangs on s1 · ether5" – but no link went down anywhere
+        nb = lambda iface, o: {"interface": iface, "mac-address": m[o], "identity": o.upper()}       # noqa: E731
+        fdb = lambda iface, o: {"mac-address": m[o], "on-interface": iface}                          # noqa: E731
+        view = lambda down: {"neighbors": [nb(p, o) for p, os in down.items() for o in os], "bridge_hosts": [fdb(p, o) for p, os in down.items() for o in os]}  # noqa: E731
+        moved = lambda downs: {"s1": {"interfaces": ifs("s1", downs), **view({"ether24": ["gw"], "ether1": ["s2"], "ether5": ["ap"]})},  # noqa: E731
+                               "s2": {"interfaces": ifs("s2", downs), **view({"ether24": ["gw", "s1", "ap"]})},
+                               "ap": {"interfaces": ifs("ap", downs), **view({"ether1": ["gw", "s1", "s2"]})}}
+        put(moved({}))
+        for _ in range(infra.HOLD + 3):
+            assert step() == want                      # far past the usual HOLD: the anchor holds
+        # the safety net for a wrong first placement: after HOLD_STEADY steps in a row the new result wins anyway
+        for _ in range(infra.HOLD_STEADY):
+            step()
+        new = {"gw": None, "s1": "gw", "s2": "s1", "ap": "s1"}
+        assert step() == new
+        # and back with a real link drop (the AP's uplink counter moved): the usual quick confirmation
+        put({k: {**invs[k], "interfaces": ifs(k, {("ap", "ether1"): 3})} for k in ("s1", "s2", "ap")})
+        for _ in range(infra.HOLD):
+            step()
+        assert step() == want
+    finally:
+        drop_db(name)
+
+
 def test_flooded_external_neighbour_is_drawn_once():
     """A radio on a link between two switches announces itself to the whole network – every switch "sees" it. It may be in the map once."""
     info = lambda i, parent=None, pp=None, up=None, level=0: {"id": i, "parent": parent, "parent_port": pp, "uplink_port": up, "level": level}

@@ -321,9 +321,17 @@ def reconcile(db: Database) -> tuple[list[dict], list[dict]]:
     Returns (opened, closed) for notifications."""
     opened, closed = [], []
     with operator_scope(db) as tx:
+        from . import restartwin
+
         active = {a.key: a for a in conditions(tx)}
         existing = {(str(r["device_id"]), r["kind"], r["subject"]): r for r in tx.fetchall(
             "SELECT id, device_id, kind, subject FROM alert WHERE resolved_at IS NULL")}
+        # a restart the controller itself ordered (update, reboot): what follows from it is not news – such alerts are
+        # not opened while the window lasts (a device that stays down gets its alert when the window ends)
+        quiet = restartwin.quiet_devices(tx)
+        if quiet:
+            active = {k: a for k, a in active.items()
+                      if k in existing or not (a.kind in restartwin.QUIET_ALERTS and str(a.device_id) in quiet)}
         for key, a in active.items():
             if key in existing:
                 tx.execute("UPDATE alert SET last_seen_at = now(), message = %(m)s, severity = %(s)s WHERE id = %(i)s",

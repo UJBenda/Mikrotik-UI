@@ -7467,6 +7467,14 @@ function tlText(e) {
     : __`${e.client}: neúspěšné přihlášení k Wi-Fi` + (e.text ? ` (${e.text})` : "");
   if (e.cat === "topo") {
     const via = (w) => String(w).replace(/ ⋯$/, " " + __("(přes nespravovaný switch)"));
+    if (e.kind === "restart") {
+      // a restart ordered from the controller: one event instead of the port events, map changes and alerts it caused
+      const what = e.a === "upgrade" ? (e.b ? __`Aktualizace ${e.node} na ${e.b} – restart` : __`Aktualizace ${e.node} – restart`)
+        : e.a === "firmware" ? __`Aktualizace RouterBOOT na ${e.node} – restart`
+        : e.a === "wifi_package" ? __`Instalace Wi-Fi balíčku na ${e.node} – restart` : __`Restart ${e.node} z controlleru`;
+      return what + (e.below ? __`, bez spojení i ${e.below} zařízení za ním` : "")
+        + (e.hidden ? __` · skryto ${e.hidden} souvisejících událostí` : "");
+    }
     if (e.kind === "added") return e.to ? __`${e.node} se objevil v mapě – připojen k ${via(e.to)}` : __`${e.node} se objevil v mapě`;
     if (e.kind === "removed") return e.from ? __`${e.node} zmizel z mapy (byl u ${via(e.from)})` : __`${e.node} zmizel z mapy`;
     return __`${e.node} je připojen jinde: ${via(e.to || "?")} (dříve ${via(e.from || "?")})`;

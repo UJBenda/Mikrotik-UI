@@ -7,6 +7,7 @@ for WAN, /interface/bridge/monitor for the STP root, /system/resource for CPU an
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 from collections import deque
@@ -110,6 +111,9 @@ def _wans(inv: dict) -> list[dict]:
 
 HOLD = 3            # this many times in a row a different parent must come out before the device moves in the map (steps every 5 min)
 HOLD_SURE = 2       # it is enough when the original parent has a fresh view and no longer sees the device behind the old port
+DOWNS_KEEP_MIN = 30 # a link drop noticed before the neighbours changed still counts this long
+HOLD_STEADY = 12    # the uplink never went down (link-downs unchanged, port running, device online): a device cannot
+                    # appear elsewhere – a different result is noise; it wins only after an hour (a wrong first placement)
 MEMORY_H = 24       # how old a neighbour view is still used when the device returned none now
 
 
@@ -456,7 +460,40 @@ def site_infra(devices: list[dict], invs: dict[str, dict], state: dict | None = 
             if raw and raw[0] in infos:
                 infos[did]["pending"] = {"parent": raw[0], "parent_port": raw[1], "uplink_port": raw[2]}
     return {"nodes": [infos[d] for d in order], "wans": wans, "externals": ext_out, "warnings": warnings,
-            "_learn": {"contrib": contrib, "tree": raw_tree, "rooted": bool(root0)}}
+            "_learn": {"contrib": contrib, "tree": raw_tree, "rooted": bool(root0), "links": _link_states(invs),
+                       "state": {did: dev[did].get("state") for did in ids}}}
+
+
+def _link_states(invs: dict[str, dict]) -> dict[str, dict]:
+    """{device: {port: [running, link-downs or None]}} – whether a link could have been replugged."""
+    out: dict[str, dict] = {}
+    for did, inv in invs.items():
+        ports = {}
+        for i in _rows(inv, "interfaces"):
+            ld = str(i.get("link-downs") if i.get("link-downs") is not None else "")
+            ports[str(i.get("name") or "")] = [_true(i.get("running")), int(ld) if ld.isdigit() else None]
+        out[did] = ports
+    return out
+
+
+def _uplink_dropped(lr: dict, did: str, stored: list, base: tuple) -> bool | None:
+    """Did the settled uplink of the device go down since it was last confirmed? True / False / None = cannot tell
+    (no counters – a wireless uplink, an old inventory)."""
+    if (lr.get("state") or {}).get(did) not in (None, "adopted"):
+        return True                                   # offline or being provisioned: anything could have happened
+    links = lr.get("links") or {}
+    seen = []
+    for dev_id, port, was in ((did, stored[2], base[0]), (stored[0], stored[1], base[1])):
+        cur = (links.get(dev_id or "") or {}).get(port or "")
+        if cur is None or cur[1] is None or was is None:
+            continue
+        seen.append(not cur[0] or cur[1] != was)
+    return any(seen) if seen else None
+
+
+def _downs(lr: dict, dev_id: Any, port: Any) -> int | None:
+    cur = ((lr.get("links") or {}).get(str(dev_id or "")) or {}).get(port or "")
+    return cur[1] if cur else None
 
 
 def load_state(tx: Any, site_id: Any) -> dict:
@@ -479,8 +516,10 @@ def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
     settled parent where another one came out HOLD× in a row. Returns the number of devices that moved in the map."""
     lr = result.get("_learn") or {}
     moved = 0
+    now = dt.datetime.now(dt.timezone.utc)
     cur = {str(r["device_id"]): r for r in tx.fetchall(
-        "SELECT device_id, pinned, parent, parent_port, uplink_port, cand, cand_count FROM infra_state WHERE device_id IN "
+        "SELECT device_id, pinned, parent, parent_port, uplink_port, cand, cand_count, uplink_downs, parent_downs, downs_at "
+        "FROM infra_state WHERE device_id IN "
         "(SELECT jsonb_array_elements_text(%(ids)s)::uuid)", {"ids": [str(d["id"]) for d in devices]})}
     for d in devices:
         did = str(d["id"])
@@ -498,12 +537,25 @@ def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
         same = stored is not None and ((raw is None and stored[0] is None) or (raw is not None and raw[0] == stored[0] and raw[1] == stored[1]))
         if stored is None or same:
             # first placement, or unchanged (only possibly fills in the uplink port) → the candidate is reset
-            tx.execute("""INSERT INTO infra_state (device_id, tenant_id, pinned, parent, parent_port, uplink_port, cand, cand_count)
-                          VALUES (%(d)s, %(t)s, true, %(par)s, %(pp)s, %(up)s, NULL, 0)
+            # the link-drop counters of this (confirmed) connection are the baseline for "did the uplink go down?"
+            up = (raw[2] if raw else None) or (stored[2] if stored else None)
+            ud, pd = _downs(lr, did, up), (_downs(lr, raw[0], raw[1]) if raw else None)
+            changed = bool(old) and stored is not None and (
+                (ud is not None and old["uplink_downs"] is not None and ud != old["uplink_downs"])
+                or (pd is not None and old["parent_downs"] is not None and pd != old["parent_downs"]))
+            keep = changed and not (old["downs_at"] and old["downs_at"] < now - dt.timedelta(minutes=DOWNS_KEEP_MIN))
+            tx.execute("""INSERT INTO infra_state (device_id, tenant_id, pinned, parent, parent_port, uplink_port, cand, cand_count,
+                                                   uplink_downs, parent_downs)
+                          VALUES (%(d)s, %(t)s, true, %(par)s, %(pp)s, %(up)s, NULL, 0, %(ud)s, %(pd)s)
                           ON CONFLICT (device_id) DO UPDATE SET pinned = true, parent = EXCLUDED.parent,
                               parent_port = EXCLUDED.parent_port, uplink_port = coalesce(EXCLUDED.uplink_port, infra_state.uplink_port),
-                              cand = NULL, cand_count = 0, updated_at = now()""",
-                       {**p, "par": raw[0] if raw else None, "pp": raw[1] if raw else None, "up": raw[2] if raw else None})
+                              cand = NULL, cand_count = 0, updated_at = now(),
+                              -- a changed counter replaces the baseline only after DOWNS_KEEP_MIN (see the migration)
+                              uplink_downs = CASE WHEN %(keep)s THEN infra_state.uplink_downs ELSE EXCLUDED.uplink_downs END,
+                              parent_downs = CASE WHEN %(keep)s THEN infra_state.parent_downs ELSE EXCLUDED.parent_downs END,
+                              downs_at = CASE WHEN %(changed)s AND %(keep)s THEN coalesce(infra_state.downs_at, now()) ELSE NULL END""",
+                       {**p, "par": raw[0] if raw else None, "pp": raw[1] if raw else None, "up": raw[2] if raw else None,
+                        "ud": ud, "pd": pd, "changed": changed, "keep": keep})
             continue
         cand = old["cand"] if isinstance(old["cand"], (list, type(None))) else json.loads(old["cand"])
         n = (old["cand_count"] + 1) if cand == raw else 1
@@ -512,11 +564,16 @@ def learn(tx: Any, tenant_id: Any, devices: list[dict], result: dict) -> int:
         fresh = lr.get("contrib", {})
         sure = (stored[0] in fresh and did not in (fresh[stored[0]].get(stored[1] or "") or [])
                 and (raw is None or raw[0] in fresh))
-        if n >= (HOLD_SURE if sure else HOLD):
+        # uplinks are anchors: while the settled uplink never went down the device cannot hang elsewhere
+        dropped = _uplink_dropped(lr, did, stored, (old["uplink_downs"], old["parent_downs"]))
+        need = HOLD_STEADY if dropped is False else (HOLD_SURE if sure else HOLD)
+        if n >= need:
             moved += 1
             tx.execute("""UPDATE infra_state SET parent = %(par)s, parent_port = %(pp)s, uplink_port = %(up)s, cand = NULL,
-                          cand_count = 0, updated_at = now() WHERE device_id = %(d)s""",
-                       {**p, "par": raw[0] if raw else None, "pp": raw[1] if raw else None, "up": raw[2] if raw else None})
+                          cand_count = 0, uplink_downs = %(ud)s, parent_downs = %(pd)s, downs_at = NULL, updated_at = now()
+                          WHERE device_id = %(d)s""",
+                       {**p, "par": raw[0] if raw else None, "pp": raw[1] if raw else None, "up": raw[2] if raw else None,
+                        "ud": _downs(lr, did, raw[2]) if raw else None, "pd": _downs(lr, raw[0], raw[1]) if raw else None})
         else:
             tx.execute("UPDATE infra_state SET cand = %(c)s::jsonb, cand_count = %(n)s, updated_at = now() WHERE device_id = %(d)s",
                        {**p, "c": json.dumps(raw), "n": n})

@@ -5,6 +5,12 @@ What changed for people who run the controller. Packages are on the
 
 ## Unreleased
 
+- **Restart windows:** an update, RouterBOOT update, Wi-Fi package or reboot ordered from the controller no longer
+  floods the timeline and opens no "offline" alerts for the device and everything behind it; the timeline shows one
+  event ("Update of X to 7.y – restart · N related events hidden"). A device that stays down gets its alert when
+  the window ends (8–20 minutes).
+- **Stable map:** a device no longer moves in the map while its uplink never went down (link-drop counters).
+
 - Removed code that nothing used after the change to two modes: the LACP / MLAG / "Prepare site
   VLANs" plan generators for monitored switches and the per-module management switch
   (`POST …/devices/{id}/modules`).
