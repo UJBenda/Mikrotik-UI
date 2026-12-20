@@ -1633,6 +1633,26 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["ask"].hidden) errors.push("řízení: dialog převzetí");
       else { byId["ask-ok"].onclick(); await p; }
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/takeover"))) errors.push("řízení: plán převzetí");
+      // emergency access: the port picker (uplink blocked), choosing a port and saving; the printable settings sheet
+      if (byId["d-mng-open"].hidden) errors.push("nouzový přístup: tlačítko");
+      await byId["d-mng-open"].fire("click"); await tick();
+      const mb = byId["mng-body"], mtxt = mb.textContent;
+      if (byId["mng-dlg"].hidden || !mtxt.includes("Port pro nouzový přístup (MNG)") || !mtxt.includes("Bez MNG portu")) errors.push("nouzový přístup: dialog");
+      if (!byId["mng-save"].disabled || byId["mng-save"].textContent !== "Uložit") errors.push("nouzový přístup: uložit bez změny");
+      const mbtns = [];
+      (function walk(n) { for (const ch of n.children || []) { if (String(ch.className || "").startsWith("mng-p ")) mbtns.push(ch); walk(ch); } })(mb);
+      if (mbtns.length !== 6 || !mbtns[0].disabled || mbtns[3].disabled) errors.push("nouzový přístup: porty " + mbtns.length);
+      else {
+        await mbtns[3].fire("click"); await tick();
+        if (!byId["mng-body"].textContent.includes("Vybráno: ether4") || byId["mng-save"].disabled) errors.push("nouzový přístup: výběr portu");
+        const n1 = requests.length;
+        await byId["mng-save"].fire("click"); await tick();
+        if (!requests.slice(n1).some((r) => r.startsWith("PUT") && r.endsWith("/mng-port")) || !byId["mng-dlg"].hidden) errors.push("nouzový přístup: uložení");
+      }
+      await byId["d-sheet"].fire("click"); await tick();
+      const sh = byId["print-area"].textContent;
+      if (!sh.includes("List nastavení zařízení") || !sh.includes("Zapoj notebook kabelem do portu ether4") || !sh.includes("MNG – nouzový přístup, chráněný")
+          || !sh.includes("Kancelář (10)") || !sh.includes("ether1 → gw-praha") || /hesl[oa]:/i.test(sh)) errors.push("list nastavení: obsah");
       await byId["dt-ports"].fire("click");
       // quick search: sections by keyword (without diacritics) and devices by name
       byId["gs-in"].value = "kanaly"; await byId["gs-in"].fire("input");

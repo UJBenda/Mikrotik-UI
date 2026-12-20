@@ -139,10 +139,19 @@ def validate_device(data: dict, intent: dict | None, ports: set[str] | None = No
     """Device exceptions: {"ports": {port: {"mode": access|trunk|hybrid|off, "vlan": vid, "tagged": [vid]}},
     hybrid = native VLAN `vlan` + selected tagged ones (custom port profile); hybrid with `"native": false` = only the
     selected VLANs tagged, untagged frames dropped (a server with VLANs – Hyper-V, ESXi – keeps its management tagged);
-    "mgmt": {"mode": "dhcp"} | {"mode": "static", "address": "a.b.c.d/nn"}}."""
+    "mgmt": {"mode": "dhcp"} | {"mode": "static", "address": "a.b.c.d/nn"},
+    "mng_port": port – the emergency access port: it can have no exception and be in no bond (the model makes it an
+    access port in the management network)}."""
     if not isinstance(data, dict):
         raise IntentError("výjimky musí být objekt")
-    out: dict[str, Any] = {"ports": {}, "mgmt": {"mode": "dhcp"}, "role": None, "bonds": []}
+    out: dict[str, Any] = {"ports": {}, "mgmt": {"mode": "dhcp"}, "role": None, "bonds": [], "mng_port": None}
+    mng = data.get("mng_port") or None
+    if mng is not None:
+        if not isinstance(mng, str) or not PORT_NAME_RE.match(mng):
+            raise IntentError("neplatné jméno MNG portu")
+        if ports is not None and mng not in ports:
+            raise IntentError(f"MNG port {mng} na zařízení není")
+        out["mng_port"] = mng
     if data.get("role") not in (None, "", "switch", "ap"):
         raise IntentError("role: switch nebo ap (AP + switch)")
     out["role"] = data.get("role") or None
@@ -155,6 +164,8 @@ def validate_device(data: dict, intent: dict | None, ports: set[str] | None = No
             raise IntentError(f"neplatné jméno portu {port!r}")
         if ports is not None and port not in ports:
             raise IntentError(f"port {port} na zařízení není")
+        if port == mng:
+            raise IntentError(f"{port} je MNG port (nouzový přístup) – změnit ho jde jen v Nouzovém přístupu")
         if not isinstance(p, dict) or p.get("mode") not in PORT_MODES:
             raise IntentError(f"port {port}: režim musí být access, trunk, hybrid nebo off")
         item: dict[str, Any] = {"mode": p["mode"]}
@@ -180,6 +191,8 @@ def validate_device(data: dict, intent: dict | None, ports: set[str] | None = No
         out["ports"][port] = item
     out["bonds"] = _bonds(data.get("bonds") or [], vids, ports)
     for b in out["bonds"]:
+        if mng in b["ports"]:
+            raise IntentError(f"{mng} je MNG port (nouzový přístup) – nemůže být v LACP")
         for port in b["ports"]:
             # a bond member has no VLAN of its own – the bond settings apply
             out["ports"].pop(port, None)

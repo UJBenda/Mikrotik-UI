@@ -1123,7 +1123,11 @@
         <div class="grp-line"><span class="sd-label">Skupiny</span><div id="d-groups" class="grp-pick"></div></div>
         <h3>Správa zařízení <span id="ctl-badge" class="badge"></span></h3>
         <p id="d-mode-txt" class="muted small"></p>
-        <button id="d-ctl-open" type="button" class="small secondary">Řízení zařízení…</button>
+        <div class="dd-acts">
+          <button id="d-ctl-open" type="button" class="small secondary">Řízení zařízení…</button>
+          <button id="d-mng-open" type="button" class="small secondary" hidden>Nouzový přístup…</button>
+          <button id="d-sheet" type="button" class="small secondary">Tisk nastavení zařízení</button>
+        </div>
         <h3>Akce</h3>
         <div class="dd-acts">
           <button id="d-upgrade" type="button" class="small primary" hidden></button>
@@ -1373,6 +1377,18 @@
     <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="ctl-title">
       <div class="sd-head"><h3 id="ctl-title">Řízení zařízení</h3><button id="ctl-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
       <div id="ctl-dlg-body"></div>
+    </div>
+  </div>
+  <div id="mng-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="mng-title">
+      <div class="sd-head"><h3 id="mng-title">Nouzový přístup</h3><button id="mng-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <div id="mng-body"></div>
+      <div class="modal-acts">
+        <button id="mng-print" type="button" class="small secondary">Tisk nastavení zařízení</button>
+        <span class="grow"></span>
+        <button id="mng-cancel" type="button" class="small secondary">Zrušit</button>
+        <button id="mng-save" type="button" class="small">Uložit a nasadit</button>
+      </div>
     </div>
   </div>
   <div id="vpnc-dlg" class="modal" hidden>

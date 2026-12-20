@@ -1922,7 +1922,40 @@ tr.pw-cmp td { background: var(--bg); padding: 10px 14px; white-space: normal; }
   .print-area h1 { font-size: 20pt; margin: 0 0 2pt; } .print-area p { margin: 0 0 10pt; }
   .print-area table { border-collapse: collapse; width: 100%; margin-bottom: 10pt; }
   .print-area th, .print-area td { border: 1px solid #000; padding: 4pt 6pt; text-align: left; vertical-align: top; }
+  /* the device settings sheet (A4): identity, how to get in, ports, site networks */
+  .print-area .sh-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1.5pt solid #000; padding-bottom: 5pt; margin-bottom: 8pt; }
+  .print-area .sh-kicker { font-size: 8.5pt; color: #444; } .print-area .sh-head h1 { font-size: 20pt; margin: 0; }
+  .print-area .sh-when { font-size: 8.5pt; color: #444; text-align: right; }
+  .print-area .sh-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6pt 12pt; margin-bottom: 10pt; font-size: 9.5pt; }
+  .print-area .sh-grid span { display: block; font-size: 8pt; color: #444; } .print-area .sh-grid b { font-weight: 600; overflow-wrap: anywhere; }
+  .print-area .sh-help { border: 1.5pt solid #000; border-radius: 5pt; padding: 7pt 10pt; margin-bottom: 10pt; break-inside: avoid; }
+  .print-area .sh-help ol { margin: 0; padding-left: 16pt; font-size: 9.5pt; } .print-area .sh-help li { margin: 1.5pt 0; }
+  .print-area h2 { font-size: 11pt; margin: 0 0 4pt; }
+  .print-area .sh-t { font-size: 8.5pt; margin-bottom: 10pt; } .print-area .sh-t tr { break-inside: avoid; }
+  .print-area .sh-t th, .print-area .sh-t td { border: 0; border-bottom: .5pt solid #999; padding: 2.5pt 5pt; }
+  .print-area .sh-t th { border-bottom: 1pt solid #000; font-weight: 600; } .print-area .sh-nets { width: 60%; }
+  .print-area .sh-foot { display: flex; justify-content: space-between; gap: 12pt; border-top: .5pt solid #000; padding-top: 4pt; font-size: 8pt; color: #444; }
+  .print-area .sh-foot span:last-child { white-space: nowrap; }
 }
+
+/* Emergency access: choosing the protected MNG port of a switch */
+.mng-strip { display: flex; gap: 14px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--hover); overflow-x: auto; }
+.mng-grid { display: flex; flex-direction: column; gap: 6px; } .mng-row { display: flex; gap: 6px; }
+.mng-p { flex: none; width: 40px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font-size: 12px; font-weight: 600; }
+.mng-p.used { background: var(--port-down); border-color: var(--port-down); }
+.mng-p.blocked, .mng-p.blocked:disabled { background: var(--muted); border-color: var(--muted); color: var(--card); cursor: not-allowed; opacity: 1; }
+.mng-p.sel { background: var(--accent); border-color: var(--accent); color: var(--port-ico); }
+.mng-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 12px; font-size: 12px; color: var(--muted); }
+.mng-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.mng-key { display: inline-block; width: 11px; height: 11px; border: 1px solid var(--line); border-radius: 3px; background: var(--card); }
+.mng-key.sel { background: var(--accent); border-color: var(--accent); } .mng-key.used { background: var(--port-down); border-color: var(--port-down); }
+.mng-key.blocked { background: var(--muted); border-color: var(--muted); }
+.mng-cur { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--card); }
+.mng-cur-t { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mng-list { margin: 4px 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+#mng-body h4 { font-size: 13px; margin: 12px 0 6px; } #mng-dlg .modal-acts { margin-top: 12px; }
+.badge.mngb { color: var(--accent); border-color: var(--accent); font-weight: 600; white-space: nowrap; }
+.pt-port .badge.mngb { margin-left: 6px; font-size: 11px; }
 
 /* Foreign devices (Ubiquiti airOS, read-only): list, adding, link card */
 .ext-ro { display: flex; gap: 10px; align-items: center; padding: 8px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--hover); color: var(--muted); font-size: 12.5px; }

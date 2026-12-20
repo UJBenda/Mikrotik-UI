@@ -266,6 +266,14 @@ def bulk(db: Database, settings, tenant_id: Any, targets: list[dict], *, desired
                 ups = _uplinks(tx, inv)
                 if profile_id is not None:
                     prof = profiles.get(tx, profile_id)
+                # the emergency access port is never part of a bulk change
+                mng = plans.mng_port(tx, did)
+                if mng in ports:
+                    ports = [x for x in ports if x != mng]
+                    warn.append(f"{mng}: MNG port (nouzový přístup) – přeskočen")
+                    item["skipped"] = [mng]
+                    if not ports:
+                        raise ServiceError(plans.mng_locked(mng))
                 items = {}
                 for port in ports:
                     if profile_id is not None:
@@ -376,6 +384,7 @@ def site_ports(tx: Tx, site_id: Any) -> list[dict]:
                     peer.setdefault(pn, {"device_id": pid, "device": n.get("identity"),
                                          "port": str(n.get("interface-name") or "").split("/")[0] or None})
         info = portinfo.port_info(inv)
+        mng = plans.mng_port(tx, d["id"])
         ports = []
         for i in sorted((i for i in inv.get("interfaces") or [] if isinstance(i, dict) and i.get("type") == "ether"),
                         key=lambda x: portcfg._port_key(str(x.get("name")))):
@@ -403,7 +412,8 @@ def site_ports(tx: Tx, site_id: Any) -> list[dict]:
                           "rate": pi.get("rate"), "poe_status": pi.get("poe"), "poe_w": _num(pi.get("poe_power")),
                           "stp_role": pi.get("stp_role"), "sfp": str(i.get("name", "")).lower().startswith(("sfp", "qsfp")),
                           "peer": peer.get(st["port"]), "clients": on_port.get((str(d["id"]), st["port"]), []),
-                          "full_duplex": pi.get("full_duplex"), "sfp_rx": _num(pi.get("sfp_rx_power")), "health": hl})
+                          "full_duplex": pi.get("full_duplex"), "sfp_rx": _num(pi.get("sfp_rx_power")), "health": hl,
+                          "mng": st["port"] == mng})
         from . import bondcfg
 
         out.append({"device_id": str(d["id"]), "device": d["identity"] or d["serial"], "model": d["model"],

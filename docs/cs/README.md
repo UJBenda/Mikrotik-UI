@@ -110,8 +110,8 @@ vyzkoušené na skutečných sítích. Dál:
 - [x] Kontrola generovaných příkazů proti slovníku konzole RouterOS
 - [x] Sledované a řízené jako dva oddělené režimy
 - [ ] **Firewall** – přesměrování portů, blokace a výjimky
-- [ ] Okno aktualizace (žádné falešné alerty topologie při upgradu) a mapa ukotvená na uplincích
-- [ ] Chráněný nouzový port správy a přehledný tisk nastavení každého zařízení
+- [x] Okno aktualizace (žádné falešné alerty topologie při upgradu) a mapa ukotvená na uplincích
+- [x] Chráněný nouzový port správy a přehledný tisk nastavení každého zařízení
 - [ ] Přehled ručních změn na řízených zařízeních: přijmout do záměru, nebo vrátit
 - [ ] Režim externího firewallu s napojením na OPNsense (jen čtení)
 - [ ] Switche se SwOS přes SNMP

@@ -3102,6 +3102,34 @@ Nezávislá revize kódu (druhá relace) našla dvě střední a šest drobných
 - **`role_binding` bez RLS – záměr** (přihlášení ji potřebuje dřív, než je znám zákazník); přístup jen přes
   služby, které filtrují podle zákazníka.
 
+## Nouzový přístup a list nastavení (`mngport.py`, migrace 0075, maketa 50)
+
+Po odříznutí core switchů 16. 12. 2026 chyběla cesta dovnitř, kterou žádná změna z controlleru nevezme, a papír, na
+kterém je napsané, kde ta cesta je.
+
+- **MNG port** – jeden port řízeného switche (`device_intent.mng_port`, uložený pod současným jménem portu stejně jako
+  výjimky portů; NULL = žádný). `switchcfg.build` z něj udělá přístupový port v síti správy (`mng: true`, komentář portu
+  v bridgi `mtc MNG`), ať výchozí nastavení lokality nebo soused na portu říká cokoli. Nemůže to být uplink ani člen
+  LACP (blocker), nemůže mít výjimku ani být v bondu záměru (`intent.validate_device` odmítne) a přímé plány portů ho
+  odmítnou (`plans.create_port_plan`, `create_ports_plan`); hromadná změna ho přeskočí a řekne to. Změnit jde jen přes
+  `PUT …/devices/{id}/mng-port` (`mngport.set_port`, audit `device.mng_port`), které na řízeném zařízení změnu nasadí
+  běžným sladěním s automatickým návratem. Změna ve WinBoxu je odchylka jako každá jiná: sladění navrhne vrácení. Jen
+  pro switche – AP volný port nemá (dostaneš se k němu z MNG portu nadřazeného switche) a brána má svou zónu správy.
+  U sledovaného zařízení se port jen uloží; postaví ho čistá konfigurace při převzetí.
+- **MAC WinBox jen ze sítě správy** – čistá konfigurace každého řízeného switche a AP vytvoří interface list `mtc-mgmt`
+  s rozhraním správy (bridge, nebo `vlan<id>-mgmt` nad ním) a nasměruje na něj `/tool mac-server mac-winbox`;
+  MAC-Telnet zůstává vypnutý (`allowed-interface-list=none`). Objevování sousedů zůstává zapnuté, takže switch je
+  z MNG portu vidět ve WinBoxu → Neighbors. Sladění přivede do stejného stavu i už řízená zařízení, jakmile má
+  inventura sekci `mac_winbox` (sbírá se jednou za hodinu); tahle změna se nikdy neprovede bez schválení. Brána má dál
+  vlastní pravidlo (`gwcfg`, zóna správy).
+- **List nastavení** – `GET …/devices/{id}/sheet` (`mngport.sheet`): identita, adresa správy, uplink, MNG port, porty
+  tak, jak jsou v poslední inventuře (sousední stejné nevyužité porty složené do jednoho řádku), sítě lokality,
+  poslední změna z controlleru. Rozhraní ho vykreslí do tiskové oblasti a zavolá tisk prohlížeče; funguje i pro
+  sledovaná zařízení. Neobsahuje žádná tajemství – list skončí přilepený v racku, takže na heslo správce jen odkazuje.
+
+Neověřeno na skutečném hardwaru: MAC WinBox přes list `mtc-mgmt` na bridgi s VLAN filtrováním (styl bridge i styl
+`vlan<id>-mgmt`) a MNG port na switch čipech CRS1xx/2xx.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.

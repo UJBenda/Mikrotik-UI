@@ -93,6 +93,7 @@ async def device_detail(request: Request, p: Principal, tid: str) -> Response:
             from .. import pkgmirror
 
             inet = tx.fetchone("SELECT internet FROM device_intent WHERE device_id = %(d)s", {"d": did})
+            mng = plans.mng_port(tx, did)
             # isolation of managed devices (local mode): None = not applicable
             iso = ({"isolated": pkgmirror.isolated(tx, st.settings, did), "internet": bool(inet and inet["internet"])}
                    if managed and st.settings.tunnel.local else None)
@@ -123,6 +124,7 @@ async def device_detail(request: Request, p: Principal, tid: str) -> Response:
             "warnings": [{"severity": i.severity, "text": i.text, "source": i.source}
                          for i in ros_versions.issues_for(d.get("ros_version") or "")],
             "interfaces": ifaces,
+            "mng_port": mng,
             "bonds": _bonds(inv),
             "site_vlans": vprep,
             "isolation": iso,
@@ -194,6 +196,8 @@ async def port_get(request: Request, p: Principal, tid: str) -> Response:
 
             sug = porttools.watchdog_target(tx, inv, did, port) if state.get("poe_watchdog") is not None else None
             return {**state, "known_vlans": vlans, "site_vlans": [str(v) for v in svids],
+                    # the emergency access port: shown, never edited here
+                    "mng": port == plans.mng_port(tx, did),
                     "uplink": port in _uplinks(tx, inv), "module_mode": mode,
                     "managed": tx.fetchone("SELECT 1 FROM device WHERE id = %(d)s AND managed_at IS NOT NULL",
                                            {"d": did}) is not None,
@@ -2552,6 +2556,42 @@ async def device_internet_put(request: Request, p: Principal, tid: str) -> Respo
     return json_response({"ok": True, "allow": allow, "apply": apply})
 
 
+@endpoint(READ)
+async def mng_port_get(request: Request, p: Principal, tid: str) -> Response:
+    """The emergency access dialog: the chosen port and which ports can be chosen."""
+    from .. import mngport
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    return json_response(await run_in_threadpool(mngport.view, st.db, tid, did))
+
+
+@endpoint(OPERATE)
+async def mng_port_put(request: Request, p: Principal, tid: str) -> Response:
+    """Chooses or removes the emergency access port; on a managed device the change is deployed right away
+    (the reconcile of this device, with the automatic revert)."""
+    from .. import mngport
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    data = await _json(request)
+    before = await _drift_dev(st, tid, did)
+    res = await run_in_threadpool(mngport.set_port, st.db, tid, did, data.get("port"), p.user_id, client_ip(request))
+    apply = (await _autoapply(st, p, tid, str(res["site_id"]), request, only={did}, wifi=False, drift=before)
+             if res["changed"] and res["managed"] and res["site_id"] else None)
+    return json_response({"ok": True, "mng_port": res["mng_port"], "changed": res["changed"], "apply": apply})
+
+
+@endpoint(READ)
+async def device_sheet(request: Request, p: Principal, tid: str) -> Response:
+    """The printable settings sheet of a device (the state from the last inventory, no secrets)."""
+    from .. import mngport
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    return json_response(await run_in_threadpool(mngport.sheet, st.db, tid, did))
+
+
 @endpoint(OPERATE)
 async def device_intent_put(request: Request, p: Principal, tid: str) -> Response:
     from .. import takeover
@@ -3402,6 +3442,9 @@ def routes() -> list[Route]:
         Route(d + "/takeover", device_takeover_get, methods=["GET"]),
         Route(d + "/takeover", device_takeover_post, methods=["POST"]),
         Route(d + "/intent", device_intent_put, methods=["PUT"]),
+        Route(d + "/mng-port", mng_port_get, methods=["GET"]),
+        Route(d + "/mng-port", mng_port_put, methods=["PUT"]),
+        Route(d + "/sheet", device_sheet, methods=["GET"]),
         Route(d + "/ports-as-is", device_ports_as_is, methods=["GET", "POST"]),
         Route(d + "/gateway", device_gateway_get, methods=["GET"]),
         Route(d + "/gateway", device_gateway_put, methods=["PUT"]),

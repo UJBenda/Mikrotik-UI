@@ -40,6 +40,9 @@ FT_TRUNK_TAGGED = "admit-only-vlan-tagged"
 FT_ALL = "admit-all"
 BACKUP_NAME = "mtc-takeover"
 BOOT_FILE = "mtc-bootstrap.rsc"
+MNG = "MNG"                      # the emergency access port: bridge port comment "mtc MNG"
+MNG_REASON = "MNG – nouzový přístup"
+MGMT_LIST = "mtc-mgmt"           # interface list with the management interface: MAC WinBox is allowed only from it
 TAKEOVER_MARK = "mtc-takeover"   # comment of the revert script during the takeover (a mark for the check-in)
 REVERT_TICKS = 12                # minutes after the bootstrap starts until the revert from the backup
 TAKEOVER_CONFIRM_MINUTES = 15    # the deadline on the controller side (reset + boot + bootstrap)
@@ -376,6 +379,20 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
                             "převezmi ho do záměru (Řízení zařízení), nebo ho zruš ve WinBoxu")
         elif hand:
             warnings.append(f"LACP {n} ({', '.join(hand)}) je ruční – controller ho ani jeho porty nemění")
+    # emergency access (MNG): one port that stays an access port in the management network whatever else changes.
+    # Switches only – an AP has no spare port and a gateway has its administration zone.
+    mng = names.get(str(dev_intent.get("mng_port") or ""), str(dev_intent.get("mng_port") or "")) or None
+    if mng and (is_gw or role == "ap"):
+        mng = None
+    if mng:
+        if mng not in known:
+            blockers.append(f"MNG port {mng} na zařízení není – vyber jiný (Nouzový přístup)")
+        elif mng == uplink:
+            blockers.append(f"MNG port {mng} je uplink – vyber jiný (Nouzový přístup)")
+        elif mng in in_bond:
+            blockers.append(f"MNG port {mng} je členem LACP {in_bond[mng]} – vyber jiný (Nouzový přístup)")
+        if mng not in known or mng == uplink or mng in in_bond:
+            mng = None
     neighbors: dict[str, str] = {}
     for n in _rows(inv, "neighbors"):
         p = _phys(inv, n.get("interface"))
@@ -391,6 +408,8 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
             mode, reason = "trunk", f"uplink ({path['how']})"
             if o and o.get("mode") != "trunk":
                 blockers.append(f"{port} je uplink – nesmí být {o.get('mode')}")
+        elif port == mng:
+            mode, reason, o = "access", MNG_REASON, {"mode": "access", "vlan": mg_vid}
         elif o:
             mode, reason = o["mode"], "výjimka"
         elif port in neighbors:
@@ -404,6 +423,8 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
             if vid not in vids:
                 blockers.append(f"{port}: VLAN {vid} není v sítích lokality")
             item.update(pvid=vid, frame_types=FT_ACCESS, loop=True)
+            if port == mng:
+                item.update(mng=True, comment=MNG)
         elif mode == "hybrid" and o.get("native") is False:
             # only the selected VLANs tagged, untagged frames dropped (a server with VLANs keeps its management tagged)
             gone = [v for v in o.get("tagged") or [] if v not in vids]
@@ -508,7 +529,7 @@ def build(inv: dict, intent: dict, dev_intent: dict | None = None, *, model_name
         warnings.append("všechny porty jsou trunky")
     ntp = ntp or {}
     return {
-        "bridge": BRIDGE, "ports": out_ports, "vlans": vlans, "uplink": uplink, "role": role, "cap": cap,
+        "bridge": BRIDGE, "ports": out_ports, "vlans": vlans, "uplink": uplink, "role": role, "cap": cap, "mng": mng,
         "mgmt": {"vid": mg_vid, "native": native, **mgmt}, "path": path,
         "snooping": snooping, "identity": ascii_text(identity, 60) or "mtc-switch",
         "timezone": ntp.get("timezone") or "Europe/Prague",
@@ -617,8 +638,22 @@ def config_body(model: dict, secrets: dict | None = None) -> str:
         # turn off unnecessary services; www-ssl (REST for the controller) is set by provisioning
         ':foreach s in={"telnet";"ftp";"www";"api"} do={ :do { /ip service set [find name=$s] disabled=yes } on-error={} }',
         "/tool mac-server set allowed-interface-list=none",
+        # MAC WinBox only from the management network (the gateway has its administration zone – gwcfg)
+        *([] if gw else mac_winbox_lines(mif)),
     ]
     return "\n".join(lines) + "\n"
+
+
+def mac_winbox_lines(mif: str) -> list[str]:
+    """MAC WinBox only from the management interface (the bridge, or the management VLAN interface above it): the
+    emergency way in when the address is wrong. MAC-Telnet stays off. Safe to run repeatedly."""
+    return [
+        f':if ([:len [/interface list find name={q(MGMT_LIST)}]] = 0) do={{ /interface list add name={q(MGMT_LIST)} comment="mtc" }}',
+        f'/interface list member remove [find list={q(MGMT_LIST)} interface!={q(mif)}]',
+        f':if ([:len [/interface list member find list={q(MGMT_LIST)} interface={q(mif)}]] = 0) do={{ '
+        f'/interface list member add list={q(MGMT_LIST)} interface={q(mif)} comment="mtc" }}',
+        f'/tool mac-server mac-winbox set allowed-interface-list={q(MGMT_LIST)}',
+    ]
 
 
 ISO = "mtc isolate"
@@ -1069,6 +1104,13 @@ def reconcile(inv: dict, model: dict) -> dict:
             # a trunk from an access port with the pvid kept is only an extension
             if any(k != "frame-types" for k, _o, _n in diff) or it["frame_types"] != FT_ALL:
                 additive = False
+        if it.get("mng") and str(cur.get("comment") or "") != f"mtc {MNG}":
+            # the mark people see in WinBox: this port is the emergency way in
+            apply.append(f"/interface bridge port set [find bridge={BRIDGE} interface={q(name)}] comment={q('mtc ' + MNG)}")
+            revert.append(f"/interface bridge port set [find bridge={BRIDGE} interface={q(name)}] "
+                          f"comment={q(str(cur.get('comment') or ''))}")
+            if not diff:
+                changes.append(f"{name}: označit jako MNG port (nouzový přístup)")
         want_loop = "on" if it["loop"] else "off"
         cur_loop = str(e.get("loop-protect") or "default")
         if e and cur_loop != want_loop and not (cur_loop == "default" and want_loop == "off"):
@@ -1094,6 +1136,26 @@ def reconcile(inv: dict, model: dict) -> dict:
         apply += a
         revert += r
         changes += c
+        additive = False
+    # MAC WinBox only from the management network, MAC-Telnet off (the gateway: gwcfg). Only with the sections in the
+    # inventory (they are collected once an hour) – a missing section is not "all".
+    mw, ms = inv.get("mac_winbox"), inv.get("mac_server")
+    if not model.get("gw") and isinstance(mw, dict) and mw.get("allowed-interface-list") is not None:
+        mif = mgmt_iface(int(model["mgmt"]["vid"]))
+        if not any(str(v.get("name")) == mif for v in _rows(inv, "vlans")):
+            mif = BRIDGE
+        cur_l = str(mw.get("allowed-interface-list"))
+        members = {str(x.get("interface")) for x in _rows(inv, "if_list_members") if str(x.get("list")) == MGMT_LIST}
+        if cur_l != MGMT_LIST or members != {mif}:
+            apply += mac_winbox_lines(mif)
+            # the list stays (harmless) – the revert only points MAC WinBox back
+            revert.append(f"/tool mac-server mac-winbox set allowed-interface-list={q(cur_l)}")
+            changes.append("MAC WinBox jen ze sítě správy")
+            additive = False
+    if not model.get("gw") and isinstance(ms, dict) and str(ms.get("allowed-interface-list") or "none") != "none":
+        apply.append("/tool mac-server set allowed-interface-list=none")
+        revert.append(f"/tool mac-server set allowed-interface-list={q(str(ms.get('allowed-interface-list')))}")
+        changes.append("MAC-Telnet vypnout")
         additive = False
     # NTP from the controller, DNS from the administration (only when the model carries them – a takeover with controller settings)
     if model.get("ntp_ctl"):

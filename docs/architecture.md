@@ -3109,6 +3109,36 @@ An independent code review (a second session) found two medium and six minor wea
 - **`role_binding` without RLS – intentional** (the login needs it before the customer is known); access only via
   services that filter by customer.
 
+## Emergency access and the settings sheet (`mngport.py`, migration 0075, mockup 50)
+
+After the core switches were cut off on 16 Dec 2026 the missing piece was a way in that no change from the controller can
+take away, and a piece of paper that says where it is.
+
+- **MNG port** – one port of a managed switch (`device_intent.mng_port`, stored under the current port name like the port
+  exceptions; NULL = none). `switchcfg.build` makes it an access port in the management network (`mng: true`, bridge port
+  comment `mtc MNG`), whatever the site default or a neighbour on it says. It cannot be the uplink or a LACP member
+  (a blocker), it cannot have a port exception or be in an intent bond (`intent.validate_device` refuses), and the direct
+  port plans refuse it (`plans.create_port_plan`, `create_ports_plan`); a bulk change skips it and says so. The only way
+  to change it is `PUT …/devices/{id}/mng-port` (`mngport.set_port`, audit `device.mng_port`), which on a managed device
+  deploys the change by the ordinary reconcile with the automatic revert. A change made in WinBox is drift like any
+  other: the reconcile proposes the return. Switches only – an AP has no spare port (it is reached from the MNG port of
+  the switch above it) and a gateway has its administration zone. On a monitored device the port is only stored; the
+  clean configuration of the takeover builds it.
+- **MAC WinBox only from the management network** – the clean configuration of every managed switch and AP creates the
+  interface list `mtc-mgmt` with the management interface (the bridge, or `vlan<id>-mgmt` above it) and points
+  `/tool mac-server mac-winbox` at it; MAC-Telnet stays off (`allowed-interface-list=none`). Neighbour discovery is left
+  on, so the switch is visible in WinBox → Neighbors from the MNG port. The reconcile brings already managed devices to
+  the same state once the inventory has the `mac_winbox` section (collected hourly); that change is never applied
+  without approval. The gateway keeps its own rule (`gwcfg`, administration zone).
+- **Settings sheet** – `GET …/devices/{id}/sheet` (`mngport.sheet`): identity, management address, uplink, the MNG port,
+  ports as they are in the last inventory (neighbouring identical idle ports folded into one row), site networks, the
+  last change from the controller. The interface renders it into the print area and calls the browser print; it works
+  for monitored devices too. It contains no secrets – the sheet ends up taped inside a rack, so the administrator
+  password is only referred to.
+
+Not verified on real hardware: MAC WinBox through the `mtc-mgmt` list on a bridge with VLAN filtering (bridge style and
+`vlan<id>-mgmt` style), and the MNG port on CRS1xx/2xx switch chips.
+
 ## Plan (agreed, not done yet)
 
 The order as agreed; each item says what needs to be decided or verified beforehand.

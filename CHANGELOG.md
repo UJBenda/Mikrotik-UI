@@ -9,6 +9,13 @@ What changed for people who run the controller. Packages are on the
   floods the timeline and opens no "offline" alerts for the device and everything behind it; the timeline shows one
   event ("Update of X to 7.y – restart · N related events hidden"). A device that stays down gets its alert when
   the window ends (8–20 minutes).
+- **Emergency access (MNG port):** a managed switch can have one port that stays an access port in the management
+  network and that the port editor, bulk changes, port profiles and LACP never change (device detail → Settings →
+  Emergency access). When a change cuts the switch off, plug a notebook into it and use WinBox → Neighbors.
+- **MAC WinBox only from the management network** on managed switches and APs; MAC-Telnet stays off. Already managed
+  devices get a change waiting for approval ("MAC WinBox jen ze sítě správy") after the next hourly inventory.
+- **Print device settings:** a one-page sheet for the rack – identity, how to get in, ports, site networks. No
+  passwords on it.
 - **Stable map:** a device no longer moves in the map while its uplink never went down (link-drop counters).
 
 - Removed code that nothing used after the change to two modes: the LACP / MLAG / "Prepare site

@@ -166,8 +166,8 @@ tested on real networks. Next up:
 - [x] Check of generated commands against the RouterOS console dictionary
 - [x] Monitored and managed as two separate modes
 - [ ] **Firewall** – port forwarding, blocks and exceptions
-- [ ] Update window (no false topology alerts during upgrades) and a map anchored on uplinks
-- [ ] Protected emergency management port and a printable sheet of each device's setup
+- [x] Update window (no false topology alerts during upgrades) and a map anchored on uplinks
+- [x] Protected emergency management port and a printable sheet of each device's setup
 - [ ] View of manual changes on managed devices: accept into the intent, or return
 - [ ] External firewall mode with a read-only OPNsense integration
 - [ ] SwOS switches over SNMP

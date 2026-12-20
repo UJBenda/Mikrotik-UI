@@ -233,8 +233,14 @@ def test_takeover_scripts():
     lacp = switchcfg.reconcile(t._managed_inv(), mb)
     undo = switchcfg.reconcile(t._bonded_inv(t._managed_inv(), mb), switchcfg.build(t._managed_inv(), t.INTENT, {}))
     assert 'comment="mtc"' in next(ln for ln in lacp["apply"].splitlines() if "bonding add" in ln)
+    # emergency access: the MNG port and MAC WinBox only from the management network (clean takeover and reconcile)
+    mng_m = switchcfg.build(t._managed_inv(), t.INTENT, {"mng_port": "ether4"}, model_name="CRS326")
+    mng = switchcfg.reconcile(dict(t._managed_inv(), mac_winbox={"allowed-interface-list": "all"},
+                                   mac_server={"allowed-interface-list": "all"}), mng_m)
+    assert "mac-winbox set allowed-interface-list" in mng["apply"] and 'comment="mtc MNG"' in mng["apply"]
+    assert 'list="mtc-mgmt"' in boot and "mac-winbox set" in boot
     for s in (boot, cmd, conf, rec["apply"], rec["revert"], lacp["apply"], lacp["revert"], undo["apply"], undo["revert"],
-              switchcfg.config_body(mb)):
+              switchcfg.config_body(mb), mng["apply"], mng["revert"], switchcfg.config_body(mng_m)):
         assert _balanced(s), s
         s.encode("ascii")
     # check-in reports a running takeover

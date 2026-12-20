@@ -126,21 +126,22 @@ def set_site_intent(db: Database, tenant_id: Any, site_id: Any, data: dict, user
 # --- device exceptions -------------------------------------------------------------------------------
 
 def load_device_intent(tx: Tx, device_id: Any) -> dict:
-    r = tx.fetchone("SELECT ports, mgmt, role, internet, bonds FROM device_intent WHERE device_id = %(d)s",
+    r = tx.fetchone("SELECT ports, mgmt, role, internet, bonds, mng_port FROM device_intent WHERE device_id = %(d)s",
                     {"d": str(device_id)})
     return ({"ports": r["ports"], "mgmt": r["mgmt"], "role": r["role"], "internet": bool(r["internet"]),
-             "bonds": r["bonds"] or []} if r
-            else {"ports": {}, "mgmt": {}, "role": None, "internet": False, "bonds": []})
+             "bonds": r["bonds"] or [], "mng_port": r["mng_port"]} if r
+            else {"ports": {}, "mgmt": {}, "role": None, "internet": False, "bonds": [], "mng_port": None})
 
 
 def save_device_intent(tx: Tx, tenant_id: Any, device_id: Any, new: dict, user_id: Any = None) -> None:
     tx.execute(
-        """INSERT INTO device_intent (tenant_id, device_id, ports, mgmt, role, bonds, updated_by)
-           VALUES (%(t)s, %(d)s, %(p)s, %(m)s, %(r)s, %(b)s, %(u)s)
+        """INSERT INTO device_intent (tenant_id, device_id, ports, mgmt, role, bonds, mng_port, updated_by)
+           VALUES (%(t)s, %(d)s, %(p)s, %(m)s, %(r)s, %(b)s, %(g)s, %(u)s)
            ON CONFLICT (device_id) DO UPDATE SET ports = EXCLUDED.ports, mgmt = EXCLUDED.mgmt,
-               role = EXCLUDED.role, bonds = EXCLUDED.bonds, updated_by = EXCLUDED.updated_by, updated_at = now()""",
+               role = EXCLUDED.role, bonds = EXCLUDED.bonds, mng_port = EXCLUDED.mng_port,
+               updated_by = EXCLUDED.updated_by, updated_at = now()""",
         {"t": str(tenant_id), "d": str(device_id), "p": new["ports"], "m": new["mgmt"], "r": new["role"],
-         "b": new.get("bonds") or [], "u": _s(user_id)})
+         "b": new.get("bonds") or [], "g": new.get("mng_port"), "u": _s(user_id)})
 
 
 def set_device_intent(db: Database, tenant_id: Any, device_id: Any, data: dict, user_id: Any = None,
@@ -157,6 +158,8 @@ def set_device_intent(db: Database, tenant_id: Any, device_id: Any, data: dict, 
         if "bonds" not in data:
             # the exceptions form does not send bonds – they stay
             data = {**data, "bonds": old["bonds"]}
+        # the emergency access port has its own dialog (set_mng_port) – the exceptions form never changes it
+        data = {**data, "mng_port": old.get("mng_port")}
         try:
             new = intent.validate_device(data, site_intent, names or None)
         except intent.IntentError as e:

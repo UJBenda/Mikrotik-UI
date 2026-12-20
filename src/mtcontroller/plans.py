@@ -33,6 +33,16 @@ def require_managed(tx: Tx, device_id: Any) -> None:
         raise ServiceError(MONITORED)
 
 
+def mng_port(tx: Tx, device_id: Any) -> str | None:
+    """The emergency access port of the device (current port name), if it has one."""
+    r = tx.fetchone("SELECT mng_port FROM device_intent WHERE device_id = %(d)s", {"d": str(device_id)})
+    return (r or {}).get("mng_port") or None
+
+
+def mng_locked(port: str) -> str:
+    return f"{port} je MNG port (nouzový přístup) – změnit ho jde jen v Nouzovém přístupu"
+
+
 def basis_for(module: str, inv: dict) -> str:
     if module == "takeover":
         from .takeover import BASIS_SECTIONS
@@ -279,6 +289,8 @@ def create_port_plan(db: Database, tenant_id: Any, device_id: Any, port: str, de
                            {"d": str(device_id)}):
             raise NotFound("zařízení neexistuje nebo není adoptované")
         require_managed(tx, device_id)
+        if port == mng_port(tx, device_id):
+            raise ServiceError(mng_locked(port))
         inv = inventory.load(tx, device_id)
         if not inv:
             raise ServiceError("inventura zařízení zatím neproběhla")
@@ -337,6 +349,9 @@ def create_ports_plan(db: Database, tenant_id: Any, device_id: Any, items: dict[
     """One plan for several ports of a device (bulk edit, profile on several ports)."""
     with tenant_scope(db, tenant_id) as tx:
         inv = _ports_ready(tx, device_id)
+        mng = mng_port(tx, device_id)
+        if mng in items:
+            raise ServiceError(mng_locked(mng))
         try:
             p = portcfg.plan_many(inv, items, uplinks)
         except portcfg.PortError as e:

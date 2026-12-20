@@ -3489,6 +3489,10 @@ function setDevMode(managed) {
   $("d-mode-txt").textContent = managed ? __("Řízené – controller nastavuje porty, VLAN, NTP a Wi-Fi.")
     : __("Sledované – controller jen čte. Převzetím do řízení začne controller nastavovat porty, VLAN, NTP a Wi-Fi.");
   $("d-ctl-open").textContent = managed ? __("Řízení zařízení…") : __("Převzít do řízení…");
+  // emergency access is for switches (an AP has no spare port, a gateway has its administration zone)
+  const dv = detailData && detailData.device;
+  $("d-mng-open").hidden = !dv || dv.role === "gateway" || dv.role === "ap" || !["adopted", "offline"].includes(dv.state);
+  $("d-mng-open").textContent = detailData && detailData.mng_port ? __`Nouzový přístup: ${detailData.mng_port}…` : __("Nouzový přístup…");
 }
 // Settings → Actions: the same actions as in ⋯ (without "Open detail"), dangerous ones at the bottom in red
 function renderDevActs() {
@@ -3515,6 +3519,155 @@ $("d-ctl-open").addEventListener("click", () => {
   if (detailId) loadControl(detailId);
 });
 $("ctl-x").addEventListener("click", () => { $("ctl-dlg").hidden = true; });
+
+// --- emergency access: the protected MNG port of a switch ---------------------------------------------------
+const mng = { dev: null, data: null, pick: null };
+function mngClose() { $("mng-dlg").hidden = true; }
+async function openMng(devId) {
+  let r;
+  try { r = await api("GET", `/tenants/${tenantId}/devices/${devId}/mng-port`); } catch (e) { return msg(e.message, true); }
+  mng.dev = devId; mng.data = r; mng.pick = r.mng_port;
+  $("mng-title").textContent = __`Nouzový přístup – ${r.device}`;
+  $("mng-dlg").hidden = false;
+  renderMng();
+}
+function mngPortBtn(p) {
+  const r = mng.data, sel = p.port === mng.pick;
+  // the label is the number on the faceplate (from the factory port name – a port can be renamed)
+  const b = el("button", (p.sfp ? "S" : "") + (String(p.default || p.port).match(/(\d+)\D*$/) || [0, p.port])[1],
+    "mng-p " + (sel ? "sel" : p.state === "mng" ? "free" : p.state));
+  b.type = "button"; b.setAttribute("aria-pressed", sel ? "true" : "false");
+  b.setAttribute("aria-label", p.port);
+  b.title = p.port + (p.state === "blocked" ? " – " + (p.why === "uplink" ? __("uplink, nelze vybrat") : __`člen LACP ${p.bond}, nelze vybrat`)
+    : p.state === "used" ? " – " + (p.connected ? __`zapojeno: ${p.connected}` : __("něco je zapojeno")) : "");
+  b.disabled = p.state === "blocked" || !!r.refused || !canOperate();
+  b.addEventListener("click", () => { mng.pick = p.port; renderMng(); });
+  return b;
+}
+function renderMng() {
+  const r = mng.data, box = $("mng-body"); box.textContent = "";
+  const save = $("mng-save");
+  save.textContent = r.managed ? __("Uložit a nasadit") : __("Uložit");
+  save.disabled = !!r.refused || !canOperate() || (mng.pick || null) === (r.mng_port || null);
+  box.appendChild(el("p", __("Když se switch po chybné změně odřízne, potřebuješ jeden port, který controller nikdy nezmění. Vyber volný port – zapojíš do něj notebook a ve WinBoxu se na switch dostaneš přes MAC adresu."), "muted"));
+  if (r.refused) { box.appendChild(el("div", r.refused.charAt(0).toUpperCase() + r.refused.slice(1) + ".", "banner info")); return; }
+  box.appendChild(el("h4", __("Port pro nouzový přístup (MNG)")));
+  const strip = el("div", null, "mng-strip");
+  const cu = r.ports.filter((p) => !p.sfp), sfp = r.ports.filter((p) => p.sfp);
+  // like on the device: odd ports in the top row, even ones below (one row up to 12 ports)
+  const two = cu.length > 12, grid = el("div", null, "mng-grid");
+  const rows = two ? [cu.filter((_p, i) => i % 2 === 0), cu.filter((_p, i) => i % 2 === 1)] : [cu];
+  for (const row of rows) { const line = el("div", null, "mng-row"); for (const p of row) line.appendChild(mngPortBtn(p)); grid.appendChild(line); }
+  strip.appendChild(grid);
+  if (sfp.length) { const g = el("div", null, "mng-grid mng-sfp"), line = el("div", null, "mng-row"); for (const p of sfp) line.appendChild(mngPortBtn(p)); g.appendChild(line); strip.appendChild(g); }
+  box.appendChild(strip);
+  const lg = el("div", null, "mng-legend");
+  for (const [cls, text] of [["sel", __("MNG port")], ["free", __("volný – lze vybrat")], ["used", __("něco je zapojeno")], ["blocked", __("uplink nebo LACP – nelze")]]) {
+    const it = el("span"); it.append(el("i", "", "mng-key " + cls), document.createTextNode(text)); lg.appendChild(it);
+  }
+  box.appendChild(lg);
+  const cur = el("div", null, "mng-cur"), txt = el("div", null, "mng-cur-t");
+  const picked = r.ports.find((p) => p.port === mng.pick);
+  if (mng.pick) {
+    txt.append(el("b", __`Vybráno: ${mng.pick}`),
+      el("span", __`Přístup do sítě ${r.network.name} (VLAN ${r.network.vlan_id}) bez tagu.` + " " + (picked && picked.state === "used"
+        ? (picked.connected ? __`Na portu je dnes ${picked.connected} – přestane fungovat ve své síti.` : __("Na portu je dnes něco zapojeno – přestane fungovat ve své síti."))
+        : __("Port je volný, nic se nepřeruší.")), "muted small"));
+    const none = el("button", __("Bez MNG portu"), "small secondary"); none.type = "button"; none.disabled = !canOperate();
+    none.addEventListener("click", () => { mng.pick = null; renderMng(); });
+    cur.append(txt, none);
+  } else {
+    txt.append(el("b", __("Bez MNG portu")), el("span", __("Switch nemá vyhrazený port. V nouzi se na něj dostaneš jen z portu, který je zrovna v síti správy."), "muted small"));
+    cur.appendChild(txt);
+  }
+  box.appendChild(cur);
+  box.appendChild(el("h4", __("Co controller nastaví")));
+  const ul = el("ul", null, "mng-list");
+  for (const t of [
+    __`Port bude přístupový do sítě správy (${r.network.name}, VLAN ${r.network.vlan_id}) a dostane komentář „mtc MNG“.`,
+    __("Port je chráněný: sladění, hromadné změny, profily portů ani LACP ho nezmění. Změnit jde jen tady."),
+    __("MAC WinBox půjde jen ze sítě správy. MAC-Telnet zůstane vypnutý."),
+    __("Sousedé (MNDP, LLDP) zůstanou zapnutí – switch uvidíš ve WinBoxu v Neighbors."),
+  ]) ul.appendChild(el("li", t));
+  box.appendChild(ul);
+  if (!r.managed) box.appendChild(el("div", __("Zařízení je sledované – port se nastaví až při převzetí do řízení (čistá konfigurace)."), "banner info"));
+  box.appendChild(el("p", __("Access pointy volný port nemají. K nim se v nouzi dostaneš ze sítě správy z nadřazeného switche – jeho MNG portem."), "muted small"));
+}
+$("mng-x").addEventListener("click", mngClose);
+$("mng-cancel").addEventListener("click", mngClose);
+$("mng-print").addEventListener("click", () => printSheet(mng.dev));
+$("mng-save").addEventListener("click", async () => {
+  const b = $("mng-save"); b.disabled = true;
+  try {
+    const r = await api("PUT", `/tenants/${tenantId}/devices/${mng.dev}/mng-port`, { port: mng.pick });
+    msg(r.mng_port ? __`MNG port: ${r.mng_port}` : __("MNG port zrušen"));
+    showApply(r.apply); mngClose();
+    if (detailId === mng.dev) openDetail(detailId);
+  } catch (e) { msg(e.message, true); b.disabled = false; }
+});
+$("d-mng-open").addEventListener("click", () => detailId && openMng(detailId));
+$("d-sheet").addEventListener("click", () => detailId && printSheet(detailId));
+
+// --- the printable settings sheet (state from the last inventory, no secrets) --------------------------------
+const SH_MODE = { access: __("přístupový"), trunk: __("trunk"), off: __("vypnuto"), routed: __("mimo bridge") };
+function shRange(ports) { return ports.length > 2 ? `${ports[0]} – ${ports[ports.length - 1]}` : ports.join(", "); }
+function shDate(t) { return t ? new Date(t).toLocaleString(LOCALE, { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "–"; }
+function shTable(heads, rows, cls) {
+  const t = el("table", null, cls), hr = el("tr");
+  for (const h of heads) hr.appendChild(el("th", h));
+  t.appendChild(hr);
+  for (const r of rows) { const tr = el("tr"); for (const c of r) tr.appendChild(c && typeof c === "object" ? c : el("td", c == null || c === "" ? "–" : String(c))); t.appendChild(tr); }
+  return t;
+}
+function renderSheet(s) {
+  const box = $("print-area"); box.textContent = "";
+  const d = s.device, m = s.mgmt, netName = (vid) => { const n = s.networks.find((x) => x.vlan_id === vid); return n && n.name ? `${n.name} (${vid})` : vid == null ? "–" : `VLAN ${vid}`; };
+  const head = el("div", null, "sh-head"), left = el("div"), right = el("div", null, "sh-when");
+  left.append(el("div", __("List nastavení zařízení"), "sh-kicker"), el("h1", d.name));
+  right.append(el("div", __`Vytištěno ${shDate(Date.now())}`), el("div", __`Stav podle inventury z ${shDate(d.inventory_at)}`));
+  head.append(left, right); box.appendChild(head);
+  const grid = el("div", null, "sh-grid");
+  for (const [k, v] of [
+    [__("Model"), d.model], [__("Sériové číslo"), d.serial], ["RouterOS", d.ros_version],
+    [__("Lokalita"), [d.site, d.tenant].filter(Boolean).join(" · ")],
+    [__("IP správy"), m.address ? m.address + (m.mode === "dhcp" ? " (DHCP)" : "") : null], [__("Brána, DNS"), [m.gateway, ...(m.dns || [])].filter(Boolean).join(", ")],
+    [__("MAC adresa"), d.mac], ["Uplink", s.uplink ? s.uplink.port + (s.uplink.to ? " → " + s.uplink.to : "") : null],
+  ]) { const c = el("div"); c.append(el("span", k), el("b", v || "–")); grid.appendChild(c); }
+  box.appendChild(grid);
+  const help = el("div", null, "sh-help"), ol = el("ol");
+  help.appendChild(el("h2", __("Když se na zařízení nedostaneš")));
+  ol.appendChild(el("li", s.mng_port ? __`Zapoj notebook kabelem do portu ${s.mng_port} (MNG port – síť správy bez tagu).`
+    : m.vlan_id ? __`Zapoj notebook do portu v síti správy (${netName(m.vlan_id)}). Vyhrazený MNG port zařízení nemá.` : __("Zapoj notebook do portu v síti správy. Vyhrazený MNG port zařízení nemá.")));
+  ol.appendChild(el("li", s.mac_winbox === "none" ? __`MAC WinBox je na zařízení vypnutý – ve WinBoxu se připoj na adresu ${m.address || "–"}.`
+    : __`Otevři WinBox, záložka Neighbors. Zařízení se objeví jako ${d.name} – klikni na jeho MAC adresu, ne na IP.`));
+  ol.appendChild(el("li", __("Přihlas se účtem správce. Heslo na tomto listu není – je ve správci hesel.")));
+  ol.appendChild(el("li", __("Nejde-li ani to: tovární reset a obnova skriptem z controlleru (detail zařízení → Zálohy → Obnova ze zálohy).")));
+  help.appendChild(ol); box.appendChild(help);
+  box.appendChild(el("h2", __("Porty")));
+  box.appendChild(shTable([__("Port"), __("Režim"), __("Síť bez tagu"), __("Tagované sítě"), __("Co je zapojeno"), __("Poznámka")], s.ports.map((r) => {
+    const note = [r.mng ? __("MNG – nouzový přístup, chráněný") : "", r.uplink ? __("uplink") : "", r.comment].filter(Boolean).join(" · ");
+    const name = el("td"); name.appendChild(el("b", r.lacp ? `${r.ports[0]} (${r.slaves.join(" + ")})` : shRange(r.ports)));
+    return [name, r.mng ? "MNG" : r.lacp ? "LACP · " + SH_MODE[r.mode] : SH_MODE[r.mode] || r.mode, r.untagged == null ? "" : netName(r.untagged),
+            r.tagged.join(", "), r.connected || (r.ports.length > 1 ? __("volné") : ""), note];
+  }), "sh-t"));
+  if (s.networks.length) {
+    box.appendChild(el("h2", __("Sítě lokality")));
+    box.appendChild(shTable([__("Síť"), "VLAN", __("Rozsah")], s.networks.map((n) => { const c = el("td"); c.appendChild(el("b", n.name || "–")); return [c, n.vlan_id, n.subnet]; }), "sh-t sh-nets"));
+  }
+  const foot = el("div", null, "sh-foot");
+  foot.append(el("span", [d.managed ? __("Řízené zařízení") : __("Sledované zařízení"),
+    s.last_change ? __`poslední změna z controlleru ${shDate(s.last_change.at)}: ${s.last_change.summary}` : "",
+    d.backup_at ? __`poslední záloha ${shDate(d.backup_at)}` : "",
+    s.mac_winbox ? "MAC WinBox: " + (s.mac_winbox === "mtc-mgmt" ? __("jen ze sítě správy") : s.mac_winbox === "none" ? __("vypnutý") : s.mac_winbox) : ""].filter(Boolean).join(" · ")),
+    el("span", "Mikrotik-UI"));
+  box.appendChild(foot);
+}
+async function printSheet(devId) {
+  let s;
+  try { s = await api("GET", `/tenants/${tenantId}/devices/${devId}/sheet`); } catch (e) { return msg(e.message, true); }
+  renderSheet(s);
+  if (typeof window.print === "function") window.print();
+}
 
 // --- WinBox through the controller -------------------------------------------------------------------------
 function emptyRow(n, text) { const tr = el("tr"), td = el("td", text, "muted"); td.colSpan = n; tr.appendChild(td); return tr; }
@@ -8174,6 +8327,7 @@ function drawPortTable() {
     const pc = el("td", null, "pt-port");
     const sq = el("span", String(portNum(i.name)), "pt-sq " + linkClass(i));
     pc.append(sq, el("span", i.name, "muted"));
+    if (detailData && detailData.mng_port === i.name) pc.appendChild(el("span", "MNG", "badge mngb"));
     tr.appendChild(pc);
     tr.appendChild(el("td", i.comment || ""));
     const ac = el("td", a ? String(a.score) : "0", "pt-anom " + (!a ? "ok" : a.score >= 50 ? "bad" : a.score >= 20 ? "warn" : "low"));
@@ -8458,6 +8612,7 @@ async function loadPortEditor(port, opts = {}) {
   box.hidden = false; box.textContent = "";
   const head = el("div", null, "pe-head");
   head.append(el("b", __`Port ${st.port}`), el("span", st.comment ? ` – ${st.comment}` : "", "muted"));
+  if (st.mng) head.appendChild(el("span", __("MNG – nouzový přístup"), "badge mngb"));
   if (st.uplink) head.appendChild(el("span", __("uplink – změna může odpojit zařízení (vrátí se samo)"), "badge warnb"));
   if (!opts.embedded) {
     const close = el("button", "×", "small secondary pe-close"); close.type = "button";
@@ -8465,6 +8620,15 @@ async function loadPortEditor(port, opts = {}) {
     head.appendChild(close);
   }
   box.appendChild(head);
+  if (st.mng) {
+    // the emergency access port is shown, never edited here
+    box.appendChild(el("div", __("Tento port je vyhrazený pro nouzový přístup a controller ho nemění. Profil, VLAN ani vypnutí tu proto nastavit nejde."), "banner info"));
+    const g = el("div", null, "pe-grid");
+    for (const [k, v] of [[__("Síť"), st.pvid ? __`VLAN ${st.pvid}, bez tagu` : "–"], ["MAC WinBox", __("jen ze sítě správy")]]) { const l = el("div", null, "pe-field"); l.append(el("span", k), el("b", v)); g.appendChild(l); }
+    box.append(g, el("p", __("Hromadné změny a profily portů tento port přeskočí. Kdyby ho někdo změnil ve WinBoxu, controller to nahlásí a nabídne vrácení."), "muted small"));
+    if (canOperate()) { const acts = el("div", null, "intent-acts"); acts.appendChild(actBtn(__("Změnit MNG port…"), () => openMng(devId), "small secondary")); box.appendChild(acts); }
+    return;
+  }
   if (!st.managed) box.appendChild(monitoredBanner(__("Sledované zařízení controller nemění – port nastav ve WinBoxu, nebo zařízení převezmi do řízení (čistá konfigurace).")));
   const f = el("div", null, "pe-grid");
   const field = (label, input) => { const l = el("label", null, "pe-field"); l.append(el("span", label), input); f.appendChild(l); return input; };
@@ -10445,7 +10609,7 @@ function renderPortMap() {
               el("td", (sp === "10g" || sp === "up") && p.rate ? p.rate : PM_SPEED[sp], "pm-sp s-" + sp), pmErrCell(p),
               pmClientCell(c0, c0 ? c0.mac + ((p.clients || []).length > 1 ? ` +${p.clients.length - 1}` : "") : "", "mono", c0 && pmClient(d, p, c0)),
               pmClientCell(c0, c0 && c0.ip, "", c0 && pmClient(d, p, c0)),
-              el("td", p.bond ? "bond " + p.bond : p.profile || "–", p.profile || p.bond ? "" : "muted"),
+              el("td", p.mng ? "MNG" : p.bond ? "bond " + p.bond : p.profile || "–", p.mng || p.profile || p.bond ? "" : "muted"),
               el("td", p.pvid ? pmNet(p.pvid) : "–"), el("td", (p.tagged || []).join(", ") || "–", "muted"));
     tr.addEventListener("click", () => { pm.sel = pm.sel === key ? null : key; renderPortMap(); });
     tb.appendChild(tr);
@@ -13092,6 +13256,7 @@ function layerList() {
     ["rfopt-dlg", () => { $("rfopt-dlg").hidden = true; loadRfopt(); }, true],
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
     ["wb-dlg", () => closeWinbox(), false],
+    ["mng-dlg", mngClose, false],
     ["ctl-dlg", () => { $("ctl-dlg").hidden = true; }, false],
     ["vpnc-dlg", vpncClose, false],
     ["ws-dlg", () => { $("ws-dlg").hidden = true; }, false],

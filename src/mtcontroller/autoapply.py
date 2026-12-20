@@ -206,7 +206,8 @@ def _store(tx, tenant_id: Any, d: dict, inv: dict, site_intent: dict, old: dict,
     names = {p["name"] for p in switchcfg.physical_ports(inv)}
     try:
         new = intent.validate_device({"ports": change.get("ports", old["ports"] or {}), "mgmt": old["mgmt"] or {},
-                                      "role": old["role"], "bonds": change.get("bonds", old["bonds"])},
+                                      "role": old["role"], "bonds": change.get("bonds", old["bonds"]),
+                                      "mng_port": old.get("mng_port")},
                                      site_intent, names or None)
     except intent.IntentError as e:
         raise ServiceError(str(e)) from e
