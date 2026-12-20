@@ -94,8 +94,14 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             # a stable file name for releases/latest/download/…
             cp "$deb" dist/mtcontroller_latest_all.deb
-            gh release create "$GITHUB_REF_NAME" "$deb" dist/mtcontroller_latest_all.deb \
-              --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+            # the release may already exist (made by hand on the releases page): then only attach the package
+            if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" "$deb" dist/mtcontroller_latest_all.deb \
+                --repo "$GITHUB_REPOSITORY" --clobber
+            else
+              gh release create "$GITHUB_REF_NAME" "$deb" dist/mtcontroller_latest_all.deb \
+                --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+            fi
           else
             cp "$deb" dist/mtcontroller_edge_all.deb
             gh release delete edge --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
@@ -103,4 +109,11 @@ jobs:
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
               --title "Latest build from main" \
               --notes "Built from $GITHUB_SHA. Newest changes, not a tested release – for production use the latest release."
+            # a release of this version that has no package yet (its tag build failed): attach this build, so that
+            # the install command in the README works
+            ver=$(basename "$deb" | sed 's/^mtcontroller_\([0-9.]*\).*/\1/')
+            if gh release view "v$ver" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length' 2>/dev/null | grep -qx 0; then
+              cp "$deb" dist/mtcontroller_latest_all.deb
+              gh release upload "v$ver" "$deb" dist/mtcontroller_latest_all.deb --repo "$GITHUB_REPOSITORY"
+            fi
           fi
