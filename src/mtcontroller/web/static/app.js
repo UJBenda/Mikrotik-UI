@@ -508,7 +508,10 @@ function showApply(ap) {
   if (!ap) return;
   const items = [...(ap.devices || []), ...(ap.wifi ? [ap.wifi] : [])];
   for (const x of items.filter((i) => i.result === "blocked")) msg(`${x.device || __("zařízení")}: ${x.reason}`, true);
-  const drafts = items.filter((i) => i.result === "draft");
+  // dangerous steps are never deployed by themselves: the admin sees them in red and confirms (a technician leaves them)
+  const red = items.filter((i) => i.result === "draft" && i.plan_id && i.danger && i.danger.length);
+  if (red.length && canManage()) openDanger(red);
+  const drafts = items.filter((i) => i.result === "draft" && !(canManage() && red.includes(i)));
   if (drafts.length) msg(__`${drafts.length === 1 ? __("Změna čeká") : __`${drafts.length} změn čeká`} na schválení – ${drafts[0].reason || __("Aktivita → Změny")}`, true);
   loadPlans();
   const going = items.filter((i) => i.result === "applying" && i.plan_id);
@@ -1268,6 +1271,79 @@ $("ntp-plan").addEventListener("click", async () => {
   } catch (e) { msg(e.message, true); }
 });
 
+// --- dangerous changes: red steps in the preview, confirmed by a person (never deployed by themselves) -------
+const dng = { items: [] };
+function dngClose() { $("dng-dlg").hidden = true; }
+// the steps of a plan: the dangerous ones in red with the reason, the others plain
+function dangerList(changes, danger) {
+  const why = new Map((danger || []).map((d) => [d.change, d.why]));
+  const ul = el("ul", null, "dng-list");
+  for (const c of changes || []) {
+    const li = el("li", null, why.has(c) ? "dng-red" : "");
+    if (why.has(c)) {
+      const t = el("div", null, "dng-t");
+      t.append(el("b", trServer(c)), el("span", trServer(why.get(c)).replace(/^./, (m) => m.toUpperCase()) + "."));
+      li.append(el("i", "!", "dng-ico"), t, el("span", __("nebezpečná"), "dng-tag"));
+    } else li.appendChild(el("span", trServer(c)));
+    ul.appendChild(li);
+  }
+  return ul;
+}
+function dangerRules() {
+  const d = el("details", null, "dng-rules");
+  d.appendChild(el("summary", __("Co je nebezpečná změna?")));
+  d.appendChild(el("p", __("Změna, která může odříznout síťové zařízení nebo všechno za ním. V náhledu je červená a controller ji nikdy nenasadí sám – ani při uložení, ani automatickým sladěním, ani hromadně."), "muted small"));
+  for (const [h, rows] of [
+    [__("Switch a access point"), [__("cokoli na uplinku: nativní síť, odebrání sítě, vypnutí portu"), __("síť správy: bridge, VLAN správy, adresa správy"),
+      __("port, za kterým je switch nebo AP: změna nativní sítě, odebrání sítě, vypnutí"), __("LACP: vytvoření, zrušení, změna členů"), __("odebrání sítě, ve které jsou právě klienti")]],
+    [__("Brána"), [__("adresa sítě nebo zrušení sítě a jejího DHCP serveru"), __("odkud jde brána spravovat"), __("zrušení VPN serveru i s klienty")]],
+    [__("Nikdy červené"), [__("přidání sítě na port nebo trunk"), __("port koncového zařízení: síť, profil, PoE, popis"), __("DHCP rozsah a rezervace, DNS záznamy, Wi-Fi sítě")]],
+  ]) {
+    d.appendChild(el("b", h));
+    const ul = el("ul"); for (const r of rows) ul.appendChild(el("li", r)); d.appendChild(ul);
+  }
+  d.appendChild(el("p", __("Jeden nebezpečný krok podrží celou změnu zařízení. Bezpečné kroky se od ní neoddělují, aby zařízení nezůstalo v půli cesty."), "muted small"));
+  return d;
+}
+// items: [{device_id, device, plan_id, changes, danger, mng_port}]
+function openDanger(items) {
+  dng.items = items;
+  const one = items.length === 1, box = $("dng-body"); box.textContent = "";
+  $("dng-title").textContent = one ? __`Změna na ${items[0].device} se nenasadila sama` : __`Změny na ${items.length} zařízeních se nenasadily samy`;
+  box.appendChild(el("p", __("Některé kroky můžou odříznout síťové zařízení nebo všechno za ním. Takové kroky controller nikdy nenasadí bez tvého potvrzení."), "muted"));
+  for (const it of items) {
+    box.appendChild(el("h4", __`${it.device} – kroků: ${(it.changes || []).length}, nebezpečných: ${it.danger.length}`));
+    box.appendChild(dangerList(it.changes, it.danger));
+  }
+  const safe = el("div", null, "dng-safe"), ul = el("ul");
+  safe.appendChild(el("b", __("Pojistky")));
+  ul.appendChild(el("li", __("Po nasazení controller 5 minut hlídá spojení se zařízením. Když ho ztratí, zařízení se samo vrátí.")));
+  ul.appendChild(el("li", __("Pojistka nevidí zařízení za portem ani provoz klientů. Ty po nasazení zkontroluj sám.")));
+  for (const it of items) ul.appendChild(el("li", it.mng_port ? __`MNG port ${it.mng_port} na ${it.device} se nemění. V nouzi: notebook, WinBox, Neighbors.`
+    : __`${it.device} nemá MNG port (Nouzový přístup) – v nouzi se na něj dostaneš jen z portu v síti správy.`));
+  safe.appendChild(ul); box.append(safe, dangerRules());
+  $("dng-ok").checked = false; $("dng-go").disabled = true;
+  $("dng-go").textContent = one ? __`Nasadit na ${items[0].device}` : __`Nasadit na ${items.length} zařízení`;
+  $("dng-dlg").hidden = false;
+}
+$("dng-ok").addEventListener("change", () => { $("dng-go").disabled = !$("dng-ok").checked; });
+$("dng-x").addEventListener("click", dngClose);
+$("dng-later").addEventListener("click", () => { dngClose(); msg(__("Změna čeká na schválení v Aktivita → Změny")); });
+$("dng-plans").addEventListener("click", () => { dngClose(); openSub("activity", "plans"); });
+$("dng-go").addEventListener("click", async () => {
+  if (!$("dng-ok").checked) return;
+  $("dng-go").disabled = true;
+  const devices = [];
+  for (const it of dng.items) {
+    const d = { device_id: it.device_id, device: it.device, plan_id: it.plan_id };
+    try { await api("POST", `/tenants/${tenantId}/plans/${it.plan_id}/approve`, { danger_ok: true }); d.result = "applying"; }
+    catch (e) { d.result = "blocked"; d.reason = e.message; }
+    devices.push(d);
+  }
+  dngClose();
+  showApply({ devices });
+});
+
 // plans created by the "Deploy" button: an admin approves them right away (with automatic revert), a technician leaves them for approval
 async function approveAll(items) {
   if (!items.length) return 0;
@@ -1275,8 +1351,11 @@ async function approveAll(items) {
   const devices = [];
   for (const x of items) {
     const it = { device_id: x.device_id || x.id || String(x.plan_id), device: x.device || x.identity || x.serial, plan_id: x.plan_id };
-    try { await api("POST", `/tenants/${tenantId}/plans/${x.plan_id}/approve`, {}); it.result = "applying"; }
-    catch (e) { it.result = "draft"; it.reason = e.message; }
+    if (x.danger && x.danger.length) Object.assign(it, { result: "draft", danger: x.danger, changes: x.changes, mng_port: x.mng_port });
+    else {
+      try { await api("POST", `/tenants/${tenantId}/plans/${x.plan_id}/approve`, {}); it.result = "applying"; }
+      catch (e) { it.result = "draft"; it.reason = e.message; }
+    }
     devices.push(it);
   }
   showApply({ devices });
@@ -1295,7 +1374,12 @@ async function loadPlans() {
   for (const p of list) {
     const div = el("div", null, "plan");
     div.appendChild(el("strong", `${p.identity || p.serial} (${p.site || "–"}) – ${(PLAN_MODULE[p.module] || p.module).toUpperCase()}`));
-    div.appendChild(el("div", p.summary));
+    const red = (p.changes && Array.isArray(p.changes.danger) && p.changes.danger) || [];
+    if (red.length) {
+      div.className = "plan plan-red";
+      div.append(" ", el("span", __("nebezpečná · čeká na potvrzení"), "dng-tag"));
+      div.appendChild(dangerList(p.changes.changes, red));
+    } else div.appendChild(el("div", p.summary));
     div.appendChild(el("pre", p.script));
     const chk = cmdcheckBox(p.cmd_check);
     div.appendChild(chk);
@@ -1306,6 +1390,7 @@ async function loadPlans() {
     };
     const ok = el("button", __("Schválit a aplikovat"), "small");
     ok.onclick = async () => {
+      if (red.length) return openDanger([{ device_id: p.device_id, device: p.identity || p.serial, plan_id: p.id, changes: p.changes.changes, danger: red, mng_port: p.mng_port }]);
       if (!(await ask(__("Aplikovat plán na zařízení? Controller ho pošle hned (když zařízení přes tunel neodpoví, nejpozději při dalším check-inu do minuty).")))) return;
       try { await api("POST", `/tenants/${tenantId}/plans/${p.id}/approve`); msg(__("Plán schválen – posílám na zařízení")); loadPlans(); watchDevice(p.device_id, p.identity || p.serial); }
       catch (e) { msg(e.message, true); }
@@ -13256,6 +13341,7 @@ function layerList() {
     ["rfopt-dlg", () => { $("rfopt-dlg").hidden = true; loadRfopt(); }, true],
     ["maint-dlg", () => { $("maint-dlg").hidden = true; }, false],
     ["wb-dlg", () => closeWinbox(), false],
+    ["dng-dlg", dngClose, false],
     ["mng-dlg", mngClose, false],
     ["ctl-dlg", () => { $("ctl-dlg").hidden = true; }, false],
     ["vpnc-dlg", vpncClose, false],

@@ -87,13 +87,15 @@ def test_save_applies_and_port_edit_goes_to_intent():
         assert r.status_code == 400 and "uplink" in r.json()["detail"]
         # "Prepare site VLANs" is gone (a managed device gets the site VLANs with the reconcile)
         assert c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "site_vlans"}).status_code == 400
-        # LACP on a managed device: non-adjacent ports, the bond goes into the intent and is deployed at once
+        # LACP on a managed device: non-adjacent ports, the bond goes into the intent
         r = c.post(base + f"/devices/{sw}/bonds", json_body={"kind": "lacp", "ports": ["ether2", "sfp1"]})
         assert r.status_code == 201, r.text
         out = r.json()
         assert out["managed"] and out["summary"] == "LACP bond-mtc1", out
         d0 = out["apply"]["devices"][0]
-        assert d0["result"] == "applying" and "LACP bond-mtc1: ether2 + sfp1" in d0["summary"], out
+        # LACP is a dangerous change: the plan is made, but it waits for a person (never deployed by itself)
+        assert d0["result"] == "draft" and "LACP bond-mtc1: ether2 + sfp1" in d0["summary"], out
+        assert d0["danger"][0]["change"] == "LACP bond-mtc1: ether2 + sfp1" and "command_id" not in d0, out
         with operator_scope(db) as tx:
             row = tx.fetchone("SELECT ports, bonds FROM device_intent WHERE device_id = %(d)s", {"d": sw})
             sc = tx.fetchone("SELECT script FROM config_plan WHERE id = %(i)s", {"i": d0["plan_id"]})["script"]

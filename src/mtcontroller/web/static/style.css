@@ -2751,3 +2751,19 @@ td.dev-who > .grp-chips { margin-left: 6px; }
   .ux .ux-side { top: 0; }
 }
 @media (max-width: 900px) { .ux-toggle { display: none; } }
+
+/* Dangerous changes: red steps in the preview and the confirmation dialog */
+.dng-list { list-style: none; margin: 6px 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.dng-list li { display: flex; gap: 10px; align-items: flex-start; padding: 2px 12px; }
+.dng-list li.dng-red { padding: 9px 12px; border: 1px solid var(--bad); border-radius: 8px; background: var(--bad-weak); }
+.dng-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.dng-ico { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--bad); color: var(--port-ico); font-style: normal; font-weight: 700; font-size: 12px; line-height: 18px; text-align: center; }
+.dng-tag { flex: none; padding: 1px 8px; border: 1px solid var(--bad); border-radius: 999px; background: var(--card); color: var(--bad); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.dng-safe { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.dng-safe ul, .dng-rules ul { margin: 4px 0 0; padding-left: 18px; line-height: 1.5; }
+.dng-rules { margin: 10px 0; font-size: 13px; } .dng-rules summary { cursor: pointer; color: var(--accent); }
+.dng-rules b { display: block; margin-top: 8px; }
+.dng-ok { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; box-sizing: border-box; margin: 10px 0 6px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 13.5px; }
+.dng-ok input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; }
+#dng-body h4 { font-size: 13px; margin: 12px 0 0; } #dng-dlg .modal-acts { margin-top: 12px; }
+.plan.plan-red { border-left: 3px solid var(--bad); }

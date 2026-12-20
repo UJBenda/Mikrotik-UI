@@ -234,8 +234,8 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     await byId["nav-alerts"].fire("click");
     if (byId["act-title"].textContent !== "Upozornění" || !byId["flow-btn"].hidden || byId["alerts-btn"].hidden || byId["tl-btn"].hidden || !byId["flow-wrap"].hidden || byId["alerts-wrap"].hidden) errors.push("navigace: Upozornění");
     if (byId["view-activity"].hidden || !byId["view-dash"].hidden || byId["nav-alerts"].className !== "navbtn active" || byId["nav-traffic"].className !== "navbtn") errors.push("navigace: přepnutí na upozornění");
-    // 2 plans + 7 alerts to resolve (a muted one does not count)
-    if (byId["nav-alerts"].children[1].textContent !== "9") errors.push("navigace: odznak upozornění " + byId["nav-alerts"].children[1].textContent);
+    // 3 plans (one with a dangerous step) + 7 alerts to resolve (a muted one does not count)
+    if (byId["nav-alerts"].children[1].textContent !== "10") errors.push("navigace: odznak upozornění " + byId["nav-alerts"].children[1].textContent);
     // the default Alerts tab is alerts; the timeline (history): chart, days, rows; search and going to alerts
     const tlTick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
     await tlTick();
@@ -452,6 +452,29 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (!requests.slice(n2).some((r) => r.startsWith("POST ") && r.endsWith("/mute"))) errors.push("upozornění: ztlumení druhu");
     }
     const plansN = byId["plans"].children.length;
+    // a plan with a dangerous step: red in the list, approving opens the confirmation; "Deploy" works only after the tick
+    {
+      const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+      const pt = byId["plans"].textContent;
+      if (!pt.includes("nebezpečná · čeká na potvrzení") || !pt.includes("Za portem je sw-hala – odřízne se i všechno za ním.")) errors.push("nebezpečná změna: seznam plánů");
+      const redPlan = byId["plans"].children[0];
+      const okBtn = (redPlan.children || []).find((ch) => ch.textContent === "Schválit a aplikovat");
+      if (!okBtn) errors.push("nebezpečná změna: tlačítko schválení");
+      else {
+        const n3 = requests.length;
+        await okBtn.onclick(); await tick();
+        const dt = byId["dng-body"].textContent;
+        if (byId["dng-dlg"].hidden || byId["dng-title"].textContent !== "Změna na sw se nenasadila sama" || !dt.includes("VLAN 40: +tag ether5")
+            || !dt.includes("MNG port ether4 na sw se nemění") || !dt.includes("Co je nebezpečná změna?")) errors.push("nebezpečná změna: dialog");
+        if (!byId["dng-go"].disabled || byId["dng-go"].textContent !== "Nasadit na sw") errors.push("nebezpečná změna: nasazení bez potvrzení");
+        await byId["dng-go"].fire("click"); await tick();
+        if (requests.slice(n3).some((r) => r.endsWith("/plans/3/approve"))) errors.push("nebezpečná změna: schváleno bez zaškrtnutí");
+        byId["dng-ok"].checked = true; await byId["dng-ok"].fire("change");
+        if (byId["dng-go"].disabled) errors.push("nebezpečná změna: zaškrtnutí neodemklo");
+        await byId["dng-go"].fire("click"); await tick();
+        if (!requests.slice(n3).some((r) => r === "POST /api/admin/tenants/061b0f18-cf0a-4a0a-83f8-f5e9d813870c/plans/3/approve") || !byId["dng-dlg"].hidden) errors.push("nebezpečná změna: potvrzení");
+      }
+    }
     // site: topology and clients
     await byId["topo-btn"].fire("click");
     if (byId["topo-wrap"].hidden || !byId["infra-wrap"].hidden) errors.push("přehled: podzáložka topologie");

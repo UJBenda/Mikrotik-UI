@@ -217,21 +217,26 @@ def generate_snooping_plans(db: Database, tenant_id: Any, site_id: Any, user_id:
 
 
 def approve_plan(db: Database, settings: Settings, tenant_id: Any, plan_id: int, user_id: Any,
-                 ip: str | None = None) -> int:
-    from . import cmdcheck
+                 ip: str | None = None, danger_ok: bool = False) -> int:
+    """Approves a draft and queues it for the device. A plan with dangerous steps (danger.py) goes through only with
+    `danger_ok` – the confirmation of a person; every automatic caller leaves it False, so such a plan stays a draft."""
+    from . import cmdcheck, danger
 
     # command check against the device's console dictionary (an error in block mode stops the plan, the audit is already written)
     cmdcheck.gate(db, tenant_id, plan_id, user_id, ip)
     superseded = False
     with tenant_scope(db, tenant_id) as tx:
         p = tx.fetchone(
-            """SELECT p.id, p.device_id, p.module, p.status, p.basis_sha, p.created_by, d.state, d.managed_at
+            """SELECT p.id, p.device_id, p.module, p.status, p.basis_sha, p.created_by, p.changes, d.state, d.managed_at
                FROM config_plan p JOIN device d ON d.id = p.device_id
                WHERE p.id = %(i)s FOR UPDATE OF p""", {"i": plan_id})
         if not p:
             raise NotFound("plán neexistuje")
         if p["status"] != "draft":
             raise ServiceError(f"plán není ve stavu draft (je {p['status']})")
+        red = danger.of_plan(p["changes"])
+        if red and not danger_ok:
+            raise ServiceError(danger.HELD)
         if p["module"] == "vlan":
             raise ServiceError("plány VLAN jsou zatím jen náhled")
         if p["module"] == "takeover":
@@ -266,7 +271,8 @@ def approve_plan(db: Database, settings: Settings, tenant_id: Any, plan_id: int,
                 """UPDATE config_plan SET status = 'queued', approved_by = %(u)s, approved_at = now(),
                        command_id = %(c)s WHERE id = %(i)s""", {"u": _s(user_id), "c": cid, "i": plan_id})
             audit(tx, "plan.approve", tenant_id=tenant_id, user_id=user_id, target=f"device:{p['device_id']}",
-                  after={"plan_id": plan_id, "module": p["module"], "command_id": cid}, ip=ip)
+                  after={"plan_id": plan_id, "module": p["module"], "command_id": cid}
+                  | ({"danger_confirmed": [x["change"] for x in red]} if red else {}), ip=ip)
     if superseded:
         raise ServiceError("konfigurace zařízení se od vytvoření plánu změnila – vygeneruj plán znovu")
     return cid

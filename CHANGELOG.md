@@ -9,6 +9,11 @@ What changed for people who run the controller. Packages are on the
   floods the timeline and opens no "offline" alerts for the device and everything behind it; the timeline shows one
   event ("Update of X to 7.y – restart · N related events hidden"). A device that stays down gets its alert when
   the window ends (8–20 minutes).
+- **Dangerous changes are never deployed by themselves:** a step that can cut off a switch or everything behind it
+  (the uplink, the management network, a port with a switch or AP behind it, LACP, a network with clients, on a
+  gateway a network's address or removal) is red in the preview. Saving no longer deploys such a change: a dialog
+  shows what would be disconnected and "Deploy" unlocks only after you tick the confirmation. The change waits in
+  Activity → Changes until then.
 - **Emergency access (MNG port):** a managed switch can have one port that stays an access port in the management
   network and that the port editor, bulk changes, port profiles and LACP never change (device detail → Settings →
   Emergency access). When a change cuts the switch off, plug a notebook into it and use WinBox → Neighbors.

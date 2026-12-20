@@ -948,11 +948,16 @@ def bonds_as_is(inv: dict, intent: dict, model: dict) -> dict[str, dict]:
     return out
 
 
-def reconcile(inv: dict, model: dict) -> dict:
+def reconcile(inv: dict, model: dict, clients: list[dict] | None = None) -> dict:
     """Difference of the model against the inventory of a managed device → script and revert.
 
     Changes only what the controller created at the takeover: ports of the `bridge` bridge, VLAN items `mtc:v<vid>`, loop
-    protect and disabling ports. `additive` = only tagged VLANs are added (safe even without approval)."""
+    protect and disabling ports. `additive` = only tagged VLANs are added (safe even without approval).
+    `danger` = the steps that can cut a network device off or everything behind it ({"change", "why"}, see danger.py):
+    anything on the uplink, the management network, a port with a switch / AP behind it, LACP, and removing a network
+    that has clients right now (`clients` = fresh rows of the client table: port, vlan)."""
+    from . import danger as dg
+
     names = {p["port"]: p["name"] for p in physical_ports(inv)}
     inv_bonds = {str(b.get("name")): b for b in _rows(inv, "bonds")}
     bports = {(str(b.get("interface")) if str(b.get("interface")) in inv_bonds else _phys(inv, b.get("interface"))): b
@@ -964,6 +969,38 @@ def reconcile(inv: dict, model: dict) -> dict:
     revert: list[str] = []
     changes: list[str] = []
     additive = True
+    danger: list[dict] = []
+
+    def red(why: str | None) -> None:
+        """Marks the change just described as dangerous."""
+        if why:
+            danger.append({"change": changes[-1], "why": why})
+
+    up = names.get(model.get("uplink") or "", model.get("uplink")) if model.get("uplink") else None
+    infra: dict[str, str] = {}
+    for n in _rows(inv, "neighbors"):
+        np_ = _phys(inv, n.get("interface"))
+        if np_ and _infra_neighbor(n):
+            infra.setdefault(names.get(np_, np_),
+                             str(n.get("identity") or n.get("board") or n.get("mac-address") or "soused"))
+    # a bond stands for its members
+    up_names = {up} if up else set()
+    for bn, b in inv_bonds.items():
+        for m in _members(b.get("slaves")):
+            if m == up:
+                up_names.add(bn)
+            if m in infra:
+                infra.setdefault(bn, infra[m])
+    on_port: dict[tuple[str, int], int] = {}
+    in_vlan: dict[int, int] = {}
+    for c in clients or []:
+        if str(c.get("vlan") or "").isdigit():
+            on_port[(str(c.get("port")), int(c["vlan"]))] = on_port.get((str(c.get("port")), int(c["vlan"])), 0) + 1
+            in_vlan[int(c["vlan"])] = in_vlan.get(int(c["vlan"]), 0) + 1
+
+    def port_why(pn: str) -> str | None:
+        return dg.UPLINK if pn in up_names else dg.behind(infra[pn]) if pn in infra else None
+
     # LACP: bonds are created and removed before the VLAN table (it refers to them by name).
     # Revert: first the other steps, then restoring removed bonds, the VLAN table, finally removing new bonds.
     rv_vlan: list[str] = []
@@ -993,6 +1030,7 @@ def reconcile(inv: dict, model: dict) -> dict:
         apply.append(f'/interface bonding remove [find name={q(bname)} comment="mtc"]')
         rv_restore.append(_bond_line(bname, old, cur_s))
         changes.append(f"zrušit LACP {bname} ({', '.join(cur_s)})")
+        red(port_why(bname) or dg.LACP)
         additive = False
     for bname, it in want_bonds.items():
         slaves = [names.get(x, x) for x in it["bond"]["slaves"]]
@@ -1002,6 +1040,7 @@ def reconcile(inv: dict, model: dict) -> dict:
             apply.append(_bond_line(bname, it["bond"], slaves))
             rv_undo.insert(0, f'/interface bonding remove [find name={q(bname)} comment="mtc"]')
             changes.append(f"LACP {bname}: {' + '.join(slaves)}")
+            red(next((port_why(m) for m in slaves if port_why(m)), None) or dg.LACP)
             additive = False
             continue
         cur_s = _members(cb.get("slaves"))
@@ -1019,6 +1058,7 @@ def reconcile(inv: dict, model: dict) -> dict:
             rv_restore.append(f"/interface bonding set [find name={q(bname)}] slaves={q(','.join(cur_s))} "
                               f"lacp-rate={old['lacp_rate']} transmit-hash-policy={old['hash']}")
             changes.append(f"LACP {bname}: {' + '.join(slaves)} (dříve {', '.join(cur_s)})")
+            red(port_why(bname) or dg.LACP)
             additive = False
     bond_changed = bool(rv_restore or rv_undo)
     # VLAN table (add/extend first, ports afterwards)
@@ -1051,6 +1091,12 @@ def reconcile(inv: dict, model: dict) -> dict:
                 ([f"+tag {','.join(sorted(added))}"] if added else []) + ([f"změna {','.join(sorted(gone))}"] if gone else [])))
             if gone:
                 additive = False
+                # a network taken from the uplink, from a port with a switch / AP behind it, the management network
+                # taken from the bridge, or a network with clients on that port right now
+                n_cl = sum(on_port.get((x, vid), 0) for x in gone)
+                red(next((port_why(x) for x in sorted(gone) if port_why(x)), None)
+                    or (dg.MGMT if BRIDGE in gone and str(vid) == str(model["mgmt"]["vid"]) else None)
+                    or (dg.clients(n_cl) if n_cl else None))
     # bridge: the management VLAN (the bridge is its untagged member) – before the ports so untagged traffic does not disappear
     br = next((b for b in _rows(inv, "bridges") if str(b.get("name")) == BRIDGE), None)
     want_pvid = str(model["mgmt"]["vid"])
@@ -1058,6 +1104,7 @@ def reconcile(inv: dict, model: dict) -> dict:
         apply.append(f"/interface bridge set {BRIDGE} pvid={want_pvid}")
         revert.append(f"/interface bridge set {BRIDGE} pvid={br.get('pvid') or 1}")
         changes.append(f"management bridge: VLAN {br.get('pvid') or 1} → {want_pvid}")
+        red(dg.MGMT)
         additive = False
     if model.get("gw") and br is not None and str(br.get("frame-types") or FT_ALL) != FT_ALL:
         apply.append(f"/interface bridge set {BRIDGE} frame-types={FT_ALL}")
@@ -1074,6 +1121,7 @@ def reconcile(inv: dict, model: dict) -> dict:
                 apply.append(f"/interface bridge port remove [find bridge={BRIDGE} interface={q(name)}]")
                 revert.append(_port_line({**_cur_item(cur), "port": name}))
                 changes.append(f"{name}: vypnout")
+                red(port_why(name))
                 additive = False
             if not _true(e.get("disabled")):
                 apply.append(f"/interface ethernet set [find default-name={q(port)}] disabled=yes")
@@ -1083,6 +1131,7 @@ def reconcile(inv: dict, model: dict) -> dict:
             apply.append(_port_line({**it, "port": name}))
             revert.append(f"/interface bridge port remove [find bridge={BRIDGE} interface={q(name)}]")
             changes.append(f"{name}: do bridge ({it['mode']})")
+            red(port_why(name))
             additive = False
             if _true(e.get("disabled")):
                 apply.insert(0, f"/interface ethernet set [find default-name={q(port)}] disabled=no")
@@ -1104,6 +1153,9 @@ def reconcile(inv: dict, model: dict) -> dict:
             # a trunk from an access port with the pvid kept is only an extension
             if any(k != "frame-types" for k, _o, _n in diff) or it["frame_types"] != FT_ALL:
                 additive = False
+            # the native network or the kind of frames on the uplink / a port with a switch or AP behind it
+            if any(k == "pvid" for k, _o, _n in diff) or any(k == "frame-types" and n != FT_ALL for k, _o, n in diff):
+                red(port_why(name))
         if it.get("mng") and str(cur.get("comment") or "") != f"mtc {MNG}":
             # the mark people see in WinBox: this port is the emergency way in
             apply.append(f"/interface bridge port set [find bridge={BRIDGE} interface={q(name)}] comment={q('mtc ' + MNG)}")
@@ -1125,17 +1177,24 @@ def reconcile(inv: dict, model: dict) -> dict:
                 f"/interface bridge vlan add bridge={BRIDGE} vlan-ids={vid} tagged={q(str(cur.get('tagged') or ''))} "
                 f"untagged={q(str(cur.get('untagged') or ''))} comment={q('mtc:v' + str(vid))}")
             changes.append(f"odebrat VLAN {vid}")
+            mem = set(_members(cur.get("tagged"))) | set(_members(cur.get("untagged")))
+            red((dg.MGMT if br is not None and str(br.get("pvid") or "1") == str(vid) else None)
+                or (dg.clients(in_vlan[vid]) if in_vlan.get(vid) else None)
+                or next((port_why(x) for x in sorted(mem) if port_why(x)), None))
             additive = False
     # management address: DHCP ↔ static (with revert, if it interrupts management)
     a, r, c = _mgmt_diff(inv, model["mgmt"]) if model["mgmt"].get("mode") != "gateway" else ([], [], [])
+    c_danger = [{"change": x, "why": dg.MGMT_ADDR} for x in c]
     if model.get("gw"):
         from . import gwcfg
 
         a, r, c = gwcfg.reconcile(inv, model)
+        c_danger = dg.gateway(c)
     if a:
         apply += a
         revert += r
         changes += c
+        danger += c_danger
         additive = False
     # MAC WinBox only from the management network, MAC-Telnet off (the gateway: gwcfg). Only with the sections in the
     # inventory (they are collected once an hour) – a missing section is not "all".
@@ -1217,7 +1276,7 @@ def reconcile(inv: dict, model: dict) -> dict:
     revert.reverse()
     revert += rv_restore + rv_vlan[::-1] + rv_undo
     return {"apply": "\n".join(apply) + ("\n" if apply else ""), "revert": "\n".join(revert) + ("\n" if revert else ""),
-            "changes": changes, "additive": additive and bool(changes),
+            "changes": changes, "additive": additive and bool(changes), "danger": danger,
             "summary": "; ".join(changes[:6]) + (f" (+{len(changes) - 6})" if len(changes) > 6 else "")}
 
 

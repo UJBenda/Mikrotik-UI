@@ -171,6 +171,7 @@
    }
   ],
   "/api/admin/tenants/061b0f18-cf0a-4a0a-83f8-f5e9d813870c/plans?status=draft": [
+    {"id": 3, "module": "switch", "summary": "Sladění se záměrem: VLAN 30: změna sfp1; ether5: do bridge (access)", "status": "draft", "created_at": "2026-12-20T15:41:00+00:00", "cmd_check": null, "script": "/interface bridge vlan set [find bridge=bridge vlan-ids=30 dynamic=no] tagged=\"ether1\" untagged=\"\"\n", "device_id": "06813aef-ac70-438a-a7d6-7859862f16ed", "serial": "HC1234567", "identity": "sw", "site": "Praha", "mng_port": "ether4", "changes": {"changes": ["VLAN 30: změna sfp1", "VLAN 40: +tag ether5"], "additive": false, "warnings": [], "danger": [{"change": "VLAN 30: změna sfp1", "why": "za portem je sw-hala – odřízne se i všechno za ním"}]}},
    {
     "id": 2,
     "module": "ntp",

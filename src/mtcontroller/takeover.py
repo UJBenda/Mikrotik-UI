@@ -17,7 +17,7 @@ import re
 
 from typing import Any
 
-from . import dhcpguard, intent, inventory, regional, routeros, switchcfg
+from . import dhcpguard, intent, inventory, portview, regional, routeros, switchcfg
 from .config import Settings
 from .db import Database, Tx, tenant_scope
 from .security import SecretBox, random_password
@@ -418,7 +418,8 @@ def set_zone_cell(db: Database, settings: Settings, tenant_id: Any, site_id: Any
             if not inv:
                 raise ServiceError("brána zatím nemá inventuru")
             r = switchcfg.reconcile(inv, model)
-            return {"changes": r["changes"], "apply": r["apply"], "revert": r["revert"], "blockers": model["blockers"],
+            return {"changes": r["changes"], "danger": r["danger"], "apply": r["apply"], "revert": r["revert"],
+                    "blockers": model["blockers"],
                     "cell": model["gw"]["cells"].get(key)}
         before = (gw.get("policy") or {}).get(key)
         _save_gateway(tx, tenant_id, site_id, new, user_id)
@@ -490,6 +491,7 @@ def preview(db: Database, tenant_id: Any, device_id: Any, ctl: dict | None = Non
         site_intent = (load_intent(tx, d["site_id"]) or {}) if d["site_id"] else {}
         cap_host = capsman_identity(tx, site_intent) if d["site_id"] else None
         cap_id = (site_intent.get("wifi") or {}).get("capsman_device_id")
+        fresh = portview.recent_clients(tx, device_id)
         active = tx.fetchone(
             """SELECT id, module, status FROM config_plan WHERE device_id = %(d)s AND module IN ('takeover', 'switch')
                AND status IN ('draft', 'queued', 'confirming') ORDER BY id DESC LIMIT 1""", {"d": str(device_id)})
@@ -525,8 +527,8 @@ def preview(db: Database, tenant_id: Any, device_id: Any, ctl: dict | None = Non
     out["bonds_as_is"] = [{"name": k, "ports": v["bond"]["ports"], "now": v["now"]}
                           for k, v in sorted(switchcfg.bonds_as_is(inv, site_intent, model).items())]
     if d["managed_at"] is not None:
-        r = switchcfg.reconcile(inv, model)
-        out["reconcile"] = {"changes": r["changes"], "additive": r["additive"]}
+        r = switchcfg.reconcile(inv, model, fresh)
+        out["reconcile"] = {"changes": r["changes"], "additive": r["additive"], "danger": r["danger"]}
     return out
 
 
@@ -760,7 +762,7 @@ def generate_switch_plans(db: Database, settings: Settings, tenant_id: Any, site
             if model["blockers"]:
                 out.append(item | {"result": "blocked", "reason": "; ".join(model["blockers"])})
                 continue
-            r = switchcfg.reconcile(inv, model)
+            r = switchcfg.reconcile(inv, model, portview.recent_clients(tx, did))
             tx.execute("""UPDATE config_plan SET status = 'superseded' WHERE device_id = %(d)s
                           AND module = 'switch' AND status = 'draft'""", {"d": did})
             if not r["changes"]:
@@ -771,11 +773,13 @@ def generate_switch_plans(db: Database, settings: Settings, tenant_id: Any, site
                                             confirm_minutes, basis_sha, created_by)
                    VALUES (%(t)s, %(d)s, 'switch', %(sum)s, %(chg)s, %(sc)s, %(rv)s, %(cm)s, %(b)s, %(u)s) RETURNING id""",
                 {"t": str(tenant_id), "d": did, "sum": "Sladění se záměrem: " + r["summary"],
-                 "chg": {"changes": r["changes"], "additive": r["additive"], "warnings": model["warnings"]},
+                 "chg": {"changes": r["changes"], "additive": r["additive"], "warnings": model["warnings"],
+                         "danger": r["danger"]},
                  "sc": r["apply"], "rv": r["revert"], "cm": CONFIRM_MINUTES, "b": switchcfg.basis(inv),
                  "u": _s(user_id)})
-            out.append(item | {"result": "plan", "plan_id": row["id"], "summary": r["summary"], "additive": r["additive"]})
-            if auto and r["additive"] and site_intent.get("auto_trunk", True):
+            out.append(item | {"result": "plan", "plan_id": row["id"], "summary": r["summary"], "additive": r["additive"],
+                               "changes": r["changes"], "danger": r["danger"], "mng_port": _di.get("mng_port")})
+            if auto and r["additive"] and not r["danger"] and site_intent.get("auto_trunk", True):
                 auto_ids.append(row["id"])
         audit(tx, "plan.generate", tenant_id=tenant_id, user_id=user_id, target=f"site:{site_id}",
               after={"module": "switch", "plans": sum(1 for o in out if o["result"] == "plan"), "auto": len(auto_ids)},

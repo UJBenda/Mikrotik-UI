@@ -3130,6 +3130,34 @@ kterém je napsané, kde ta cesta je.
 Neověřeno na skutečném hardwaru: MAC WinBox přes list `mtc-mgmt` na bridgi s VLAN filtrováním (styl bridge i styl
 `vlan<id>-mgmt`) a MNG port na switch čipech CRS1xx/2xx.
 
+## Nebezpečné změny (`danger.py`, maketa 51)
+
+Uložit = nasadit je pohodlné, dokud jeden z kroků neodřízne switch. Krok, který to umí, je **nebezpečný**: v náhledu
+červený a nikdy se nenasadí automaticky.
+
+- **Co je nebezpečné** (switch a AP, rozhoduje `switchcfg.reconcile`, které vrací `danger: [{change, why}]`): cokoli
+  na uplinku (nativní síť, typ rámců, odebrání sítě, vypnutí portu nebo zařazení do bridge); síť správy (VLAN bridge,
+  odebrání sítě správy z bridge, adresa správy); tytéž změny na portu, za kterým je switch nebo AP (soused z MNDP/LLDP,
+  `_infra_neighbor`); LACP vytvořené, zrušené nebo s jinými členy; odebrání sítě, ve které jsou právě klienti (čerstvé
+  řádky tabulky klientů pro daný port / VLAN). Bond zastupuje své členy. Brána (`gwcfg.reconcile` popisuje změny
+  pevnými větami, `danger.gateway` je pozná; test hlídá, že se tak pořád píšou): změna adresy sítě, zrušení sítě nebo
+  jejího DHCP serveru, správa routeru už ne z některé adresy, zrušení VPN serveru i s klienty.
+- **Nikdy nebezpečné**: přidání tagované sítě, port koncového zařízení (síť, profil, PoE, popis), DHCP rozsahy
+  a rezervace, DNS záznamy, Wi-Fi.
+- **Nikdy automaticky**: nebezpečné kroky se ukládají s plánem (`config_plan.changes.danger`) a `plans.approve_plan`
+  takový plán odmítne, pokud volající nepředá `danger_ok` – jedna brána pro všechny cesty (uložení záměru
+  v `autoapply`, automatické sladění, hromadné změny, průvodce adopcí). Projde jen `POST …/plans/{id}/approve`
+  s `{"danger_ok": true}`, tedy člověk s právem schvalovat, který zaškrtl potvrzení; auditní záznam schválení uvádí
+  potvrzené kroky (`danger_confirmed`).
+- **Jeden nebezpečný krok podrží celý plán zařízení** – bezpečné kroky se neoddělují, aby zařízení nezůstalo v půli
+  cesty. Ostatní zařízení lokality se nasadí jako obvykle.
+- **Rozhraní**: po uložení dialog ukáže kroky (nebezpečné červeně s důvodem), pojistky (commit-confirm, co nevidí,
+  MNG port zařízení) a zaškrtávátko, které odemkne „Nasadit“. Stejný dialog se otevírá z Aktivita → Změny, kde je
+  takový plán označený.
+
+Nepokrývá: průvodce scénářem linek (WAN) a VPN – jsou to výslovné akce s vlastním náhledem.
+Neověřeno na skutečném hardwaru.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.

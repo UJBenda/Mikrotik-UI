@@ -1379,6 +1379,20 @@
       <div id="ctl-dlg-body"></div>
     </div>
   </div>
+  <div id="dng-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="dng-title">
+      <div class="sd-head"><h3 id="dng-title">Nebezpečná změna</h3><button id="dng-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <div id="dng-body"></div>
+      <label class="dng-ok"><input id="dng-ok" type="checkbox"> <span>Vím, co se odpojí, a mám cestu na místo, kdyby se změna nepovedla.</span></label>
+      <p class="muted small">Dokud změnu nepotvrdíš, čeká v Aktivita → Změny. Další úpravy zařízení čekají s ní.</p>
+      <div class="modal-acts">
+        <button id="dng-plans" type="button" class="small secondary">Otevřít v Aktivita → Změny</button>
+        <span class="grow"></span>
+        <button id="dng-later" type="button" class="small secondary">Nechat ke schválení</button>
+        <button id="dng-go" type="button" class="small danger" disabled>Nasadit</button>
+      </div>
+    </div>
+  </div>
   <div id="mng-dlg" class="modal" hidden>
     <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="mng-title">
       <div class="sd-head"><h3 id="mng-title">Nouzový přístup</h3><button id="mng-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>

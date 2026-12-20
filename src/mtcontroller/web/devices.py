@@ -1254,8 +1254,9 @@ async def plan_list(request: Request, p: Principal, tid: str) -> Response:
         with tenant_scope(st.db, tid) as tx:
             return tx.fetchall(
                 """SELECT pl.id, pl.module, pl.summary, pl.changes, pl.script, pl.status, pl.created_at, pl.cmd_check,
-                          d.id AS device_id, d.serial, d.identity, s.name AS site
+                          d.id AS device_id, d.serial, d.identity, s.name AS site, di.mng_port
                    FROM config_plan pl JOIN device d ON d.id = pl.device_id LEFT JOIN site s ON s.id = d.site_id
+                        LEFT JOIN device_intent di ON di.device_id = d.id
                    WHERE pl.status::text = %(s)s ORDER BY pl.id DESC LIMIT 200""", {"s": status})
 
     return json_response(await run_in_threadpool(q))
@@ -1281,7 +1282,11 @@ async def plan_status(request: Request, p: Principal, tid: str) -> Response:
 async def plan_approve(request: Request, p: Principal, tid: str) -> Response:
     st = get_state(request)
     pid = _int(request.path_params["plan_id"], 0, 0, 2**62)
-    cid = await run_in_threadpool(plans.approve_plan, st.db, st.settings, tid, pid, p.user_id, client_ip(request))
+    # {"danger_ok": true} = the person saw the dangerous steps in the preview and confirmed them
+    raw = await request.body()
+    data = await _json(request) if raw.strip() else {}
+    cid = await run_in_threadpool(plans.approve_plan, st.db, st.settings, tid, pid, p.user_id, client_ip(request),
+                                  data.get("danger_ok") is True)
     from ..services import kick_for_command
 
     await run_in_threadpool(kick_for_command, st.db, st.settings, st.box, tid, cid)

@@ -3139,6 +3139,36 @@ take away, and a piece of paper that says where it is.
 Not verified on real hardware: MAC WinBox through the `mtc-mgmt` list on a bridge with VLAN filtering (bridge style and
 `vlan<id>-mgmt` style), and the MNG port on CRS1xx/2xx switch chips.
 
+## Dangerous changes (`danger.py`, mockup 51)
+
+Save = deploy is convenient until one of the steps cuts a switch off. A step that can do that is **dangerous**: red in
+the preview, and never deployed automatically.
+
+- **What is dangerous** (switch and AP, decided in `switchcfg.reconcile`, which returns `danger: [{change, why}]`):
+  anything on the uplink (native network, kind of frames, a network taken away, the port switched off or put into the
+  bridge); the management network (the bridge's VLAN, the management network taken from the bridge, the management
+  address); the same changes on a port with a switch or AP behind it (an MNDP/LLDP neighbour, `_infra_neighbor`); LACP
+  created, removed or with other members; a network removed where clients are right now (fresh rows of the client
+  table for that port / VLAN). A bond stands for its members. Gateway (`gwcfg.reconcile` describes its changes with
+  fixed sentences, `danger.gateway` recognises them; a test checks the sentences are still written that way): a
+  network's address changed, a network or its DHCP server removed, administration no longer allowed from an address, a
+  VPN server removed with its clients.
+- **Never dangerous**: adding a tagged network, an end-device port (network, profile, PoE, description), DHCP ranges
+  and reservations, DNS records, Wi-Fi.
+- **Never automatic**: the dangerous steps are stored with the plan (`config_plan.changes.danger`) and
+  `plans.approve_plan` refuses such a plan unless the caller passes `danger_ok` – one gate for every path (saving the
+  intent in `autoapply`, the automatic reconcile, bulk changes, the adoption flow). Only
+  `POST …/plans/{id}/approve` with `{"danger_ok": true}` passes it, i.e. a person with the right to approve who ticked
+  the confirmation; the audit record of the approval lists the confirmed steps (`danger_confirmed`).
+- **One dangerous step holds the whole plan of the device** – the safe steps are not split off, so the device never
+  stays halfway. Other devices of the site are deployed as usual.
+- **Interface**: after saving, a dialog shows the steps (dangerous ones in red with the reason), the safeguards
+  (commit-confirm, what it does not see, the MNG port of the device) and a tick box that unlocks "Deploy". The same
+  dialog opens from Activity → Changes, where such a plan is marked.
+
+Not covered: the multi-link (WAN) scenario and VPN wizards – they are explicit actions with their own preview.
+Not verified on real hardware.
+
 ## Plan (agreed, not done yet)
 
 The order as agreed; each item says what needs to be decided or verified beforehand.

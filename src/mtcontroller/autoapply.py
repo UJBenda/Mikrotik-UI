@@ -6,6 +6,8 @@ After saving networks, Wi-Fi, AP groups, device exceptions or a port of a manage
 device differently than before, just without a manual "Approve".
 
 The plan stays for approval when:
+- it has dangerous steps (danger.py: the uplink, the management network, a port with a switch behind it, LACP, a
+  network with clients) – result `draft` with `danger`; a person confirms it in the preview,
 - the user has no right to approve (technician) – result `draft`,
 - the module is in `security.four_eyes_modules` – another admin must approve,
 - the device already differed from the intent before the change (`drift`, taken by `drift()` before saving): the
@@ -19,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import intent, inventory, portcfg, switchcfg, takeover
+from . import danger, intent, inventory, portcfg, switchcfg, takeover
 from .config import Settings
 from .db import Database, tenant_scope
 from .plans import approve_plan
@@ -103,6 +105,10 @@ def site(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, site_
                 continue
             if drift and drift.get(item["device_id"]):
                 _held(item, drift[item["device_id"]])
+                continue
+            if item.get("danger"):
+                # never by itself: the preview shows the steps in red and a person confirms them
+                item.update(result="draft", reason=danger.HELD)
                 continue
             _approve(db, settings, tenant_id, item, can_approve, user_id, ip)
         out["devices"] = res
