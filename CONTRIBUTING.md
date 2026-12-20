@@ -29,6 +29,10 @@ python3 -m pyflakes src tools tests   # no unused imports or names (python3-pyfl
 sh packaging/build-deb.sh          # builds dist/mtcontroller_<version>_all.deb
 ```
 
+A restyle appended to `style.css` as a layer of overrides is folded back with `python3 tools/cssmerge.py style.css
+out.css`: it drops declarations a later rule overrides anyway and merges duplicate selectors where the cascade
+provably stays the same.
+
 README screenshots are generated from the same test data: `python3 tools/screenshots.py` (needs Playwright
 for Python and Chrome/Chromium – development only). Packages are not committed: CI publishes every build
 of `main` as the pre-release `edge` and every `v*` tag as a release; user-visible changes go into
