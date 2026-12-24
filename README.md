@@ -168,7 +168,7 @@ tested on real networks. Next up:
 - [ ] **Firewall** – port forwarding, blocks and exceptions
 - [x] Update window (no false topology alerts during upgrades) and a map anchored on uplinks
 - [x] Protected emergency management port and a printable sheet of each device's setup
-- [ ] View of manual changes on managed devices: accept into the intent, or return
+- [x] Manual changes as records to decide: who and when, backups before and after, accept into the intent or revert
 - [ ] External firewall mode with a read-only OPNsense integration
 - [ ] SwOS switches over SNMP
 

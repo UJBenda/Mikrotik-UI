@@ -21,6 +21,13 @@ What changed for people who run the controller. Packages are on the
   the device history says who made a change instead of "admin". The role in the tenant gives the RouterOS group, the
   password is generated per tenant and only its owner can see it (Users → My accounts on devices). Managed devices get
   the accounts always, monitored ones only where a superadmin allows it (globally or per site).
+- **Manual changes are records to decide:** whatever somebody sets on a device outside the controller shows as a
+  record with who, from where, when and the commands, and with the backups from before and after the change (kept
+  400 days). On a managed device that differs from its intent an administrator decides per port: accept it into the
+  intent (it then survives a reconcile and a rebuild) or revert it; anything else can only be acknowledged.
+  Activity → Manual changes is the searchable log across the customer, with a CSV export. Records cannot be deleted
+  or rewritten from the interface. The takeover preview lists the manual changes a clean configuration will not
+  contain, with their commands to copy.
 - **Emergency access (MNG port):** a managed switch can have one port that stays an access port in the management
   network and that the port editor, bulk changes, port profiles and LACP never change (device detail → Settings →
   Emergency access). When a change cuts the switch off, plug a notebook into it and use WinBox → Neighbors.

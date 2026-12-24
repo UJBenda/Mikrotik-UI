@@ -152,12 +152,18 @@ def record(tx: Tx, tenant_id: Any, device_id: Any, rows: Any, clock: Any, cursor
     if not entries:
         return {"last": last}
     for g in group(fresh(entries, last, now)):
-        tx.execute(
+        row = tx.fetchone(
             """INSERT INTO config_change (tenant_id, device_id, at, source, actor, origin, summary, commands, n)
-               VALUES (%(t)s, %(d)s, to_timestamp(%(at)s::double precision), %(s)s, %(by)s, %(o)s, %(sum)s, %(c)s, %(n)s)""",
+               VALUES (%(t)s, %(d)s, to_timestamp(%(at)s::double precision), %(s)s, %(by)s, %(o)s, %(sum)s, %(c)s, %(n)s)
+               RETURNING id""",
             {"t": str(tenant_id), "d": str(device_id), "at": g[-1]["at"], "s": "api" if g[0]["mtc"] else "outside",
              "by": g[0]["by"] or "?", "o": "" if g[0]["mtc"] else _origin(tx, device_id, g[0]["by"], g[0]["at"], g[-1]["at"]),
              "sum": _summary(g), "c": _commands(g), "n": len(g)})
+        if not g[0]["mtc"]:
+            # a change made by hand: a record to decide, with the backups from before and after it (manual.py)
+            from . import manual
+
+            manual.recorded(tx, device_id, row["id"], g[0]["at"], g[-1]["at"])
     tx.execute("DELETE FROM config_change WHERE device_id = %(d)s AND at < now() - make_interval(days => %(k)s)",
                {"d": str(device_id), "k": KEEP_DAYS})
     return {"last": entries[-1]["rid"]}
@@ -196,7 +202,7 @@ def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", 
         windows.append((a - dt.timedelta(minutes=1), (r["finished_at"] or a) + dt.timedelta(minutes=10)))
     outside_at = []
     for r in tx.fetchall(
-            """SELECT id, at, source, actor, origin, summary, commands, n FROM config_change
+            """SELECT id, at, source, actor, origin, summary, commands, n, decision FROM config_change
                WHERE device_id = %(d)s AND at > now() - make_interval(days => %(n)s)""", p):
         if r["source"] == "api":
             # a write by the service account while a plan was running = the same plan that is already in the list
@@ -208,7 +214,9 @@ def listing(tx: Tx, device_id: Any, days: int = 30, src: str = "", q: str = "", 
             outside_at.append(r["at"])
         items.append({"key": f"c{r['id']}", "at": r["at"], "source": src_, "who": who, "origin": origin,
                       "summary": r["summary"], "n": r["n"], "commands": r["commands"] if isinstance(r["commands"], list) else [],
-                      "result": None, "backup_id": None})
+                      "result": None, "backup_id": None,
+                      # manual change: accepted | reverted | mixed | ack, None = waits for a decision (manual.py)
+                      "decision": r["decision"], "open": src_ == "outside" and not r["decision"]})
     for r in tx.fetchall(
             """SELECT id, at, (after->>'backup_id')::bigint AS backup_id FROM audit_log
                WHERE action = 'device.config_changed' AND target = %(t)s AND coalesce(after->>'by_controller', 'false') <> 'true'

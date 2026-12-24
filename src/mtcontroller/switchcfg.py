@@ -860,7 +860,7 @@ def _port_text(e: dict) -> str:
     return "trunk"
 
 
-def ports_as_is(inv: dict, intent: dict, model: dict) -> dict[str, dict]:
+def ports_as_is(inv: dict, intent: dict, model: dict, every: bool = False) -> dict[str, dict]:
     """Ports the model would change only because they have no neighbour and no exception (reason "výchozí") →
     an exception that describes them as they are now: {current port name: {"exception", "now", "model"}}.
 
@@ -869,7 +869,11 @@ def ports_as_is(inv: dict, intent: dict, model: dict) -> dict[str, dict]:
     worth keeping); tagged only → hybrid without a native VLAN (exactly these VLANs tagged – a trunk would add the others
     and, with native management, put the management VLAN untagged), untagged + tagged → hybrid, untagged only → access,
     a disabled port → off.
-    A state that cannot be expressed in the site networks (pvid outside them) is left out."""
+    A state that cannot be expressed in the site networks (pvid outside them) is left out.
+
+    `every`: not only the ports without a neighbour and an exception but every port an exception may describe (a port
+    with an exception or a neighbour changed by hand) – all but the uplink, the MNG port and bond members. The caller
+    narrows them to the ports the reconcile would really change (`reconcile()["ports"]`)."""
     br = next((b for b in _rows(inv, "bridges") if str(b.get("name")) == BRIDGE), None)
     if not br or not _true(br.get("vlan-filtering")):
         return {}
@@ -881,7 +885,9 @@ def ports_as_is(inv: dict, intent: dict, model: dict) -> dict[str, dict]:
     vl = _vlan_entries(inv)
     out: dict[str, dict] = {}
     for it in model["ports"]:
-        if it.get("reason") != "výchozí" or it.get("bond"):
+        if it.get("bond") or it.get("mng") or (it.get("reason") != "výchozí" and not every):
+            continue
+        if str(it.get("reason") or "").startswith("uplink"):
             continue
         port = it["port"]
         cur = names.get(port, port)
@@ -903,10 +909,13 @@ def ports_as_is(inv: dict, intent: dict, model: dict) -> dict[str, dict]:
             else:
                 continue
         want = {"mode": it["mode"], "vlan": it.get("pvid")} if it["mode"] == "access" else {"mode": it["mode"]}
+        if it["mode"] == "hybrid":
+            want = ({"mode": "hybrid", "native": False, "tagged": sorted(it.get("tagged") or [])} if it.get("tagged_only")
+                    else {"mode": "hybrid", "vlan": it.get("pvid"), "tagged": sorted(it.get("tagged") or [])})
         if exc == want:
             continue
         out[cur] = {"exception": exc, "now": _port_text(exc),
-                    "model": _port_text({"mode": "access", "vlan": it.get("pvid")}) if it["mode"] == "access" else it["mode"]}
+                    "model": _port_text(want) if it["mode"] in ("access", "hybrid", "off") else it["mode"]}
     return out
 
 
@@ -970,6 +979,7 @@ def reconcile(inv: dict, model: dict, clients: list[dict] | None = None) -> dict
     changes: list[str] = []
     additive = True
     danger: list[dict] = []
+    touched: set[str] = set()       # ports (current names) whose own setting or VLAN membership would change
 
     def red(why: str | None) -> None:
         """Marks the change just described as dangerous."""
@@ -1087,6 +1097,7 @@ def reconcile(inv: dict, model: dict, clients: list[dict] | None = None) -> dict
                            f"tagged={q(','.join(sorted(ct) + extra_t))} untagged={q(','.join(sorted(cu)))}")
             added = to_cur(want_t) - ct
             gone = (ct - to_cur(want_t)) | (cu ^ to_cur(want_u))
+            touched.update((added | gone) - {BRIDGE})
             changes.append(f"VLAN {vid}: " + ", ".join(
                 ([f"+tag {','.join(sorted(added))}"] if added else []) + ([f"změna {','.join(sorted(gone))}"] if gone else [])))
             if gone:
@@ -1121,6 +1132,7 @@ def reconcile(inv: dict, model: dict, clients: list[dict] | None = None) -> dict
                 apply.append(f"/interface bridge port remove [find bridge={BRIDGE} interface={q(name)}]")
                 revert.append(_port_line({**_cur_item(cur), "port": name}))
                 changes.append(f"{name}: vypnout")
+                touched.add(name)
                 red(port_why(name))
                 additive = False
             if not _true(e.get("disabled")):
@@ -1131,6 +1143,7 @@ def reconcile(inv: dict, model: dict, clients: list[dict] | None = None) -> dict
             apply.append(_port_line({**it, "port": name}))
             revert.append(f"/interface bridge port remove [find bridge={BRIDGE} interface={q(name)}]")
             changes.append(f"{name}: do bridge ({it['mode']})")
+            touched.add(name)
             red(port_why(name))
             additive = False
             if _true(e.get("disabled")):
@@ -1150,6 +1163,7 @@ def reconcile(inv: dict, model: dict, clients: list[dict] | None = None) -> dict
             revert.append(f"/interface bridge port set [find bridge={BRIDGE} interface={q(name)}] "
                           + " ".join(f"{k}={old}" for k, old, _new in diff))
             changes.append(f"{name}: " + ", ".join(f"{k} {old} → {new}" for k, old, new in diff))
+            touched.add(name)
             # a trunk from an access port with the pvid kept is only an extension
             if any(k != "frame-types" for k, _o, _n in diff) or it["frame_types"] != FT_ALL:
                 additive = False
@@ -1276,7 +1290,7 @@ def reconcile(inv: dict, model: dict, clients: list[dict] | None = None) -> dict
     revert.reverse()
     revert += rv_restore + rv_vlan[::-1] + rv_undo
     return {"apply": "\n".join(apply) + ("\n" if apply else ""), "revert": "\n".join(revert) + ("\n" if revert else ""),
-            "changes": changes, "additive": additive and bool(changes), "danger": danger,
+            "changes": changes, "additive": additive and bool(changes), "danger": danger, "ports": sorted(touched, key=_nat_key),
             "summary": "; ".join(changes[:6]) + (f" (+{len(changes) - 6})" if len(changes) > 6 else "")}
 
 

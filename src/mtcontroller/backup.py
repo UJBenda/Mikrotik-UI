@@ -213,12 +213,14 @@ def store(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, text: st
           reason: str = "scheduled", only_changes: bool = False, policy: dict | None = None) -> dict:
     """Stores the export as a new version. `only_changes`: without a change no new version is created (only the time of
     the last backup moves). `policy`: retention – older versions of the device are pruned after saving."""
+    from . import manual
+
     raw = text.encode()
     content_sha = hashlib.sha256(normalize(text).encode()).hexdigest()
     sealed = box.seal(raw, _ctx(device_id))
     with tenant_scope(db, tenant_id) as tx:
         prev = tx.fetchone(
-            "SELECT content_sha FROM device_backup WHERE device_id = %(d)s ORDER BY id DESC LIMIT 1",
+            "SELECT id, content_sha FROM device_backup WHERE device_id = %(d)s ORDER BY id DESC LIMIT 1",
             {"d": str(device_id)})
         changed = prev is None or prev["content_sha"] != content_sha
         if only_changes and not changed and reason == "scheduled":
@@ -228,6 +230,7 @@ def store(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, text: st
                 from . import devbackup
 
                 devbackup.prune(tx, device_id, policy)
+            manual.backup_stored(tx, device_id, prev["id"])
             since = tx.fetchone("""SELECT max(taken_at) FILTER (WHERE changed) AS t FROM device_backup
                                    WHERE device_id = %(d)s""", {"d": str(device_id)})
             return {"id": None, "changed": False, "skipped": True, "unchanged_since": (since or {}).get("t")}
@@ -240,6 +243,8 @@ def store(db: Database, box: SecretBox, tenant_id: Any, device_id: Any, text: st
              "sha": hashlib.sha256(raw).hexdigest(), "csha": content_sha, "ch": changed,
              "w": sealed.wrapped_key, "c": sealed.ciphertext, "kv": sealed.key_version})
         tx.execute("UPDATE device SET backup_at = now(), backup_error = NULL, backup_retry_at = NULL WHERE id = %(d)s", {"d": str(device_id)})
+        # the "after" of manual changes that wait for one – pinned before the retention runs
+        manual.backup_stored(tx, device_id, row["id"])
         if policy:
             from . import devbackup
 

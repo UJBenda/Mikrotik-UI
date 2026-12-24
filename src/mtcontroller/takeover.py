@@ -172,19 +172,20 @@ def set_device_intent(db: Database, tenant_id: Any, device_id: Any, data: dict, 
     return new
 
 
-def _merge_as_is(tx: Tx, tenant_id: Any, device_id: Any, d: dict, inv: dict, model: dict, only: list[str] | None,
-                 user_id: Any, ip: str | None, why: str, bonds: list[str] | None = None) -> dict:
-    """Saves ports "as they are" (switchcfg.ports_as_is) as device exceptions and bonds made by hand
-    (switchcfg.bonds_as_is) as intent bonds. Returns {port or bond: item} saved."""
+def _as_is_intent(tx: Tx, device_id: Any, d: dict, inv: dict, model: dict, only: list[str] | None,
+                  bonds: list[str] | None = None, every: bool = False) -> tuple[dict, dict, dict, dict | None]:
+    """The device intent with ports "as they are" (switchcfg.ports_as_is) as exceptions and hand-made bonds
+    (switchcfg.bonds_as_is) as intent bonds – nothing is saved: (ports found, bonds found, old intent, new intent or
+    None when there is nothing to take). `every` = also ports that already have an exception or a neighbour."""
     site_intent = load_intent(tx, d["site_id"]) or {}
-    found = switchcfg.ports_as_is(inv, site_intent, model)
+    found = switchcfg.ports_as_is(inv, site_intent, model, every)
     if only is not None:
         found = {k: v for k, v in found.items() if k in set(only)}
     hb = switchcfg.bonds_as_is(inv, site_intent, model)
     hb = {k: v for k, v in hb.items() if k in set(bonds or [])}
-    if not found and not hb:
-        return {}
     old = load_device_intent(tx, device_id)
+    if not found and not hb:
+        return {}, {}, old, None
     data = {**old, "ports": {**(old["ports"] or {}), **{k: v["exception"] for k, v in found.items()}},
             "bonds": list(old.get("bonds") or []) + [v["bond"] for v in hb.values()]}
     names = {p["name"] for p in switchcfg.physical_ports(inv)}
@@ -194,6 +195,16 @@ def _merge_as_is(tx: Tx, tenant_id: Any, device_id: Any, d: dict, inv: dict, mod
         raise ServiceError(str(e)) from e
     new["mgmt"] = old["mgmt"] or {}
     new["internet"] = old.get("internet")
+    return found, hb, old, new
+
+
+def _merge_as_is(tx: Tx, tenant_id: Any, device_id: Any, d: dict, inv: dict, model: dict, only: list[str] | None,
+                 user_id: Any, ip: str | None, why: str, bonds: list[str] | None = None, every: bool = False) -> dict:
+    """Saves ports "as they are" as device exceptions and bonds made by hand as intent bonds (`_as_is_intent`).
+    Returns {port or bond: item} saved."""
+    found, hb, old, new = _as_is_intent(tx, device_id, d, inv, model, only, bonds, every)
+    if new is None:
+        return {}
     save_device_intent(tx, tenant_id, device_id, new, user_id)
     audit(tx, "device.intent_as_is", tenant_id=tenant_id, user_id=user_id, target=f"device:{device_id}",
           before={"ports": {k: (old["ports"] or {}).get(k) for k in found}},
@@ -492,6 +503,9 @@ def preview(db: Database, tenant_id: Any, device_id: Any, ctl: dict | None = Non
         cap_host = capsman_identity(tx, site_intent) if d["site_id"] else None
         cap_id = (site_intent.get("wifi") or {}).get("capsman_device_id")
         fresh = portview.recent_clients(tx, device_id)
+        from . import manual
+
+        lost = manual.lost(tx, device_id, d["managed_at"])
         active = tx.fetchone(
             """SELECT id, module, status FROM config_plan WHERE device_id = %(d)s AND module IN ('takeover', 'switch')
                AND status IN ('draft', 'queued', 'confirming') ORDER BY id DESC LIMIT 1""", {"d": str(device_id)})
@@ -526,6 +540,9 @@ def preview(db: Database, tenant_id: Any, device_id: Any, ctl: dict | None = Non
                                                         key=lambda kv: switchcfg._nat_key(kv[0]))]
     out["bonds_as_is"] = [{"name": k, "ports": v["bond"]["ports"], "now": v["now"]}
                           for k, v in sorted(switchcfg.bonds_as_is(inv, site_intent, model).items())]
+    if lost:
+        # manual changes the clean configuration (takeover, rebuild) will not contain – to put back by hand
+        out["manual_lost"] = lost
     if d["managed_at"] is not None:
         r = switchcfg.reconcile(inv, model, fresh)
         out["reconcile"] = {"changes": r["changes"], "additive": r["additive"], "danger": r["danger"]}

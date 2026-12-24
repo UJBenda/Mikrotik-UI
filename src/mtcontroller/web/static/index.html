@@ -1016,6 +1016,7 @@
               <button id="vpnlog-btn" type="button">VPN</button>
               <button id="alerts-btn" type="button">Alerty</button>
               <button id="plans-btn" type="button">Změny</button>
+              <button id="manual-btn" type="button">Ruční změny</button>
               <button id="audit-btn" type="button">Audit</button>
             </div>
           </div>
@@ -1072,6 +1073,24 @@
           <div id="plans-wrap" class="pane" hidden>
       <h3>Změny (plány) <button id="plans-refresh" type="button" class="small secondary">Obnovit</button></h3>
       <div id="plans"></div>
+          </div>
+          <div id="manual-wrap" class="pane" hidden>
+            <div class="tl-bar">
+              <select id="ml-who" aria-label="Kdo změnu udělal"></select>
+              <select id="ml-dev" aria-label="Zařízení"></select>
+              <span id="ml-days" class="seg"></span>
+              <span id="ml-state" class="seg"></span>
+              <input id="ml-q" type="search" placeholder="Hledat v příkazech…" aria-label="Hledat v příkazech">
+              <button id="ml-csv" type="button" class="small secondary">Export CSV</button>
+            </div>
+            <div class="ml-scroll">
+              <table class="ml-table">
+                <thead><tr><th scope="col">Kdy</th><th scope="col">Zařízení</th><th scope="col">Kdo a odkud</th><th scope="col">Co</th><th scope="col">Rozhodnutí</th><th scope="col">Zálohy</th></tr></thead>
+                <tbody id="ml-rows"></tbody>
+              </table>
+            </div>
+            <p id="ml-empty" class="muted" hidden>Nic neodpovídá filtru.</p>
+            <p class="muted small">Ruční změna je cokoli, co někdo nastavil přímo na zařízení mimo controller. Záznamy se drží 400 dní a z rozhraní je nejde smazat ani přepsat; rozhodnutí se zapisuje jednou. Zálohy před změnou a po ní se drží stejně dlouho jako záznam.</p>
           </div>
           <div id="audit-wrap" class="pane" hidden>
       <table>
@@ -1215,6 +1234,7 @@
           <span id="ctl-mgmt-now" class="muted"></span></div>
         <ul id="ctl-reconcile"></ul>
         <div id="ctl-asis" class="ws-note ctl-asis" hidden></div>
+        <div id="ctl-manual" class="ws-note ctl-asis" hidden></div>
         <div class="intent-acts">
           <button id="ctl-save" type="button" class="small secondary">Uložit výjimky</button>
           <label id="ctl-custom-l" hidden><input type="checkbox" id="ctl-custom"> Rozumím, že vlastní konfigurace zařízení bude smazána</label>
@@ -1268,6 +1288,7 @@
       <h3>Plány a příkazy</h3>
       <table><thead><tr><th>Čas</th><th>Co</th><th>Stav</th></tr></thead><tbody id="d-history"></tbody></table>
         </details>
+        <div id="mc-box" class="mc-box" hidden></div>
         <h3>Historie změn</h3>
         <div class="chg-bar">
           <span id="chg-src" class="seg"></span>
@@ -1418,6 +1439,19 @@
         <span class="grow"></span>
         <button id="dng-later" type="button" class="small secondary">Nechat ke schválení</button>
         <button id="dng-go" type="button" class="small danger" disabled>Nasadit</button>
+      </div>
+    </div>
+  </div>
+  <div id="mc-dlg" class="modal" hidden>
+    <div class="modal-box wide" role="dialog" aria-modal="true" aria-labelledby="mc-title">
+      <div class="sd-head"><h3 id="mc-title">Ruční změny</h3><button id="mc-x" type="button" class="icon-btn" title="Zavřít (Esc)">×</button></div>
+      <div id="mc-body"></div>
+      <label class="mc-note">Poznámka k rozhodnutí (nepovinná)
+        <input id="mc-note" type="text" maxlength="500" placeholder="Proč to tak má být…"></label>
+      <div class="modal-acts">
+        <span class="grow"></span>
+        <button id="mc-cancel" type="button" class="small secondary">Zrušit</button>
+        <button id="mc-go" type="button" class="small" disabled>Rozhodnout</button>
       </div>
     </div>
   </div>

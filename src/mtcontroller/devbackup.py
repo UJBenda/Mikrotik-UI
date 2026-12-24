@@ -122,8 +122,10 @@ def cutoffs(db: Database, keep_default: int = 14, now: dt.datetime | None = None
 
 def prune(tx: Tx, device_id: Any, pol: dict) -> int:
     """Prunes device versions by retention. The newest version always stays. With `only_changes` also the scheduled
-    versions identical to the previous one go first – the first version of each state stays (= "no change since")."""
-    rows = tx.fetchall("SELECT id, taken_at, changed, reason FROM device_backup WHERE device_id = %(d)s ORDER BY id",
+    versions identical to the previous one go first – the first version of each state stays (= "no change since").
+    A pinned version (the backup from before or after a manual change, manual.py) is never pruned."""
+    rows = tx.fetchall("""SELECT id, taken_at, changed, reason FROM device_backup
+                          WHERE device_id = %(d)s AND (pinned_until IS NULL OR pinned_until < now()) ORDER BY id""",
                        {"d": str(device_id)})
     newest = rows[-1]["id"] if rows else None
     same = {r["id"] for r in rows if pol.get("only_changes") and not r["changed"] and r["reason"] == "scheduled"

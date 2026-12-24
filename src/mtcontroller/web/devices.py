@@ -2877,6 +2877,57 @@ async def device_fwcheck(request: Request, p: Principal, tid: str) -> Response:
 
 
 @endpoint(READ)
+async def device_manual(request: Request, p: Principal, tid: str) -> Response:
+    """Manual changes of the device: open records, the last decisions and the difference against the intent."""
+    from .. import manual
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    return json_response(await run_in_threadpool(manual.device_view, st.db, st.settings, tid, did))
+
+
+@endpoint(MANAGE)
+async def device_manual_decide(request: Request, p: Principal, tid: str) -> Response:
+    """{"ports": [...], "bonds": [...], "note": "…"}: the listed ports and bonds are accepted into the intent as they
+    are, the rest of the difference becomes a reconcile plan (a draft – approved like any other change)."""
+    from .. import manual
+
+    st = get_state(request)
+    did = _uuid(request.path_params["device_id"])
+    data = await _json(request) or {}
+    return json_response(await run_in_threadpool(manual.decide, st.db, st.settings, tid, did, data.get("ports"),
+                                                 data.get("bonds"), data.get("note"), p.user_id, client_ip(request)))
+
+
+@endpoint(MANAGE)
+async def manual_ack(request: Request, p: Principal, tid: str) -> Response:
+    from .. import manual
+
+    st = get_state(request)
+    cid = _int(request.path_params["change_id"], 0, 0, 2**62)
+    data = await _json(request) or {}
+    return json_response(await run_in_threadpool(manual.ack, st.db, st.settings, tid, cid, data.get("note"),
+                                                 p.user_id, client_ip(request)))
+
+
+@endpoint(READ)
+async def manual_log(request: Request, p: Principal, tid: str) -> Response:
+    """All manual changes of the customer: ?days=&who=&device=&state=open|decided&q="""
+    from .. import manual
+
+    st = get_state(request)
+    qp = request.query_params
+    dev = _uuid(qp.get("device")) if qp.get("device") else ""
+
+    def q():
+        with tenant_scope(st.db, tid) as tx:
+            return manual.log(tx, _int(qp.get("days"), 30, 0, 400), str(qp.get("who") or "")[:80], dev,
+                              str(qp.get("state") or ""), str(qp.get("q") or "")[:100])
+
+    return json_response(await run_in_threadpool(q))
+
+
+@endpoint(READ)
 async def device_changes(request: Request, p: Principal, tid: str) -> Response:
     """Device configuration change history: controller, outside the controller, automation."""
     from .. import changelog
@@ -3450,6 +3501,10 @@ def routes() -> list[Route]:
         Route(d + "/takeover", device_takeover_get, methods=["GET"]),
         Route(d + "/takeover", device_takeover_post, methods=["POST"]),
         Route(d + "/intent", device_intent_put, methods=["PUT"]),
+        Route(d + "/manual", device_manual, methods=["GET"]),
+        Route(d + "/manual/decide", device_manual_decide, methods=["POST"]),
+        Route(T + "/manual-changes", manual_log, methods=["GET"]),
+        Route(T + "/manual-changes/{change_id}/ack", manual_ack, methods=["POST"]),
         Route(d + "/mng-port", mng_port_get, methods=["GET"]),
         Route(d + "/mng-port", mng_port_put, methods=["PUT"]),
         Route(d + "/sheet", device_sheet, methods=["GET"]),

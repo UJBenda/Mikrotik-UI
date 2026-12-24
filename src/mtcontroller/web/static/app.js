@@ -4300,6 +4300,7 @@ const SUBTABS = {
              ["logdata", "logdata-btn", "logdata-wrap", () => { loadPolling(); loadDataCare(); }],
              ["ov", "setov-btn", "setov-wrap", () => loadSetOverview()]],
   activity: [["tl", "tl-btn", "tl-wrap", () => loadTimeline()], ["avail", "avail-btn", "avail-wrap", () => loadAvail()], ["flow", "flow-btn", "flow-wrap", () => loadFlow()], ["vpnlog", "vpnlog-btn", "vpnlog-wrap", () => loadVpnLog()], ["alerts", "alerts-btn", "alerts-wrap", () => loadAlerts()], ["plans", "plans-btn", "plans-wrap", () => loadPlans()],
+             ["manual", "manual-btn", "manual-wrap", () => loadManualLog()],
              ["audit", "audit-btn", "audit-wrap", () => loadAudit()]],
 };
 // regrouping: Activity splits into Traffic and Alerts, Firewall is its own section, controller management is in Settings
@@ -4307,7 +4308,7 @@ const SUBTABS = {
   const act = SUBTABS.activity; delete SUBTABS.activity;
   const pick = (keys) => keys.map((k) => act.find((t) => t[0] === k));
   SUBTABS.traffic = pick(["flow", "vpnlog", "avail"]);
-  SUBTABS.alerts = pick(["alerts", "tl", "plans", "audit"]);
+  SUBTABS.alerts = pick(["alerts", "tl", "plans", "manual", "audit"]);
   SUBTABS.firewall = [["fw", "fwz-btn", "setfw-wrap", () => loadSetFirewall()], ["check", "fwc-btn", "fwc-wrap", () => loadFwCheck()],
                       ["sec", "fws-btn", "setsec-wrap", () => loadSetSecurity()]];
   SUBTABS.settings = SUBTABS.settings.concat([
@@ -8116,7 +8117,7 @@ const DETAIL_TABS = ["over", "ports", "manage", "wifi", "chg", "diag"];
 const DIAG_TABS = ["sec", "vlan", "tools", "logs"];
 const DETAIL_LOADERS = { over: (id) => { loadControl(id); loadDevAttn(id); if (detailData && hasWifi(detailData)) loadDevWifi(id); },
   manage: (id) => { loadControl(id); renderDevActs(); },
-  chg: (id) => { loadChanges(id); loadDevStats(id); }, logs: (id) => loadLogs(id), tools: (id) => loadBw(id) };
+  chg: (id) => { loadChanges(id); loadManual(id); loadDevStats(id); }, logs: (id) => loadLogs(id), tools: (id) => loadBw(id) };
 function showDetailTab(key) {
   if (DIAG_TABS.includes(key)) { prefs.diagTab = key; key = "diag"; }
   if (key === "ports" || key === "wifi") key = "over";
@@ -12516,6 +12517,9 @@ const CHG_VERIFY = {
   unverified: [__("neověřeno"), "muted", __("Inventura se po změně do 30 minut nenačetla, kontrola neproběhla.")],
 };
 const chgVal = (v) => v == null || v === "" ? "–" : typeof v === "object" ? JSON.stringify(v) : String(v);
+// decision about a manual change (manual.py)
+const MC_DEC = { accepted: __("přijato do záměru"), reverted: __("vráceno"), mixed: __("zčásti přijato, zčásti vráceno"), ack: __("vzato na vědomí"),
+  own: __("nejspíš změna z controlleru") };
 const CHG_RESULT = { applied: __("použito"), failed: __("selhalo"), rolled_back: __("vráceno zařízením"), confirming: __("čeká na potvrzení") };
 
 async function loadChanges(id) {
@@ -12549,6 +12553,7 @@ function renderChanges() {
     const who = el("span", null, "chg-who"); who.append(el("b", it.who), el("small", it.origin || "", "muted"));
     head.append(el("span", chgWhen(it.at), "chg-at muted"), who, el("span", CHG_SRC[it.source] || it.source, "chg-pill " + it.source),
                 el("span", it.summary, "chg-sum"), el("span", it.n ? __`${it.n}× příkaz` : "", "chg-n muted"));
+    if (it.open || it.decision) head.appendChild(el("span", it.open ? __("čeká na rozhodnutí") : MC_DEC[it.decision] || it.decision, "chg-ver " + (it.open ? "bad" : "muted")));
     if (it.verify && CHG_VERIFY[it.verify]) {
       const [txt, cls, tip] = CHG_VERIFY[it.verify], v = el("span", txt, "chg-ver " + cls); v.title = tip; head.appendChild(v);
     }
@@ -12597,6 +12602,261 @@ let chgTimer = null;
 $("chg-q").addEventListener("input", () => {
   clearTimeout(chgTimer);
   chgTimer = setTimeout(() => { chgState.q = $("chg-q").value.trim(); if (detailId) loadChanges(detailId); }, 300);
+});
+
+// --- manual changes: records to decide (device panel → Changes) and the log across the customer -------------
+const mc = { id: null, data: null, open: {}, pick: {}, log: null, logOpen: {}, f: { who: "", device: "", days: 30, state: "", q: "" } };
+
+async function loadManual(id) {
+  if (!id) return;
+  let v;
+  try { v = await api("GET", `/tenants/${tenantId}/devices/${id}/manual`); }
+  catch (e) { return msg(e.message, true); }
+  if (detailId !== id) return;
+  if (mc.id !== id) mc.open = {};
+  mc.id = id; mc.data = v;
+  renderManual();
+}
+
+function mcCode(commands) {
+  const code = el("div", null, "chg-code");
+  for (const ln of commands) {
+    const row = el("div", null, "chg-ln" + (ln.op === "+" ? " add" : ln.op === "-" ? " del" : ""));
+    row.append(el("span", ln.op === " " ? "" : ln.op, "chg-op"), el("span", ln.text));
+    code.appendChild(row);
+  }
+  return code;
+}
+
+// the backups from before and after the change, with the difference between them on demand
+function mcBackups(it, deviceId) {
+  const p = el("p", null, "small mc-bk");
+  p.appendChild(el("span", it.backup_before ? __`Záloha před změnou: #${it.backup_before}` : __("Záloha před změnou: není"), "muted"));
+  p.appendChild(el("span", it.backup_after ? __`Záloha po změně: #${it.backup_after}` : __("Záloha po změně: zatím není (pořídí se při nejbližší záloze zařízení)"), "muted"));
+  if (!it.backup_after) return p;
+  const pre = el("pre"); pre.hidden = true;
+  p.appendChild(actBtn(__("Rozdíl záloh"), async () => {
+    if (!pre.hidden) { pre.hidden = true; return; }
+    pre.hidden = false; pre.textContent = __("Načítám rozdíl proti předchozí záloze…");
+    try { const r = await api("GET", `/tenants/${tenantId}/devices/${deviceId}/backups/${it.backup_after}/diff`); pre.textContent = r.diff || __("Záloha se od předchozí neliší."); }
+    catch (e) { pre.textContent = e.message; }
+  }, "small secondary"));
+  const wrap = el("div"); wrap.append(p, pre);
+  return wrap;
+}
+
+function mcDecided(it) {
+  const parts = [MC_DEC[it.decision] || it.decision];
+  if (it.decided_by) parts.push(it.decided_by);
+  if (it.decided_at) parts.push(chgWhen(it.decided_at));
+  return parts.join(" · ") + (it.note ? ` – ${it.note}` : "");
+}
+
+function renderManual() {
+  const v = mc.data, id = mc.id, box = $("mc-box");
+  box.textContent = "";
+  box.hidden = !v.open.length && !v.drift && !v.decided.length;
+  if (box.hidden) return;
+  const head = el("div", null, "mc-head");
+  head.appendChild(el("h3", v.open.length ? __`Ruční změny k rozhodnutí · ${v.open.length}` : __("Ruční změny")));
+  box.appendChild(head);
+  if (v.drift) {
+    const d = el("div", null, "mc-drift");
+    d.appendChild(el("span", __`Zařízení se liší od záměru v ${v.drift.changes.length} bodech. Co má zůstat, přijmi do záměru; ostatní controller vrátí.`));
+    if (canManage()) d.appendChild(actBtn(__("Rozhodnout…"), () => openDecide(), "small"));
+    else d.appendChild(el("span", __("Rozhodnout může správce."), "muted small"));
+    box.appendChild(d);
+  }
+  const list = el("div", null, "chg-list");
+  for (const it of v.open) {
+    const wrap = el("div", null, "chg-item" + (mc.open[it.id] ? " open" : ""));
+    const row = el("button", null, "chg-row mc-row"); row.type = "button";
+    row.setAttribute("aria-expanded", String(!!mc.open[it.id]));
+    const who = el("span", null, "chg-who"); who.append(el("b", it.who), el("small", it.origin || "", "muted"));
+    row.append(el("span", chgWhen(it.at), "chg-at muted"), who, el("span", it.summary, "chg-sum"), el("span", it.n ? __`${it.n}× příkaz` : "", "chg-n muted"));
+    row.addEventListener("click", () => { mc.open[it.id] = !mc.open[it.id]; renderManual(); });
+    wrap.appendChild(row);
+    if (mc.open[it.id]) {
+      const body = el("div", null, "chg-body");
+      if (it.commands.length) body.appendChild(mcCode(it.commands));
+      body.appendChild(mcBackups(it, id));
+      if (!v.drift) {
+        body.appendChild(el("p", v.managed ? __("Změna je mimo část, kterou controller řídí. Vzetím na vědomí ji jen uzavřeš – čistá přestavba ze záměru ji neobnoví.")
+          : __("Zařízení je jen sledované, controller na něm nic nemění. Vzetím na vědomí záznam uzavřeš."), "muted small"));
+        if (canManage()) body.appendChild(actBtn(__("Vzít na vědomí"), async () => {
+          const note = await askText(__("Poznámka k záznamu (nepovinná)"), "", __("Vzít na vědomí"), 500);
+          if (note === null) return;
+          try { await api("POST", `/tenants/${tenantId}/manual-changes/${it.id}/ack`, { note }); msg(__("Záznam uzavřen")); loadManual(id); loadChanges(id); }
+          catch (e) { msg(e.message, true); }
+        }, "small"));
+      }
+      wrap.appendChild(body);
+    }
+    list.appendChild(wrap);
+  }
+  if (v.open.length) box.appendChild(list);
+  if (v.decided.length) {
+    const ul = el("ul", null, "mc-done small");
+    for (const it of v.decided) {
+      const li = el("li");
+      li.append(el("b", it.who), ` · ${chgWhen(it.at)} · ${it.summary} → `, el("span", mcDecided(it), "muted"));
+      ul.appendChild(li);
+    }
+    box.append(el("p", __("Rozhodnuto za posledních 30 dní"), "muted small mc-done-h"), ul);
+  }
+}
+
+// the decision dialog: every port or bond the intent can describe is accepted or reverted; the rest only reverted
+function openDecide() {
+  const v = mc.data; if (!v || !v.drift) return;
+  mc.pick = {};
+  const body = $("mc-body"); body.textContent = "";
+  $("mc-title").textContent = __`Ruční změny na ${mcName()}`;
+  body.appendChild(el("p", __("Controller neumí rozdíl přiřadit ke konkrétnímu záznamu, proto rozhoduješ o celém rozdílu zařízení proti záměru. Rozhodnutí uzavře všechny otevřené záznamy tohoto zařízení."), "muted"));
+  const red = new Map((v.drift.danger || []).map((d) => [d.change, d.why]));
+  if (v.drift.accept.length) {
+    body.appendChild(el("h4", __("Co lze přijmout do záměru")));
+    for (const a of v.drift.accept) {
+      const row = el("div", null, "mc-step");
+      const t = el("div", null, "mc-step-t");
+      t.append(el("b", a.key), el("span", a.kind === "bond" ? __`dnes ${a.now} – záměr ho nemá` : __`dnes ${a.now} – záměr: ${trServer(a.model)}`, "muted"));
+      const opts = el("div", null, "seg mc-step-o");
+      const btns = {};
+      for (const [val, label] of [["accept", __("Přijmout")], ["revert", __("Vrátit")]]) {
+        const b = el("button", label); b.type = "button"; b.setAttribute("aria-pressed", "false");
+        b.addEventListener("click", () => {
+          mc.pick[a.kind + ":" + a.key] = val;
+          for (const k of Object.keys(btns)) { btns[k].className = k === val ? "active" : ""; btns[k].setAttribute("aria-pressed", String(k === val)); }
+          decideState();
+        });
+        btns[val] = b; opts.appendChild(b);
+      }
+      row.append(t, opts);
+      body.appendChild(row);
+    }
+  }
+  if (v.drift.rest.length) {
+    body.appendChild(el("h4", __("Co lze jen vrátit")));
+    const ul = el("ul", null, "dng-list");
+    for (const x of v.drift.rest) {
+      const li = el("li", null, red.has(x) ? "dng-red" : "");
+      const t = el("span", null, "dng-t"); t.appendChild(el("span", trServer(x)));
+      if (red.has(x)) t.appendChild(el("small", trServer(red.get(x)), "muted"));
+      li.appendChild(t);
+      if (red.has(x)) li.appendChild(el("span", __("nebezpečné"), "dng-tag"));
+      ul.appendChild(li);
+    }
+    body.appendChild(ul);
+    body.appendChild(el("p", __("Tohle záměr neumí vyjádřit (uplink, síť správy, MNG port a podobně), proto to nejde přijmout."), "muted small"));
+  }
+  const what = el("div", null, "dng-safe"), ul = el("ul");
+  what.appendChild(el("b", __("Co se stane")));
+  ul.appendChild(el("li", __("Přijaté se zapíše do záměru zařízení jako výjimka. Na zařízení se nic nemění a sladění i čistá přestavba to pak zachovají.")));
+  ul.appendChild(el("li", __("Vracené se vrátí běžnou změnou: s automatickým návratem, s pojistkou a u nebezpečných kroků až po tvém potvrzení.")));
+  ul.appendChild(el("li", __("Rozhodnutí se zapíše k záznamům i do auditu a už ho nejde změnit.")));
+  what.appendChild(ul); body.appendChild(what);
+  $("mc-note").value = "";
+  decideState();
+  $("mc-dlg").hidden = false;
+}
+function decideCounts() {
+  const v = mc.data, acc = v.drift.accept;
+  const a = acc.filter((x) => mc.pick[x.kind + ":" + x.key] === "accept").length;
+  const r = acc.filter((x) => mc.pick[x.kind + ":" + x.key] === "revert").length;
+  return { a, r: r + v.drift.rest.length, all: a + r === acc.length };
+}
+function decideState() {
+  const c = decideCounts(), go = $("mc-go");
+  go.disabled = !c.all;
+  go.textContent = !c.all ? __("Vyber u každé položky, co s ní") : c.a && c.r ? __`Přijmout ${c.a} a vrátit ${c.r}…` : c.a ? __`Přijmout ${c.a} do záměru` : __`Vrátit ${c.r}…`;
+}
+const mcName = () => (detailData && detailData.device ? detailData.device.identity || detailData.device.serial : "");
+function mcClose() { $("mc-dlg").hidden = true; }
+$("mc-x").addEventListener("click", mcClose);
+$("mc-cancel").addEventListener("click", mcClose);
+$("mc-go").addEventListener("click", async () => {
+  const v = mc.data, id = mc.id; if (!v || !v.drift || !decideCounts().all) return;
+  const of = (kind) => v.drift.accept.filter((x) => x.kind === kind && mc.pick[kind + ":" + x.key] === "accept").map((x) => x.key);
+  $("mc-go").disabled = true;
+  let r;
+  try { r = await api("POST", `/tenants/${tenantId}/devices/${id}/manual/decide`, { ports: of("port"), bonds: of("bond"), note: $("mc-note").value.trim() }); }
+  catch (e) { decideState(); return msg(e.message, true); }
+  mcClose();
+  if (r.accepted.length) msg(__`Přijato do záměru: ${r.accepted.join(", ")}`);
+  if (r.blocked) msg(__`Vrácení nejde připravit: ${trServer(r.blocked)}`, true);
+  if (r.plan_id) await approveAll([{ device_id: id, device: mcName(), plan_id: r.plan_id, danger: r.danger, changes: r.reverted,
+                                     mng_port: detailData ? detailData.mng_port : null }]);
+  loadManual(id); loadChanges(id); loadControl(id);
+});
+
+// Activity → Manual changes: everything done by hand across the customer – who, where, when, the decision and the backups
+async function loadManualLog() {
+  if (!tenantId) return;
+  const f = mc.f;
+  let v;
+  try { v = await api("GET", `/tenants/${tenantId}/manual-changes?days=${f.days}&who=${encodeURIComponent(f.who)}&device=${encodeURIComponent(f.device)}&state=${f.state}&q=${encodeURIComponent(f.q)}`); }
+  catch (e) { return msg(e.message, true); }
+  mc.log = v;
+  renderManualLog();
+}
+const ML_PLAN = { draft: __("vrácení čeká na schválení"), queued: __("vrácení se nasazuje"), confirming: __("vrácení se nasazuje"), applied: __("vrácení provedeno"),
+  rolled_back: __("vrácení se nepovedlo – zařízení se vrátilo zpět"), failed: __("vrácení selhalo"), superseded: __("vrácení nahrazeno novější změnou"), discarded: __("vrácení zamítnuto") };
+function mlDecision(it) {
+  if (!it.decision) return __("čeká na rozhodnutí");
+  // closed by the system: the change falls into the time of the controller's own command or plan on the device
+  if (it.decision === "own") return it.detail.plan_id ? __`nejspíš změna z controlleru (kryje se se změnou #${it.detail.plan_id})`
+    : __`nejspíš změna z controlleru (kryje se s příkazem #${it.detail.command_id})`;
+  const plan = it.detail && it.detail.plan_id && it.plan_status ? ` (${ML_PLAN[it.plan_status] || it.plan_status})` : "";
+  return mcDecided(it) + plan;
+}
+function renderManualLog() {
+  const v = mc.log, f = mc.f;
+  $("manual-btn").textContent = v.open ? __`Ruční změny · ${v.open}` : __("Ruční změny");
+  const fill = (sel, first, opts, value) => {
+    sel.textContent = "";
+    for (const [val, label] of [["", first]].concat(opts)) { const o = el("option", label); o.value = val; sel.appendChild(o); }
+    sel.value = value;
+  };
+  fill($("ml-who"), __("Kdo: všichni"), v.who.map((w) => [w, w]), f.who);
+  fill($("ml-dev"), __("Zařízení: všechna"), v.devices, f.device);
+  segmented($("ml-days"), [[7, __("7 dní")], [30, __("30 dní")], [90, __("90 dní")], [0, __`${v.keep_days} dní`]], f.days, (x) => { f.days = x; loadManualLog(); });
+  segmented($("ml-state"), [["", __("Vše")], ["open", __`Čeká · ${v.open}`], ["decided", __("Rozhodnuto")]], f.state, (x) => { f.state = x; loadManualLog(); });
+  const tb = $("ml-rows"); tb.textContent = "";
+  for (const it of v.items) {
+    const tr = el("tr", null, it.decision ? "" : "ml-open");
+    const dev = el("td"); const a = el("button", it.device, "linkbtn"); a.type = "button";
+    a.addEventListener("click", () => { openDetail(it.device_id).then(() => openDetailTab("chg")); });
+    dev.append(a, el("small", it.site || "", "muted ml-sub"));
+    const who = el("td"); who.append(el("b", it.who), el("small", it.origin || "", "muted ml-sub"));
+    const what = el("td"); const tog = el("button", it.summary, "linkbtn ml-what"); tog.type = "button";
+    tog.setAttribute("aria-expanded", String(!!mc.logOpen[it.id]));
+    tog.addEventListener("click", () => { mc.logOpen[it.id] = !mc.logOpen[it.id]; renderManualLog(); });
+    what.append(tog, el("small", it.n ? __`${it.n}× příkaz` : "", "muted ml-sub"));
+    if (mc.logOpen[it.id] && it.commands.length) what.appendChild(mcCode(it.commands));
+    const bk = [it.backup_before ? __`před #${it.backup_before}` : __("před –"), it.backup_after ? __`po #${it.backup_after}` : __("po –")].join(" · ");
+    tr.append(el("td", new Date(it.at).toLocaleString(LOCALE), "ml-at"), dev, who, what, el("td", mlDecision(it), it.decision ? "" : "ml-wait"), el("td", bk, "muted ml-at"));
+    tb.appendChild(tr);
+  }
+  $("ml-empty").hidden = v.items.length > 0;
+}
+$("ml-who").addEventListener("change", () => { mc.f.who = $("ml-who").value; loadManualLog(); });
+$("ml-dev").addEventListener("change", () => { mc.f.device = $("ml-dev").value; loadManualLog(); });
+let mlTimer = null;
+$("ml-q").addEventListener("input", () => {
+  clearTimeout(mlTimer);
+  mlTimer = setTimeout(() => { mc.f.q = $("ml-q").value.trim(); loadManualLog(); }, 300);
+});
+$("ml-csv").addEventListener("click", () => {
+  const v = mc.log; if (!v) return;
+  const q = (x) => '"' + String(x ?? "").replace(/"/g, '""') + '"';
+  const lines = [[__("Kdy"), __("Zařízení"), __("Lokalita"), __("Kdo"), __("Odkud"), __("Co"), __("Příkazy"), __("Rozhodnutí"), __("Rozhodl"), __("Kdy rozhodnuto"), __("Poznámka"),
+                  __("Záloha před"), __("Záloha po")].map(q).join(",")]
+    .concat(v.items.map((it) => [new Date(it.at).toISOString(), it.device, it.site || "", it.who, it.origin, it.summary,
+      it.commands.filter((k) => k.op !== "-").map((k) => k.text).join(" ; "), it.decision ? MC_DEC[it.decision] || it.decision : __("čeká na rozhodnutí"), it.decided_by || "",
+      it.decided_at ? new Date(it.decided_at).toISOString() : "", it.note, it.backup_before || "", it.backup_after || ""].map(q).join(",")));
+  const a = el("a"); a.href = URL.createObjectURL(new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  a.download = "rucni-zmeny.csv"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 });
 
 // --- device detail -----------------------------------------------------------------
@@ -14428,6 +14688,7 @@ function renderControl() {
     for (const x of c.reconcile.changes) rc.appendChild(el("li", __("rozdíl: ") + x));
   }
   renderAsIs(c);
+  renderLost(c);
   const custom = cls && cls.class === "custom";
   $("ctl-custom-l").hidden = !custom || c.managed;
   $("ctl-custom").checked = false;
@@ -14471,6 +14732,28 @@ function renderAsIs(c) {
       msg(__`Převzato jako výjimky: ${r.saved.join(", ")}`);
       loadControl(detailId);
     } catch (e) { msg(e.message, true); }
+  }, "small"));
+}
+
+// manual changes the clean configuration will not contain – listed so they can be put back by hand afterwards
+function renderLost(c) {
+  const box = $("ctl-manual"), list = c.manual_lost || [];
+  box.textContent = "";
+  box.hidden = !list.length;
+  if (box.hidden) return;
+  box.appendChild(el("b", c.managed ? __("Ruční změny, které čistá přestavba ze záměru nezachová") : __("Ruční změny, které čistá konfigurace nebude obsahovat")));
+  const ul = el("ul");
+  for (const x of list) {
+    const li = el("li");
+    li.append(el("b", x.who), ` · ${chgWhen(x.at)} · ${x.summary}` + (x.decision === "ack" ? ` (${MC_DEC.ack})` : ""));
+    ul.appendChild(li);
+  }
+  box.appendChild(ul);
+  box.appendChild(el("p", __("Controller je po přestavbě sám neobnoví – staví jen to, co je v záměru. Co má zůstat, si zkopíruj a po přestavbě vrať ručně, nebo to nejdřív přijmi do záměru (Změny → Ruční změny k rozhodnutí)."), "muted small"));
+  box.appendChild(actBtn(__("Zkopírovat příkazy těchto změn"), async () => {
+    const text = list.map((x) => `# ${x.who} ${new Date(x.at).toLocaleString(LOCALE)}\n` + x.commands.filter((k) => k.op !== "-").map((k) => k.text).join("\n")).join("\n\n");
+    try { await navigator.clipboard.writeText(text); msg(__("Příkazy zkopírovány")); }
+    catch (e) { msg(__("Schránka není dostupná"), true); }
   }, "small"));
 }
 
@@ -14520,6 +14803,7 @@ $("ctl-go").addEventListener("click", async () => {
   const differ = (c.as_is || []).map((x) => x.port);
   if (!(await ask(__`Vytvořit plán převzetí? Po schválení se zařízení zazálohuje, resetuje a nastaví podle záměru (výpadek ~2–3 min).` +
                   (n ? __`\n\nZanikne: ${n} položek současné konfigurace.` : "") +
+                  ((c.manual_lost || []).length ? __`\n\nRučních změn, které čistá konfigurace nebude obsahovat: ${c.manual_lost.length}.` : "") +
                   (differ.length ? __`\n\nPorty ${differ.join(", ")} dnes nesou něco jiného a změní se – nechceš je nejdřív převzít do záměru?` : ""),
                   __("Vytvořit plán")))) return;
   try {

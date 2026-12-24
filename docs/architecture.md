@@ -3226,6 +3226,57 @@ user can have a named account on the devices instead – for WinBox, and for the
 Not verified on real hardware. A password change reaches a device at its next report; an offline device keeps the old
 password until it comes back.
 
+## Manual changes (`manual.py`, migration 0078, mockup 53)
+
+Somebody changes a device in WinBox. The controller already reads that from the device history (`changelog.py`,
+table `config_change`); this turns every such change into a **record that has to be closed** and that can be traced
+back: who, from where, when, with which commands, what the configuration looked like before and after, and who
+decided what about it.
+
+- **Backups.** When a change made by hand is recorded (`manual.recorded`), the last backup older than the change is
+  linked as `backup_before` and the first one taken after it as `backup_after`. If there is none yet, a backup is
+  requested at once (`device.backup_at = NULL`, the worker takes it on its next round; only for devices with backups
+  turned on) and linked when it is stored (`manual.backup_stored`, also when the export is identical to the last
+  version). Linked backups are pinned (`device_backup.pinned_until`, 400 days) – the retention never prunes them.
+- **Decision** (`decision`, `decided_at`, `decided_by`, `note`, `detail`): written once, by a tenant administrator
+  or a superadmin; a technician only reads. The application role may update only these columns and the backup
+  links – not who did what (`tests/db/checks.sql`). Nothing in the interface deletes a record; records expire after
+  400 days with the rest of the change history.
+  - **Managed device that differs from its intent** (`manual.drift`): the controller cannot tell which record caused
+    which difference, so the difference of the device is decided as a whole and the decision closes all its open
+    records. `reconcile()` now also returns the ports it would touch (`ports`); a port among them that an exception
+    can describe (`switchcfg.ports_as_is(..., every=True)` – every port but the uplink, the MNG port and bond
+    members) or a bond made by hand can be **accepted**: its present state is saved into the device intent
+    (`takeover._merge_as_is`), nothing goes to the device, and a reconcile or a clean rebuild keeps it from then on.
+    Everything else – and whatever the administrator chose to return – is **reverted** by an ordinary reconcile plan
+    (a draft from `generate_switch_plans(only={device}, auto=False)`): it is approved like any change, dangerous
+    steps wait for the confirmation (B7) and the safeguard watches it (B9). `detail` keeps what was accepted, what
+    is being reverted and the plan; the log shows the state of that plan.
+  - **Change outside the managed part, or a monitored device**: the record can only be **acknowledged** (with a
+    note). Acknowledging is refused while a managed device differs from its intent.
+- **The controller's own work** is not a manual change, but the device may write it into its history under a human
+  name: a script the check-in runs acts as the owner of the check-in scheduler (whoever adopted the device). A change
+  whose whole time span falls into the controller's own command (`device_command`: 30 s before it was sent to 60 s
+  after it finished) or plan on that device is closed by the system as `own` ("probably a change from the
+  controller", with the command or plan it coincides with). It stays in the log and in the change history; it is not
+  offered for a decision. The price: a change made by hand in the very same minute gets the same label.
+- **Clean rebuild.** The controller never merges into a running configuration, so a clean configuration built from
+  the intent (takeover, rebuild) contains neither changes outside the managed part nor undecided ones – an
+  acknowledgement protects nothing. The takeover preview therefore lists them (`manual.lost`, `manual_lost`) with a
+  button that copies their commands, to be put back by hand afterwards. The controller does not replay them: it
+  would run commands it does not understand inside a rebuild.
+- **API**: `GET …/devices/{id}/manual` (open records, the last decisions, the difference), `POST …/manual/decide`
+  `{ports, bonds, note}`, `POST …/manual-changes/{id}/ack` `{note}`, `GET …/manual-changes?days=&who=&device=&state=&q=`.
+  Audit: `manual.decide`, `manual.ack`.
+- **UI**: device panel → Statistics and history: "Manual changes to decide" above the change history, with the
+  commands, both backups and their difference; the decision dialog (accept / revert per port, what can only be
+  reverted, dangerous steps in red). Activity → Manual changes: the log across the customer with filters (who,
+  device, period, waiting / decided, text) and a CSV export.
+- **Limits.** The device history lives in the device memory: a change made shortly before a restart is found only by
+  the backup comparison, without a name. Where the change came from (WinBox, address) is known only when the device
+  sends its log to the controller. Accepting covers ports and bonds; a change on the uplink, the management network
+  or the MNG port can only be reverted.
+
 ## Plan (agreed, not done yet)
 
 The order as agreed; each item says what needs to be decided or verified beforehand.

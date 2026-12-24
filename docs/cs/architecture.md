@@ -3213,6 +3213,54 @@ přímo na zařízení, dostupný z MNG portu).
 Neověřeno na skutečném hardwaru. Změna hesla dorazí na zařízení při jeho dalším hlášení; offline zařízení má staré
 heslo, dokud se nevrátí.
 
+## Ruční změny (`manual.py`, migrace 0078, maketa 53)
+
+Někdo změní zařízení ve WinBoxu. Controller to už čte z historie zařízení (`changelog.py`, tabulka `config_change`);
+tady se z každé takové změny stává **záznam, který je potřeba uzavřít** a který jde dohledat: kdo, odkud, kdy,
+jakými příkazy, jak konfigurace vypadala před změnou a po ní a kdo o ní jak rozhodl.
+
+- **Zálohy.** Když se zaznamená ruční změna (`manual.recorded`), připojí se poslední záloha starší než změna jako
+  `backup_before` a první pořízená po ní jako `backup_after`. Když žádná není, záloha se hned vyžádá
+  (`device.backup_at = NULL`, worker ji vezme v dalším kole; jen u zařízení se zapnutými zálohami) a připojí se při
+  uložení (`manual.backup_stored`, i když je export stejný jako poslední verze). Připojené zálohy jsou připnuté
+  (`device_backup.pinned_until`, 400 dní) – retence je nikdy nepromaže.
+- **Rozhodnutí** (`decision`, `decided_at`, `decided_by`, `note`, `detail`): zapisuje se jednou, správcem tenanta
+  nebo superadminem; technik jen čte. Aplikační role smí měnit jen tyto sloupce a odkazy na zálohy – ne to, kdo co
+  udělal (`tests/db/checks.sql`). Z rozhraní záznam smazat nejde; záznamy zanikají po 400 dnech se zbytkem historie
+  změn.
+  - **Řízené zařízení, které se liší od záměru** (`manual.drift`): controller neumí říct, který záznam způsobil
+    který rozdíl, proto se rozhoduje o rozdílu zařízení jako celku a rozhodnutí uzavře všechny jeho otevřené
+    záznamy. `reconcile()` nově vrací i porty, na které by sáhl (`ports`); port mezi nimi, který jde popsat výjimkou
+    (`switchcfg.ports_as_is(..., every=True)` – každý port kromě uplinku, MNG portu a členů bondu), nebo ručně
+    vytvořený bond jde **přijmout**: jeho dnešní stav se uloží do záměru zařízení (`takeover._merge_as_is`), na
+    zařízení nic nejde a sladění i čistá přestavba ho od té chvíle zachovají. Všechno ostatní – a to, co se správce
+    rozhodl vrátit – se **vrátí** běžným plánem sladění (koncept z `generate_switch_plans(only={device},
+    auto=False)`): schvaluje se jako každá změna, nebezpečné kroky čekají na potvrzení (B7) a hlídá ho pojistka
+    (B9). `detail` drží, co se přijalo, co se vrací a plán; deník ukazuje stav toho plánu.
+  - **Změna mimo řízenou část, nebo sledované zařízení**: záznam jde jen **vzít na vědomí** (s poznámkou). Dokud
+    se řízené zařízení liší od záměru, vzetí na vědomí se odmítne.
+- **Vlastní práce controlleru** není ruční změna, ale zařízení ji může do historie zapsat pod lidským jménem:
+  skript spuštěný check-inem běží jako vlastník plánovače check-inu (ten, kdo zařízení adoptoval). Změnu, jejíž celý
+  časový rozsah spadá do vlastního příkazu controlleru (`device_command`: 30 s před odesláním až 60 s po dokončení)
+  nebo plánu na tom zařízení, uzavře systém jako `own` („nejspíš změna z controlleru“, s příkazem nebo plánem, se
+  kterým se kryje). Zůstává v deníku i v historii změn; k rozhodnutí se nenabízí. Cena: ruční změna udělaná ve
+  stejné minutě dostane stejné označení.
+- **Čistá přestavba.** Controller nikdy neslučuje do běžící konfigurace, takže čistá konfigurace postavená ze
+  záměru (převzetí, přestavba) neobsahuje změny mimo řízenou část ani ty nerozhodnuté – vzetí na vědomí nic
+  nechrání. Náhled převzetí je proto vypíše (`manual.lost`, `manual_lost`) s tlačítkem, které zkopíruje jejich
+  příkazy, aby šly potom vrátit ručně. Controller je sám nepřehrává: pouštěl by uvnitř přestavby příkazy, kterým
+  nerozumí.
+- **API**: `GET …/devices/{id}/manual` (otevřené záznamy, poslední rozhodnutí, rozdíl), `POST …/manual/decide`
+  `{ports, bonds, note}`, `POST …/manual-changes/{id}/ack` `{note}`, `GET …/manual-changes?days=&who=&device=&state=&q=`.
+  Audit: `manual.decide`, `manual.ack`.
+- **UI**: panel zařízení → Statistiky a historie: „Ruční změny k rozhodnutí“ nad historií změn, s příkazy, oběma
+  zálohami a jejich rozdílem; dialog rozhodnutí (přijmout / vrátit u každého portu, co jde jen vrátit, nebezpečné
+  kroky červeně). Aktivita → Ruční změny: deník přes celého zákazníka s filtry (kdo, zařízení, období, čeká /
+  rozhodnuto, text) a exportem do CSV.
+- **Meze.** Historie zařízení je v jeho paměti: změnu udělanou krátce před restartem najde jen porovnání záloh, bez
+  jména. Odkud změna přišla (WinBox, adresa), je známo, jen když zařízení posílá log do controlleru. Přijmout jdou
+  porty a bondy; změnu na uplinku, v síti správy nebo na MNG portu jde jen vrátit.
+
 ## Plán (dohodnuto, zatím neuděláno)
 
 Pořadí podle domluvy; u každé položky je, co je potřeba rozhodnout nebo ověřit předem.

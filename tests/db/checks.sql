@@ -1316,5 +1316,24 @@ DO $$ DECLARE t text; BEGIN
 END $$;
 COMMIT;
 
+-- manual changes: the app role writes only the decision and the backup links, never who did what; a decision
+-- needs its time; a pinned backup is the only thing it may change on a backup
+BEGIN;
+DO $$ BEGIN
+  IF has_column_privilege('mtc_app', 'config_change', 'actor', 'UPDATE')
+     OR has_column_privilege('mtc_app', 'config_change', 'commands', 'UPDATE')
+     OR has_column_privilege('mtc_app', 'config_change', 'at', 'UPDATE') THEN
+    RAISE EXCEPTION 'FAIL: aplikace smí přepsat, kdo a co změnil'; END IF;
+  IF NOT has_column_privilege('mtc_app', 'config_change', 'decision', 'UPDATE') THEN
+    RAISE EXCEPTION 'FAIL: aplikace nesmí zapsat rozhodnutí o ruční změně'; END IF;
+  IF has_column_privilege('mtc_app', 'device_backup', 'ciphertext', 'UPDATE')
+     OR NOT has_column_privilege('mtc_app', 'device_backup', 'pinned_until', 'UPDATE') THEN
+    RAISE EXCEPTION 'FAIL: práva k záloze zařízení (jen připnutí)'; END IF;
+  IF (SELECT count(*) FROM pg_constraint WHERE conname = 'config_change_decided') <> 1 THEN
+    RAISE EXCEPTION 'FAIL: rozhodnutí bez času'; END IF;
+  RAISE NOTICE 'OK ruční změny: jen rozhodnutí, ne přepis záznamu';
+END $$;
+COMMIT;
+
 RESET ROLE;
 \echo ALL CHECKS PASSED

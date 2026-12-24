@@ -349,6 +349,16 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     if (byId["alerts-wrap"].hidden || !byId["plans-wrap"].hidden) errors.push("aktivita: podzáložka alerty");
     await byId["plans-btn"].fire("click");
     if (byId["plans-wrap"].hidden || !byId["alerts-wrap"].hidden) errors.push("aktivita: přepnutí na změny");
+    // the log of manual changes across the customer: who, the decision, the backups; filter by the person
+    await byId["manual-btn"].fire("click"); await tlTick(); await tlTick();
+    {
+      const rows = byId["ml-rows"], rt = rows.textContent;
+      if (byId["manual-wrap"].hidden || rows.children.length !== 2 || byId["manual-btn"].textContent !== "Ruční změny · 1" || !rt.includes("čeká na rozhodnutí")
+          || !rt.includes("vzato na vědomí · spravce@example.cz") || !rt.includes("před #118 · po #121") || !byId["ml-empty"].hidden) errors.push("ruční změny: deník " + rows.children.length);
+      if (byId["ml-who"].children.length !== 3 || byId["ml-dev"].children.length !== 2) errors.push("ruční změny: filtry deníku");
+      byId["ml-who"].value = "kdvorak"; await byId["ml-who"].fire("change"); await tlTick(); await tlTick();
+      if (byId["ml-rows"].children.length !== 1 || !requests.some((r) => r.includes("/manual-changes?days=30&who=kdvorak"))) errors.push("ruční změny: filtr podle osoby");
+    }
     await byId["alerts-btn"].fire("click");
     if (byId["nav-site"].hidden) errors.push("navigace: výběr lokality u sekce lokality");
     await byId["setsites-btn"].fire("click");
@@ -1604,6 +1614,39 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       await byId["chg-src"].children[2].fire("click"); await tick();
       if (byId["chg-list"].children.length !== 1 || !requests.some((r) => r.includes("/changes?days=30&src=outside")))
         errors.push("změny: filtr mimo controller");
+      // manual changes: the record to decide, the difference against the intent, the decision dialog
+      {
+        const all = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const x of n.children || []) if (x instanceof El) all(x, pred, out); return out; };
+        const mb = byId["mc-box"], mt = mb.textContent;
+        if (mb.hidden || !mt.includes("Ruční změny k rozhodnutí · 1") || !mt.includes("Zařízení se liší od záměru v 4 bodech") || !mt.includes("kdvorak")
+            || !mt.includes("vzato na vědomí · spravce@example.cz") || !mt.includes("noční úloha, domluveno")) errors.push("ruční změny: přehled " + mt.slice(0, 160));
+        await find(mb, (n) => n.className === "chg-row mc-row").fire("click"); await tick();
+        const mt2 = byId["mc-box"].textContent;
+        if (!mt2.includes("Záloha před změnou: #118") || !mt2.includes("Záloha po změně: #121") || !mt2.includes("community=***") || mt2.includes("Vzít na vědomí"))
+          errors.push("ruční změny: rozklik záznamu");
+        const dec = find(byId["mc-box"], (n) => n.tagName === "BUTTON" && n.textContent === "Rozhodnout…");
+        if (!dec) errors.push("ruční změny: tlačítko Rozhodnout");
+        else {
+          await dec.fire("click"); await tick();
+          const bt = byId["mc-body"].textContent;
+          if (byId["mc-dlg"].hidden || !bt.includes("dnes access VLAN 20 – záměr: access VLAN 10") || !bt.includes("Co lze jen vrátit") || !bt.includes("nebezpečné")
+              || !byId["mc-go"].disabled || byId["mc-go"].textContent !== "Vyber u každé položky, co s ní") errors.push("ruční změny: dialog rozhodnutí " + byId["mc-go"].textContent);
+          const opts = all(byId["mc-body"], (n) => n.tagName === "BUTTON" && n.textContent === "Přijmout");
+          if (opts.length !== 1) errors.push("ruční změny: volby u položky " + opts.length);
+          else {
+            await opts[0].fire("click");
+            if (byId["mc-go"].disabled || byId["mc-go"].textContent !== "Přijmout 1 a vrátit 1…" || opts[0].className !== "active") errors.push("ruční změny: po výběru " + byId["mc-go"].textContent);
+            byId["mc-note"].value = "tiskárna přesunuta";
+            const n0 = requests.length;
+            await byId["mc-go"].fire("click"); await tick(); await tick();
+            if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/manual/decide")) || !byId["mc-dlg"].hidden) errors.push("ruční změny: odeslání rozhodnutí");
+            // the revert has a dangerous step: it is not deployed by itself, the confirmation dialog opens
+            if (requests.slice(n0).some((r) => r.endsWith("/plans/77/approve")) || byId["dng-dlg"].hidden || !byId["dng-body"].textContent.includes("ether1: pvid 20 → 99"))
+              errors.push("ruční změny: nebezpečné vrácení musí čekat na potvrzení");
+            await byId["dng-later"].fire("click"); await tick();
+          }
+        }
+      }
       await byId["dt-diag"].fire("click"); await tick();
       if (byId["dp-diag"].hidden || byId["dp-sec"].hidden) errors.push("diagnostika: výchozí podzáložka");
       await byId["dt-logs"].fire("click"); await tick();
@@ -1678,8 +1721,12 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       const n0 = requests.length;
       await byId["ctl-save"].fire("click");
       if (!requests.slice(n0).some((r) => r.startsWith("PUT") && r.endsWith("/intent"))) errors.push("řízení: uložení výjimek");
+      // manual changes the clean configuration will not contain: listed before the takeover, also in its confirmation
+      if (byId["ctl-manual"].hidden || !byId["ctl-manual"].textContent.includes("scheduler added (vzato na vědomí)")
+          || !byId["ctl-manual"].textContent.includes("Zkopírovat příkazy těchto změn")) errors.push("řízení: ruční změny, které zaniknou");
       const p = byId["ctl-go"].onclick ? byId["ctl-go"].onclick({}) : byId["ctl-go"].fire("click");
       await tick();
+      if (!byId["ask"].hidden && !byId["ask-text"].textContent.includes("Ručních změn, které čistá konfigurace nebude obsahovat: 1.")) errors.push("řízení: potvrzení převzetí bez ručních změn");
       if (byId["ask"].hidden) errors.push("řízení: dialog převzetí");
       else { byId["ask-ok"].onclick(); await p; }
       if (!requests.slice(n0).some((r) => r.startsWith("POST") && r.endsWith("/takeover"))) errors.push("řízení: plán převzetí");
