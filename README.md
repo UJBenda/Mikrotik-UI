@@ -116,7 +116,8 @@ generates certificates and the backup password, and shows a recovery sheet to ke
 Then add your first device: *Devices → Add device*, paste the command into the MikroTik terminal,
 pick a role. Check the server any time with `sudo mtc-admin doctor`.
 
-More details: [docs/install.md](docs/install.md) · step-by-step test deployment: [docs/test-plan.md](docs/test-plan.md).
+More details: [docs/install.md](docs/install.md) · step-by-step test deployment: [docs/test-plan.md](docs/test-plan.md) ·
+what was tried on real hardware: [docs/hardware-tests.md](docs/hardware-tests.md).
 
 ## 🧭 How it works
 

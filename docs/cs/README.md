@@ -84,7 +84,8 @@ a heslo záloh a ukáže list pro obnovu, který si bezpečně uschovejte. Pak p
 *Zařízení → Přidat zařízení*, vložte příkaz do terminálu MikroTiku a vyberte roli.
 Stav serveru kdykoli ověří `sudo mtc-admin doctor`.
 
-Podrobně: [install.md](install.md) · testovací nasazení krok za krokem: [test-plan.md](test-plan.md).
+Podrobně: [install.md](install.md) · testovací nasazení krok za krokem: [test-plan.md](test-plan.md) ·
+co se vyzkoušelo na skutečném hardwaru: [hardware-tests.md](hardware-tests.md).
 
 ## 🧭 Jak to funguje
 
