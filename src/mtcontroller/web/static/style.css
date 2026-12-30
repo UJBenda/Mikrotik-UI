@@ -2707,6 +2707,8 @@ h3, .dz-card h3 { text-transform: none; letter-spacing: 0; font-size: 13px; font
 }
 .ux.noside > .site-head { display: flex; }
 .ux.noside .ux-toggle { top: 64px; left: 4px; }
+/* with the filters hidden their button sits over the left edge of the ports axis – its head moves aside */
+.ux.noside .pm-tl .tax .itl-head { padding-left: 34px; }
 .view > .card:has(> .site-head) { padding: 0; }
 .view > .card:has(> .site-head) > :not(.site-head) { margin-left: 16px; margin-right: 16px; }
 .view > .card.ux:has(> .site-head) > :not(.site-head) { margin-left: 0; margin-right: 0; }
