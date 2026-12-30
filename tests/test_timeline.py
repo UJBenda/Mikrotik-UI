@@ -79,8 +79,8 @@ def test_timeline_api():
                     """INSERT INTO config_change (tenant_id, device_id, at, source, actor, origin, summary, commands, n,
                                                   decision, decided_at)
                        VALUES (%(t)s, %(d)s, %(a)s, 'outside', %(w)s, 'WinBox · 10.0.0.5', 'bridge port changed', %(c)s, 1,
-                               %(x)s, CASE WHEN %(x)s::text IS NULL THEN NULL ELSE now() END)""",
-                    {"t": tid, "d": sw, "a": at, "w": actor, "x": dec,
+                               %(x)s, %(da)s)""",
+                    {"t": tid, "d": sw, "a": at, "w": actor, "x": dec, "da": ago(1) if dec else None,
                      "c": [{"op": "-", "text": "/interface bridge port set ether2 pvid=10"},
                            {"op": "+", "text": "/interface bridge port set ether2 pvid=20"}]})
         man = c.get(url + "?hours=2&cats=manual").json()["events"]
