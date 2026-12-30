@@ -72,6 +72,22 @@ def test_timeline_api():
         assert {e.get("device") for e in r["events"]} == {"sw-hala"} and len(r["events"]) == 4
         r = c.get(url + f"?hours=2&mac={mac.lower()}").json()
         assert [(e["cat"], e["kind"]) for e in r["events"]] == [("wifi", "auth_fail"), ("client", "disconnected")]
+        # manual changes (made on the device by hand): who, from where, the commands; the controller's own work is not one
+        with operator_scope(db) as tx:
+            for actor, dec, at in (("kdvorak", None, ago(15)), ("admin", "ack", ago(14)), ("admin", "own", ago(13))):
+                tx.execute(
+                    """INSERT INTO config_change (tenant_id, device_id, at, source, actor, origin, summary, commands, n,
+                                                  decision, decided_at)
+                       VALUES (%(t)s, %(d)s, %(a)s, 'outside', %(w)s, 'WinBox · 10.0.0.5', 'bridge port changed', %(c)s, 1,
+                               %(x)s, CASE WHEN %(x)s::text IS NULL THEN NULL ELSE now() END)""",
+                    {"t": tid, "d": sw, "a": at, "w": actor, "x": dec,
+                     "c": [{"op": "-", "text": "/interface bridge port set ether2 pvid=10"},
+                           {"op": "+", "text": "/interface bridge port set ether2 pvid=20"}]})
+        man = c.get(url + "?hours=2&cats=manual").json()["events"]
+        assert [(e["kind"], e["sev"], e["user"]) for e in man] == [("ack", "info", "admin"), ("open", "warning", "kdvorak")]
+        assert man[1]["commands"] == ["/interface bridge port set ether2 pvid=20"] and man[1]["a"] == "WinBox · 10.0.0.5"
+        assert man[1]["device"] == "sw-hala" and man[1]["text"] == "bridge port changed"
+        assert c.get(url + f"?hours=2&cats=manual&mac={mac.lower()}").json()["events"] == []
         # narrow window around an outage: ±5 min around the link drop → what happened around it
         until = (ago(52) + dt.timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
         r = c.get(url + f"?minutes=10&until={until}").json()

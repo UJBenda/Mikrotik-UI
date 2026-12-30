@@ -1470,6 +1470,20 @@ dělo kolem, napříč zařízeními a klienty (hledání příčiny). Vstup i z
 (tlačítko Časová osa). Texty událostí portů a alertů generuje server (zatím jen česky), akce auditu se
 zobrazují kódem.
 
+Kategorie `manual`: změny udělané na zařízení ručně (`config_change` se `source = 'outside'`, viz Ruční změny) – kdo,
+odkud, shrnutí a první příkazy; `kind` je rozhodnutí nebo `open` (varování, dokud někdo nerozhodne). Co systém
+uzavřel jako vlastní práci controlleru (`own`), se vynechává.
+
+**Svislá osa v sekcích lokality** (mapa, porty, provoz – `timeAxis` v `app.js`, maketa 54) má jeden filtr druhů
+událostí pro všechny: zařízení a alerty (`alert`, `topo`, `ext`), porty, klienti a Wi-Fi, změny z controlleru
+(`change`, `audit`), ruční změny. Vypnutý druh se ze serveru vůbec nežádá (`taxCats`); klienti jsou vypnutí, dokud
+je člověk nezapne. „Jen problémy“ nechá varování a výpadky. Volba se pamatuje v prohlížeči (`mtc.taxHide`,
+`mtc.taxBad`). Značka nese ikonu druhu své nejzávažnější události a počet událostí, které se do ní slily; najetí
+ukáže náhled vedle osy (ikona u každého řádku, příkazy ruční změny), klik ho připne a nabídne „posunout osu sem“
+a „co se dělo kolem“. Čas, na který se člověk posune, je společný: další sekce lokality ho převezme, když se
+zobrazí (`sync()`), a návrat na teď v jedné vrátí všechny. Osy logů a rozboru klienta si drží vlastní čas a druhy
+nemají.
+
 ## Sousedé hlášení na VLAN rozhraní (etapa 12)
 
 Při VLAN filtrování na bridgi přijde MNDP/LLDP přes rozhraní VLAN a RouterOS pak u souseda neuvede port,

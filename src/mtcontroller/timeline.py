@@ -30,7 +30,7 @@ import json
 from . import porthistory, restartwin
 from .db import Tx
 
-CATS = ("alert", "port", "client", "wifi", "change", "audit", "topo", "ext")
+CATS = ("alert", "port", "client", "wifi", "change", "audit", "topo", "ext", "manual")
 # alerts that belong to the map (topology): a device or a link is down, a loop, the tree rebuilds itself…
 TOPO_ALERTS = ("offline", "link_down", "ext_down", "ext_link_down", "ptmp_lost", "ptmp_wrong_ap", "s2s_down",
                "loop_suspect", "mac_flap", "stp_flapping", "unmanaged_switch")
@@ -165,6 +165,18 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
                       AND x.status::text IN ('applied', 'failed', 'rolled_back')""", p):
             add(r["finished_at"], "change", r["status"], "info" if r["status"] == "applied" else "warning",
                 device_id=str(r["device_id"]), text=r["summary"], a=r["module"], b=r["id"], user=r["email"])
+    if "manual" in cats and not mac:
+        # changes made on the device by hand (manual.py); what the controller did itself ("own") is not one
+        for r in tx.fetchall(
+                f"""SELECT x.id, x.at, x.device_id, x.actor, x.origin, x.summary, x.n, x.commands, x.decision
+                    FROM config_change x JOIN device d ON d.id = x.device_id
+                    WHERE d.site_id = %(s)s{dev_f} AND x.source = 'outside' AND x.at >= %(a)s AND x.at < %(b)s
+                      AND (x.decision IS NULL OR x.decision <> 'own')""", p):
+            cmds = [str(c.get("text") or "")[:160] for c in (r["commands"] if isinstance(r["commands"], list) else [])
+                    if isinstance(c, dict) and c.get("op") != "-"]
+            add(r["at"], "manual", r["decision"] or "open", "info" if r["decision"] else "warning",
+                device_id=str(r["device_id"]), user=r["actor"], text=r["summary"], a=r["origin"], b=r["n"],
+                commands=cmds[:4] or None)
     if "audit" in cats and not mac:
         targets = [f"site:{site_id}"] + ([f"device:{device_id}"] if device_id else [f"device:{d}" for d in devs])
         if device_id:

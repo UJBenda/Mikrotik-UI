@@ -77,7 +77,7 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
 
 (async () => {
   try {
-    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { cv, itl, pm, cvCursor, showView, openSub, openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic, addRejected };", ctx);
+    vm.runInContext(fs.readFileSync(appPath, "utf8") + "\n;globalThis.__t = { cv, itl, pm, tax, cvCursor, showView, openSub, openDetail, drawTopology, renderClients, setCapsmanHost, openAdopt, flowBanner, closeTopLayer, pmAtSet, pmAtClear, extMapSub, extMapTitle, grpPicker, selectPortTraffic, addRejected };", ctx);
     await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
     const visible = ["login", "mfa", "app", "detail"].filter((s) => !byId[s].hidden);
@@ -288,7 +288,40 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
     {
       const evs = byId["itl-move"].children.filter((x) => x.className.startsWith("itl-ev"));
       if (!evs.length || !evs.some((x) => x.className.includes("tl-s-critical"))) errors.push("mapa: časová osa " + evs.length);
-      if (!byId["itl-sum"].textContent.includes("9")) errors.push("mapa: souhrn osy " + byId["itl-sum"].textContent);
+      if (byId["itl-sum"].textContent !== "7 událostí") errors.push("mapa: souhrn osy " + byId["itl-sum"].textContent);
+      // the filter of kinds: five icons with counts, clients off by default (not even loaded), "only problems" beside them
+      {
+        const chips = byId["itl-kinds"].children, lab = chips.map((c) => `${c.attrs["aria-label"] || c.textContent}=${c.textContent}/${c.attrs["aria-pressed"]}`).join(" ");
+        if (lab !== "Zařízení a alerty=2/true Porty=2/true Klienti a Wi-Fi=–/false Změny z controlleru=2/true Ruční změny=1/true Jen problémy=Jen problémy/false") errors.push("osa: filtr druhů " + lab);
+        if (!chips[0].title.includes("klikem skryješ") || !chips[2].title.includes("skryto – klikem zobrazíš")) errors.push("osa: popisky filtru");
+        // a mark: hover shows the preview (icon rows, the commands of a manual change), click pins it and offers where to go
+        const marks = () => byId["itl-move"].children.filter((x) => x.className.startsWith("itl-ev"));
+        const one = marks().find((x) => (x.attrs["aria-label"] || "").includes("kdvorak změnil zařízení ručně"));
+        if (!one) errors.push("osa: značka ruční změny " + marks().map((x) => x.attrs["aria-label"]).join(" | "));
+        else {
+          await one.fire("pointerenter");
+          const pt = byId["itl-pop"].textContent;
+          if (byId["itl-pop"].hidden || !pt.includes("čeká na rozhodnutí") || pt.includes("Posunout osu sem")) errors.push("osa: náhled po najetí " + pt);
+          await one.fire("pointerleave");
+          if (!byId["itl-pop"].hidden) errors.push("osa: náhled po odjetí zmizí");
+          await one.fire("click");
+          const pt2 = byId["itl-pop"].textContent;
+          if (byId["itl-pop"].hidden || !pt2.includes("Posunout osu sem") || !pt2.includes("Co se dělo kolem (±5 min)")) errors.push("osa: připnutý náhled " + pt2);
+          await one.fire("pointerleave");
+          if (byId["itl-pop"].hidden) errors.push("osa: připnutý náhled zůstává");
+        }
+        // only problems: warnings and failures stay
+        await chips[5].fire("click");
+        if (byId["itl-sum"].textContent !== "zobrazeno 3 z 7 událostí" || byId["itl-kinds"].children[5].attrs["aria-pressed"] !== "true") errors.push("osa: jen problémy " + byId["itl-sum"].textContent);
+        await byId["itl-kinds"].children[5].fire("click");
+        // turning clients on loads them from the server; turning them off again does not ask for them
+        const tlReq = () => requests.filter((r) => r.includes("/timeline?hours=24") && !r.includes("back=")).pop() || "";
+        await byId["itl-kinds"].children[2].fire("click"); await tlTick();
+        if (!tlReq().includes("cats=alert,topo,port,client,wifi,change,audit,manual") || byId["itl-sum"].textContent !== "10 událostí"
+            || byId["itl-kinds"].children[2].textContent !== "3") errors.push("osa: zapnutí klientů " + tlReq().split("cats=")[1] + " " + byId["itl-sum"].textContent);
+        await byId["itl-kinds"].children[2].fire("click"); await tlTick();
+        if (!/cats=alert,topo,port,change,audit,manual$/.test(tlReq()) || byId["itl-sum"].textContent !== "7 událostí") errors.push("osa: vypnutí klientů " + tlReq().split("cats=")[1]);
+      }
       // moving the axis into the past: a time instead of "NOW", the map gets the state of that time and a bar with a way back
       await byId["itl-axis"].fire("wheel", { deltaY: 400 });
       await ctx.itlLoadState(); await tlTick();      // the timer does not run in the test – loading the state is called directly
@@ -310,12 +343,12 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       }
       if (!byId["itl-now"].textContent.includes("TEĎ") || byId["infra-warn"].textContent.includes("Stav k")) errors.push("mapa: návrat na teď");
     }
-    // the axis next to the map asks only for topology changes (a whole day, thinned on the server); other devices add theirs
+    // the axis next to the map asks for the kinds that are on (a whole day, thinned on the server); other devices add theirs
     {
       const tlReq = () => requests.filter((r) => r.includes("/timeline?hours=24") && !r.includes("back=")).pop() || "";
-      if (!/cats=topo(&|$)/.test(tlReq()) || !tlReq().includes("limit=3000")) errors.push("mapa: osa jen topologie " + tlReq());
+      if (!/cats=alert,topo,port,change,audit,manual$/.test(tlReq()) || !tlReq().includes("limit=3000")) errors.push("mapa: osa podle filtru druhů " + tlReq());
       byId["infra-ext"].checked = true; await byId["infra-ext"].fire("change"); await tlTick();
-      if (!tlReq().includes("cats=topo,ext")) errors.push("mapa: osa s dalšími zařízeními " + tlReq());
+      if (!tlReq().endsWith("manual,ext")) errors.push("mapa: osa s dalšími zařízeními " + tlReq());
       byId["infra-ext"].checked = false; await byId["infra-ext"].fire("change"); await tlTick();
       // layout: hide the timeline with the button on the map, the map over the whole area, Esc returns it
       const wrap = byId["infra-box"], has = (e, c) => String(e.className).split(" ").includes(c);
@@ -838,6 +871,20 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         ctx.__t.pmAtClear();
         const r3 = byId["pm-body"].children;
         if (byId["pm-banners"].textContent.includes("Stav portů k") || r3[2].children[8].textContent !== "AA:BB:CC:00:00:01") errors.push("porty v čase: návrat na teď");
+      }
+      // one time for the site sections: the time chosen on the map axis is taken over by the ports axis when the section is shown
+      {
+        const t = Math.round((Date.now() - 2 * 3600e3) / 60000) * 60000;
+        ctx.__t.itl.ax.go(t); await tlTick();
+        if (ctx.__t.tax.t !== t || !byId["pm-tl-now"].textContent.includes("TEĎ")) errors.push("společný čas: mapa nastaví čas, porty ještě ne " + ctx.__t.tax.t);
+        ctx.__t.pm.ax.sync(); await tlTick();
+        if (byId["pm-tl-now"].textContent.includes("TEĎ") || ctx.__t.pm.ax.at() !== t || !byId["pm-banners"].textContent.includes("Stav portů k")) errors.push("společný čas: porty převezmou čas " + byId["pm-tl-now"].textContent);
+        // the filter is shared too
+        if (byId["pm-tl-kinds"].children.length !== 6 || byId["pm-tl-kinds"].children[2].attrs["aria-pressed"] !== "false") errors.push("společný filtr: porty");
+        ctx.__t.pm.ax.live(); await tlTick();
+        if (ctx.__t.tax.t !== null || !byId["pm-tl-now"].textContent.includes("TEĎ") || byId["pm-banners"].textContent.includes("Stav portů k")) errors.push("společný čas: návrat na teď v portech");
+        ctx.__t.itl.ax.sync(); await tlTick();
+        if (!byId["itl-now"].textContent.includes("TEĎ")) errors.push("společný čas: mapa se vrátí na teď");
       }
       // alerts above the diagram (a port with errors); the timeline is for the whole site too
       if (!byId["pm-banners"].textContent.includes("ether3: 1310 chyb za 24 h") || byId["pm-tl"].hidden) errors.push("porty: upozornění / osa " + byId["pm-banners"].textContent);

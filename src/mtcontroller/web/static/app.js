@@ -6928,14 +6928,16 @@ async function loadFlow() {
 }
 // section timeline: the same as in the map, ports and log; moving in time recomputes the range
 function ptAxis(site) {
-  if (flowv.ax && flowv.axFor === site) return;
+  if (flowv.ax && flowv.axFor === site) return flowv.ax.sync();
   flowv.axFor = site;
   flowv.ax = timeAxis($("pt-tl"), {
     prefix: "pt-ax", maxHours: 24 * 30, title: __("Tažením, kolečkem nebo klikem se posuneš v čase – provoz se ukáže za 24 h do té chvíle"),
-    load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=alert,port`),
-    text: (e) => tlText(e), sev: (e) => e.sev,
+    kinds: true,
+    load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=${taxCats()}`),
+    text: (e) => (e.device && e.cat !== "topo" ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,
     onTime: (t) => { flowv.at = t; flowv.from = flowv.to = null; loadFlow(); },
   });
+  flowv.ax.sync();
 }
 async function flowToggle(g, on) {
   const text = on
@@ -7874,7 +7876,7 @@ if (typeof document.addEventListener === "function") document.addEventListener("
 // --- site timeline: all events on one axis (finding the cause of a problem) ------------------------
 
 const TL_CATS = [["alert", __("Alerty")], ["topo", __("Topologie")], ["port", __("Porty")], ["client", __("Klienti")], ["wifi", "Wi-Fi"],
-                 ["change", __("Změny konfigurace")], ["audit", __("Zásahy správce")]];
+                 ["change", __("Změny konfigurace")], ["manual", __("Ruční změny")], ["audit", __("Zásahy správce")]];
 const TL_RANGES = [[1, __("1 h")], [6, __("6 h")], [24, __("24 h")], [168, __("7 dní")], [720, __("30 dní")]];
 const tl = { hours: 24, until: null, minutes: null, cats: new Set(TL_CATS.map((c) => c[0])), device: "", mac: "", macName: "", q: "", data: null };
 
@@ -7906,6 +7908,7 @@ function tlText(e) {
     const where = [e.via, e.port].filter(Boolean).join(" · ");
     return (e.kind === "added" ? __`${e.node} se připojil` : __`${e.node} se odpojil`) + (where ? ` – ${where}` : "");
   }
+  if (e.cat === "manual") return __`${e.user} změnil zařízení ručně: ${e.text || ""}` + (e.kind === "open" ? " · " + __("čeká na rozhodnutí") : "");
   if (e.cat === "change") return (e.kind === "applied" ? __("změna provedena: ") : e.kind === "failed" ? __("změna selhala: ") : __("změna vrácena zpět: ")) + (e.text || "");
   return `${e.user || ""}: ${e.kind}`;
 }
@@ -10727,15 +10730,17 @@ function pmTimeline(o) {
     pm.tlFor = siteId() + "|" + pm.dev;
     pm.ax = timeAxis($("pm-tl-host"), {
       prefix: "pm-tl", title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – porty ukážou tehdejší stav"),
-      load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=alert,port,change${pm.dev ? "&device=" + pm.dev : ""}`),
-      text: (e) => tlText(e), sev: (e) => e.sev,
+      kinds: true,
+      load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=${taxCats()}${pm.dev ? "&device=" + pm.dev : ""}`),
+      text: (e) => (e.device && !pm.dev && e.cat !== "topo" ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,
       onTime: (t) => { if (t) pmAtSet(t); else if (pm.at) pmAtClear(); },
       onEvent: (evs) => {
         const port = (evs.find((e) => e.port) || {}).port;                 // a port event selects it in the diagram right away
         if (port) { pm.sel = (evs.find((e) => e.port).device_id || pm.dev) + "|" + port; renderPortMapKeepPop(); }
       },
     });
-  } else if (pm.tlFor !== siteId() + "|" + pm.dev) { pm.tlFor = siteId() + "|" + pm.dev; pm.ax.reload(); }
+    pm.ax.sync();
+  } else if (pm.tlFor !== siteId() + "|" + pm.dev) { pm.tlFor = siteId() + "|" + pm.dev; pm.ax.reload(); pm.ax.sync(); } else pm.ax.sync();
 }
 // redraws the ports but keeps the event list from the axis open
 function renderPortMapKeepPop() {
@@ -11184,13 +11189,55 @@ try { if (localStorage.getItem("mtc.infraList") === "0") setInfraList(false); } 
 // and dragged, scrolled with the wheel or clicked – the time under the line at the top is "where in time I am"; a click on the time returns it
 // to now. Events are loaded by days as the axis moves further into the past (o.load), or supplied by the caller
 // (setEvents). A time change is reported by o.onTime(ms | null) after a short pause in movement.
-const TAX_PXH = 24, TAX_TOP = 24, TAX_GROUP = 14;
+const TAX_PXH = 24, TAX_TOP = 24, TAX_GROUP = 20;
+// Kinds of events on the axis: one filter for all axes of a site (map, ports, traffic), remembered in the browser. A hidden
+// kind is not even asked from the server (taxCats). The icon of the kind is on the mark and in the preview.
+const TAX_KINDS = [["dev", __("Zařízení a alerty")], ["port", __("Porty")], ["client", __("Klienti a Wi-Fi")], ["change", __("Změny z controlleru")],
+                   ["manual", __("Ruční změny")]];
+const TAX_ICON = {
+  dev: "M3 8h18v8H3z M7 12h.01 M11 12h.01", port: "M6 4h12v9l-3 3v4H9v-4l-3-3z", client: "M5 6h14v9H5z M2 18h20",
+  change: "M4 7h10 M18 7h2 M4 17h4 M12 17h8 M14 5v4 M8 15v4", manual: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21c0-4 4-6 8-6s8 2 8 6",
+};
+const TAX_OF_CAT = { alert: "dev", topo: "dev", ext: "dev", port: "port", client: "client", wifi: "client", change: "change", audit: "change", manual: "manual" };
+// hide: hidden kinds (clients are numerous – off until the person turns them on); bad: only warnings and failures;
+// t: the time the person is looking at (ms, null = now) – shared by the axes of the site sections
+const tax = { hide: new Set(["client"]), bad: false, t: null, axes: [] };
+try {
+  const v = localStorage.getItem("mtc.taxHide");
+  if (v != null) tax.hide = new Set(v.split(",").filter((k) => TAX_ICON[k]));
+  tax.bad = localStorage.getItem("mtc.taxBad") === "1";
+} catch (_e) { /* convenience only */ }
+const taxKind = (e) => TAX_OF_CAT[e.cat] || null;
+// categories to ask the server for, by the kinds that are on (+ what the section adds, e.g. other devices in the map)
+function taxCats(extra) {
+  const on = (k) => !tax.hide.has(k), c = [];
+  if (on("dev")) c.push("alert", "topo");
+  if (on("port")) c.push("port");
+  if (on("client")) c.push("client", "wifi");
+  if (on("change")) c.push("change", "audit");
+  if (on("manual")) c.push("manual");
+  return c.concat(extra || []).join(",") || "none";
+}
+function taxIcon(kind) {
+  if (!TAX_ICON[kind] || typeof document.createElementNS !== "function") return null;
+  const svg = svgEl("svg", { viewBox: "0 0 24 24", class: "tax-ic", "aria-hidden": "true" });
+  svg.appendChild(svgEl("path", { d: TAX_ICON[kind] }));
+  return svg;
+}
+// "what happened around": the site timeline in a narrow window around the time
+function tlAround(at) {
+  tl.device = ""; tl.mac = ""; tl.macName = ""; tl.cats = new Set(TL_CATS.map((c) => c[0]));
+  tl.until = new Date(new Date(at).getTime() + 5 * 60000).toISOString(); tl.minutes = 10;
+  openSub("activity", "tl");
+}
 function timeAxis(host, o) {
   const id = (k) => (o.prefix ? o.prefix + "-" + k : "");
-  const st = { now: Date.now(), off: 0, chunks: new Map(), totals: new Map(), stat: null, timer: null, dragged: false, t: null };
+  const st = { now: Date.now(), off: 0, chunks: new Map(), totals: new Map(), stat: null, timer: null, dragged: false, t: null, stale: false, pin: false };
+  const kindOf = o.kinds ? taxKind : () => null;
   const maxOff = (o.maxHours || 720) * TAX_PXH;
   host.textContent = "";
   const head = el("div", null, "itl-head"), sum = el("span", "", "muted"); sum.id = id("sum"); head.appendChild(sum);
+  const chips = el("div", null, "tax-kinds"); chips.id = id("kinds"); chips.hidden = !o.kinds; head.appendChild(chips);
   const ax = el("div", null, "itl-axis tax-axis"); ax.id = id("axis");
   ax.title = o.title || __("Tažením, kolečkem nebo klikem se posuneš v čase; klik na čas nahoře = zpět na teď");
   const clip = el("div", null, "itl-clip"), move = el("div", null, "itl-move"); move.id = id("move"); clip.appendChild(move);
@@ -11203,7 +11250,7 @@ function timeAxis(host, o) {
   const fmt = (t, full) => new Date(t).toLocaleString(LOCALE, full ? { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
   const evs = () => st.stat || [].concat(...st.chunks.values());
   function draw() {
-    move.textContent = ""; pop.hidden = true;
+    move.textContent = ""; pop.hidden = true; st.pin = false;
     // ticks every 3 hours of local time, a day at midnight
     const d = new Date(st.now); d.setMinutes(0, 0, 0); d.setHours(d.getHours() - d.getHours() % 3);
     const limit = st.now - maxOff / TAX_PXH * 3600000;
@@ -11215,30 +11262,93 @@ function timeAxis(host, o) {
       }
       d.setHours(d.getHours() - 3);
     }
-    const rank = { critical: 3, warning: 2, ok: 1, info: 0 }, groups = new Map();
-    for (const e of evs()) { const k = Math.round(y(new Date(e.at).getTime()) / TAX_GROUP); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+    const rank = { critical: 3, warning: 2, ok: 1, info: 0 }, groups = new Map(), all = evs();
+    const seen = all.filter((e) => { const k = kindOf(e); return (!k || !tax.hide.has(k)) && (!o.kinds || !tax.bad || rank[o.sev(e)] >= 2); });
+    for (const e of seen) { const k = Math.round(y(new Date(e.at).getTime()) / TAX_GROUP); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
     const hm = (e) => new Date(e.at).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+    // the preview of a mark: every event with the icon of its kind; a manual change also shows its commands
+    // The axis column is narrow, so the preview floats beside the mark (fixed to the window, over the section content).
+    const fill = (k, list, pinned, mark) => {
+      pop.textContent = ""; pop.hidden = false; st.pin = pinned;
+      const r = mark && typeof mark.getBoundingClientRect === "function" ? mark.getBoundingClientRect() : null;
+      if (r && r.width) {
+        pop.className = "itl-pop float";
+        pop.style.left = Math.round(r.right + 8) + "px";
+        pop.style.top = Math.round(Math.max(60, Math.min((typeof window !== "undefined" && window.innerHeight || 800) - 240, r.top - 12))) + "px";
+      } else { pop.className = "itl-pop"; pop.style.top = Math.max(30, Math.min(view() - 120, k * TAX_GROUP - st.off + 30)) + "px"; }
+      for (const e of list.slice(0, 8)) {
+        const row = el("div", null, "itl-row tl-s-" + o.sev(e)), ic = taxIcon(kindOf(e));
+        if (ic) row.appendChild(ic);
+        row.append(el("time", hm(e)), el("span", o.text(e))); pop.appendChild(row);
+        if (list.length <= 3 && Array.isArray(e.commands) && e.commands.length) {
+          const code = el("div", null, "tax-code");
+          for (const c of e.commands) code.appendChild(el("div", c));
+          pop.appendChild(code);
+        }
+      }
+      if (list.length > 8) pop.appendChild(el("div", __`a dalších ${list.length - 8}`, "muted"));
+      if (!pinned) return;
+      const go = el("button", __("Posunout osu sem"), "ux-link"); go.type = "button";
+      go.addEventListener("click", () => scrub(y(new Date(list[0].at).getTime()) - TAX_TOP, true));
+      pop.appendChild(go);
+      if (o.kinds) {
+        const ar = el("button", __("Co se dělo kolem (±5 min)"), "ux-link"); ar.type = "button";
+        ar.addEventListener("click", () => tlAround(list[0].at));
+        pop.appendChild(ar);
+      }
+      if (o.onEvent) o.onEvent(list, pop);
+    };
     for (const [k, list] of groups) {
-      const sev = list.reduce((a, e) => (rank[o.sev(e)] > rank[a] ? o.sev(e) : a), "info");
-      const b = el("button", list.length > 1 ? String(list.length) : "", "itl-ev tl-s-" + sev); b.type = "button";
+      const worst = list.reduce((a, e) => (rank[o.sev(e)] > rank[o.sev(a)] ? e : a), list[0]), sev = o.sev(worst);
+      const b = el("button", null, "itl-ev tl-s-" + sev), ic = taxIcon(kindOf(worst)); b.type = "button";
+      if (ic) b.appendChild(ic);
+      if (list.length > 1 || !ic) b.appendChild(el("span", list.length > 1 ? String(list.length) : ""));
       b.style.top = (k * TAX_GROUP - 9) + "px";
-      b.title = list.slice(0, 6).map((e) => `${hm(e)} ${o.text(e)}`).join("\n"); b.setAttribute("aria-label", b.title);
+      b.setAttribute("aria-label", list.slice(0, 6).map((e) => `${hm(e)} ${o.text(e)}`).join("\n"));
+      // hover or focus: a preview; click: the preview stays and offers where to go
+      const peek = () => { if (!st.pin && !st.dragged) fill(k, list, false, b); };
+      b.addEventListener("pointerenter", peek); b.addEventListener("focus", peek);
+      b.addEventListener("pointerleave", () => { if (!st.pin) pop.hidden = true; });
       b.addEventListener("click", (ev) => {
         if (ev && ev.stopPropagation) ev.stopPropagation();
         if (st.dragged) return;                     // the end of a drag is not a click on an event
-        pop.textContent = ""; pop.hidden = false;
-        pop.style.top = Math.max(30, Math.min(view() - 120, k * TAX_GROUP - st.off + 30)) + "px";
-        for (const e of list.slice(0, 8)) { const row = el("div", null, "itl-row tl-s-" + o.sev(e)); row.append(el("time", hm(e)), el("span", o.text(e))); pop.appendChild(row); }
-        if (list.length > 8) pop.appendChild(el("div", __`a dalších ${list.length - 8}`, "muted"));
-        const go = el("button", __("Posunout osu sem"), "ux-link"); go.type = "button";
-        go.addEventListener("click", () => scrub(y(new Date(list[0].at).getTime()) - TAX_TOP, true));
-        pop.appendChild(go);
-        if (o.onEvent) o.onEvent(list, pop);
+        fill(k, list, true, b);
       });
       move.appendChild(b);
     }
     const total = st.stat ? st.stat.length : [...st.totals.values()].reduce((a, n) => a + n, 0);
-    sum.textContent = total ? __`${total} událostí` : __("bez událostí");
+    sum.textContent = !total ? __("bez událostí") : seen.length < all.length ? __`zobrazeno ${seen.length} z ${total} událostí` : __`${total} událostí`;
+    if (o.kinds) drawKinds(all);
+  }
+  // the filter of kinds: an icon with the number of loaded events; a kind that is off is not loaded, so it has no number
+  function drawKinds(all) {
+    chips.textContent = "";
+    const n = {};
+    for (const e of all) { const k = kindOf(e); if (k) n[k] = (n[k] || 0) + 1; }
+    for (const [k, label] of TAX_KINDS) {
+      const on = !tax.hide.has(k), b = el("button", null, "tax-kind" + (on ? " on" : "")), ic = taxIcon(k); b.type = "button";
+      if (ic) b.appendChild(ic);
+      b.appendChild(el("span", on ? String(n[k] || 0) : "–"));
+      b.title = on ? __`${label}: ${n[k] || 0} – klikem skryješ` : __`${label}: skryto – klikem zobrazíš`;
+      b.setAttribute("aria-label", label); b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.addEventListener("click", (ev) => {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        if (on) tax.hide.add(k); else tax.hide.delete(k);
+        try { localStorage.setItem("mtc.taxHide", [...tax.hide].join(",")); } catch (_e) { /* convenience only */ }
+        for (const a of tax.axes) a.stale();          // the other axes load again when their section is shown
+        api_.reload();
+      });
+      chips.appendChild(b);
+    }
+    const bad = el("button", __("Jen problémy"), "tax-bad" + (tax.bad ? " on" : "")); bad.type = "button";
+    bad.title = __("Ukáže jen varování a výpadky"); bad.setAttribute("aria-pressed", tax.bad ? "true" : "false");
+    bad.addEventListener("click", (ev) => {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      tax.bad = !tax.bad;
+      try { localStorage.setItem("mtc.taxBad", tax.bad ? "1" : "0"); } catch (_e) { /* convenience only */ }
+      draw();
+    });
+    chips.appendChild(bad);
   }
   function place() {
     move.style.transform = `translateY(${-Math.round(st.off)}px)`;
@@ -11263,10 +11373,12 @@ function timeAxis(host, o) {
   function fire() {
     const t = st.off < 1 ? null : Math.round((st.now - st.off / TAX_PXH * 3600000) / 60000) * 60000;
     if (t === st.t) return;
-    st.t = t; if (o.onTime) o.onTime(t);
+    st.t = t;
+    if (o.kinds) tax.t = t;                         // the same time in the other site sections
+    if (o.onTime) o.onTime(t);
   }
   function scrub(off, now_) {
-    st.off = Math.max(0, Math.min(maxOff, off)); pop.hidden = true;
+    st.off = Math.max(0, Math.min(maxOff, off)); pop.hidden = true; st.pin = false;
     place(); ensure();
     clearTimeout(st.timer);
     if (now_) fire(); else st.timer = setTimeout(fire, 180);
@@ -11295,18 +11407,29 @@ function timeAxis(host, o) {
   };
   ax.addEventListener("pointerup", end); ax.addEventListener("pointercancel", end);
   ax.addEventListener("wheel", (e) => { if (e.preventDefault) e.preventDefault(); scrub(st.off + (e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY) / 2); }, { passive: false });
-  place(); draw(); ensure();
-  return {
+  const at = () => (st.off < 1 ? null : Math.round((st.now - st.off / TAX_PXH * 3600000) / 60000) * 60000);
+  const api_ = {
     // new events from the caller (without o.load)
     setEvents(list) { st.stat = list || []; draw(); },
     // reload (another device, new events); the position on the axis stays
-    reload() { if (!st.off) st.now = Date.now(); st.chunks = new Map(); st.totals = new Map(); draw(); place(); ensure(); },
+    reload() { st.stale = false; if (!st.off) st.now = Date.now(); st.chunks = new Map(); st.totals = new Map(); draw(); place(); ensure(); },
     live, time: () => (st.t == null ? null : st.t),
     // the time under the line right now (also during movement, before it is reported)
-    at: () => (st.off < 1 ? null : Math.round((st.now - st.off / TAX_PXH * 3600000) / 60000) * 60000),
+    at,
     // move to a time (ms) without waiting – for the "what happened then" click-through
     go(t) { scrub((st.now - t) / 3600000 * TAX_PXH, true); },
+    // the filter changed on another axis: load again when this section is shown
+    stale() { st.stale = true; },
+    // the section is shown: take over the filter and the time the person chose elsewhere
+    sync() {
+      if (!o.kinds) return;
+      if (st.stale) api_.reload(); else draw();
+      if (tax.t == null) { if (st.off >= 1) live(); } else if (at() !== tax.t) api_.go(tax.t);
+    },
   };
+  if (o.kinds) tax.axes.push(api_);
+  place(); draw(); ensure();
+  return api_;
 }
 
 // --- timeline next to the map: site events on a vertical axis (now at the top), a click highlights the device in the map ------
@@ -11349,16 +11472,11 @@ try { if (localStorage.getItem("mtc.infraTl") === "0") itlShow(false); } catch (
 // The axis next to the map shows only what concerns the map: topology changes (a device or a link connected elsewhere,
 // appeared, disappeared) and map alerts (device / link down, loop, STP). With clients or other devices shown in the map
 // also their connecting and disconnecting – nothing else (port speed, CPU, configuration changes belong elsewhere).
-function itlCats() {
-  const c = ["topo"];
-  if (mapClientsOn()) c.push("client");
-  if ($("infra-ext").checked) c.push("ext");
-  return c.join(",");
-}
+function itlCats() { return taxCats($("infra-ext").checked ? ["ext"] : []); }
 const itlClientOk = (e) => e.cat !== "client" || !mapTopo() || (e.wifi ? mapf.wifi : mapf.wired);
 // map filters changed what belongs on the axis → load it again
 function itlSync() {
-  const k = itlCats() + (mapTopo() ? `|${mapf.wired}|${mapf.wifi}` : "");
+  const k = ($("infra-ext").checked ? "ext" : "") + (mapTopo() ? `|${mapf.wired}|${mapf.wifi}` : "");
   if (itl.cats === k) return;
   const first = itl.cats == null; itl.cats = k;
   if (!first && itl.ax && !$("infra-tl").hidden) itl.ax.reload();
@@ -11367,24 +11485,18 @@ function itlSync() {
 async function loadInfraTimeline() {
   if ($("infra-tl").hidden || !tenantId || !siteId()) return;
   itl.cats = null; itlSync();
-  if (itl.ax) return itl.ax.reload();
+  if (itl.ax) { itl.ax.reload(); return itl.ax.sync(); }
   itl.ax = timeAxis($("itl-host"), {
-    prefix: "itl", title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – mapa ukáže tehdejší stav"),
+    prefix: "itl", kinds: true, title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – mapa ukáže tehdejší stav"),
     load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=${itlCats()}`)
       .then((d) => ({ ...d, events: (d.events || []).filter(itlClientOk) })),
     text: (e) => (e.device && e.cat !== "topo" ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,
     onTime: (t) => (t ? itlLoadState(t) : itlLive()),
-    onEvent: (evs, pop) => {
+    onEvent: (evs) => {
       itlHighlight(evs.map((e) => e.device_id).filter(Boolean));
-      const go = el("button", __("Co se dělo kolem (±5 min)"), "ux-link"); go.type = "button";
-      go.addEventListener("click", () => {
-        tl.device = ""; tl.mac = ""; tl.macName = ""; tl.cats = new Set(TL_CATS.map((c) => c[0]));
-        tl.until = new Date(new Date(evs[0].at).getTime() + 5 * 60000).toISOString(); tl.minutes = 10;
-        openSub("activity", "tl");
-      });
-      pop.appendChild(go);
     },
   });
+  itl.ax.sync();
 }
 
 function itlHighlight(ids) {

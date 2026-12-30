@@ -21,6 +21,10 @@ What changed for people who run the controller. Packages are on the
   the device history says who made a change instead of "admin". The role in the tenant gives the RouterOS group, the
   password is generated per tenant and only its owner can see it (Users → My accounts on devices). Managed devices get
   the accounts always, monitored ones only where a superadmin allows it (globally or per site).
+- **Time axis next to the map, ports and traffic:** a filter of event kinds (devices and alerts, ports, clients, changes
+  from the controller, manual changes) with an icon and a count for each, remembered in the browser; "only problems";
+  marks carry the icon of the kind and the number of merged events; hovering a mark shows a preview, a click pins it.
+  The time you move to is shared between the three sections. Manual changes are a new category of the site timeline.
 - **Manual changes are records to decide:** whatever somebody sets on a device outside the controller shows as a
   record with who, from where, when and the commands, and with the backups from before and after the change (kept
   400 days). On a managed device that differs from its intent an administrator decides per port: accept it into the

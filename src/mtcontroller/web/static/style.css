@@ -1219,8 +1219,23 @@ table.kv tr:hover > td, .fw-matrix tr:hover > td { background: transparent; }
 .banner.hist .ux-link { margin-left: 6px; }
 .itl-tick { position: absolute; left: 8px; transform: translateY(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; }
 .itl-tick::after { content: ""; position: absolute; left: 62px; top: 50%; width: 10px; border-top: 1px solid var(--line); }
-.itl-ev { position: absolute; left: 80px; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 2px solid var(--card); background: var(--muted);
-  color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; cursor: pointer; }
+.itl-ev { position: absolute; left: 80px; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 10px; border: 2px solid var(--card); background: var(--muted);
+  color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
+.tax-ic { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+/* the filter of event kinds above the axis: an icon with a count; the same filter on every axis of the site */
+.tax-kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+.tax-kinds[hidden] { display: none; }
+.tax-kind { display: inline-flex; align-items: center; gap: 3px; min-width: 38px; height: 24px; padding: 0 5px; border: 1px solid var(--line); border-radius: 6px;
+  background: transparent; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.tax-kind.on { background: var(--hover); border-color: var(--accent); color: var(--text); }
+.tax-kind .tax-ic { width: 13px; height: 13px; }
+.tax-bad { height: 24px; padding: 0 7px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; white-space: nowrap; }
+.tax-bad.on { background: var(--hover); border-color: var(--accent); color: var(--text); font-weight: 600; }
+.itl-row .tax-ic { margin-top: 2px; color: var(--muted); }
+.tax-code { margin: 2px 0 4px 18px; padding: 4px 6px; border-radius: 4px; background: var(--hover); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.itl-pop .ux-link { display: block; margin-top: 4px; text-align: left; }
+.itl-pop.float { position: fixed; left: auto; right: auto; width: 320px; max-width: calc(100vw - 24px); z-index: 60; font-size: 12.5px; }
+.itl-pop.float .itl-row { padding: 3px 0; line-height: 1.4; } .itl-pop.float .itl-row span { min-width: 0; overflow-wrap: anywhere; }
 .itl-ev.tl-s-warning { background: var(--warn); } .itl-ev.tl-s-critical { background: var(--bad); } .itl-ev.tl-s-ok { background: var(--ok); }
 .itl-ev.tl-s-info { background: var(--accent); }
 .itl-ev:hover, .itl-ev:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
