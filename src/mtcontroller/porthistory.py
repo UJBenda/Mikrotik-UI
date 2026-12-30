@@ -205,6 +205,36 @@ def record(tx, tenant_id: Any, device_id: Any, old_inv: dict, new_inv: dict) -> 
     return len(events)
 
 
+NEIGHBOR_BLINK = 30 * 60        # seconds
+
+
+def quiet_neighbors(rows: list[dict]) -> list[dict]:
+    """Leaves out neighbours that only "blinked": the neighbour list of a port changed and within half an hour was
+    back as before, while the link of the port did not change in between. Discovery (MNDP/LLDP) records expire and
+    come back between two inventories – on a network with discovery limited to one VLAN that makes hundreds of
+    "neighbour gone / neighbour back" pairs a day that say nothing about the port. A neighbour that stays away longer,
+    or changes together with the link, is kept. Rows: at, port, field, old, new (+ device_id); the order is kept."""
+    by: dict[tuple, list[dict]] = {}
+    for r in rows:
+        if r["field"] in ("neighbor", "link", "flaps"):
+            by.setdefault((str(r.get("device_id") or ""), r["port"]), []).append(r)
+    drop: set[int] = set()
+    for evs in by.values():
+        evs.sort(key=lambda r: r["at"])
+        open_: dict | None = None
+        for r in evs:
+            if r["field"] != "neighbor":
+                open_ = None                # the link changed: what the neighbours did around it is real
+                continue
+            if (open_ is not None and set(_nlist(r["new"])) == set(_nlist(open_["old"]))
+                    and (r["at"] - open_["at"]).total_seconds() <= NEIGHBOR_BLINK):
+                drop.update((id(open_), id(r)))
+                open_ = None
+            else:
+                open_ = r
+    return [r for r in rows if id(r) not in drop]
+
+
 def history(tx, device_id: Any, port: str | None = None, days: int = 30, limit: int = 300) -> list[dict]:
     rows = tx.fetchall(
         """SELECT at, port, field, old, new FROM port_event
@@ -212,7 +242,7 @@ def history(tx, device_id: Any, port: str | None = None, days: int = 30, limit: 
              AND at >= now() - make_interval(days => %(days)s)
            ORDER BY at DESC, id DESC LIMIT %(l)s""",
         {"d": str(device_id), "p": port, "days": days, "l": limit})
-    return [dict(r, text=describe(r)) for r in rows]
+    return [dict(r, text=describe(r)) for r in quiet_neighbors(rows)]
 
 
 _PLAN_STATUS = {"draft": "čeká na schválení", "queued": "odesláno", "confirming": "čeká na potvrzení zařízením", "applied": "provedeno",

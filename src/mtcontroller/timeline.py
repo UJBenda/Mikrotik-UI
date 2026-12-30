@@ -126,9 +126,10 @@ def events(tx: Tx, site_id: Any, *, hours: int = 24, minutes: int | None = None,
                 add(r["resolved_at"], "alert", "resolved", "ok", device_id=str(r["device_id"]), text=r["message"],
                     a=r["kind"], port=r["subject"] or None)
     if "port" in cats and not mac:
-        for r in tx.fetchall(
+        # neighbours that only blinked (gone and back within half an hour, the link unchanged) are discovery noise
+        for r in porthistory.quiet_neighbors(tx.fetchall(
                 f"""SELECT x.at, x.device_id, x.port, x.field, x.old, x.new FROM port_event x JOIN device d ON d.id = x.device_id
-                    WHERE d.site_id = %(s)s{dev_f} AND x.at >= %(a)s AND x.at < %(b)s""", p):
+                    WHERE d.site_id = %(s)s{dev_f} AND x.at >= %(a)s AND x.at < %(b)s""", p)):
             if quiet(r["at"], r["device_id"], r["port"]):
                 continue
             bad = (r["field"] == "link" and r["new"] != "up") or r["field"] == "flaps" or \

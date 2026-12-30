@@ -1484,6 +1484,17 @@ a „co se dělo kolem“. Čas, na který se člověk posune, je společný: da
 zobrazí (`sync()`), a návrat na teď v jedné vrátí všechny. Osy logů a rozboru klienta si drží vlastní čas a druhy
 nemají.
 
+I měřítko je pro všechny osy jedno (`tax.pxh`, px na hodinu, pamatuje se jako `mtc.taxPxh`): kolečko myši nebo − / +
+ho mění od 3 px/h (přes týden na obrazovku) po 720 px/h (necelá hodina); popisek mezi tlačítky říká, kolik času se
+vejde. Čas pod čárou při změně měřítka zůstává na místě. Shift + kolečko posouvá v čase jako tažení. Dílky se
+přizpůsobí (15 minut až den).
+
+**Sousedé, kteří jen problikli** (`porthistory.quiet_neighbors`): seznam sousedů portu, který se změnil a do 30 minut
+byl zpět jako předtím, aniž se mezitím změnila linka toho portu, se v časové ose a v historii portu vynechá. Záznamy
+discovery (MNDP/LLDP) mezi dvěma inventurami vyprší a vrátí se; na síti s discovery omezeným na jednu VLAN to dělalo
+přes tisíc událostí „soused zmizel / přibyl“ denně. Události zůstávají uložené – jen pohledy ty páry přeskočí –
+a soused, který je pryč déle nebo se změní spolu s linkou, se ukáže jako dřív.
+
 ## Sousedé hlášení na VLAN rozhraní (etapa 12)
 
 Při VLAN filtrování na bridgi přijde MNDP/LLDP přes rozhraní VLAN a RouterOS pak u souseda neuvede port,

@@ -72,6 +72,28 @@ def test_timeline_api():
         assert {e.get("device") for e in r["events"]} == {"sw-hala"} and len(r["events"]) == 4
         r = c.get(url + f"?hours=2&mac={mac.lower()}").json()
         assert [(e["cat"], e["kind"]) for e in r["events"]] == [("wifi", "auth_fail"), ("client", "disconnected")]
+        # neighbours that only blinked (discovery records expire and come back) are left out; a neighbour away for
+        # longer, or one that changed together with the link, stays
+        with operator_scope(db) as tx:
+            def pe(port, field, old, new, minutes):
+                tx.execute("""INSERT INTO port_event (tenant_id, device_id, at, port, field, old, new)
+                              VALUES (%(t)s, %(d)s, %(a)s, %(p)s, %(f)s, %(o)s, %(n)s)""",
+                           {"t": tid, "d": sw, "a": ago(minutes), "p": port, "f": field, "o": old, "n": new})
+            pe("ether9", "neighbor", "AP-1", "", 100); pe("ether9", "neighbor", "", "AP-1", 94)                 # blink
+            pe("ether9", "neighbor", "AP-1, SW-2", "AP-1", 90); pe("ether9", "neighbor", "AP-1", "SW-2, AP-1", 84)  # blink
+            pe("ether10", "neighbor", "AP-2", "", 100); pe("ether10", "neighbor", "", "AP-2", 45)               # away 55 min
+            pe("ether11", "neighbor", "AP-3", "", 100); pe("ether11", "link", "up", "down", 99)
+            pe("ether11", "link", "down", "up", 98); pe("ether11", "neighbor", "", "AP-3", 97)                  # with the link
+        got = [(e["port"], e["kind"], e["text"]) for e in c.get(url + f"?hours=2&cats=port&device={sw}").json()["events"]
+               if e["port"] != "ether5"]
+        assert sorted(got) == sorted([("ether10", "neighbor", "připojen soused AP-2"), ("ether11", "neighbor", "připojen soused AP-3"),
+                       ("ether11", "link", "linka nahoře"), ("ether11", "link", "linka dole"),
+                       ("ether11", "neighbor", "soused odpojen (AP-3)"), ("ether10", "neighbor", "soused odpojen (AP-2)")]), got
+        with operator_scope(db) as tx:
+            from mtcontroller import porthistory
+            assert [h["port"] for h in porthistory.history(tx, sw, "ether9")] == []
+            assert len(porthistory.history(tx, sw, "ether10")) == 2
+            tx.execute("DELETE FROM port_event WHERE port IN ('ether9', 'ether10', 'ether11')")
         # manual changes (made on the device by hand): who, from where, the commands; the controller's own work is not one
         with operator_scope(db) as tx:
             for actor, dec, at in (("kdvorak", None, ago(15)), ("admin", "ack", ago(14)), ("admin", "own", ago(13))):

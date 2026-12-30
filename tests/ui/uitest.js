@@ -291,8 +291,8 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
       if (byId["itl-sum"].textContent !== "7 událostí") errors.push("mapa: souhrn osy " + byId["itl-sum"].textContent);
       // the filter of kinds: five icons with counts, clients off by default (not even loaded), "only problems" beside them
       {
-        const chips = byId["itl-kinds"].children, lab = chips.map((c) => `${c.attrs["aria-label"] || c.textContent}=${c.textContent}/${c.attrs["aria-pressed"]}`).join(" ");
-        if (lab !== "Zařízení a alerty=2/true Porty=2/true Klienti a Wi-Fi=–/false Změny z controlleru=2/true Ruční změny=1/true Jen problémy=Jen problémy/false") errors.push("osa: filtr druhů " + lab);
+        const chips = byId["itl-kinds"].children, lab = chips.map((c) => `${c.textContent}/${c.attrs["aria-pressed"]}`).join(" ");
+        if (lab !== "✓Zařízení2/true ✓Porty2/true Klienti/false ✓Změny2/true ✓Ruční změny1/true Jen problémy/false") errors.push("osa: filtr druhů " + lab);
         if (!chips[0].title.includes("klikem skryješ") || !chips[2].title.includes("skryto – klikem zobrazíš")) errors.push("osa: popisky filtru");
         // a mark: hover shows the preview (icon rows, the commands of a manual change), click pins it and offers where to go
         const marks = () => byId["itl-move"].children.filter((x) => x.className.startsWith("itl-ev"));
@@ -318,12 +318,20 @@ process.on("unhandledRejection", (e) => errors.push("unhandledRejection: " + (e 
         const tlReq = () => requests.filter((r) => r.includes("/timeline?hours=24") && !r.includes("back=")).pop() || "";
         await byId["itl-kinds"].children[2].fire("click"); await tlTick();
         if (!tlReq().includes("cats=alert,topo,port,client,wifi,change,audit,manual") || byId["itl-sum"].textContent !== "10 událostí"
-            || byId["itl-kinds"].children[2].textContent !== "3") errors.push("osa: zapnutí klientů " + tlReq().split("cats=")[1] + " " + byId["itl-sum"].textContent);
+            || byId["itl-kinds"].children[2].textContent !== "✓Klienti3") errors.push("osa: zapnutí klientů " + tlReq().split("cats=")[1] + " " + byId["itl-sum"].textContent);
         await byId["itl-kinds"].children[2].fire("click"); await tlTick();
         if (!/cats=alert,topo,port,change,audit,manual$/.test(tlReq()) || byId["itl-sum"].textContent !== "7 událostí") errors.push("osa: vypnutí klientů " + tlReq().split("cats=")[1]);
       }
       // moving the axis into the past: a time instead of "NOW", the map gets the state of that time and a bar with a way back
-      await byId["itl-axis"].fire("wheel", { deltaY: 400 });
+      // the scale: the wheel zooms (the label says how much time fits), − returns; Shift + wheel moves in time
+      {
+        const lab0 = byId["itl-scale"].textContent;
+        await byId["itl-axis"].fire("wheel", { deltaY: -120 });
+        if (ctx.__t.tax.pxh !== 48 || byId["itl-scale"].textContent === lab0) errors.push("osa: přiblížení kolečkem " + ctx.__t.tax.pxh + " " + byId["itl-scale"].textContent);
+        await byId["itl-axis"].fire("wheel", { deltaY: 120 });
+        if (ctx.__t.tax.pxh !== 24 || byId["itl-scale"].textContent !== lab0 || !byId["itl-now"].textContent.includes("TEĎ")) errors.push("osa: oddálení kolečkem " + ctx.__t.tax.pxh);
+      }
+      await byId["itl-axis"].fire("wheel", { deltaY: 400, shiftKey: true });
       await ctx.itlLoadState(); await tlTick();      // the timer does not run in the test – loading the state is called directly
       // one scale everywhere: wheel 400 = 200 px = 8 h 20 min into the past
       const atReq = requests.filter((r) => r.includes("/infra-at?at=")).pop() || "";

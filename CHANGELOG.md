@@ -25,6 +25,9 @@ What changed for people who run the controller. Packages are on the
   from the controller, manual changes) with an icon and a count for each, remembered in the browser; "only problems";
   marks carry the icon of the kind and the number of merged events; hovering a mark shows a preview, a click pins it.
   The time you move to is shared between the three sections. Manual changes are a new category of the site timeline.
+  The scale of the axis changes with the mouse wheel or − / + (under an hour to over a week on a screen).
+- **Less noise from neighbour discovery:** a neighbour that disappears and is back within 30 minutes without a link
+  change no longer shows in the timeline and the port history.
 - **Manual changes are records to decide:** whatever somebody sets on a device outside the controller shows as a
   record with who, from where, when and the commands, and with the backups from before and after the change (kept
   400 days). On a managed device that differs from its intent an administrator decides per port: accept it into the

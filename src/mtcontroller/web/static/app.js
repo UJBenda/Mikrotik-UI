@@ -3313,7 +3313,7 @@ async function loadSiteLogs(quiet) {
   if (!lg.ax || lg.axSite !== site) {
     lg.axSite = site;
     lg.ax = timeAxis($("lg-tl"), {
-      prefix: "lg-ax", maxHours: 24 * 30, title: __("Tažením, kolečkem nebo klikem se posuneš v čase – tabulka ukáže logy do té chvíle"),
+      prefix: "lg-ax", maxHours: 24 * 30, title: __("Tažením nebo klikem se posuneš v čase, kolečkem změníš měřítko – tabulka ukáže logy do té chvíle"),
       load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/logs?axis=1&hours=24${back ? "&back=" + back : ""}`),
       text: (e) => `${e.device}: ${e.text}`, sev: (e) => e.sev,
       onTime: (t) => { lg.until = t; loadSiteLogs(); },
@@ -6840,7 +6840,7 @@ function cvRender() {
 // Charts cover 24 h; when the axis goes further into the past, they extend themselves to 48 h and then to 7 days.
 function cvTimeline(evs) {
   if (!cv.ax) cv.ax = timeAxis($("cv-tl"), {
-    prefix: "cv-ax", maxHours: 168, title: __("Tažením, kolečkem nebo klikem se posuneš v čase; klik na čas nahoře = zpět na teď"),
+    prefix: "cv-ax", maxHours: 168, title: __("Tažením nebo klikem se posuneš v čase, kolečkem změníš měřítko; klik na čas nahoře = zpět na teď"),
     text: (e) => e.text, sev: (e) => (e.kind === "down" || e.kind === "fail" ? "critical" : "info"),
     onTime: (t) => {
       const back = t ? (Date.now() - t) / 3600000 : 0, h = back < 22 ? 24 : back < 46 ? 48 : 168;
@@ -6931,7 +6931,7 @@ function ptAxis(site) {
   if (flowv.ax && flowv.axFor === site) return flowv.ax.sync();
   flowv.axFor = site;
   flowv.ax = timeAxis($("pt-tl"), {
-    prefix: "pt-ax", maxHours: 24 * 30, title: __("Tažením, kolečkem nebo klikem se posuneš v čase – provoz se ukáže za 24 h do té chvíle"),
+    prefix: "pt-ax", maxHours: 24 * 30, title: __("Tažením nebo klikem se posuneš v čase, kolečkem změníš měřítko – provoz se ukáže za 24 h do té chvíle"),
     kinds: true,
     load: (back) => api("GET", `/tenants/${tenantId}/sites/${site}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=${taxCats()}`),
     text: (e) => (e.device && e.cat !== "topo" ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,
@@ -10729,7 +10729,7 @@ function pmTimeline(o) {
   if (!pm.ax) {
     pm.tlFor = siteId() + "|" + pm.dev;
     pm.ax = timeAxis($("pm-tl-host"), {
-      prefix: "pm-tl", title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – porty ukážou tehdejší stav"),
+      prefix: "pm-tl", title: __("Tažením nebo klikem se vrátíš v čase, kolečkem změníš měřítko – porty ukážou tehdejší stav"),
       kinds: true,
       load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=${taxCats()}${pm.dev ? "&device=" + pm.dev : ""}`),
       text: (e) => (e.device && !pm.dev && e.cat !== "topo" ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,
@@ -11185,15 +11185,17 @@ function setInfraList(show) {
 try { if (localStorage.getItem("mtc.infraList") === "0") setInfraList(false); } catch (_e) { /* convenience only */ }
 
 // --- unified timeline (map, ports, client analysis) -------------------------------------------------------
-// One scale everywhere (TAX_PXH px per hour), no period options: now at the top, the past downwards. The axis can be grabbed
+// One scale everywhere (tax.pxh px per hour, chosen with the wheel or − / +): now at the top, the past downwards. The axis can be grabbed
 // and dragged, scrolled with the wheel or clicked – the time under the line at the top is "where in time I am"; a click on the time returns it
 // to now. Events are loaded by days as the axis moves further into the past (o.load), or supplied by the caller
 // (setEvents). A time change is reported by o.onTime(ms | null) after a short pause in movement.
-const TAX_PXH = 24, TAX_TOP = 24, TAX_GROUP = 20;
+const TAX_TOP = 24, TAX_GROUP = 20;
 // Kinds of events on the axis: one filter for all axes of a site (map, ports, traffic), remembered in the browser. A hidden
 // kind is not even asked from the server (taxCats). The icon of the kind is on the mark and in the preview.
-const TAX_KINDS = [["dev", __("Zařízení a alerty")], ["port", __("Porty")], ["client", __("Klienti a Wi-Fi")], ["change", __("Změny z controlleru")],
-                   ["manual", __("Ruční změny")]];
+const TAX_KINDS = [["dev", __("Zařízení"), __("Zařízení a alerty")], ["port", __("Porty"), __("Porty")], ["client", __("Klienti"), __("Klienti a Wi-Fi")],
+                   ["change", __("Změny"), __("Změny z controlleru")], ["manual", __("Ruční změny"), __("Ruční změny")]];
+// px per hour the person can choose (wheel, − / +); 24 is the default: a day on a screen
+const TAX_SCALES = [3, 6, 12, 24, 48, 96, 240, 720];
 const TAX_ICON = {
   dev: "M3 8h18v8H3z M7 12h.01 M11 12h.01", port: "M6 4h12v9l-3 3v4H9v-4l-3-3z", client: "M5 6h14v9H5z M2 18h20",
   change: "M4 7h10 M18 7h2 M4 17h4 M12 17h8 M14 5v4 M8 15v4", manual: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21c0-4 4-6 8-6s8 2 8 6",
@@ -11201,11 +11203,13 @@ const TAX_ICON = {
 const TAX_OF_CAT = { alert: "dev", topo: "dev", ext: "dev", port: "port", client: "client", wifi: "client", change: "change", audit: "change", manual: "manual" };
 // hide: hidden kinds (clients are numerous – off until the person turns them on); bad: only warnings and failures;
 // t: the time the person is looking at (ms, null = now) – shared by the axes of the site sections
-const tax = { hide: new Set(["client"]), bad: false, t: null, axes: [] };
+const tax = { hide: new Set(["client"]), bad: false, t: null, axes: [], pxh: 24 };
 try {
   const v = localStorage.getItem("mtc.taxHide");
   if (v != null) tax.hide = new Set(v.split(",").filter((k) => TAX_ICON[k]));
   tax.bad = localStorage.getItem("mtc.taxBad") === "1";
+  const z = Number(localStorage.getItem("mtc.taxPxh"));
+  if (TAX_SCALES.includes(z)) tax.pxh = z;
 } catch (_e) { /* convenience only */ }
 const taxKind = (e) => TAX_OF_CAT[e.cat] || null;
 // categories to ask the server for, by the kinds that are on (+ what the section adds, e.g. other devices in the map)
@@ -11232,39 +11236,54 @@ function tlAround(at) {
 }
 function timeAxis(host, o) {
   const id = (k) => (o.prefix ? o.prefix + "-" + k : "");
-  const st = { now: Date.now(), off: 0, chunks: new Map(), totals: new Map(), stat: null, timer: null, dragged: false, t: null, stale: false, pin: false };
+  const st = { now: Date.now(), off: 0, chunks: new Map(), totals: new Map(), stat: null, timer: null, dragged: false, t: null, stale: false, pin: false, pxh: tax.pxh };
   const kindOf = o.kinds ? taxKind : () => null;
-  const maxOff = (o.maxHours || 720) * TAX_PXH;
+  // the scale is shared (tax.pxh); an axis that was drawn at another scale converts its position first
+  const P = () => { if (st.pxh !== tax.pxh) { st.off = st.off * tax.pxh / st.pxh; st.pxh = tax.pxh; } return st.pxh; };
+  const maxOff = () => (o.maxHours || 720) * P();
   host.textContent = "";
   const head = el("div", null, "itl-head"), sum = el("span", "", "muted"); sum.id = id("sum"); head.appendChild(sum);
+  // the scale: − / + and the mouse wheel; the label says how much time one screen of the axis covers
+  const zoom = el("div", null, "tax-zoom"), zOut = el("button", "−", "tax-zb"), zIn = el("button", "+", "tax-zb"), zLab = el("span", "", "tax-zl");
+  zOut.type = "button"; zIn.type = "button"; zLab.id = id("scale");
+  zOut.title = __("Oddálit – víc času na ose (i kolečkem myši)"); zOut.setAttribute("aria-label", __("Oddálit časovou osu"));
+  zIn.title = __("Přiblížit – podrobněji (i kolečkem myši)"); zIn.setAttribute("aria-label", __("Přiblížit časovou osu"));
+  zoom.append(zOut, zLab, zIn); head.appendChild(zoom);
   const chips = el("div", null, "tax-kinds"); chips.id = id("kinds"); chips.hidden = !o.kinds; head.appendChild(chips);
   const ax = el("div", null, "itl-axis tax-axis"); ax.id = id("axis");
-  ax.title = o.title || __("Tažením, kolečkem nebo klikem se posuneš v čase; klik na čas nahoře = zpět na teď");
+  ax.title = o.title || __("Tažením nebo klikem se posuneš v čase, kolečkem změníš měřítko; klik na čas nahoře = zpět na teď");
   const clip = el("div", null, "itl-clip"), move = el("div", null, "itl-move"); move.id = id("move"); clip.appendChild(move);
   const now = el("button", __("TEĎ"), "itl-now"); now.type = "button"; now.id = id("now");
   ax.append(el("div", null, "itl-bar"), clip, now);
   const pop = el("div", null, "itl-pop"); pop.id = id("pop"); pop.hidden = true;
   host.append(head, ax, pop);
-  const y = (t) => TAX_TOP + (st.now - t) / 3600000 * TAX_PXH;
+  const y = (t) => TAX_TOP + (st.now - t) / 3600000 * P();
   const view = () => Math.max(200, ax.clientHeight || 600);
   const fmt = (t, full) => new Date(t).toLocaleString(LOCALE, full ? { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
   const evs = () => st.stat || [].concat(...st.chunks.values());
   function draw() {
     move.textContent = ""; pop.hidden = true; st.pin = false;
-    // ticks every 3 hours of local time, a day at midnight
-    const d = new Date(st.now); d.setMinutes(0, 0, 0); d.setHours(d.getHours() - d.getHours() % 3);
-    const limit = st.now - maxOff / TAX_PXH * 3600000;
-    for (let guard = 0; d.getTime() > limit && guard < 400; guard++) {
-      const t = d.getTime(), mid = d.getHours() === 0;
-      if (st.now - t > 20 * 60000) {
+    // ticks of local time at least 60 px apart (15 min … a day by the scale), a day at midnight; only around what is visible
+    const step = [15, 30, 60, 180, 360, 720, 1440].find((m) => m / 60 * P() >= 60) || 1440;
+    const d = new Date(st.now), mins = d.getHours() * 60 + d.getMinutes(); d.setHours(0, mins - mins % step, 0, 0);
+    const limit = st.now - maxOff() / P() * 3600000, win = P() >= 48, from = win ? st.off - 400 : -1e9, to = win ? st.off + view() + 400 : 1e9;
+    for (let guard = 0; d.getTime() > limit && guard < 3000; guard++) {
+      const t = d.getTime(), mid = d.getHours() === 0 && d.getMinutes() === 0, yy = y(t);
+      if (yy > to) break;
+      if (yy - TAX_TOP > 14 && yy >= from) {
         const lab = el("div", mid ? new Date(t).toLocaleDateString(LOCALE, { weekday: "short", day: "numeric", month: "numeric" }) : fmt(t), "itl-tick" + (mid ? " day" : ""));
-        lab.style.top = y(t) + "px"; move.appendChild(lab);
+        lab.style.top = yy + "px"; move.appendChild(lab);
       }
-      d.setHours(d.getHours() - 3);
+      d.setMinutes(d.getMinutes() - step);
     }
+    const span = view() / P();
+    zLab.textContent = span >= 48 ? __`${Math.round(span / 24)} dní` : span >= 1.5 ? __`${Math.round(span)} h` : __`${Math.round(span * 60)} min`;
+    zLab.title = __("Kolik času se vejde na osu");
+    zOut.disabled = tax.pxh <= TAX_SCALES[0]; zIn.disabled = tax.pxh >= TAX_SCALES[TAX_SCALES.length - 1];
     const rank = { critical: 3, warning: 2, ok: 1, info: 0 }, groups = new Map(), all = evs();
     const seen = all.filter((e) => { const k = kindOf(e); return (!k || !tax.hide.has(k)) && (!o.kinds || !tax.bad || rank[o.sev(e)] >= 2); });
-    for (const e of seen) { const k = Math.round(y(new Date(e.at).getTime()) / TAX_GROUP); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+    // the newest events would sit under the line of "now" – they join the first mark below it
+    for (const e of seen) { const k = Math.max(2, Math.round(y(new Date(e.at).getTime()) / TAX_GROUP)); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
     const hm = (e) => new Date(e.at).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
     // the preview of a mark: every event with the icon of its kind; a manual change also shows its commands
     // The axis column is narrow, so the preview floats beside the mark (fixed to the window, over the section content).
@@ -11320,46 +11339,46 @@ function timeAxis(host, o) {
     sum.textContent = !total ? __("bez událostí") : seen.length < all.length ? __`zobrazeno ${seen.length} z ${total} událostí` : __`${total} událostí`;
     if (o.kinds) drawKinds(all);
   }
-  // the filter of kinds: an icon with the number of loaded events; a kind that is off is not loaded, so it has no number
+  // the filter of kinds: a labelled row with the icon and the number of loaded events; a kind that is off is not
+  // loaded, so it has no number
   function drawKinds(all) {
     chips.textContent = "";
     const n = {};
     for (const e of all) { const k = kindOf(e); if (k) n[k] = (n[k] || 0) + 1; }
-    for (const [k, label] of TAX_KINDS) {
-      const on = !tax.hide.has(k), b = el("button", null, "tax-kind" + (on ? " on" : "")), ic = taxIcon(k); b.type = "button";
-      if (ic) b.appendChild(ic);
-      b.appendChild(el("span", on ? String(n[k] || 0) : "–"));
-      b.title = on ? __`${label}: ${n[k] || 0} – klikem skryješ` : __`${label}: skryto – klikem zobrazíš`;
-      b.setAttribute("aria-label", label); b.setAttribute("aria-pressed", on ? "true" : "false");
-      b.addEventListener("click", (ev) => {
-        if (ev && ev.stopPropagation) ev.stopPropagation();
+    const row = (on, icon, label, count, title, click) => {
+      const b = el("button", null, "tax-kind" + (on ? " on" : "")); b.type = "button";
+      b.appendChild(el("span", on ? "✓" : "", "tax-chk"));
+      if (icon) b.appendChild(icon);
+      b.append(el("span", label, "tax-kl"), el("span", count, "tax-kn"));
+      b.title = title; b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.addEventListener("click", (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); click(); });
+      chips.appendChild(b);
+    };
+    for (const [k, label, long] of TAX_KINDS) {
+      const on = !tax.hide.has(k);
+      row(on, taxIcon(k), label, on ? String(n[k] || 0) : "", on ? __`${long}: ${n[k] || 0} – klikem skryješ` : __`${long}: skryto – klikem zobrazíš`, () => {
         if (on) tax.hide.add(k); else tax.hide.delete(k);
         try { localStorage.setItem("mtc.taxHide", [...tax.hide].join(",")); } catch (_e) { /* convenience only */ }
         for (const a of tax.axes) a.stale();          // the other axes load again when their section is shown
         api_.reload();
       });
-      chips.appendChild(b);
     }
-    const bad = el("button", __("Jen problémy"), "tax-bad" + (tax.bad ? " on" : "")); bad.type = "button";
-    bad.title = __("Ukáže jen varování a výpadky"); bad.setAttribute("aria-pressed", tax.bad ? "true" : "false");
-    bad.addEventListener("click", (ev) => {
-      if (ev && ev.stopPropagation) ev.stopPropagation();
+    row(tax.bad, null, __("Jen problémy"), "", __("Ukáže jen varování a výpadky"), () => {
       tax.bad = !tax.bad;
       try { localStorage.setItem("mtc.taxBad", tax.bad ? "1" : "0"); } catch (_e) { /* convenience only */ }
       draw();
     });
-    chips.appendChild(bad);
   }
   function place() {
     move.style.transform = `translateY(${-Math.round(st.off)}px)`;
-    const t = st.off < 1 ? null : st.now - st.off / TAX_PXH * 3600000;
-    now.textContent = t ? fmt(t, st.off > 20 * TAX_PXH) + "  ✕" : __("TEĎ");
+    const t = st.off < 1 ? null : st.now - st.off / P() * 3600000;
+    now.textContent = t ? fmt(t, st.off > 20 * P()) + "  ✕" : __("TEĎ");
     now.className = "itl-now" + (t ? " past" : "");
     now.title = t ? __("Zpět na současný stav") : "";
   }
   function ensure() {
     if (!o.load) return;
-    const need = Math.min(maxOff, st.off + view()) / TAX_PXH;
+    const need = Math.min(maxOff(), st.off + view()) / P();
     for (let k = 0; k * 24 < need; k++) {
       if (st.chunks.has(k)) continue;
       st.chunks.set(k, []);
@@ -11371,14 +11390,15 @@ function timeAxis(host, o) {
     }
   }
   function fire() {
-    const t = st.off < 1 ? null : Math.round((st.now - st.off / TAX_PXH * 3600000) / 60000) * 60000;
+    const t = st.off < 1 ? null : Math.round((st.now - st.off / P() * 3600000) / 60000) * 60000;
     if (t === st.t) return;
     st.t = t;
     if (o.kinds) tax.t = t;                         // the same time in the other site sections
     if (o.onTime) o.onTime(t);
   }
   function scrub(off, now_) {
-    st.off = Math.max(0, Math.min(maxOff, off)); pop.hidden = true; st.pin = false;
+    st.off = Math.max(0, Math.min(maxOff(), off)); pop.hidden = true; st.pin = false;
+    if (P() >= 48) draw();                          // a fine scale draws only the ticks around the visible part
     place(); ensure();
     clearTimeout(st.timer);
     if (now_) fire(); else st.timer = setTimeout(fire, 180);
@@ -11406,8 +11426,27 @@ function timeAxis(host, o) {
     y0 = null; ax.classList.remove("grabbing"); setTimeout(() => { st.dragged = false; }, 0);
   };
   ax.addEventListener("pointerup", end); ax.addEventListener("pointercancel", end);
-  ax.addEventListener("wheel", (e) => { if (e.preventDefault) e.preventDefault(); scrub(st.off + (e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY) / 2); }, { passive: false });
-  const at = () => (st.off < 1 ? null : Math.round((st.now - st.off / TAX_PXH * 3600000) / 60000) * 60000);
+  // another scale: the time under the line stays where it is
+  function scale(dir) {
+    const i = TAX_SCALES.indexOf(tax.pxh), j = Math.max(0, Math.min(TAX_SCALES.length - 1, (i < 0 ? 2 : i) + dir));
+    if (TAX_SCALES[j] === tax.pxh) return;
+    tax.pxh = TAX_SCALES[j];
+    try { localStorage.setItem("mtc.taxPxh", String(tax.pxh)); } catch (_e) { /* convenience only */ }
+    P(); st.off = Math.min(maxOff(), st.off); draw(); place(); ensure();
+  }
+  zOut.addEventListener("click", (e) => { if (e && e.stopPropagation) e.stopPropagation(); scale(-1); });
+  zIn.addEventListener("click", (e) => { if (e && e.stopPropagation) e.stopPropagation(); scale(1); });
+  // the wheel changes the scale (up = closer); with Shift it moves in time like dragging
+  let wheelAcc = 0;
+  ax.addEventListener("wheel", (e) => {
+    if (e.preventDefault) e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY;
+    if (e.shiftKey) return scrub(st.off + dy / 2);
+    wheelAcc += dy;
+    if (Math.abs(wheelAcc) < 60) return;            // a touchpad sends many small steps
+    scale(wheelAcc < 0 ? 1 : -1); wheelAcc = 0;
+  }, { passive: false });
+  const at = () => (st.off < 1 ? null : Math.round((st.now - st.off / P() * 3600000) / 60000) * 60000);
   const api_ = {
     // new events from the caller (without o.load)
     setEvents(list) { st.stat = list || []; draw(); },
@@ -11417,7 +11456,7 @@ function timeAxis(host, o) {
     // the time under the line right now (also during movement, before it is reported)
     at,
     // move to a time (ms) without waiting – for the "what happened then" click-through
-    go(t) { scrub((st.now - t) / 3600000 * TAX_PXH, true); },
+    go(t) { scrub((st.now - t) / 3600000 * P(), true); },
     // the filter changed on another axis: load again when this section is shown
     stale() { st.stale = true; },
     // the section is shown: take over the filter and the time the person chose elsewhere
@@ -11487,7 +11526,7 @@ async function loadInfraTimeline() {
   itl.cats = null; itlSync();
   if (itl.ax) { itl.ax.reload(); return itl.ax.sync(); }
   itl.ax = timeAxis($("itl-host"), {
-    prefix: "itl", kinds: true, title: __("Tažením, kolečkem nebo klikem se vrátíš v čase – mapa ukáže tehdejší stav"),
+    prefix: "itl", kinds: true, title: __("Tažením nebo klikem se vrátíš v čase, kolečkem změníš měřítko – mapa ukáže tehdejší stav"),
     load: (back) => api("GET", `/tenants/${tenantId}/sites/${siteId()}/timeline?hours=24${back ? "&back=" + back : ""}&limit=3000&cats=${itlCats()}`)
       .then((d) => ({ ...d, events: (d.events || []).filter(itlClientOk) })),
     text: (e) => (e.device && e.cat !== "topo" ? e.device + ": " : "") + tlText(e), sev: (e) => e.sev,

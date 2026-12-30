@@ -1490,6 +1490,17 @@ change), a click pins it and offers "move the axis here" and "what happened arou
 shared: another site section takes it over when it is shown (`sync()`), and returning to now in one returns all.
 The axes of the logs and of the client analysis keep their own time and have no kinds.
 
+The scale of all axes is one too (`tax.pxh`, px per hour, remembered as `mtc.taxPxh`): the mouse wheel or − / +
+change it from 3 px/h (over a week on a screen) to 720 px/h (under an hour); the label between the buttons says how
+much time fits. The time under the line stays in place when the scale changes. Shift + wheel moves in time like
+dragging. Ticks adapt (15 minutes to a day).
+
+**Neighbours that only blinked** (`porthistory.quiet_neighbors`): a neighbour list of a port that changed and within
+30 minutes was back as before, with no link change of that port in between, is left out of the timeline and of the
+port history. Discovery records (MNDP/LLDP) expire and return between two inventories; on a network with discovery
+limited to one VLAN that made over a thousand "neighbour gone / back" events a day. The events stay stored – only the
+views skip the pairs – and a neighbour that is away longer or changes with the link is shown as before.
+
 ## Neighbours reported on a VLAN interface (stage 12)
 
 With VLAN filtering on the bridge, MNDP/LLDP comes through the VLAN interface and RouterOS then lists not the port at the neighbour,
