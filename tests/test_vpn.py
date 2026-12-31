@@ -61,7 +61,7 @@ def test_reconcile_new_server_and_removal():
     r3 = switchcfg.reconcile(inv, m3)
     a3 = r3["apply"]
     assert 'peers remove [find interface="wg-tech"]' in a3 and 'wireguard remove [find name="wg-tech"]' in a3
-    assert 'address-list remove [find list~"^wg-tech(-|$)"]' in a3
+    assert 'address-list remove [find list~"^wg-tech(-|\\$)"]' in a3
 
 
 def test_bootstrap_has_vpn_server():
