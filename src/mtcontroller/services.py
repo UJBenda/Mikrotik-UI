@@ -8,6 +8,7 @@ audit_log. Access to tenant data goes through tenant_scope; operator_scope only 
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import json
 import logging
 import re
@@ -1099,7 +1100,7 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
                   before={"sv": st["sv"]}, after={"sv": routeros.CHECKIN_REV}, ip=ip)
 
         # the device reported after applying the change → the management path works → confirm (cancel the revert)
-        from .plans import pending_confirm
+        from .plans import finish_plan, in_flight, outdated, pending_confirm, revert_assumed
 
         pc = pending_confirm(tx, dev["id"])
         # takeover: confirm only when the bootstrap (tk) and the tunnel both run – otherwise it would be confirmed by
@@ -1115,6 +1116,10 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
             from . import guard
 
             if guard.check(tx, device_ref["tenant_id"], dev["id"], pc["id"]) != "ok":
+                if revert_assumed(tx, pc["id"]):
+                    tx.execute("UPDATE device SET inventory_at = NULL WHERE id = %(d)s", {"d": str(dev["id"])})
+                    audit(tx, "plan.revert_assumed", tenant_id=device_ref["tenant_id"], target=f"device:{dev['id']}",
+                          after={"plan_id": pc["id"]}, ip=ip)
                 pc = None
         if pc:
             cid = enqueue(tx, device_ref["tenant_id"], dev["id"], "confirm_plan", {"plan_id": pc["id"]})
@@ -1122,22 +1127,47 @@ def checkin(db: Database, settings: Settings, box: SecretBox, device_ref: dict, 
         cands = tx.fetchall(
             """SELECT id, kind, params FROM device_command
                WHERE device_id = %(d)s AND status = 'queued'
+                 AND (kind = 'confirm_plan' OR NOT %(busy)s)
                ORDER BY (kind = 'confirm_plan') DESC, id LIMIT 10
                FOR UPDATE SKIP LOCKED""",
-            {"d": str(dev["id"])},
+            {"d": str(dev["id"]), "busy": in_flight(tx, dev["id"])},
         )
-        cmd = next((c for c in cands if _deliverable(tx, settings, dev["id"], c)), None)
-        if not cmd:
-            return routeros.NOTHING
         dev_full = dict(dev, concentrator=tx.fetchone(
             "SELECT concentrator FROM device WHERE id = %(d)s", {"d": str(dev["id"])})["concentrator"])
-        script = render_command(tx, settings, box, cmd, dev_full)
-        tx.execute(
-            """UPDATE device_command SET status = 'sent', sent_at = now(), attempts = attempts + 1
-               WHERE id = %(id)s""",
-            {"id": cmd["id"]},
-        )
-        return script
+        for cmd in cands:
+            if not _deliverable(tx, settings, dev["id"], cmd):
+                continue
+            pid = int(cmd["params"]["plan_id"]) if cmd["kind"] == "apply_plan" else None
+            if pid and outdated(tx, pid):
+                tx.execute("""UPDATE device_command SET status = 'cancelled', finished_at = now(), result = 'superseded'
+                              WHERE id = %(i)s""", {"i": cmd["id"]})
+                tx.execute("UPDATE config_plan SET status = 'superseded' WHERE id = %(i)s AND status = 'queued'", {"i": pid})
+                audit(tx, "plan.outdated", tenant_id=device_ref["tenant_id"], target=f"device:{dev['id']}",
+                      after={"plan_id": pid}, ip=ip)
+                continue
+            try:
+                script = render_command(tx, settings, box, cmd, dev_full)
+            except (ServiceError, ValueError) as e:
+                # one command that cannot be built must not stop the check-in and everything behind it
+                log.warning("command %s (%s) cannot be delivered: %s", cmd["id"], cmd["kind"], e)
+                tx.execute("""UPDATE device_command SET status = 'failed', finished_at = now(), result = %(r)s
+                              WHERE id = %(i)s""", {"r": str(e)[:500], "i": cmd["id"]})
+                if pid:
+                    finish_plan(tx, cmd["id"], False)
+                audit(tx, "device.command.failed", tenant_id=device_ref["tenant_id"], target=f"device:{dev['id']}",
+                      after={"command_id": cmd["id"], "kind": cmd["kind"], "error": str(e)[:500]}, ip=ip)
+                continue
+            if pid:
+                from . import guard
+
+                guard.snapshot(tx, dev["id"], pid)
+            tx.execute(
+                """UPDATE device_command SET status = 'sent', sent_at = now(), attempts = attempts + 1
+                   WHERE id = %(id)s""",
+                {"id": cmd["id"]},
+            )
+            return script
+        return routeros.NOTHING
 
 
 def _deliverable(tx: Tx, settings: Settings, device_id: Any, cmd: dict) -> bool:
@@ -1173,7 +1203,16 @@ def ack(db: Database, device_ref: dict, command_id: int, status: str, ip: str | 
             ok = tx.fetchone("""SELECT 1 FROM device_command WHERE id = %(id)s AND device_id = %(d)s
                                 AND kind = 'apply_plan'""", {"id": command_id, "d": str(device_ref["id"])})
             row = rolled_back(tx, command_id) if ok else None
+            if ok:
+                # the change is settled: the command (often without `done` – the change cut the device off) and its
+                # confirmation must not be sent again
+                tx.execute("""UPDATE device_command SET status = 'failed', finished_at = now(), result = 'reverted'
+                              WHERE id = %(c)s AND status IN ('queued', 'sent')""", {"c": command_id})
+                tx.execute("""UPDATE device_command SET status = 'cancelled', finished_at = now(), result = 'reverted'
+                              WHERE kind = 'confirm_plan' AND status IN ('queued', 'sent')
+                                AND plan_id = (SELECT id FROM config_plan WHERE command_id = %(c)s)""", {"c": command_id})
             if row:
+                tx.execute("UPDATE device SET inventory_at = NULL WHERE id = %(d)s", {"d": str(device_ref["id"])})
                 from . import takeover
 
                 takeover.rolled_back(tx, tenant_id, row["id"])
@@ -1184,7 +1223,7 @@ def ack(db: Database, device_ref: dict, command_id: int, status: str, ip: str | 
         row = tx.fetchone(
             """UPDATE device_command SET status = %(st)s, finished_at = now()
                WHERE id = %(id)s AND device_id = %(d)s AND status = 'sent'
-               RETURNING kind""",
+               RETURNING kind, attempts""",
             {"st": status, "id": command_id, "d": str(device_ref["id"])},
         )
         if not row:
@@ -1195,7 +1234,9 @@ def ack(db: Database, device_ref: dict, command_id: int, status: str, ip: str | 
             from .plans import confirm_done
 
             pid = tx.fetchone("SELECT plan_id FROM device_command WHERE id = %(c)s", {"c": command_id})["plan_id"]
-            confirm_done(tx, pid, status == "done", tenant_id)
+            confirm_done(tx, pid, status == "done", tenant_id, row["attempts"])
+            if status != "done":
+                tx.execute("UPDATE device SET inventory_at = NULL WHERE id = %(d)s", {"d": str(device_ref["id"])})
             audit(tx, "plan.confirmed" if status == "done" else "plan.confirm_failed", tenant_id=tenant_id,
                   target=f"device:{device_ref['id']}", after={"plan_id": pid}, ip=ip)
         if row["kind"] == "apply_plan":
@@ -1245,16 +1286,20 @@ def valid_ip(v: str | None) -> str | None:
 # --- immediate delivery (kick) ---------------------------------------------------------------------
 
 KICK_ENABLED = True       # tests turn it off (devices do not exist)
-KICK_FILE = "mtc-kick.rsc"
+# several names in turn: two immediate check-ins close to each other must not delete each other's command file
+_KICK_FILES = itertools.cycle(f"mtc-kick{c}.rsc" for c in "abcd")
 # provision changes the password of its own account mtc-ctl (wants the password policy) – that only via the scheduler
 _NO_KICK = {"provision"}
 
 
 def kick_needed(tx: Tx, device_id: Any) -> bool:
     """Is something waiting for the device that it picks up with a check-in? (a command in the queue or a change confirmation)"""
+    from .plans import in_flight
+
     nxt = tx.fetchone(
         """SELECT kind FROM device_command WHERE device_id = %(d)s AND status = 'queued'
-           ORDER BY (kind = 'confirm_plan') DESC, id LIMIT 1""", {"d": str(device_id)})
+             AND (kind = 'confirm_plan' OR NOT %(busy)s)
+           ORDER BY (kind = 'confirm_plan') DESC, id LIMIT 1""", {"d": str(device_id), "busy": in_flight(tx, device_id)})
     if nxt:
         return nxt["kind"] not in _NO_KICK
     pc = tx.fetchone(
@@ -1293,7 +1338,7 @@ def kick(db: Database, settings: Settings, box: SecretBox, tenant_id: Any, devic
                 key = get_secret(tx, box, device_id, "checkin_key") or ""
                 api = device_api(tx, box, d, timeout=5.0)
             opts = routeros.fetch_opts(settings)
-            src = routeros.checkin_source(f"https://{settings.web.checkin_host}/api/checkin", key, opts, cmd_file=KICK_FILE)
+            src = routeros.checkin_source(f"https://{settings.web.checkin_host}/api/checkin", key, opts, cmd_file=next(_KICK_FILES))
             api.request("POST", "/execute", {"script": src})
             log.info("kick %s: check-in triggered", device_id)
         except Exception as e:  # device unreachable – the scheduler delivers

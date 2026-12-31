@@ -117,7 +117,7 @@ def normalize(text: str) -> str:
 # --- restore script -------------------------------------------------------------------------------------
 
 # leftovers of a change safeguard of the controller – must never come back with a restore (they would revert it)
-_SAFE_LEFTOVERS = re.compile(r'\bname="?(mtc-revert|mtc-confirm-tick|mtc-confirm)"?(\s|$)')
+_SAFE_LEFTOVERS = re.compile(r'\bname="?(mtc-reverted|mtc-revert|mtc-confirm-tick|mtc-confirm)"?(\s|$)')
 # every on-error declares the global itself – it does not rely on the scope of the import
 ERR = ":global mtcObnova; :set mtcObnova ($mtcObnova + 1);"
 _CERT_PARAM = re.compile(r'\s+certificate=("[^"]*"|\S+)')

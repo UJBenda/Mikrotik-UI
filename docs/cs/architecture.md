@@ -240,6 +240,22 @@ potvrzení. Každý příkaz návratu na nejvyšší úrovni běží ve vlastní
 zbytek); řádky uvnitř bloků a řetězců zůstávají, jak jsou. `add`/`remove` se vracejí jako dřív. Zdroj návratu nad
 48 kB se nehlídá (velikost skriptu na zařízení).
 
+**Co zavřel audit z prosince 2026** (`tests/test_safeapply.py`; neověřeno na skutečném hardwaru):
+
+- `reverted` změnu uzavře: příkaz i čekající potvrzení se ukončí. Změna s návratem se nikdy neposílá podruhé
+  (`requeue_stale`) – bez odpovědi je po 10 minutách `failed`. Příkaz, který nejde sestavit, se označí jako `failed`
+  a check-in nezastaví.
+- Zařízení odmítne potvrzení, když už nemá časovač `mtc-confirm` (= vrátilo se nebo se právě vrací) → plán
+  `rolled_back`. Odmítnutí až při opakovaném poslání = první potvrzení prošlo a ztratila se jen odpověď → `applied`.
+- Hlášení o návratu, které neprojde, opakuje scheduler `mtc-reverted` každou minutu, nejvýš den. Když controller
+  potvrzení zadržel a 10 minut po termínu nic nedorazí, i když se zařízení hlásí, plán se uzavře jako vrácený
+  (`plan.revert_assumed`).
+- **Vždy jen jedna změna** (`plans.in_flight`): dokud je změna odeslaná, čeká na potvrzení nebo selhala v půlce a teprve
+  se vrátí, zařízení dostane jen potvrzení. Sladění spočítané dřív, než se projevilo jiné, se neodešle
+  (`plans.outdated` → `superseded`) a musí se spočítat znovu.
+- U `set` v návratu se vlastnost, podle které selektor hledá, vrací až poslední. Pravidla izolace se vracejí ve svém
+  pořadí i s IPv6.
+
 Ochrany: plán propadne, když se konfigurace portů od jeho vzniku změnila (`portcfg.config_basis`);
 řádky bridge VLAN s více ID nebo rozsahem se neupravují; změna uplinku (root port STP, port ke
 spravovanému zařízení) dostane varování. Změnu smí zadat technik, aplikovat (`apply`) jen správce.
@@ -899,7 +915,7 @@ potřebuje ještě jeden check-in na potvrzení. Aby změna neběžela minuty:
 - **Kick**: po schválení plánu, po ručním příkazu a po ack (další příkaz nebo potvrzení)
   controller přes REST v tunelu zavolá `/execute` s kódem check-inu – zařízení si příkaz
   vyzvedne hned (`services.kick`, na pozadí, best-effort; když tunel nejede, doručí scheduler).
-  Vlastní soubor `mtc-kick.rsc`, aby si s naplánovaným check-inem nemazaly soubor příkazu.
+  Vlastní soubory `mtc-kick[a-d].rsc` střídavě, aby si blízké check-iny nemazaly soubor příkazu.
   Provisioning se nešťouchá (mění heslo vlastního účtu mtc-ctl – to smí jen scheduler),
   převzetí se potvrzuje až po resetu.
 - **Rychlá inventura**: po ack se zařízení označí k nové inventuře a worker ji mezi koly
@@ -3190,7 +3206,9 @@ se potvrdila, i když core2 za ním zůstal odříznutý. Teď potvrzení čeká
 změněným (`infra_state.parent`, stejný strom jako u oken restartu).
 
 - **Hlídaná** jsou zařízení pod ním, která se ozvala do 3 minut před odesláním změny (`FRESH`) a nejsou ve vlastním
-  okně restartu. Zařízení, které bylo offline už předtím, o změně nic neříká.
+  okně restartu. Zařízení, které bylo offline už předtím, o změně nic neříká. Hlídané zařízení zůstává hlídané, i když
+  ho controller po 5 minutách označí jako offline; co je pod změněným, se poznamená při předání změny
+  (`guard.snapshot`), protože mapa se může přestavět bez odříznutého zařízení.
 - Při každém hlášení změněného zařízení (`services.checkin`): všechna hlídaná se ozvala po nasazení změny → `ok`,
   potvrzení odejde jako dřív; některá ještě ne a uplynulo méně než 150 s (`GRACE`) → `wait`; potom → `hold`: potvrzení
   neodejde, takže zařízení změnu po svých 5 minutách samo vrátí. Verdikt není konečný – opožděné zařízení změnu před

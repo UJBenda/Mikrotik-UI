@@ -1,5 +1,6 @@
 """Immediate command delivery (kick via REST in the tunnel) and change progress state for the UI."""
 
+import re
 import threading
 
 from helpers import drop_db
@@ -50,7 +51,7 @@ def test_kick():
         (m, path, body), = FakeApi.calls
         assert m == "POST" and path == "/execute"
         src = body["script"]
-        assert 'dst-path="mtc-kick.rsc"' in src and "mtc-cmd.rsc" not in src and "Bearer key-SW1" in src
+        assert re.search(r'dst-path="mtc-kick[a-d]\.rsc"', src) and "mtc-cmd.rsc" not in src and "Bearer key-SW1" in src
         src.encode("ascii")
         # provision changes the password of its own account – only via the scheduler
         with tenant_scope(db, tid) as tx:

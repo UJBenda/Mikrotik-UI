@@ -400,7 +400,39 @@ def pending_confirm(tx: Tx, device_id: Any) -> dict | None:
            ORDER BY p.id LIMIT 1""", {"d": str(device_id)})
 
 
-def confirm_done(tx: Tx, plan_id: int, ok: bool, tenant_id: Any = None) -> None:
+def in_flight(tx: Tx, device_id: Any) -> bool:
+    """A change the device can still revert: nothing else is delivered until it is settled. A second change would delete
+    the revert of the first one, and its own revert would be built from a state that may not last.
+    Also a change that failed halfway – the device reverts it when the deadline runs out."""
+    return tx.fetchone(
+        """SELECT 1 FROM config_plan p LEFT JOIN device_command c ON c.id = p.command_id
+           WHERE p.device_id = %(d)s AND (p.status = 'confirming' OR (p.revert_script IS NOT NULL AND (
+                   (p.status = 'queued' AND c.status = 'sent')
+                OR (p.status = 'failed' AND c.sent_at IS NOT NULL
+                    AND p.finished_at > now() - make_interval(mins => coalesce(p.confirm_minutes, 5) + 3)))))
+           LIMIT 1""", {"d": str(device_id)}) is not None
+
+
+def outdated(tx: Tx, plan_id: int) -> bool:
+    """A reconcile computed before another reconcile of the device took effect: it would add again what already exists
+    and its revert would remove it. It has to be computed again."""
+    return tx.fetchone(
+        """SELECT 1 FROM config_plan p JOIN config_plan o ON o.device_id = p.device_id AND o.module = p.module AND o.id <> p.id
+           WHERE p.id = %(i)s AND p.module = 'switch' AND o.status = 'applied'
+             AND coalesce(o.confirmed_at, o.finished_at) > p.created_at LIMIT 1""", {"i": plan_id}) is not None
+
+
+def revert_assumed(tx: Tx, plan_id: int) -> bool:
+    """The controller withheld the confirmation, the deadline is long gone and the device reports: it has reverted, only
+    its message did not arrive. Without this the plan would stay open and block the queue."""
+    return bool(tx.execute(
+        """UPDATE config_plan SET status = 'rolled_back', finished_at = now()
+           WHERE id = %(i)s AND status = 'confirming' AND confirm_deadline < now() - interval '10 minutes'""", {"i": plan_id}))
+
+
+def confirm_done(tx: Tx, plan_id: int, ok: bool, tenant_id: Any = None, attempts: int = 1) -> None:
+    """`attempts` = how many times the confirmation was sent. Refused at the first try = the device had already reverted.
+    Refused when repeated = the first one got through and only its answer was lost (a revert would have been reported)."""
     module = (tx.fetchone("SELECT module FROM config_plan WHERE id = %(i)s", {"i": plan_id}) or {}).get("module")
     if ok:
         n = tx.execute("""UPDATE config_plan SET status = 'applied', confirmed_at = now()
@@ -414,6 +446,12 @@ def confirm_done(tx: Tx, plan_id: int, ok: bool, tenant_id: Any = None) -> None:
         from . import takeover
 
         takeover.finished(tx, tenant_id, plan_id, False)
+    elif attempts > 1:
+        tx.execute("""UPDATE config_plan SET status = 'applied', confirmed_at = now()
+                      WHERE id = %(i)s AND status = 'confirming'""", {"i": plan_id})
+    else:
+        tx.execute("""UPDATE config_plan SET status = 'rolled_back', finished_at = now()
+                      WHERE id = %(i)s AND status = 'confirming'""", {"i": plan_id})
 
 
 def rolled_back(tx: Tx, command_id: int) -> dict | None:

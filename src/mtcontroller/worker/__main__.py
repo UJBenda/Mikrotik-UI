@@ -58,15 +58,19 @@ def mark_offline(db: Database) -> int:
 
 
 def requeue_stale(db: Database) -> int:
+    """Commands without an answer are sent again. Except a change with a revert: the device may have applied it and be
+    reverting it right now – sending it again would cut it off again (and a takeover would back up the new state)."""
+    once = """kind = 'apply_plan' AND EXISTS (SELECT 1 FROM config_plan p WHERE p.command_id = device_command.id
+                                               AND (p.revert_script IS NOT NULL OR p.module = 'takeover'))"""
     with operator_scope(db) as tx:
         n = tx.execute(
             f"""UPDATE device_command SET status = 'queued'
                 WHERE status = 'sent' AND sent_at < now() - interval '{RESEND_AFTER_MIN} minutes'
-                  AND attempts < {MAX_ATTEMPTS}""")
+                  AND attempts < {MAX_ATTEMPTS} AND NOT ({once})""")
         failed = tx.fetchall(
             f"""UPDATE device_command SET status = 'failed', finished_at = now(), result = 'bez potvrzení'
                 WHERE status = 'sent' AND sent_at < now() - interval '{RESEND_AFTER_MIN} minutes'
-                  AND attempts >= {MAX_ATTEMPTS}
+                  AND (attempts >= {MAX_ATTEMPTS} OR ({once}))
                 RETURNING id, kind""")
         for f in failed:
             if f["kind"] == "apply_plan":

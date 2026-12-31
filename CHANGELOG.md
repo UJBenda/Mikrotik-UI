@@ -17,6 +17,10 @@ What changed for people who run the controller. Packages are on the
 - **The safeguard also watches the devices behind:** a change is confirmed only when the switches and APs behind
   the changed device report again. If they stay silent for 2.5 minutes, the change is not confirmed and the device
   reverts it by itself; the alert and the change log say which devices went silent.
+- **Fixed – the automatic revert:** a switch that cut itself off and reverted is no longer left stuck as offline; a
+  device behind the change that is already marked offline still blocks the confirmation; a reverted change can no longer
+  be recorded as applied; a second change waits until the first one is settled instead of deleting its revert; the
+  revert of a DHCP network's address and of the isolation rules restores everything.
 - **Personal RouterOS accounts:** a controller user can have a named login on the devices (WinBox, emergency), so
   the device history says who made a change instead of "admin". The role in the tenant gives the RouterOS group, the
   password is generated per tenant and only its owner can see it (Users → My accounts on devices). Managed devices get

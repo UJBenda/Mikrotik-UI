@@ -456,6 +456,7 @@ DEPROVISION_TAIL = f""":log warning "mtc: odebrani ze spravy controlleru"
 /system scheduler remove [find name="mtc-confirm"]
 /system script remove [find name="mtc-confirm-tick"]
 /system script remove [find name="mtc-revert"]
+/system scheduler remove [find name="mtc-reverted"]
 """
 
 
@@ -520,6 +521,8 @@ FIRMWARE_TAIL = """:do {
 SAFE_REVERT = "mtc-revert"
 SAFE_TICK = "mtc-confirm-tick"
 SAFE_SCHED = "mtc-confirm"
+SAFE_REPORT = "mtc-reverted"     # repeats the report of a revert until the controller gets it
+REPORT_TRIES = 1440              # once a minute, a day at most
 
 
 def _cleanup_safe() -> str:
@@ -602,6 +605,9 @@ def guard_revert(revert: str) -> tuple[str, str, str]:
             out.append(f':do {{ {ln} }} on-error={{ :log warning "mtc: krok vraceni selhal" }}')
             continue
         path, sel, pairs = ps
+        # a property the selector looks for goes last – after it changes the selector finds nothing
+        named = set(re.findall(r"([a-z0-9-]+)[=~]", re.sub(r'"(?:[^"\\]|\\.)*"', '""', sel)))
+        pairs = sorted(pairs, key=lambda kv: kv[0] in named)
         for k, old in pairs:
             n += 1
             key, get = f"r{n}", f"[{path} get {sel + ' ' if sel else ''}{k}]"
@@ -636,11 +642,19 @@ def safe_apply_body(body: str, revert: str, reverted_url: str, key: str, opts: F
     if not 2 <= minutes <= 30:
         raise ValueError("minutes 2–30")
     before, after, revert = guard_revert(revert)
+    report = (f":local a [/tool fetch url={q(reverted_url)} http-method=post "
+              f"http-header-field={q('Authorization: Bearer ' + key)} output=none "
+              f"check-certificate={opts.check_certificate} as-value]")
+    # right after the revert the network may still be settling: a report that fails is repeated by its own scheduler
+    again = (f':do {{ {report}; /system scheduler remove [find name="{SAFE_REPORT}"] }} on-error={{ '
+             f':if ([/system scheduler get [find name="{SAFE_REPORT}"] run-count] > {REPORT_TRIES}) do={{ '
+             f'/system scheduler remove [find name="{SAFE_REPORT}"] }} }}')
     revert_src = (revert.rstrip() + "\n"
                   + ':log warning "mtc: zmena nepotvrzena controllerem - vracim puvodni konfiguraci"\n'
-                  + f":do {{ :local a [/tool fetch url={q(reverted_url)} http-method=post "
-                    f"http-header-field={q('Authorization: Bearer ' + key)} output=none "
-                    f"check-certificate={opts.check_certificate} as-value] }} on-error={{}}\n"
+                  + f'/system scheduler remove [find name="{SAFE_REPORT}"]\n'
+                  + f':do {{ {report} }} on-error={{ /system scheduler add name="{SAFE_REPORT}" interval=1m '
+                    f'start-date=[/system clock get date] start-time=00:00:00 policy={SCRIPT_POLICY} comment="mtc" '
+                    f"on-event={q_source(again)} }}\n"
                   + _cleanup_safe())
     tick_src = (":global mtcConfirmTicks\n"
                 ':if ([:typeof $mtcConfirmTicks] != "num") do={ :set mtcConfirmTicks 0 }\n'
@@ -660,7 +674,10 @@ def safe_apply_body(body: str, revert: str, reverted_url: str, key: str, opts: F
             + before + body.rstrip() + "\n" + after)
 
 
-CONFIRM_BODY = (':global mtcConfirmTicks\n:set mtcConfirmTicks 0\n' + _cleanup_safe()
+# The tick removes the timer before it runs the revert: no timer = the change was reverted (or is being reverted), so the
+# device refuses the confirmation instead of deleting a revert that is halfway through.
+CONFIRM_BODY = (f':if ([:len [/system scheduler find name="{SAFE_SCHED}"]] = 0) do={{ :error "mtc: zmena uz byla vracena" }}\n'
+                ':global mtcConfirmTicks\n:set mtcConfirmTicks 0\n' + _cleanup_safe()
                 + ':log info "mtc: zmena potvrzena controllerem"\n')
 
 

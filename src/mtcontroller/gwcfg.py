@@ -570,7 +570,7 @@ def _vpn_reconcile(inv: dict, g: dict, members: set) -> tuple[list[tuple[str, st
         # a removed server: clients, address lists, rules, address, interface (nobody would know the new key anyway –
         # the revert restores the interface with a new key, clients would need a new configuration)
         pairs.append((f"/interface wireguard peers remove [find interface={q(i)}]", ""))
-        pairs.append((f'/ip firewall address-list remove [find list~"^{i}(-|$)"]', ""))
+        pairs.append((f'/ip firewall address-list remove [find list~"^{i}(-|\\$)"]', ""))
         if c_in in fw:
             pairs.append((f"/ip firewall filter remove [find comment={q(c_in)}]",
                           f'/ip firewall filter add chain=input action=accept protocol=udp dst-port={fw[c_in].get("dst-port")} '

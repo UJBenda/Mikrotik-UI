@@ -242,6 +242,22 @@ revert overwrote the admin's manual fixes made in the confirmation window. Every
 its own `:do … on-error` (one failing step does not stop the rest); lines inside blocks and string literals stay as
 they are. `add`/`remove` are reverted as before. A revert source over 48 kB is not guarded (the device script size).
 
+**What the audit of December 2026 closed** (`tests/test_safeapply.py`; not verified on real hardware):
+
+- `reverted` settles the change: the command and a waiting confirmation are closed. A change with a revert is never sent
+  a second time (`requeue_stale`) – without an answer for 10 minutes it is `failed`. A command that cannot be built is
+  marked `failed` and does not stop the check-in.
+- The device refuses a confirmation when the timer `mtc-confirm` is gone (= it has reverted or is reverting) → plan
+  `rolled_back`. Refused only when sent again = the first one got through and its answer was lost → `applied`.
+- A report of the revert that fails is repeated by the scheduler `mtc-reverted` every minute, a day at most. When the
+  confirmation was withheld and nothing arrives for 10 minutes after the deadline although the device checks in, the plan
+  is closed as reverted (`plan.revert_assumed`).
+- **One change at a time** (`plans.in_flight`): while a change is sent, waits for confirmation or failed halfway and is
+  still going to be reverted, the device gets nothing but the confirmation. A reconcile computed before another one took
+  effect is not sent (`plans.outdated` → `superseded`), it has to be computed again.
+- In a revert `set`, a property that the selector looks for is restored last. The isolation rules are restored in their
+  order, including IPv6.
+
 Safeguards: the plan expires when the port configuration has changed since it was created (`portcfg.config_basis`);
 bridge VLAN rows with several IDs or a range are not edited; a change of the uplink (STP root port, a port to a
 managed device) gets a warning. A technician may enter a change, only an admin may apply it (`apply`).
@@ -902,7 +918,7 @@ needs one more check-in for confirmation. So that a change does not take minutes
 - **Kick**: after a plan is approved, after a manual command and after an ack (the next command or the confirmation)
   the controller calls `/execute` with the check-in code via REST in the tunnel – the device picks up the command
   right away (`services.kick`, in the background, best-effort; when the tunnel is down, the scheduler delivers).
-  Its own file `mtc-kick.rsc`, so it and the scheduled check-in do not delete each other's command file.
+  Its own files `mtc-kick[a-d].rsc` in turn, so close check-ins do not delete each other's command file.
   Provisioning is not kicked (it changes the password of its own account mtc-ctl – only the scheduler may do that),
   a takeover is confirmed only after the reset.
 - **Fast inventory**: after an ack the device is marked for a new inventory and the worker loads it right away between rounds
@@ -3201,7 +3217,9 @@ enough: the change on core1 was confirmed while core2 behind it was cut off. Now
 below the changed one in the settled map (`infra_state.parent`, the tree the restart windows use).
 
 - **Watched** are the devices below it that reported within 3 minutes before the change was sent (`FRESH`) and are not
-  inside a restart window of their own. A device that was offline before says nothing about the change.
+  inside a restart window of their own. A device that was offline before says nothing about the change. A watched device
+  stays watched after the controller marks it offline (5 minutes), and what is below is noted when the change is handed
+  over (`guard.snapshot`), because the map may be rebuilt without a cut-off device.
 - On every report of the changed device (`services.checkin`): all watched devices reported after the change was
   applied → `ok`, the confirmation is sent as before; some have not yet and less than 150 s passed (`GRACE`) → `wait`;
   after that → `hold`: no confirmation, so the device reverts the change itself when its 5-minute deadline runs out.

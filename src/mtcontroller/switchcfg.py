@@ -685,10 +685,13 @@ def _iso_line(k: str, v: str, action: str) -> str:
 
 def isolate_body(extra: list[str]) -> list[str]:
     lines = [_iso_line(*r) for r in isolate_rules(extra)]
+    return lines + [_iso_v6()]
+
+
+def _iso_v6() -> str:
     v6 = "; ".join([f"/ipv6 firewall filter add chain=output dst-address={n} action=accept comment={q(ISO)}" for n in ISO_V6]
                    + [f"/ipv6 firewall filter add chain=output action=drop comment={q(ISO)}"])
-    lines.append(f":do {{ {v6} }} on-error={{}}")
-    return lines
+    return f":do {{ {v6} }} on-error={{}}"
 
 
 ISO_REMOVE = [f"/ip firewall filter remove [find comment={q(ISO)}]",
@@ -1260,7 +1263,8 @@ def reconcile(inv: dict, model: dict, clients: list[dict] | None = None) -> dict
     want_iso = isolate_rules(model["isolate"]) if model.get("isolate") is not None else []
     if model.get("ntp_ctl") and cur_iso != want_iso:  # only a model with controller settings (not an old preview)
         apply += ISO_REMOVE + (isolate_body(model["isolate"]) if want_iso else [])
-        revert += (ISO_REMOVE + [_iso_line(*r) for r in cur_iso]) if cur_iso else ISO_REMOVE
+        # `revert` is reversed at the end – this block has to run in its own order (remove first, the drop rule last)
+        revert += (ISO_REMOVE + ([_iso_line(*r) for r in cur_iso] + [_iso_v6()] if cur_iso else []))[::-1]
         changes.append("izolace: zařízení jen na controller a do privátních sítí" if want_iso
                        else "izolace vypnuta (přístup do internetu povolen)")
         additive = False
